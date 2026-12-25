@@ -45,9 +45,9 @@ Unknown routes and unsupported methods return `404 resource.not-found`.
 
 Boundary refusals on writes follow two rules:
 
-- **`403 write.outside-boundary`** (value-free, atomic): returned when a direct Create, direct Batch item, Patch on a visible Record, immediate Action Create (evaluated from request inputs before targets or guards), admitted Proposal Apply Patch, or a bound disclosure condition moves or places a row outside the profile's boundary.
+- **`403 write.outside-boundary`** (value-free, atomic): returned when a direct Create, direct Batch item, Patch on a visible Record, or an Action or Proposal check decided before a guard result is returned (immediate Action Create or Patch from request inputs, admitted Proposal Apply row boundary on Patch and Create, Proposal Apply membership Patch, and pre-guard disclosure conditions) moves or places a row outside the profile's boundary or withholds it.
   Check the selected profile's scope and submitted values before retrying.
-- **`412 precondition.failed`** (value-free): returned for a stale `If-Match`, a hidden or missing Patch or Apply target, a frozen Proposal Create outside the applying profile's boundary, an immediate Action Patch, an ingestion item outside boundary, or an immediate Action Create whose boundary depends on another effect, generated field, or Evidence plan.
+- **`412 precondition.failed`** (value-free): returned for a stale `If-Match`, a hidden or missing Patch or Apply target, a membership-bound Proposal Create outside the applying profile's boundary, an ingestion item outside boundary, or any Action or Proposal boundary or disclosure refusal that can only be decided after guards pass (including another effect's output, a generated identifier allocated at Apply, or the database policy backstop).
   Check both the profile scope and target version before retrying. BReg keeps stale and hidden targets indistinguishable so refusals never reveal protected state.
 
 {/* Evidence: crates/registry-breg/src/auth.rs;

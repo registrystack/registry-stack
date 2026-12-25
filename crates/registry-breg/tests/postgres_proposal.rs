@@ -2620,6 +2620,523 @@ async fn admitted_apply_outside_the_callers_write_boundary_persists_nothing() {
 }
 
 #[tokio::test]
+async fn admitted_apply_boundary_refusal_precedes_the_commit_guard() {
+    let caller = |zones: &[&str]| {
+        VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            "author",
+            BTreeSet::from(["proposal:manage".into()]),
+            Some("registry-administration".into()),
+            BTreeMap::from([(
+                "jurisdiction".into(),
+                VerifiedClaimValue::direct_string_set(zones.iter().copied()).unwrap(),
+            )]),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .unwrap()
+    };
+    let mut source = registry_source(false);
+    source["recordTypes"]["target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mutationPolicy");
+    source["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "review-flag",
+            "type": "string",
+            "required": false,
+            "maximumLength": 16,
+            "classification": "internal"
+        }));
+    // `clerk` cannot read `review-flag`, while `setter` writes it directly.
+    source["accessProfiles"]["setter"] = json!({
+        "principalClaim": "sub",
+        "requiredScopes": ["proposal:manage"],
+        "requiredPurposes": ["registry-administration"],
+        "permissions": {
+            "records": [{
+                "recordType": "target",
+                "operations": ["create", "get", "patch"],
+                "readableFields": ["name", "jurisdiction", "review-flag"],
+                "writableFields": ["name", "jurisdiction", "review-flag"],
+                "rowBoundaries": "unrestricted"
+            }]
+        }
+    });
+    for grant in ["records", "actions", "proposals"] {
+        let permission = &mut source["accessProfiles"]["clerk"]["permissions"][grant][0];
+        let boundary = if grant == "records" {
+            &mut permission["rowBoundaries"][0]
+        } else {
+            &mut permission["targets"][0]["rowBoundaries"][0]
+        };
+        boundary["operator"] = json!("in");
+    }
+    source["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "gate",
+            "type": "reference",
+            "target": "target",
+            "required": true,
+            "classification": "internal"
+        }));
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("gate"));
+    source["actions"]["correct-name"]["commitGuards"] = json!({
+        "targets": [
+            {"input": "target", "revision": "unchanged"},
+            {"input": "gate", "when": {"field": "review-flag", "equals": "ready"}, "reason": "not-ready"}
+        ]
+    });
+    source["actions"]["correct-name"]["plan"]["effects"][0]["set"] =
+        json!({"jurisdiction":{"fromInput":"value"}});
+    let registry = compile(source);
+    let fixture = client_http::ClientFixture::start(registry, caller(&["zone-a", "zone-b"])).await;
+    let client = &fixture.http.client;
+    let setter_http = client_http::ClientHttp::start(
+        registry_breg::api::router(fixture.service()),
+        caller(&["zone-a", "zone-b"]),
+    )
+    .await;
+    let narrow = client_http::ClientHttp::start(
+        registry_breg::api::router(fixture.service()),
+        caller(&["zone-a"]),
+    )
+    .await;
+    let metadata = narrow
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value;
+    let gate_created = registry_platform_httputil::reqwest_client()
+        .post(format!(
+            "{}/v1/records/targets?accessProfile=setter",
+            setter_http.base_url
+        ))
+        .header("idempotency-key", "seed-gate")
+        .json(&json!({"data": {"name": "Gate", "jurisdiction": "zone-a", "reviewFlag": "ready"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gate_created.status(), reqwest::StatusCode::CREATED);
+    let mut gate_etag = gate_created
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let gate_body: Value = gate_created.json().await.unwrap();
+    let gate_id = gate_body["data"]["recordId"].as_str().unwrap().to_owned();
+    let mut refusals = Vec::new();
+    for flag in ["ready", "blocked"] {
+        let reset_gate = registry_platform_httputil::reqwest_client()
+            .patch(format!(
+                "{}/v1/records/targets/{gate_id}?accessProfile=setter",
+                setter_http.base_url
+            ))
+            .header("if-match", &gate_etag)
+            .header("idempotency-key", format!("gate-ready-{flag}"))
+            .header("content-type", "application/json-patch+json")
+            .json(&json!([{"op": "replace", "path": "/data/reviewFlag", "value": "ready"}]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reset_gate.status(), reqwest::StatusCode::OK);
+        gate_etag = reset_gate
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let created = registry_platform_httputil::reqwest_client()
+            .post(format!("{}/v1/records/targets?accessProfile=setter", setter_http.base_url))
+            .header("idempotency-key", format!("seed-target-{flag}"))
+            .json(&json!({"data": {"name": "Target", "jurisdiction": "zone-a", "reviewFlag": "ready"}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), reqwest::StatusCode::CREATED);
+        let target_etag = created
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let created_body: Value = created.json().await.unwrap();
+        let target_id = created_body["data"]["recordId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let start_contract = client
+            .registry_contract(Some("clerk"))
+            .await
+            .unwrap()
+            .value
+            .select_action("correct-name", "clerk")
+            .unwrap();
+        let start_request = BRegActionInvocationRequest::new(
+            &start_contract,
+            map(json!({"target": target_id, "gate": gate_id, "value": "zone-b"})),
+            None,
+        )
+        .unwrap();
+        let draft = client
+            .start_proposal(
+                &start_contract,
+                &start_request,
+                &key(&format!("hidden-guard-start-{flag}")),
+            )
+            .await
+            .unwrap()
+            .value;
+        let submitted = client
+            .execute_proposal(
+                &client
+                    .prepare_proposal(
+                        &draft,
+                        "submit",
+                        json!({}),
+                        &key(&format!("hidden-guard-submit-{flag}")),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .value;
+        let set_gate = registry_platform_httputil::reqwest_client()
+            .patch(format!(
+                "{}/v1/records/targets/{gate_id}?accessProfile=setter",
+                setter_http.base_url
+            ))
+            .header("if-match", &gate_etag)
+            .header("idempotency-key", format!("gate-set-{flag}"))
+            .header("content-type", "application/json-patch+json")
+            .json(&json!([{"op": "replace", "path": "/data/reviewFlag", "value": flag}]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_gate.status(), reqwest::StatusCode::OK);
+        gate_etag = set_gate
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let current = narrow
+            .client
+            .get_proposal(
+                &metadata.select_proposal_get("clerk").unwrap(),
+                submitted.id(),
+            )
+            .await
+            .unwrap()
+            .value;
+        let refusal = narrow
+            .client
+            .execute_proposal(
+                &narrow
+                    .client
+                    .prepare_proposal(
+                        &current,
+                        "apply",
+                        json!({"submissionVersion":current.submission_version(),"effectDigest":current.effect_digest().unwrap()}),
+                        &key(&format!("hidden-guard-apply-{flag}")),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal.problem_code(),
+            Some(BRegProblemCode::WriteOutsideBoundary),
+            "{flag}: {refusal:?}"
+        );
+        refusals.push((refusal.status(), refusal.problem_code()));
+
+        // Once the target changed, the stale base answers before the boundary
+        // and the guard, and the Proposal waits for a rebase.
+        let changed = registry_platform_httputil::reqwest_client()
+            .patch(format!(
+                "{}/v1/records/targets/{target_id}?accessProfile=setter",
+                setter_http.base_url
+            ))
+            .header("if-match", &target_etag)
+            .header("idempotency-key", format!("target-changed-{flag}"))
+            .header("content-type", "application/json-patch+json")
+            .json(&json!([{"op": "replace", "path": "/data/name", "value": "Changed"}]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), reqwest::StatusCode::OK, "{flag}");
+        let stale = narrow
+            .client
+            .execute_proposal(
+                &narrow
+                    .client
+                    .prepare_proposal(
+                        &current,
+                        "apply",
+                        json!({"submissionVersion":current.submission_version(),"effectDigest":current.effect_digest().unwrap()}),
+                        &key(&format!("stale-apply-{flag}")),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale.problem_code(),
+            Some(BRegProblemCode::PreconditionFailed),
+            "{flag}: {stale:?}"
+        );
+        assert_eq!(stale.guard_reason(), None, "{flag}");
+        let waiting = narrow
+            .client
+            .get_proposal(
+                &metadata.select_proposal_get("clerk").unwrap(),
+                submitted.id(),
+            )
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(
+            serde_json::to_value(waiting.application_status().unwrap()).unwrap()["recovery"],
+            "rebase",
+            "{flag}"
+        );
+    }
+    assert_eq!(refusals[0], refusals[1]);
+    drop(narrow);
+    drop(setter_http);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn membership_apply_boundary_refusal_precedes_the_commit_guard() {
+    let mut source = membership_write_project::proposal_project();
+    source["recordTypes"]["facility"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hooks");
+    source["recordTypes"]["organization"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "review-flag",
+            "type": "string",
+            "required": false,
+            "maximumLength": 16,
+            "classification": "internal"
+        }));
+    for grant in source["accessProfiles"]["steward"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["recordType"] == "organization" {
+            grant["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("patch"));
+            for member in ["readableFields", "writableFields"] {
+                grant[member]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("review-flag"));
+            }
+        }
+    }
+    source["actions"]["propose-move"]["commitGuards"] = json!({
+        "targets": [
+            {"input": "facility", "revision": "unchanged"},
+            {"input": "organization", "when": {"field": "review-flag", "equals": "ready"}, "reason": "not-ready"}
+        ]
+    });
+    let registry = membership_fixture::compile(&source)
+        .unwrap_or_else(|errors| panic!("membership fixture compiles: {errors:#?}"));
+    let human = |principal, scopes| {
+        VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            principal,
+            scopes,
+            None,
+            BTreeMap::from([(
+                "sub".into(),
+                VerifiedClaimValue::direct_string(principal).unwrap(),
+            )]),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .expect("fixture claims are valid")
+    };
+    let fixture =
+        client_http::ClientFixture::start(registry, human("member", BTreeSet::new())).await;
+    let steward = fixture
+        .client_for(human(
+            "steward",
+            BTreeSet::from(["records:manage".into(), "membership:use".into()]),
+        ))
+        .await;
+    let http = registry_platform_httputil::reqwest_client();
+    let create = async |route: &str, body: Value, idempotency_key: String| {
+        let response = http
+            .post(format!(
+                "{}/v1/records/{route}?accessProfile=steward",
+                steward.base_url
+            ))
+            .header("idempotency-key", idempotency_key)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::CREATED, "{route}: {body}");
+        (
+            body["data"]["recordId"].as_str().unwrap().to_owned(),
+            etag.unwrap(),
+        )
+    };
+    let (org_a, _) = create(
+        "organizations",
+        json!({"data":{"name":"Org A","owner":"member"}}),
+        "mem-guard-org-a".into(),
+    )
+    .await;
+    let (org_b, mut org_b_etag) = create(
+        "organizations",
+        json!({"data":{"name":"Org B","owner":"member","reviewFlag":"ready"}}),
+        "mem-guard-org-b".into(),
+    )
+    .await;
+    let _ = create(
+        "memberships",
+        json!({"data":{"organization":org_a,"principal":"member","active":true}}),
+        "mem-guard-mem-a".into(),
+    )
+    .await;
+    let (mem_b, mem_b_etag) = create(
+        "memberships",
+        json!({"data":{"organization":org_b,"principal":"member","active":true}}),
+        "mem-guard-mem-b".into(),
+    )
+    .await;
+    let member = &fixture.http.client;
+    let metadata = member
+        .registry_contract(Some("member"))
+        .await
+        .unwrap()
+        .value;
+    let action = metadata.select_action("propose-move", "member").unwrap();
+    let mut submitted = Vec::new();
+    for flag in ["ready", "blocked"] {
+        let (facility, _) = create(
+            "facilities",
+            json!({"data":{"organization":org_a,"label":format!("Facility {flag}")}}),
+            format!("mem-guard-fac-{flag}"),
+        )
+        .await;
+        let input = BRegActionInvocationRequest::new(
+            &action,
+            map(json!({"facility":facility,"organization":org_b})),
+            None,
+        )
+        .unwrap();
+        let draft = member
+            .start_proposal(&action, &input, &key(&format!("mem-guard-start-{flag}")))
+            .await
+            .unwrap()
+            .value;
+        let proposal = member
+            .execute_proposal(
+                &member
+                    .prepare_proposal(
+                        &draft,
+                        "submit",
+                        json!({}),
+                        &key(&format!("mem-guard-submit-{flag}")),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .value;
+        submitted.push((flag, proposal));
+    }
+    // Withdraw membership in destination org so Apply hits a membership boundary refusal.
+    let withdraw = http
+        .patch(format!(
+            "{}/v1/records/memberships/{mem_b}?accessProfile=steward",
+            steward.base_url
+        ))
+        .header("if-match", mem_b_etag)
+        .header("idempotency-key", "mem-guard-withdraw-b")
+        .header("content-type", "application/json-patch+json")
+        .json(&json!([{"op":"replace","path":"/data/active","value":false}]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(withdraw.status(), reqwest::StatusCode::OK);
+    let mut refusals = Vec::new();
+    for (flag, proposal) in submitted {
+        let set_org_flag = http
+            .patch(format!(
+                "{}/v1/records/organizations/{org_b}?accessProfile=steward",
+                steward.base_url
+            ))
+            .header("if-match", &org_b_etag)
+            .header("idempotency-key", format!("mem-guard-org-flag-{flag}"))
+            .header("content-type", "application/json-patch+json")
+            .json(&json!([{"op":"replace","path":"/data/reviewFlag","value":flag}]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_org_flag.status(), reqwest::StatusCode::OK);
+        org_b_etag = set_org_flag
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let refusal = member
+            .execute_proposal(
+                &member
+                    .prepare_proposal(
+                        &proposal,
+                        "apply",
+                        json!({"submissionVersion":proposal.submission_version(),"effectDigest":proposal.effect_digest().unwrap()}),
+                        &key(&format!("mem-guard-apply-{flag}")),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal.problem_code(),
+            Some(BRegProblemCode::WriteOutsideBoundary),
+            "{flag}: {refusal:?}"
+        );
+        refusals.push((refusal.status(), refusal.problem_code()));
+    }
+    assert_eq!(refusals[0], refusals[1]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
     let fixture =
         client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;

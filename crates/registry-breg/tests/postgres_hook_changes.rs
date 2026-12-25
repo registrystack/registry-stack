@@ -2537,6 +2537,65 @@ async fn real_postgres_a_hook_without_a_principal_compiles_and_delivers() {
     receiver.stop().await;
 }
 
+/// A proposed Record that a disclosure condition withholds from the declared
+/// principal is refused on the first attempt and not delivered again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_proposed_write_outside_the_disclosure_is_refused_once() {
+    let receiver = HttpsReceiver::start().await;
+    let hooks = format!(
+        "[{}]",
+        hook_json("case-created", true, PROPOSING_RHAI_HANDLER)
+    );
+    let mut project: Value = serde_json::from_str(&hook_project_json(
+        &hooks,
+        "[]",
+        r#""results":["followup"]"#,
+        "",
+    ))
+    .expect("hook proposal fixture is JSON");
+    project["recordTypes"]["followup"]["disclosureConditions"] = json!({
+        "hide-proposed": {
+            "when": {"field": "origin", "equals": "hook-proposal"},
+            "withhold": "record", "exemptProfiles": ["operator"]
+        }
+    });
+    let project = parse_project_json(
+        &serde_json::to_vec(&project).expect("hook proposal fixture serializes"),
+    )
+    .expect("hook proposal fixture parses");
+    let registry = compile_hook_registry(
+        &project,
+        &[rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT)],
+    );
+    let setup = setup(registry, &receiver, false).await;
+    let mut mutation_client = setup
+        .pool
+        .get_for_test()
+        .await
+        .expect("runtime mutation connection is available");
+    let event = create_case(&setup, &mut mutation_client, "withheld-proposal").await;
+    let delivery_id = single_delivery(&event).to_owned();
+    drop(mutation_client);
+
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    let row = delivery_row(&setup, event.event_id, &delivery_id).await;
+    assert_eq!(row.state, "delivered");
+    assert_eq!(row.attempt, 1);
+    assert_eq!(row.disposition.as_deref(), Some("refused"));
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.mutation-refused"));
+    assert_eq!(row.resulting_revision, None);
+    assert_eq!(record_count(&setup, "followup").await, 0);
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Idle)
+    );
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_hook_proposal_refuses_a_claim_bounded_action_target() {
     let receiver = HttpsReceiver::start().await;

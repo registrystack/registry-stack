@@ -206,11 +206,14 @@ fn record_admission(
     Ok(())
 }
 
+/// Check the rows of `planned` against the caller's memberships. Without them
+/// the plan needs Evidence, and one write that its slots could make is enough.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn preflight_evidence(
     transaction: &Transaction<'_>,
     registry: &CompiledRegistry,
     action: &CompiledAction,
+    planned: Option<&[CompiledPlanEffect]>,
     claims: &ActionClaimContext,
     target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
     inputs: &ActionInputs,
@@ -218,7 +221,7 @@ pub(super) async fn preflight_evidence(
     reserved: &BTreeMap<String, Uuid>,
 ) -> Result<(), MutationError> {
     let profile = claims.access_profile();
-    if let Some(handler) = &action.handler {
+    if let (None, Some(handler)) = (planned, &action.handler) {
         for slot in &handler.writes {
             let entity_id = &slot.ceiling.target_entity_id;
             let entity = registry
@@ -254,7 +257,7 @@ pub(super) async fn preflight_evidence(
         }
         return Err(MutationError::MembershipPreconditionFailed);
     }
-    let ordered = ordered_action_effects(&action.effects)?;
+    let ordered = ordered_action_effects(planned.unwrap_or(&action.effects))?;
     for group in ordered_action_effect_groups(&ordered, patch_bases, reserved)? {
         let effect = group[0];
         let entity = registry

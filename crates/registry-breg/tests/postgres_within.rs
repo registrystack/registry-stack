@@ -4116,6 +4116,7 @@ async fn list_filter_selects_records_under_a_unit_inside_the_callers_own_reach()
 
 /// A write that only has to be sent, so nothing but the write itself meets
 /// what a test holds open.
+#[derive(Clone)]
 struct Prepared {
     claims: VerifiedRequestClaims,
     profile: &'static str,
@@ -4549,7 +4550,12 @@ async fn a_write_is_decided_before_a_concurrent_move_or_refused_after_it() {
 
         // The move commits after the assignment admitted the write and before
         // the write reaches the row. It takes away the unit of the Record
-        // itself, or only the unit the write names.
+        // itself, or only the unit the write names. Apply meets the second
+        // case after its guards, so its answer does not tell their result.
+        let (named_status, named_code) = match via {
+            Via::Direct => (StatusCode::FORBIDDEN, "write.outside-boundary"),
+            Via::Apply => (StatusCode::PRECONDITION_FAILED, "precondition.failed"),
+        };
         for (case, from, to, status, code) in [
             (
                 "stored unit",
@@ -4558,16 +4564,11 @@ async fn a_write_is_decided_before_a_concurrent_move_or_refused_after_it() {
                 StatusCode::PRECONDITION_FAILED,
                 "precondition.failed",
             ),
-            (
-                "named unit",
-                &units.a,
-                &units.a1,
-                StatusCode::FORBIDDEN,
-                "write.outside-boundary",
-            ),
+            ("named unit", &units.a, &units.a1, named_status, named_code),
         ] {
             let dual = create_dual(&mut router, &admin, from, from).await;
             let write = prepare_origin_change(&mut router, via, &dual, to).await;
+            let repeat = write.clone();
             let before = stored(&fixture, "dual-case", &dual).await;
 
             let held = Held::open(&fixture).await;
@@ -4585,6 +4586,22 @@ async fn a_write_is_decided_before_a_concurrent_move_or_refused_after_it() {
                 before,
                 "{via:?} {case}"
             );
+            if case == "named unit" {
+                // The move is visible now, so a repeat is refused for good.
+                let reply = answer(repeat.send(&router)).await;
+                assert_eq!(
+                    reply.status,
+                    StatusCode::FORBIDDEN,
+                    "{via:?} repeat: {}",
+                    reply.body
+                );
+                assert_eq!(reply.body["code"], "write.outside-boundary", "{via:?}");
+                assert_eq!(
+                    stored(&fixture, "dual-case", &dual).await,
+                    before,
+                    "{via:?} repeat"
+                );
+            }
             set_parent(&fixture.database.admin, &fixture, &units.a1, &units.a).await;
         }
     }

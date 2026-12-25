@@ -1470,3 +1470,145 @@ async fn known_limit_an_automatic_proposal_cannot_patch_a_record_a_record_condit
     assert_eq!(residence_level(&history, &id).await, "substitute-address");
     history.fixture.finish().await;
 }
+
+/// Bound disclosure refusals on immediate Actions and manual Proposal Apply
+/// answer `403 write.outside-boundary` before the guards, whether the guard
+/// passes or fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn immediate_action_and_proposal_disclosure_refusals_precede_the_guards() {
+    let mut source = writes_source();
+    for record_type in ["person", "residence"] {
+        source["recordTypes"][record_type]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "review-flag",
+                "type": "string",
+                "maximumLength": 16,
+                "classification": "internal"
+            }));
+    }
+    for profile in [PROTECTION_OFFICER, WRITER] {
+        for grant in source["accessProfiles"][profile]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if matches!(grant["recordType"].as_str(), Some("person" | "residence")) {
+                for key in ["readableFields", "writableFields"] {
+                    if let Some(fields) = grant.get_mut(key).and_then(Value::as_array_mut) {
+                        fields.push(json!("review-flag"));
+                    }
+                }
+            }
+        }
+    }
+    source["actions"]["set-person-email"]["commitGuards"] = json!({"targets": [{
+        "input": "person",
+        "when": {"field": "review-flag", "equals": "ready"},
+        "reason": "not-ready"
+    }]});
+    source["actions"]["propose-person-email"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "gate",
+            "apiName": "gateId",
+            "type": "reference",
+            "target": "residence",
+            "required": true,
+            "classification": "internal"
+        }));
+    source["actions"]["propose-person-email"]["commitGuards"] = json!({
+        "targets": [
+            {"input": "person", "revision": "unchanged"},
+            {"input": "gate", "when": {"field": "review-flag", "equals": "ready"}, "reason": "not-ready"}
+        ]
+    });
+    for profile in source["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        for family in ["actions", "proposals"] {
+            if let Some(grants) = profile["permissions"][family].as_array_mut() {
+                for grant in grants {
+                    if grant["action"] == "propose-person-email" {
+                        grant["targets"].as_array_mut().unwrap().push(json!({
+                            "recordType": "residence",
+                            "rowBoundaries": "unrestricted"
+                        }));
+                        if let Some(inputs) = grant
+                            .get_mut("readableInputs")
+                            .and_then(Value::as_array_mut)
+                        {
+                            inputs.push(json!("gate"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let history = start_with(source).await;
+    let seeded = seed(&history).await;
+    let gate = open_residence(&history).await;
+
+    let mut action_refusals = Vec::new();
+    let mut proposal_refusals = Vec::new();
+    for flag in ["ready", "blocked"] {
+        let patch = patch_as(
+            &history,
+            PROTECTION_OFFICER,
+            &seeded.f,
+            json!([{"op": "add", "path": "/data/reviewFlag", "value": flag}]),
+        )
+        .await;
+        assert_eq!(patch.status, 200, "{flag}: {}", patch.text());
+
+        let action_reply = set_email_as(&history, REGISTRAR, &seeded.f, REDIRECTED_EMAIL).await;
+        assert_eq!(action_reply.status, 403, "{flag}: {}", action_reply.text());
+        assert_eq!(action_reply.body["code"], "write.outside-boundary");
+        action_refusals.push((
+            action_reply.status,
+            action_reply.body["code"].clone(),
+            action_reply.body["detail"].clone(),
+        ));
+
+        // Reset the unpatched gate record to ready so submit passes commitGuards,
+        // then switch it to `flag` before apply so only apply hits the guard.
+        let gate_ready = patch_at(
+            &history,
+            WRITER,
+            &residence(&gate),
+            json!([{"op": "add", "path": "/data/reviewFlag", "value": "ready"}]),
+        )
+        .await;
+        assert_eq!(gate_ready.status, 200, "{flag}: {}", gate_ready.text());
+        let submitted = submit_input_as(
+            &history,
+            REGISTRAR,
+            "propose-person-email",
+            json!({"personId": seeded.f, "email": REDIRECTED_EMAIL, "gateId": gate}),
+        )
+        .await;
+        let gate_flag = patch_at(
+            &history,
+            WRITER,
+            &residence(&gate),
+            json!([{"op": "replace", "path": "/data/reviewFlag", "value": flag}]),
+        )
+        .await;
+        assert_eq!(gate_flag.status, 200, "{flag}: {}", gate_flag.text());
+        let refusal = apply(&history, &submitted)
+            .await
+            .expect_err("bound apply must be refused before the guard");
+        assert_eq!(
+            refusal.problem_code(),
+            Some(registry_breg_client::BRegProblemCode::WriteOutsideBoundary),
+            "{flag}: {refusal:?}"
+        );
+        proposal_refusals.push((refusal.status(), refusal.problem_code()));
+    }
+    assert_eq!(action_refusals[0], action_refusals[1]);
+    assert_eq!(proposal_refusals[0], proposal_refusals[1]);
+    history.fixture.finish().await;
+}
