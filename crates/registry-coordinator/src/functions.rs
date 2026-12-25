@@ -186,8 +186,14 @@ impl Transforms {
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 let input_schema = serde_json::json!({"type":"object","additionalProperties":false,
                     "properties":properties,"required":function.inputs.keys().collect::<Vec<_>>()});
-                let input = std::sync::Arc::new(compile_schema(&input_schema)?);
-                let output = std::sync::Arc::new(compile_schema(&function.output)?);
+                let input =
+                    std::sync::Arc::new(compile_schema(&input_schema).map_err(|error| {
+                        error.at("workflow.yaml", format!("/transforms/{name}/inputs"))
+                    })?);
+                let output =
+                    std::sync::Arc::new(compile_schema(&function.output).map_err(|error| {
+                        error.at("workflow.yaml", format!("/transforms/{name}/output"))
+                    })?);
                 let revision = revision(function, source)?;
                 if function.revision != revision {
                     return Err(failure("transform.revision")

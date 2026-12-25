@@ -601,6 +601,7 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         | "acting-for.unsupported-operation"
         | "coordinator.acting-for.unsupported-operation" => ProblemCode::DefinitionRefused,
         code if code.starts_with("definition.")
+            || code == "coordinator.definition.circular-reference"
             || code.starts_with("mapping.")
             || code.starts_with("transform.") =>
         {
@@ -869,6 +870,10 @@ mod tests {
             ("audit-unavailable", ProblemCode::ServiceUnavailable),
             ("input-invalid", ProblemCode::InputInvalid),
             ("definition.input", ProblemCode::InputInvalid),
+            (
+                "coordinator.definition.circular-reference",
+                ProblemCode::DefinitionRefused,
+            ),
             ("binding-conflict", ProblemCode::BindingConflict),
             ("workflow-binding", ProblemCode::BindingConflict),
             ("deployment.refused", ProblemCode::DeploymentRefused),

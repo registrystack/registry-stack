@@ -331,7 +331,8 @@ async fn two_slow_checks_of_a_saved_receipt_stop_no_other_request() {
     std::fs::write(&path, workflow.replace(field, &slow)).unwrap();
     let mut cases = Vec::new();
     for _ in 0..2 {
-        let definition = Definition::load(folder.path()).unwrap();
+        // An installed package can have a pattern that a new one cannot have.
+        let definition = Definition::load_installed(folder.path()).unwrap();
         let (h, run) = Harness::with(definition, 200).await;
         h.answer(200, revoked()).await;
         cases.push((Arc::new(h), run));

@@ -25,14 +25,29 @@
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
 - BREAKING: `check` refuses a new version of a package that has a word whose
-  check can be slow in its input, in the type of an event, or in a Transform that
-  runs during the start, with `coordinator.definition.slow-check`. These are a
-  `$ref` that can lead back to itself, `unevaluatedProperties`, `format: regex`,
-  and patterns with look-around, back references, atomic groups, possessive
-  repeats, `\b` or `(?x)`. An installed package and its open cases go on.
+  check can be slow in one of its schemas, with
+  `coordinator.definition.slow-check`. These are the input, the outcomes, the
+  type of an event, every Transform, and the input and the output of every
+  operation. The words are `unevaluatedProperties`, `format: regex`, and patterns
+  with look-around, back references, atomic groups, possessive repeats, `\b` or
+  `(?x)`. In the input, in the type of an event, and in a Transform that runs
+  during the start, a `$ref` that can lead back to itself is refused too. An
+  installed package and its open cases go on.
   - Migration: before you build a new version of such a package, replace the word
     that `check` names. The message says where it is and what to write instead.
     Replace the word in the next version of an installed package too.
+- BREAKING: a package with a `$ref` that leads back to itself with the same value
+  is refused with `coordinator.definition.circular-reference`, by `check`, by
+  `apply` and when the service starts. So is a `$ref` that names no place in its
+  own schema, a `$ref` in a schema that has an `$id` with a text anywhere, also in
+  an example, and a tree in a schema with `unevaluatedProperties`.
+  Any other tree, whose `$ref` is below a field or an entry of a list, is not
+  meant. The `responseSchema` of a connection in `runtime.yaml` follows the same
+  rule.
+  - Migration: remove the `$ref` that the message names, write out the levels that
+    you need, then package and apply the workflow again. The open cases of the old
+    package stay held. Cancel them and start them again on the new package, or let
+    their deadline end them.
 - BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`,
   and `ExpectedCancel` has `checked` and `attempt`.
   - Migration: code that builds them with a literal has to add these members, with
