@@ -103,13 +103,12 @@ openssl req -x509 -new -nodes -newkey rsa:2048 -sha256 -days 2 \
 openssl req -new -nodes -newkey rsa:2048 \
   -subj "/CN=$database_host" \
   -keyout "$tls_dir/server.key" -out "$tls_dir/server.csr" >/dev/null 2>&1
-server_names="DNS:$database_host"
+printf 'subjectAltName=DNS:%s\n' "$database_host" >"$tls_dir/server.ext"
 # The proof below needs a certificate that does not name 127.0.0.1. A
 # setup-only lane whose tests connect to that address asks for it.
 if [[ "${BREG_TEST_TLS_NAME_LOOPBACK:-0}" == "1" ]]; then
-  server_names+=',IP:127.0.0.1'
+  printf 'subjectAltName=DNS:%s,IP:127.0.0.1\n' "$database_host" >"$tls_dir/server.ext"
 fi
-printf 'subjectAltName=%s\n' "$server_names" >"$tls_dir/server.ext"
 openssl x509 -req -sha256 -days 2 \
   -in "$tls_dir/server.csr" \
   -CA "$tls_dir/trusted-ca.pem" \
