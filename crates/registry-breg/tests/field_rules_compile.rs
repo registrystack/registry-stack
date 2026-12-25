@@ -1601,3 +1601,42 @@ fn the_report_names_a_record_rule_that_reads_a_generated_field() {
         "{checked}"
     );
 }
+
+/// A create leaves a field empty when nothing sets it, and the commit judges
+/// the rules over that empty field too.
+#[test]
+fn the_report_names_a_rule_that_an_empty_field_triggers() {
+    let mut project = base_person_project();
+    let fields = project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap();
+    let spouse = fields
+        .iter_mut()
+        .find(|field| field["id"] == "spouse-name")
+        .unwrap();
+    spouse["requiredWhen"] = json!({ "field": "marital-status", "isNull": true });
+    spouse["allowedWhen"] = json!({ "field": "marital-status", "isNull": true });
+    project["actions"]["register"] = json!({
+        "execution": { "mode": "immediate" },
+        "inputs": serde_json::from_str::<Value>(REGISTER_INPUTS).unwrap().as_array().unwrap().iter()
+            .filter(|input| input["id"] == "jurisdiction")
+            .collect::<Vec<_>>(),
+        "plan": { "type": "fixed", "effects": [create(json!({}))] }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "register",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+    let registry = compile_value(&project).expect("the create compiles");
+    let model = registry_breg::artifacts::inspect_registry(&registry);
+    let rules = model["actions"][0]["uncarriedRules"]
+        .as_array()
+        .expect("the report lists the rule");
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["id"], "spouse-name.required-when");
+    assert_eq!(rules[0]["reason"], "controlling-field-not-an-input");
+}

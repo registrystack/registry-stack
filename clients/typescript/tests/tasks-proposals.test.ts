@@ -596,6 +596,17 @@ test('resubmit skips the edit when the revised document already holds the change
   assert.deepEqual(JSON.parse(String(writesOf(plain.seen)[0]?.body)), {})
 })
 
+test('resubmit takes no document type from the names every object has', async () => {
+  const doc = fixture('proposal-sent-back')
+  doc.attachments!['constructor'] = doc.attachments!['supporting-document']!
+  const { seen, commands } = register({
+    [`GET ${P}`]: () => ok(doc),
+    [`POST ${P}/revise`]: () => new Response(null, { status: 503 }),
+  })
+  await assert.rejects(commands.resubmit(await commands.get(proposalId), { files: { constructor: pdf() } }))
+  assert.deepEqual(calls(writesOf(seen)), ['POST /revise'], 'the file passed the check of its slot')
+})
+
 test('resubmit removes an input that a change sets to undefined', async () => {
   const server = resubmitServer()
   const p = await server.commands.get(proposalId)

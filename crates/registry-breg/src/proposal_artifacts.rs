@@ -301,7 +301,7 @@ pub(crate) fn append_proposal_openapi(
                         operation["requestBody"] = json!({"required":true,"content":content});
                         if !slot.document_types.is_empty() {
                             operation["parameters"].as_array_mut().unwrap().push(json!({
-                                "name":"Registry-Document-Type","in":"header","required":true,
+                                "name":DOCUMENT_TYPE_HEADER_NAME,"in":"header","required":true,
                                 "schema":{"type":"string","enum":slot.document_types.iter().map(|item| &item.id).collect::<Vec<_>>()},
                                 "description":"The document the applicant states this file is. BReg stores the statement and does not check it."}));
                         }
@@ -940,6 +940,8 @@ fn append_application_actor_schema(application: &mut Value) {
     application["dependentRequired"] = json!({"appliedBy":["appliedAt"],"appliedAt":["appliedBy"]});
 }
 
+const DOCUMENT_TYPE_HEADER_NAME: &str = "Registry-Document-Type";
+
 fn openapi_merge_error() -> Diagnostic {
     Diagnostic::error(
         "breg.artifact.openapi-merge-failed",
@@ -993,6 +995,7 @@ fn merge_operation(
                 }
             }
         }
+        merge_document_type_header(current, &mut operation);
         // Profile-specific Actions can contribute different refusal codes.
         // Preserve every response and example when the shared route is merged.
         for (status, previous) in current["responses"]
@@ -1045,6 +1048,41 @@ fn merge_operation(
     }
     entry.insert(method.to_owned(), operation);
     Ok(())
+}
+
+/// Two Actions may use one slot name with other document types, or without any.
+/// The shared upload accepts what either accepts, and needs the header only
+/// when both do.
+fn merge_document_type_header(current: &Value, operation: &mut Value) {
+    fn header(operation: &Value) -> Option<&Value> {
+        operation["parameters"]
+            .as_array()?
+            .iter()
+            .find(|parameter| parameter["name"] == DOCUMENT_TYPE_HEADER_NAME)
+    }
+    let (previous, next) = (header(current), header(operation));
+    let Some(mut merged) = previous.or(next).cloned() else {
+        return;
+    };
+    let types = [previous, next]
+        .into_iter()
+        .flatten()
+        .flat_map(|parameter| parameter["schema"]["enum"].as_array().into_iter().flatten())
+        .fold(Vec::new(), |mut types, id| {
+            if !types.contains(&id) {
+                types.push(id);
+            }
+            types
+        });
+    merged["schema"]["enum"] = json!(types);
+    merged["required"] = json!([previous, next]
+        .iter()
+        .all(|parameter| parameter.is_some_and(|parameter| parameter["required"] == true)));
+    let parameters = operation["parameters"]
+        .as_array_mut()
+        .expect("operation parameters");
+    parameters.retain(|parameter| parameter["name"] != DOCUMENT_TYPE_HEADER_NAME);
+    parameters.push(merged);
 }
 
 fn problem_code_schema(codes: &BTreeSet<String>) -> Value {
@@ -1189,7 +1227,7 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
         } else if method != "delete" {
             codes.push(ProblemCode::UnsupportedMediaType);
         }
-        if upload {
+        if upload || id.starts_with("proposals.attachments.") {
             codes.push(ProblemCode::AttachmentDocumentType);
         }
         if addition {

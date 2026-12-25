@@ -3176,9 +3176,11 @@ pub struct AttachmentSlotSource {
     pub id: String,
     /// The name an applicant sees for this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub label: Option<String>,
     /// Help text shown beside the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub description: Option<String>,
     /// Submit always needs this file.
     #[serde(default)]
@@ -3217,6 +3219,7 @@ pub struct AttachmentDocumentTypeSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub label: String,
 }
 

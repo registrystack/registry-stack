@@ -2304,6 +2304,25 @@ fn validate_action_display_text(action: &ActionSource, path: &str, errors: &mut 
         }
         for slot in &proposal.attachments {
             let path = format!("{path}.execution.proposal.attachments[id={}]", slot.id);
+            let words = [
+                ("label", slot.label.as_deref()),
+                ("description", slot.description.as_deref()),
+            ]
+            .into_iter()
+            .map(|(member, text)| (format!("{path}.{member}"), text))
+            .chain(slot.document_types.iter().flatten().map(|document_type| {
+                (
+                    format!("{path}.documentTypes[id={}].label", document_type.id),
+                    Some(document_type.label.as_str()),
+                )
+            }));
+            for (path, _) in words.filter(|(_, text)| *text == Some("")) {
+                errors.push(Diagnostic::error(
+                    "breg.display-text.invalid",
+                    path,
+                    "display text is empty: write the words an applicant sees, or leave the key out",
+                ));
+            }
             validate_authored_text(
                 slot.label.as_deref(),
                 slot.description.as_deref(),

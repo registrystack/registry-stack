@@ -609,8 +609,32 @@ async fn submit_with_nothing_to_write_is_refused_at_the_first_optional_input_and
         .unwrap();
     inputs[1]["required"] = json!(false);
     inputs.swap(1, 2);
-    let fixture =
-        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let registry = compile(source);
+    let correction = registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "correct-name")
+        .unwrap();
+    let schema =
+        registry_breg::artifacts::action_submission_schema(correction, registry.entities())
+            .unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    let target = "00000000-0000-4000-8000-000000000001";
+    for (input, accepted) in [
+        (json!({"target":target}), false),
+        (json!({"target":target,"changeNote":"Checked"}), true),
+    ] {
+        assert_eq!(
+            validator.is_valid(&json!({"input":input,"attachments":{}})),
+            accepted,
+            "{input}: {schema}"
+        );
+    }
+    let fixture = client_http::ClientFixture::start(registry, claims("author", "zone-a")).await;
     let client = &fixture.http.client;
     let id = seed_optional_note(&fixture).await;
     let draft = start_optional_mapping(&fixture, json!({"target":id})).await;

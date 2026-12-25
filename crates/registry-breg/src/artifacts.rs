@@ -211,7 +211,7 @@ pub(crate) fn generate_artifacts(
     insert_json_value(
         &mut artifacts,
         REGISTRY_METADATA_ARTIFACT_PATH,
-        &registry_metadata_artifact(metadata, actions, statistical_datasets),
+        &registry_metadata_artifact(metadata, actions, entities, statistical_datasets),
     )?;
     insert_bytes(
         &mut artifacts,
@@ -1015,12 +1015,6 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
             "maximumFieldMutations": action.maximum_field_mutations,
             "maximumSnapshotBytes": action.maximum_snapshot_bytes},
     });
-    // The served schema carries the rules a form follows. A Proposal's draft
-    // input is partial, so its complete submission is the one to follow.
-    match action_submission_schema(action) {
-        Some(schema) => inspection["submissionSchema"] = schema,
-        None => inspection["inputSchema"] = openapi_action_input_schema(action),
-    }
     flatten_inspected_display(&mut inspection);
     if let Some(presentation) = &action.grouping {
         inspection["presentation"] = json!(presentation);
@@ -1178,14 +1172,21 @@ fn compact_event_condition(value: &mut Value) {
     }
 }
 
-/// Author inspection of an Action, with the Record rules its commit checks and
-/// its served schema leaves out. Only the author's reports list them: a
-/// caller's document stays silent, since the caller may not read the field.
+/// Author inspection of an Action with its served schema, and with the Record
+/// rules its commit checks and that schema leaves out. Only the author's
+/// reports list those rules: a caller's document stays silent, since the
+/// caller may not read the field.
 pub fn inspect_registered_action(
     registry: &crate::model::CompiledRegistry,
     action: &CompiledAction,
 ) -> Value {
     let mut inspection = inspect_action(action);
+    // The served schema carries the rules a form follows. A Proposal's draft
+    // input is partial, so its complete submission is the one to follow.
+    match action_submission_schema(action, registry.entities()) {
+        Some(schema) => inspection["submissionSchema"] = schema,
+        None => inspection["inputSchema"] = openapi_action_input_schema(action),
+    }
     let rules = crate::record_rule_coverage::uncarried_rules(action, registry.entities());
     if !rules.is_empty() {
         inspection["uncarriedRules"] = json!(rules);
@@ -1446,17 +1447,42 @@ pub(crate) fn openapi_action_input_schema(action: &CompiledAction) -> Value {
 
 /// What Submit requires of a complete Proposal submission: its inputs and the
 /// document type of each file, with every input and slot rule a client can
-/// evaluate faithfully as `if`/`then`. The draft input schema stays partial.
-/// `None` for an immediate Action, whose invoke schema already carries this.
-pub fn action_submission_schema(action: &CompiledAction) -> Option<Value> {
+/// evaluate faithfully as `if`/`then`, and an `anyOf` over the optional inputs
+/// of an effect that needs one of them to write anything. The draft input
+/// schema stays partial. `None` for an immediate Action, which has an invoke
+/// schema.
+pub fn action_submission_schema(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Option<Value> {
     use crate::predicate::site::submission_subject_types;
 
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return None;
     };
     let slots = &proposal.attachments;
-    let input =
+    let mut input =
         action_input_properties_schema(action.inputs.iter(), &[], action.handler.is_some(), true);
+    for effect in &action.effects {
+        let needed = entities
+            .get(&effect.target.entity_id)
+            .and_then(|entity| crate::plan::inputs_an_effect_needs_one_of(action, entity, effect));
+        if let Some(needed) = needed {
+            let one_of_them = needed
+                .iter()
+                .map(|input| json!({"required":[input.api_name]}))
+                .collect::<Vec<_>>();
+            let rules = input
+                .as_object_mut()
+                .expect("input schema is an object")
+                .entry("allOf")
+                .or_insert_with(|| json!([]));
+            rules
+                .as_array_mut()
+                .expect("allOf is an array")
+                .push(json!({"anyOf":one_of_them}));
+        }
+    }
     let files = slots
         .values()
         .map(|slot| {
@@ -2001,7 +2027,7 @@ pub(crate) fn openapi_action_operation(
     let action_profiles = access_profiles.route_profiles(&route.access_profiles);
     let summary = action_acting_for_summary(route, action, entities, action_profiles);
     let acting_for_mode = summary.header_mode(route.kind != ActionRouteKind::Availability, true);
-    let mut action_metadata = action_metadata_entry(action, access_profiles);
+    let mut action_metadata = action_metadata_entry(action, entities, access_profiles);
     if !matches!(access_profiles, OpenApiAccessProfiles::All) && !summary.has_ordinary {
         action_metadata["routes"]["availability"] = Value::Null;
     }
@@ -2107,11 +2133,14 @@ pub(crate) fn openapi_action_operation(
     Value::Object(operation)
 }
 
-pub(crate) fn public_action_metadata(actions: &CompiledActionInventory) -> Value {
+pub(crate) fn public_action_metadata(
+    actions: &CompiledActionInventory,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Value {
     json!({
         "actions": actions
             .public_actions()
-            .map(|action| public_action_metadata_entry(action, None))
+            .map(|action| public_action_metadata_entry(action, entities, None))
             .collect::<Vec<_>>()
     })
 }
@@ -2244,6 +2273,7 @@ fn action_contracts_schema() -> Value {
 fn registry_metadata_artifact(
     metadata: &CompiledMetadataInventory,
     actions: &CompiledActionInventory,
+    entities: &BTreeMap<String, CompiledEntity>,
     statistical_datasets: &BTreeMap<String, CompiledStatisticalDataset>,
 ) -> Value {
     let mut value = serde_json::to_value(metadata).expect("compiled metadata serializes");
@@ -2253,7 +2283,7 @@ fn registry_metadata_artifact(
     if !actions.is_empty() {
         object.insert(
             "actions".to_owned(),
-            public_action_metadata(actions)["actions"].clone(),
+            public_action_metadata(actions, entities)["actions"].clone(),
         );
     }
     if !statistical_datasets.is_empty() {
@@ -2267,10 +2297,12 @@ fn registry_metadata_artifact(
 
 pub(crate) fn public_action_metadata_entry(
     action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
     selected_profile: Option<&str>,
 ) -> Value {
     action_metadata_entry(
         action,
+        entities,
         match selected_profile {
             Some(profile) => OpenApiAccessProfiles::Selected(profile),
             None => OpenApiAccessProfiles::All,
@@ -2280,6 +2312,7 @@ pub(crate) fn public_action_metadata_entry(
 
 fn action_metadata_entry(
     action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
     access_profiles: OpenApiAccessProfiles<'_>,
 ) -> Value {
     let condition_inputs = action_condition_inputs(action);
@@ -2390,7 +2423,7 @@ fn action_metadata_entry(
                 description
             })
             .collect::<Vec<_>>());
-        metadata["submissionSchema"] = json!(action_submission_schema(action));
+        metadata["submissionSchema"] = json!(action_submission_schema(action, entities));
         metadata
             .as_object_mut()
             .expect("action metadata object")
@@ -11498,12 +11531,14 @@ mod discovery_openapi_tests {
                 .into_iter()
                 .next()
                 .expect("compiled action has a profile");
-            let mut entry = public_action_metadata_entry(action, Some(&profile));
+            let mut entry =
+                public_action_metadata_entry(action, registry.entities(), Some(&profile));
             entry["accessProfiles"] = json!([profile]);
             built_actions.push(entry);
             if action.execution.is_proposal() {
                 // Mirror the GET-only Proposal action projection without routes or accessProfiles.
-                let mut get_only = public_action_metadata_entry(action, Some(&profile));
+                let mut get_only =
+                    public_action_metadata_entry(action, registry.entities(), Some(&profile));
                 get_only["routes"] = json!({});
                 get_only["requiredConditionKeys"] = json!([]);
                 get_only["writableInputs"] = json!([]);

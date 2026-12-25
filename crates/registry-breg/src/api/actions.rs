@@ -166,8 +166,11 @@ pub(super) async fn metadata(
         .into_iter()
         .map(|surface| {
             let profile = surface.context.selected_profile();
-            let mut entry =
-                crate::artifacts::public_action_metadata_entry(surface.action, Some(profile));
+            let mut entry = crate::artifacts::public_action_metadata_entry(
+                surface.action,
+                service.registry.entities(),
+                Some(profile),
+            );
             if let Some(object) = entry.as_object_mut() {
                 object.insert(
                     "accessProfiles".to_owned(),
