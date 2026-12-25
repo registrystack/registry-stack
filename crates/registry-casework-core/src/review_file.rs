@@ -28,8 +28,8 @@ pub struct ReviewResultFile {
     pub version_id: Uuid,
     pub digest: ContentDigest,
     pub media_type: String,
-    /// The exact content length in bytes.
-    pub length: u64,
+    /// The exact content size in bytes.
+    pub byte_size: u64,
 }
 
 /// Where the file on a held review task stands in the document store.
@@ -90,7 +90,7 @@ impl ResultFileRule {
         };
         serde_json::from_value::<ReviewResultFile>(value.clone())
             .ok()
-            .filter(|file| self.accepts(&file.media_type, file.length))
+            .filter(|file| self.accepts(&file.media_type, file.byte_size))
             .map(Some)
             .ok_or(InvalidResultFile)
     }
@@ -316,7 +316,7 @@ mod tests {
             "versionId": "6f1f7c1e-6e0c-4d6f-9b7d-0a51f0a3c002",
             "digest": ContentDigest::for_bytes(b"report"),
             "mediaType": "application/pdf",
-            "length": 6
+            "byteSize": 6
         })
     }
 
@@ -415,7 +415,7 @@ mod tests {
             ("versionId", Value::Null),
             ("digest", json!("sha256:abc")),
             ("mediaType", json!("text/html")),
-            ("length", json!(1001)),
+            ("byteSize", json!(1001)),
             ("fileName", json!("report.pdf")),
         ] {
             let mut changed = reference();

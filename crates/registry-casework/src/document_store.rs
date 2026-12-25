@@ -362,7 +362,7 @@ impl DocumentStore {
             version_id: identifier(&view.document.version.id)?,
             digest: digest.clone(),
             media_type: media_type.to_owned(),
-            length,
+            byte_size: length,
         };
         if !names_version(&view.document.version, &file) {
             tracing::error!("the document store reserved another file than the one asked for");
@@ -420,7 +420,7 @@ impl DocumentStore {
         &self,
         file: &ReviewResultFile,
     ) -> Result<OpenedFile, DocumentStoreError> {
-        let mebibytes = u32::try_from(file.length.div_ceil(MEBIBYTE))
+        let mebibytes = u32::try_from(file.byte_size.div_ceil(MEBIBYTE))
             .unwrap_or(DOWNLOAD_MEMORY_MEBIBYTES)
             .clamp(1, DOWNLOAD_MEMORY_MEBIBYTES);
         let memory = tokio::time::timeout(
@@ -433,7 +433,7 @@ impl DocumentStore {
             DocumentStoreError::Unavailable
         })?
         .map_err(|_| DocumentStoreError::Unavailable)?;
-        let deadline = transfer_deadline(file.length);
+        let deadline = transfer_deadline(file.byte_size);
         let expected = stored_digest(&file.digest)?;
         let content = tokio::time::timeout(deadline, async {
             self.client()
@@ -452,7 +452,7 @@ impl DocumentStore {
             DocumentStoreError::Unavailable
         })??
         .value;
-        if content.bytes.len() as u64 != file.length {
+        if content.bytes.len() as u64 != file.byte_size {
             tracing::error!("the document store returned a file of another length");
             return Err(DocumentStoreError::Unavailable);
         }
@@ -604,7 +604,7 @@ fn names_version(version: &DocumentVersionView, file: &ReviewResultFile) -> bool
     version.id == file.version_id.to_string()
         && version.expected_digest.as_str() == file.digest.as_str()
         && version.media_type == file.media_type
-        && version.length == file.length
+        && version.length == file.byte_size
 }
 
 fn task_file_status(status: DocumentStatus) -> ReviewTaskFileStatus {

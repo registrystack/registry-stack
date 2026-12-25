@@ -162,7 +162,7 @@ impl CaseworkService {
         let current = current.filter(|current| {
             current.file.digest == new.digest
                 && current.file.media_type == new.media_type
-                && current.file.length == new.length
+                && current.file.byte_size == new.length
         });
         let documents = self.document_store()?;
         let continued = match current {
@@ -588,7 +588,7 @@ impl PostgresStore {
         let transaction = client.transaction().await?;
         let record = held_task(&transaction, actor, task_id).await?;
         record.ensure_continues(&self.current_configuration()?)?;
-        ensure_accepted(&record, &file.media_type, file.length)?;
+        ensure_accepted(&record, &file.media_type, file.byte_size)?;
         let current = stored_file(&transaction, "f.task_id=$1", &task_id).await?;
         if current.is_some_and(|current| current.file_id == file_id && current.file == *file) {
             audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
@@ -604,7 +604,7 @@ impl PostgresStore {
             return Ok(false);
         }
         release_files(&transaction, "task_id=$1", &[&task_id]).await?;
-        let length = i64::try_from(file.length).map_err(|_| ReviewRuntimeError::Invalid)?;
+        let length = i64::try_from(file.byte_size).map_err(|_| ReviewRuntimeError::Invalid)?;
         transaction
             .execute(
                 "INSERT INTO casework_review_files(
@@ -877,7 +877,9 @@ async fn shown_file(
         .policy
         .closure()?
         .shown_file()
-        .and_then(|rule| rule.read(snapshot).ok().flatten());
+        .map(|rule| stored_reference(&rule, snapshot))
+        .transpose()?
+        .flatten();
     let sender = producers
         .iter()
         .find(|producer| ensure_review_producer_access(record, producer).is_ok());
@@ -902,6 +904,15 @@ async fn shown_file(
     }
 }
 
+/// The reference a stored result or display holds. It was checked against
+/// `rule` before it was stored, so one that does not read is corrupt.
+fn stored_reference(
+    rule: &ResultFileRule,
+    values: &Value,
+) -> Result<Option<ReviewResultFile>, ReviewRuntimeError> {
+    rule.read(values).map_err(|_| ReviewRuntimeError::Corrupt)
+}
+
 /// The file the retained result of `record` names, if it has one.
 async fn result_file(
     transaction: &Transaction<'_>,
@@ -917,7 +928,9 @@ async fn result_file(
     let named = load_result(transaction, record)
         .await?
         .result
-        .and_then(|result| rule.read(&result).ok().flatten());
+        .map(|result| stored_reference(&rule, &result))
+        .transpose()?
+        .flatten();
     let Some(named) = named else {
         return Ok(None);
     };
@@ -1099,7 +1112,7 @@ async fn stored_file(
                 digest: ContentDigest::parse(&row.get::<_, String>(3))
                     .map_err(|_| ReviewRuntimeError::Corrupt)?,
                 media_type: row.get(4),
-                length: u64::try_from(row.get::<_, i64>(5))
+                byte_size: u64::try_from(row.get::<_, i64>(5))
                     .map_err(|_| ReviewRuntimeError::Corrupt)?,
             },
         })

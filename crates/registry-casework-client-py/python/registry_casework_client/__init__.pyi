@@ -819,7 +819,7 @@ class ReviewResultFile(TypedDict):
     versionId: Uuid
     digest: ContentDigest
     mediaType: str
-    length: SafeInteger
+    byteSize: SafeInteger
 class ReviewTaskFile(TypedDict):
     file: ReviewResultFile
     status: Literal["awaiting-content", "pending", "ready", "rejected", "unavailable"]

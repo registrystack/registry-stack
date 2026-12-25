@@ -25,7 +25,7 @@ fn reference(content: &[u8]) -> ReviewResultFile {
         "versionId": Uuid::from_u128(12),
         "digest": ContentDigest::for_bytes(content),
         "mediaType": "application/pdf",
-        "length": content.len(),
+        "byteSize": content.len(),
     }))
     .unwrap()
 }

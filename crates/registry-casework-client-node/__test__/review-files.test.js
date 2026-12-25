@@ -7,7 +7,7 @@ const { CaseworkClient } = require('../client');
 const id = '00000000-0000-4000-8000-000000000001';
 const report = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x0a]);
 const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-const file = { documentId: id, versionId: '00000000-0000-4000-8000-000000000002', digest: digest(report), mediaType: 'application/pdf', length: report.length };
+const file = { documentId: id, versionId: '00000000-0000-4000-8000-000000000002', digest: digest(report), mediaType: 'application/pdf', byteSize: report.length };
 
 async function fixture(t) {
   const requests = [];

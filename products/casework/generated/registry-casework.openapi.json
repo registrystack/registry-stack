@@ -5357,18 +5357,18 @@
         "additionalProperties": false,
         "description": "One exact file version, as a result names it.",
         "properties": {
+          "byteSize": {
+            "description": "The exact content size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "digest": {
             "$ref": "#/components/schemas/ContentDigest"
           },
           "documentId": {
             "format": "uuid",
             "type": "string"
-          },
-          "length": {
-            "description": "The exact content length in bytes.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           },
           "mediaType": {
             "type": "string"
@@ -5383,7 +5383,7 @@
           "versionId",
           "digest",
           "mediaType",
-          "length"
+          "byteSize"
         ],
         "type": "object"
       },
@@ -7821,21 +7821,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -8769,21 +8754,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -9098,21 +9068,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13227,21 +13182,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -13601,21 +13541,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15703,21 +15628,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -16033,21 +15943,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -16336,21 +16231,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16658,21 +16538,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17458,21 +17323,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -17787,21 +17637,6 @@
               }
             },
             "x-registry-empty-answer": true
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
           },
           "410": {
             "content": {
@@ -20011,21 +19846,6 @@
             },
             "x-registry-empty-answer": true
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -20668,21 +20488,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -21154,21 +20959,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21652,21 +21442,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -22144,21 +21919,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -22506,21 +22266,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22893,21 +22638,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -29513,21 +29243,6 @@
               }
             }
           },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -30717,21 +30432,6 @@
               }
             },
             "description": "Problem: request.not-found",
-            "headers": {
-              "traceparent": {
-                "$ref": "#/components/headers/TraceparentHeader"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemReviewBlocked"
-                }
-              }
-            },
-            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

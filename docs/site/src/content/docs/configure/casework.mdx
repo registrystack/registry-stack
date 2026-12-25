@@ -169,7 +169,7 @@ An answer can carry one file, such as a laboratory report. Mark the property tha
 
 The property sits directly under `resultSchema.properties`. A policy accepts one file, up to 64 MiB,
 and only when its `purpose` is `answer`. The bytes stay in Document Store, and the result names one
-exact version with `documentId`, `versionId`, `digest`, `mediaType` and `length`.
+exact version with `documentId`, `versionId`, `digest`, `mediaType` and `byteSize`.
 
 This needs a second service and a content verifier that Registry Stack does not ship. Read
 [Connect a Document Store](../../operate/casework/#connect-a-document-store) before you choose it.

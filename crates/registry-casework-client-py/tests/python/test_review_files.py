@@ -26,7 +26,7 @@ FILE = {
     "versionId": "00000000-0000-4000-8000-000000000002",
     "digest": digest(REPORT),
     "mediaType": "application/pdf",
-    "length": len(REPORT),
+    "byteSize": len(REPORT),
 }
 
 

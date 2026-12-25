@@ -70,7 +70,7 @@ void client.delegateReviewTask(token, profile, id, 2, 'delegate-1', { delegate: 
 void client.reviewTaskDraft(token, profile, id)
 void client.saveReviewTaskDraft(token, profile, id, 2, 'draft-1', { body: { note: 'Private' } })
 void client.deleteReviewTaskDraft(token, profile, id, 2, 'delete-1')
-const file: ReviewResultFile = { documentId: id, versionId: id, digest, mediaType: 'application/pdf', length: 3 }
+const file: ReviewResultFile = { documentId: id, versionId: id, digest, mediaType: 'application/pdf', byteSize: 3 }
 void client.attachReviewTaskFile(token, profile, id, 'application/pdf', Buffer.from('pdf')).then(({ value }) => { const attached: ReviewTaskFile = value; void attached })
 void client.reviewTaskFile(token, profile, id).then(({ value }) => { const ready: boolean = value.status === 'ready'; void ready })
 void client.removeReviewTaskFile(token, profile, id)

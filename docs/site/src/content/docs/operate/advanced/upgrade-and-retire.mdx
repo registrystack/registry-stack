@@ -346,6 +346,18 @@ BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again w
     an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades,
     a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table. */}
 
+## Upgrade Casework to v0.63.0
+
+This section matters only if a review policy [accepts a file](../../../configure/casework/).
+
+1. Finish or withdraw the cases with a file before the upgrade. Casework v0.63.0 cannot open a file that v0.62.0 recorded.
+2. Read and send the size of a file as `byteSize` instead of `length`, in your Transforms, scenario files, fixtures and producer code.
+3. Upgrade the Casework clients, your staff pages and `registry-mcp` together with Casework.
+
+{/* Evidence: crates/registry-casework-core/src/review_file.rs ReviewResultFile;
+    crates/registry-casework/tests/review_files_postgres.rs
+    a_stored_reference_that_does_not_read_is_an_error. */}
+
 ## Upgrade the Document Store to v0.63.0
 
 Keep every policy that still holds documents in your package. From v0.63.0, `documentsctl plan` and

@@ -498,6 +498,33 @@ const READ: &[ProblemCode] = &[
     ProblemCode::SourceProfileNotApplicable,
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,
+];
+/// Reads that need the review's frozen policy: one task, its context and its
+/// draft, and the history and clocks of a request. They answer
+/// `review.blocked` when this release or configuration cannot continue it.
+const REVIEW_READ: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
+    ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
+    ProblemCode::ProfileNotAuthorized,
+    ProblemCode::ProfileNotHuman,
+    ProblemCode::OperationNotAuthorized,
+    ProblemCode::RequestInvalid,
+    ProblemCode::RequestNotFound,
+    ProblemCode::RequestLimitOutOfRange,
+    ProblemCode::ReviewResultExpired,
+    ProblemCode::CursorInvalid,
+    ProblemCode::CursorExpired,
+    ProblemCode::SourceUnavailable,
+    ProblemCode::SourceVersionMismatch,
+    ProblemCode::SourceVersionUnavailable,
+    ProblemCode::SourceBadGateway,
+    ProblemCode::SourceAuthorizationRequired,
+    ProblemCode::SourceProfileRequired,
+    ProblemCode::SourceProfileNotApplicable,
+    ProblemCode::ServiceUnavailable,
+    ProblemCode::RuntimeFailure,
     ProblemCode::ReviewBlocked,
 ];
 /// The file on a held review task. Everyone but the holder gets
@@ -982,7 +1009,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: true,
         extracts_query: false,
         accepts_json: false,
-        problems: READ,
+        problems: REVIEW_READ,
     },
     OperationContract {
         method: "GET",
@@ -1090,7 +1117,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: true,
         extracts_query: false,
         accepts_json: false,
-        problems: READ,
+        problems: REVIEW_READ,
     },
     OperationContract {
         method: "GET",
@@ -1099,7 +1126,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: true,
         extracts_query: false,
         accepts_json: false,
-        problems: READ,
+        problems: REVIEW_READ,
     },
     OperationContract {
         method: "GET",
@@ -1216,7 +1243,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: true,
         extracts_query: false,
         accepts_json: false,
-        problems: READ,
+        problems: REVIEW_READ,
     },
     OperationContract {
         method: "PUT",
@@ -1252,7 +1279,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: true,
         extracts_query: true,
         accepts_json: false,
-        problems: READ,
+        problems: REVIEW_READ,
     },
     OperationContract {
         method: "POST",
