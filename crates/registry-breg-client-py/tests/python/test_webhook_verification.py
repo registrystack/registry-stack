@@ -159,10 +159,11 @@ class HookVerificationTests(unittest.TestCase):
                 with self.assertRaises(BaseRegistryClientError) as raised:
                     verify(**{"caller_enforced_freshness": False, **overrides})
                 self.assertEqual(raised.exception.kind, "invalid-request")
+        # The timestamp drops the fraction of the second, so a delivery signed now can
+        # already be a full second old. One second ahead stays inside the smallest window.
+        ahead = datetime.now(timezone.utc) + timedelta(seconds=1)
         for edge in (1, 3600):
-            self.assertEqual(
-                verify_default(datetime.now(timezone.utc), max_skew_seconds=edge)["id"], EVENT["id"]
-            )
+            self.assertEqual(verify_default(ahead, max_skew_seconds=edge)["id"], EVENT["id"])
 
     def test_arguments_are_keyword_only(self) -> None:
         with self.assertRaises(TypeError):
