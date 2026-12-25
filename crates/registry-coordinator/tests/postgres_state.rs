@@ -770,7 +770,7 @@ async fn declared_refusal_is_checkpointed_and_prior_uncertainty_cannot_take_its_
     assert_eq!(status.state, "attention");
     assert!(status.uncertain);
     assert_eq!(status.step, "action");
-    assert_eq!(status.failure_code.as_deref(), Some("product-refused"));
+    assert_eq!(status.failure_code.as_deref(), Some("refused-after-doubt"));
     assert!(held.output_values(held_run).await.is_empty());
     assert_eq!(held_fake.calls.lock().unwrap().len(), 2);
 }
@@ -946,7 +946,7 @@ async fn an_unknown_action_refusal_is_certain_only_for_its_own_attempt() {
         (
             vec![uncertain(), unknown()],
             "attention",
-            "product-refused",
+            "refused-after-doubt",
             true,
         ),
         (

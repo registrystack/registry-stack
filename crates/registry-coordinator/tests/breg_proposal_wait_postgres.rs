@@ -1304,7 +1304,7 @@ async fn mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held() {
     run.assert_step_outputs(json!({})).await;
     let party = run.party.unwrap();
     for inspected in [run.inspect().await, run.inspect_after_restart().await] {
-        assert_unknown_submit(&inspected, "product-refused");
+        assert_unknown_submit(&inspected, "refused-after-doubt");
         assert_private_data_absent(&inspected, party);
     }
 }

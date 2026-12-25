@@ -12,8 +12,9 @@ use registry_coordinator::{
     definition::Definition,
     external_http::{ExternalHttpConnection, ServiceFunctionConfig},
     protocol::{AdapterSet, CallOutcome, CallRequest, FunctionAttempt, Operation},
+    reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     runtime::ConnectionConfig,
-    store::Store,
+    store::{Actor, Checked, ExpectedCancel, Store},
     worker::Worker,
 };
 use registry_platform_httputil::client::StaticToken;
@@ -67,6 +68,15 @@ impl AdapterSet for FunctionAdapter {
     }
 }
 
+fn operator() -> Actor {
+    Actor {
+        issuer: "https://issuer.example.invalid".into(),
+        subject: "operator".into(),
+        client_id: "synthetic-client".into(),
+        operator: true,
+    }
+}
+
 struct Harness {
     _project: tempfile::TempDir,
     definition: Definition,
@@ -76,14 +86,59 @@ struct Harness {
     namespace: String,
 }
 
+/// The route of the fixture, drawn. Only such a workflow can name an office.
+const PROCEDURE: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:draft-notice">
+  <error id="Refusal" errorCode="declared-refusal"/>
+  <process id="draft-notice" isExecutable="true">
+    <startEvent id="Start"/>
+    <serviceTask id="draft"/>
+    <boundaryEvent id="Refused" attachedToRef="draft" cancelActivity="true">
+      <errorEventDefinition errorRef="Refusal"/>
+    </boundaryEvent>
+    <endEvent id="drafted"/>
+    <endEvent id="not-drafted"/>
+    <sequenceFlow id="Begin" sourceRef="Start" targetRef="draft"/>
+    <sequenceFlow id="Sent" sourceRef="draft" targetRef="drafted"/>
+    <sequenceFlow id="NotSent" sourceRef="Refused" targetRef="not-drafted"/>
+  </process>
+</definitions>"#;
+
 impl Harness {
     async fn new() -> Self {
+        Self::load(|_| {}).await
+    }
+
+    /// The same workflow with work for an office when a run ends without a
+    /// result.
+    async fn with_an_office() -> Self {
+        Self::load(|project| {
+            let file = project.join("workflow.yaml");
+            let mut text = std::fs::read_to_string(&file).unwrap();
+            for (inline, drawn) in [
+                (
+                    "  start: draft\n  steps:\n",
+                    "  procedure: procedure.bpmn\n  processId: draft-notice\n  workLists:\n    permits: {label: Permits office}\n  deadlineFollowUp:\n    office: permits\n    work: Look whether the applicant was told.\n  bindings:\n",
+                ),
+                ("      label: Draft the notice\n", ""),
+                ("      next: drafted\n      onDeclaredRefusal: not-drafted\n", ""),
+            ] {
+                assert_eq!(text.matches(inline).count(), 1, "{inline}");
+                text = text.replace(inline, drawn);
+            }
+            std::fs::write(&file, text).unwrap();
+            std::fs::write(project.join("procedure.bpmn"), PROCEDURE).unwrap();
+        })
+        .await
+    }
+
+    async fn load(change: impl FnOnce(&std::path::Path)) -> Self {
         let project = tempfile::tempdir().unwrap();
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/service-function");
         for name in ["workflow.yaml", "functions.rhai"] {
             std::fs::copy(source.join(name), project.path().join(name)).unwrap();
         }
+        change(project.path());
         let definition = Definition::load(project.path()).expect("the function fixture compiles");
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");
@@ -103,6 +158,10 @@ impl Harness {
     /// The operator's binding: the host, function and credential come only
     /// from here.
     fn worker(&self, base: &str) -> Worker {
+        Worker::new(self.store.clone(), Arc::new(self.adapter(base)))
+    }
+
+    fn adapter(&self, base: &str) -> FunctionAdapter {
         let config: ServiceFunctionConfig = serde_json::from_value(json!({
             "baseUrl":base, "function":"draft-notice",
             "responseSchema":{"type":"object"},
@@ -116,11 +175,10 @@ impl Harness {
         }))
         .unwrap();
         let tokens = Arc::new(StaticToken::new(TOKEN).unwrap());
-        let adapters = Arc::new(FunctionAdapter {
+        FunctionAdapter {
             connection: ExternalHttpConnection::service_function(&config, tokens).unwrap(),
             keys: self.keys.clone(),
-        });
-        Worker::new(self.store.clone(), adapters)
+        }
     }
 
     async fn admit(&self) -> Uuid {
@@ -220,7 +278,17 @@ async fn an_accepted_function_call_records_the_step_and_its_typed_result() {
 #[tokio::test]
 async fn a_declared_refusal_takes_the_workflow_refusal_route() {
     for status in [409, 422] {
-        let h = Harness::new().await;
+        let h = Harness::load(|project| {
+            let file = project.join("workflow.yaml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let (step, named) = (
+                "    not-drafted:\n      type: finish\n",
+                "    not-drafted:\n      label: Nothing was drafted\n      type: finish\n",
+            );
+            assert_eq!(text.matches(step).count(), 1);
+            std::fs::write(&file, text.replace(step, named)).unwrap();
+        })
+        .await;
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/functions/draft-notice"))
@@ -241,7 +309,68 @@ async fn a_declared_refusal_takes_the_workflow_refusal_route() {
             json!([]),
             "a refusal claims no effect"
         );
+        let run = serde_json::from_value(inspection["run"]["runId"].clone()).unwrap();
+        let operator = operator();
+        let history = h.store.history_owned(run, 20, None, &operator).await;
+        let entries = history.unwrap().entries;
+        let refused = entries.iter().find(|entry| entry.kind == "call-refused");
+        let refused = refused.expect("the refusal is told");
+        assert_eq!(refused.result.as_deref(), Some("not-drafted"));
     }
+}
+
+/// A function host that gets each command and answers `409` only where `answers`
+/// says so. It returns the key of each command.
+fn host_that_loses_a_reply(
+    listener: TcpListener,
+    answers: &'static [bool],
+    reply_body: &'static str,
+) -> tokio::task::JoinHandle<Vec<String>> {
+    tokio::spawn(async move {
+        let mut keys = Vec::new();
+        for &answer in answers {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut request = BufReader::new(socket);
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "POST /functions/draft-notice HTTP/1.1\r\n");
+            let mut length = None;
+            loop {
+                line.clear();
+                assert!(request.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("idempotency-key") {
+                    keys.push(value.trim().to_owned());
+                }
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse().unwrap());
+                }
+            }
+            let mut body = vec![0; length.expect("the command declares its length")];
+            request.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"reference":REFERENCE})
+            );
+            // The first command reached the host, but Coordinator gets no reply.
+            if answer {
+                let response = format!(
+                        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                        reply_body.len()
+                    );
+                request
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+                request.get_mut().shutdown().await.unwrap();
+            }
+        }
+        keys
+    })
 }
 
 #[tokio::test]
@@ -251,56 +380,12 @@ async fn a_function_conflict_cannot_settle_a_lost_reply() {
             r#"{"draftId":"draft-001"}"#,
             "external-interpretation-failed",
         ),
-        (r#"{"reason":"not-eligible"}"#, "product-refused"),
+        (r#"{"reason":"not-eligible"}"#, "refused-after-doubt"),
     ] {
         let h = Harness::new().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let host = tokio::spawn(async move {
-            let mut keys = Vec::new();
-            for answer in [false, true] {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut request = BufReader::new(socket);
-                let mut line = String::new();
-                request.read_line(&mut line).await.unwrap();
-                assert_eq!(line, "POST /functions/draft-notice HTTP/1.1\r\n");
-                let mut length = None;
-                loop {
-                    line.clear();
-                    assert!(request.read_line(&mut line).await.unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    let (name, value) = line.split_once(':').unwrap();
-                    if name.eq_ignore_ascii_case("idempotency-key") {
-                        keys.push(value.trim().to_owned());
-                    }
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = Some(value.trim().parse().unwrap());
-                    }
-                }
-                let mut body = vec![0; length.expect("the command declares its length")];
-                request.read_exact(&mut body).await.unwrap();
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&body).unwrap(),
-                    json!({"reference":REFERENCE})
-                );
-                // The first command reached the host, but Coordinator gets no reply.
-                if answer {
-                    let response = format!(
-                        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
-                        reply_body.len()
-                    );
-                    request
-                        .get_mut()
-                        .write_all(response.as_bytes())
-                        .await
-                        .unwrap();
-                    request.get_mut().shutdown().await.unwrap();
-                }
-            }
-            keys
-        });
+        let host = host_that_loses_a_reply(listener, &[false, true], reply_body);
         let run = h.admit().await;
         let worker = h.worker(&base);
         assert!(worker.tick().await.unwrap());
@@ -329,6 +414,81 @@ async fn a_function_conflict_cannot_settle_a_lost_reply() {
         assert_eq!(keys.len(), 2);
         assert!(keys[0] == keys[1], "recovery uses the frozen key");
     }
+}
+
+/// The function refuses the repeat of a command whose first reply was lost. No
+/// repeat gets another answer, so a person looks at the receiver and ends the
+/// case, and the office gets the work.
+#[tokio::test]
+async fn a_refusal_after_a_lost_reply_ends_with_a_look_at_the_receiver() {
+    let h = Harness::with_an_office().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let host = host_that_loses_a_reply(
+        listener,
+        &[false, true, true],
+        r#"{"reason":"not-eligible"}"#,
+    );
+    let run = h.admit().await;
+    let worker = h.worker(&base);
+    assert!(worker.tick().await.unwrap());
+    for _ in 0..2 {
+        h.store.retry_same(run, BINDING).await.unwrap();
+        assert!(worker.tick().await.unwrap());
+        assert!(!worker.tick().await.unwrap(), "nothing repeats by itself");
+        let held = h.store.status(run).await.unwrap();
+        assert_eq!((held.state.as_str(), held.uncertain), ("attention", true));
+        assert_eq!(held.step, "draft", "the refusal route is not taken");
+        assert_eq!(held.failure_code.as_deref(), Some("refused-after-doubt"));
+    }
+    let keys = tokio::time::timeout(std::time::Duration::from_secs(5), host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(|key| *key == keys[0]));
+
+    let held = h.store.inspect(run, BINDING).await.unwrap();
+    assert!(held.follow_up.is_none(), "no office has work yet");
+    let step = held.steps.iter().find(|step| step.step == "draft").unwrap();
+    let expected = ExpectedCancel {
+        step: "draft".into(),
+        generation: step.generation,
+        held: false,
+        checked: Some(Checked::Receiver),
+        attempt: Some(step.attempt),
+    };
+    let operator = operator();
+    let looked = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::SettledOutOfBand,
+        operator_reference: Some(OperatorReference::parse("synthetic-look").unwrap()),
+    };
+    let plain = h.store.cancel_owned(run, &operator, &looked).await.unwrap();
+    assert_eq!(plain.state, "attention", "a plain cancel ends nothing");
+    let ended = h
+        .store
+        .cancel_checked(
+            run,
+            Some(BINDING),
+            &operator,
+            &looked,
+            &expected,
+            &h.adapter(&base),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended.state, "cancelled-after-effect");
+    assert_eq!(ended.failure_code.as_deref(), Some("receiver-checked"));
+    assert!(ended.uncertain, "the ticket says what was found");
+    assert!(!worker.tick().await.unwrap(), "nothing is sent again");
+
+    let ended = serde_json::to_value(h.store.inspect(run, BINDING).await.unwrap()).unwrap();
+    assert_eq!(ended["effects"][0]["state"], "unknown");
+    let work = &ended["followUp"];
+    assert_eq!(work["office"], "permits");
+    assert_eq!(work["work"], "Look whether the applicant was told.");
+    assert_eq!(work["resolvedAt"], Value::Null, "the office has to do it");
+    assert!(work.get("requestMayBeOpen").is_none(), "{work}");
 }
 
 #[tokio::test]
