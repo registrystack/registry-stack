@@ -19,6 +19,7 @@ on:
       - release/scripts/breg_answers.py
       - products/breg/contracts/rebuild-requests.yaml
       - products/breg/acceptance/release-rebuild/**
+      - products/breg/acceptance/release-rebuild-mandates/**
       - products/coordinator/examples/reviewed-notice-service/breg/**
       - products/platform/examples/service-previews/business-registration/project/**
       - .github/workflows/release-upgrade-rehearsal.yml

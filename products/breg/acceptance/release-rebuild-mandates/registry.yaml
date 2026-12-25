@@ -1,0 +1,175 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+# Organizations and the people who may act for them. The release rehearsal asks
+# it the same questions before and after an upgrade.
+project:
+  id: release-rebuild-mandates
+  canonicalBaseIri: https://mandates.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+
+package:
+  sourceRevision: release-rebuild-mandates-0.1.0
+
+datasets:
+  mandates:
+    label: Mandates
+    description: Organizations, the mandates of their delegates, and their filings.
+
+recordTypes:
+  organization:
+    route: organizations
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Organization
+    description: A registered organization.
+    fields:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+
+  mandate:
+    route: mandates
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Mandate
+    description: Lets one person act for one organization, between two moments if it names them.
+    membership:
+      key: organization
+      principal: delegate
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles: [delegate]
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: delegate
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: internal
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  filing:
+    route: filings
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Filing
+    description: A filing of one organization, which may have one open filing at a time.
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: subject
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: open
+        type: boolean
+        required: true
+        classification: internal
+    constraints:
+      - type: unique
+        fields: [organization]
+        activeOnly: true
+        when:
+          field: open
+          equals: true
+
+actions:
+  close-filing:
+    label: Close filing
+    description: Close one filing.
+    execution:
+      mode: immediate
+    inputs:
+      - id: filing
+        type: reference
+        target: filing
+        required: true
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: filing
+          target:
+            fromInput: filing
+          operation: patch
+          set:
+            open:
+              value: false
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    description: Registers organizations and the mandates of their delegates.
+    principalClaim: sub
+    requiredScopes: ["registry:mandates:register"]
+    permissions:
+      records:
+        - recordType: organization
+          operations: [create, get]
+          readableFields: [name]
+          writableFields: [name]
+          rowBoundaries: unrestricted
+        - recordType: mandate
+          operations: [create, get, patch]
+          readableFields: [organization, delegate, active, valid-from, valid-until]
+          writableFields: [organization, delegate, active, valid-from, valid-until]
+          rowBoundaries: unrestricted
+
+  delegate:
+    label: Delegate
+    description: Files for the organizations that a current mandate names.
+    principalClaim: sub
+    requiredScopes: ["registry:mandates:act"]
+    permissions:
+      records:
+        - recordType: organization
+          operations: [get]
+          readableFields: [name]
+          rowBoundaries:
+            - field: id
+              membership: mandate
+        - recordType: filing
+          operations: [create, get, list, revisions]
+          readableFields: [organization, subject, open]
+          writableFields: [organization, subject, open]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+          rowBoundaries:
+            - field: organization
+              membership: mandate
+      actions:
+        - action: close-filing
+          operations: [invoke]
+          targets:
+            - recordType: filing
+              rowBoundaries:
+                - field: organization
+                  membership: mandate
+          results: [filing]
