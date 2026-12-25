@@ -393,12 +393,12 @@ The pause ends by itself with the first clear answer, and all cases go on. After
 - **What you see**: `coordinator_connection_paused` is 1 for the connection, `coordinatorctl doctor` shows `paused: true` there, and the service log has one line at the start and one at the end. The cases stay `running`, and their `nextDueAt` is in the past. A case that you sent again with `retry-same` shows `attention` until it goes out.
 - **What happens to the cases that wait**: they use no attempt, and most of them were not sent. A case with `uncertain: true` was sent before and waits for its repeat. `coordinatorctl list --current --uncertain true` shows these cases.
   - Do not start a case with `uncertain: true` again as a new case. A new case has a new key, so the service can do the work twice. If you cancel it, it waits in `attention` for a person.
-  - The run deadline goes on. A case that was not sent can end as `expired`. A case in doubt then waits in `attention` with `deadline-reached`, and you can only [end it after a look at the receiver](#end-a-run-that-stays-in-doubt).
+  - The run deadline goes on. A case that was not sent can end as `expired`. A case in doubt is [held for you before its limit](#held-before-the-limit), so that you can still send it again.
 - **What still needs a person**: a command in doubt on a connection without [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands), or when no repeat is left. At most three failures start a pause, together with the calls that were out at the same time, and then each try can add one. A case that is alone makes all the tries: its ten attempts last about 22 minutes, and then it needs a person.
 - **What counts as a failure**: no answer in time, a refused or lost connection, a server error, an answer that Coordinator or your interpretation function cannot use, and an issuer of tokens that cannot be reached or asks for a pause. A refusal by the service is an answer. So is its "too many requests".
 - **What goes on during a pause**: waits, because their time limit must take effect, and steps with `onFailure`, because they need their attempts to reach that route. Reads and commands are counted apart. If only commands failed, reads go on, and their answers do not end the pause. If reads failed, both wait.
 - **If the content of cases is the reason**: `inspect` shows the same `failureCode` for the cases that tried. Find them with `coordinatorctl list --failure-code`, see what is wrong with them, and cancel the waiting cases of the same kind that have `uncertain: false`. A cancelled case does not try. A restart only begins the count again.
-- `retry-same` during a pause puts the step back, and it waits like the others.
+- `retry-same` during a pause puts the step back, and it waits like the others. If the limit passes before it goes out, the case waits in `attention` with `deadline-reached`, and you can only [end it after a look at the receiver](#end-a-run-that-stays-in-doubt).
 
 Each `coordinator` process counts by itself. A credential that the service refuses does not pause the connection: every due case stops until you correct it.
 
@@ -411,6 +411,24 @@ Each `coordinator` process counts by itself. A credential that the service refus
     a_case_in_doubt_that_was_held_back_until_its_limit_needs_a_person, a_declared_time_that_is_over_leaves_the_try_to_the_next_case,
     a_correct_case_goes_on_before_the_faulty_ones_have_tried, reads_go_on_while_the_work_of_their_connection_is_paused,
     a_try_that_crashed_leaves_its_place_to_the_next_step, each_process_counts_the_failures_by_itself. */}
+
+#### Held before the limit
+
+After the limit of a case, nobody can send its command again. So Coordinator holds a command in doubt before that, and the case waits in `attention` with `held-before-limit`. That is true with and without `repeatedCommand`. It happens when all of this is true:
+
+- The command may have arrived and would go again by itself, for example because the service answered 503.
+- The connection is paused, and the step has been due for ten minutes.
+- The case is in the last quarter of its time, and its limit is at most one day away.
+
+Look at the receiver. If the effect is there, [end the run](#end-a-run-that-stays-in-doubt), or use `reconcile` where the receiver supports it. If nothing arrived, use `retry-same` before the limit (`deadlineAt`), and first check that the service is back. If more time has passed than the receiver keeps the key, the case then waits with `repeat-too-late`, and you have to [name that code](#send-a-held-command-again). Ask the service itself: `paused` can stay `true` until a step tries it. The step is not held a second time before it was tried: if the pause goes on until the limit, you can only end the run. After the limit the code stays, and only the end of the run is left.
+
+A step that waits in a long queue, or that was due while Coordinator was off, is not held. It goes out by itself.
+
+A case that was never in doubt is not held. It goes on waiting and ends as `expired` at its limit. The withdrawal of a review request is not held either, because it repeats until the limit.
+
+{/* Evidence: crates/registry-coordinator/src/store/near_limit.rs hold_doubts_near_limit, a_person_can_send_again;
+    crates/registry-coordinator/src/store.rs DOUBT_NEAR_LIMIT; crates/registry-coordinator/src/service.rs HELD_RUN_SWEEP_INTERVAL;
+    crates/registry-coordinator/tests/support/lanes_postgres.rs a_command_in_doubt_is_held_before_its_limit_in_a_pause, a_step_that_was_never_in_doubt_is_not_held_before_its_limit, a_command_in_doubt_that_waits_in_a_queue_is_not_held, a_start_holds_no_command_in_doubt_while_the_service_answers, a_cancel_at_the_same_moment_keeps_a_command_in_doubt_from_being_held, a_command_in_doubt_is_held_only_when_it_waits_near_its_limit, a_withdrawal_in_doubt_is_not_held_before_its_limit. */}
 
 ### Held runs
 
@@ -1066,6 +1084,7 @@ Never infer success or absence from an ordinary record read.
   - `send-record-missing`: Coordinator can't tell when or as whom it sent the command.
   - `send-record-unreadable`: somebody changed the row, or another build wrote it. Look at the receiver. The command can't be sent again. When you know how the receiver stands, [end the run](#end-a-run-that-stays-in-doubt).
   - `database-unread`: PostgreSQL did not say which database this is. Nothing was sent, the run stays `running`, and Coordinator tries again by itself. After the last attempt it waits for a person. Check the three functions in [What you provide](#what-you-provide) with `deployment-status`.
+  - `held-before-limit`: the command waited in the pause of its connection, and the limit of the case is near. It is not about the key, so `retry-same` needs no `--expected-code` for it. See [Held before the limit](#held-before-the-limit).
   - A withdrawal of a review request is not compared, because a second one closes nothing more. Evaluations and Evidence requests have no caller to compare. A command to an outside service or a function has a time limit here only with `repeatedCommand`, because otherwise Coordinator doesn't know how long its receiver keeps a key.
   - If Scheduling refuses a repeat because the task grant has expired or was withdrawn, the step stays uncertain. The refusal does not say whether the first attempt made the booking. Look in Scheduling.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
