@@ -21,8 +21,8 @@ use registry_casework::{
     PostgresStore,
 };
 use registry_casework_core::{
-    CaseworkProject, REVIEW_VALIDATION_PATH_HEADER, VALIDATION_PATH_HEADER,
-    VALIDATION_REASON_HEADER,
+    ActorContext, CaseworkActsAs, CaseworkProject, HolidaySetDocument, IssuerPrincipal,
+    REVIEW_VALIDATION_PATH_HEADER, VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
 use registry_platform_config::{
     DatabaseTransport, DeclaredPosture, Gated, Posture, PostureReport, PostureSource,
@@ -32,7 +32,7 @@ use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, oidc_verifier_config, sign_compact_jwt_with_key,
-    MockIdp,
+    CapturedDiagnosticLogs, MockIdp,
 };
 use serde_json::{json, Value};
 use tokio_postgres::NoTls;
@@ -1769,12 +1769,20 @@ async fn a_stop_lets_a_reservation_end() {
     assert_eq!(f.files().await, (1, 0));
 }
 
-/// The `casework` program over the database, issuer and document store of a
-/// [`Fixture`], in production posture. It is killed when dropped.
+/// A runtime file over the database, issuer and document store of a
+/// [`Fixture`], in production posture, with its package applied.
+struct Deployment {
+    runtime: std::path::PathBuf,
+    url: String,
+    /// The token of the analyst who holds the case.
+    analyst: String,
+    root: tempfile::TempDir,
+}
+
+/// The `casework` program of a [`Deployment`]. It is killed when dropped.
 struct Program {
     child: std::process::Child,
     url: String,
-    /// The token of the analyst who holds the case.
     analyst: String,
     logs: std::path::PathBuf,
     _root: tempfile::TempDir,
@@ -1787,10 +1795,10 @@ impl Drop for Program {
     }
 }
 
-impl Program {
-    /// Start it on a package of the fixture's project, already applied, with
-    /// `change` made to its runtime file.
-    async fn start(f: &Fixture, change: impl FnOnce(&mut Value)) -> Self {
+impl Deployment {
+    /// Apply a package of the fixture's project, with `change` made to its
+    /// runtime file.
+    async fn apply(f: &Fixture, change: impl FnOnce(&mut Value)) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -1819,6 +1827,7 @@ impl Program {
             ("issuer-jwks", jwks.as_bytes()),
             ("audit", &[7; 32]),
             ("store-client", b"casework-client"),
+            ("completion-key", &[9; 32]),
             (
                 "store-key",
                 registry_platform_testing::fixtures::ED25519_PRIVATE_JWK.as_bytes(),
@@ -1863,7 +1872,7 @@ impl Program {
         change(&mut document);
         let runtime = root.path().join("runtime.yaml");
         std::fs::write(&runtime, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
-        let digest = registry_casework::RuntimeConfig::load(
+        let config = registry_casework::RuntimeConfig::load(
             &runtime,
             DeclaredPosture {
                 posture: Posture::Production,
@@ -1871,9 +1880,7 @@ impl Program {
             },
         )
         .unwrap()
-        .config
-        .package_digest()
-        .unwrap();
+        .config;
         let user = f.store.current_user().await.unwrap();
         f.store
             .apply_activation(
@@ -1881,17 +1888,41 @@ impl Program {
                 &ActivationCandidate {
                     posture: Posture::Production,
                     database_id: "review-files-program",
-                    package_digest: &digest,
+                    package_digest: &config.package_digest().unwrap(),
                     project: &f.project,
                     providers: &[],
-                    completion_destinations: &[],
+                    completion_destinations: &config.completion_destination_ids(),
                     document_store: true,
                 },
                 &ApplyRequest::default(),
             )
             .await
             .unwrap();
+        Self {
+            runtime,
+            url: format!("http://{bind}"),
+            analyst: sign_compact_jwt_with_key(
+                &key,
+                "at+jwt",
+                key.kid.as_deref().unwrap(),
+                json!({"iss": f.idp.issuer(), "aud": AUDIENCE, "sub": "analyst", "azp": CLIENT,
+                       "scope": "casework:staff", "registry_actor_kind": "human",
+                       "exp": chrono::Utc::now().timestamp() + 300}),
+            ),
+            root,
+        }
+    }
+}
 
+impl Program {
+    /// Start it on a [`Deployment`] of the fixture.
+    async fn start(f: &Fixture, change: impl FnOnce(&mut Value)) -> Self {
+        let Deployment {
+            runtime,
+            url,
+            analyst,
+            root,
+        } = Deployment::apply(f, change).await;
         let logs = root.path().join("log");
         let output = std::fs::File::create(&logs).unwrap();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_casework"))
@@ -1906,15 +1937,8 @@ impl Program {
             .unwrap();
         Self {
             child,
-            url: format!("http://{bind}"),
-            analyst: sign_compact_jwt_with_key(
-                &key,
-                "at+jwt",
-                key.kid.as_deref().unwrap(),
-                json!({"iss": f.idp.issuer(), "aud": AUDIENCE, "sub": "analyst", "azp": CLIENT,
-                       "scope": "casework:staff", "registry_actor_kind": "human",
-                       "exp": chrono::Utc::now().timestamp() + 300}),
-            ),
+            url,
+            analyst,
             logs,
             _root: root,
         }
@@ -2785,4 +2809,250 @@ async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
         .await
         .unwrap();
     assert_eq!(refusals(free), []);
+}
+
+/// One start of a [`Deployment`] inside the test, held or ordinary.
+struct Served {
+    log: CapturedDiagnosticLogs,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<(), registry_casework::RuntimeError>>,
+}
+
+impl Served {
+    async fn start(deployment: &Deployment, held: bool) -> Self {
+        let mut inputs = registry_casework::StartupInputs::load(
+            &deployment.runtime,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        if held {
+            inputs = inputs.without_sending();
+        }
+        let log = CapturedDiagnosticLogs::default();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(
+            inputs
+                .serve_until(async {
+                    stopped.await.ok();
+                })
+                .with_subscriber(log.subscriber()),
+        );
+        let client = registry_platform_httputil::reqwest_client();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let ready = format!("{}/ready", deployment.url);
+            while !matches!(client.get(&ready).send().await, Ok(answer) if answer.status().is_success())
+            {
+                assert!(!task.is_finished(), "Casework stopped before serving");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Casework is ready");
+        Self { log, stop, task }
+    }
+
+    /// The background work the start named, in the order it named it.
+    fn workers(&self) -> String {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find_map(|line| Some(line["fields"]["workers"].as_str()?.to_owned()))
+            .expect("the start names its background work")
+    }
+
+    /// The work the start warned it holds back, if it holds any.
+    fn waiting(&self) -> Option<String> {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["level"] == "WARN")
+            .find_map(|line| Some(line["fields"]["waiting"].as_str()?.to_owned()))
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), self.task)
+            .await
+            .expect("Casework stops")
+            .unwrap()
+            .expect("a requested stop is clean");
+    }
+}
+
+/// Every completion delivery, file removal, clock and clock effect, as stored.
+async fn stored_work(f: &Fixture) -> String {
+    f.db.query_one(
+        "SELECT concat(
+            (SELECT jsonb_agg(to_jsonb(row) ORDER BY request_id)
+               FROM casework_review_completion_outbox AS row),
+            (SELECT jsonb_agg(to_jsonb(row)) FROM casework_review_file_erasures AS row),
+            (SELECT jsonb_agg(to_jsonb(row)) FROM casework_review_clock_occurrences AS row),
+            (SELECT jsonb_agg(to_jsonb(row)) FROM casework_review_clock_effects AS row))",
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// Three periods of the maintenance and the file deletion, each with time for
+/// its database work.
+async fn three_periods() {
+    for _ in 0..3 {
+        pass(2).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// A start without sending delivers no result, removes no file and fires no
+/// clock while people work on. The next ordinary start does each once.
+#[tokio::test]
+async fn a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinary_start() {
+    let receiver = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(202))
+        .mount(&receiver)
+        .await;
+    let mut f = Fixture::new().await;
+    let mut project = serde_json::to_value(&f.project).unwrap();
+    project["trustedProducers"]["requester"]["completion"] =
+        json!({"destinationId": "seed-results", "recipientBinding": "seed-certification"});
+    project["queues"]["overdue"] = json!({"label": "Overdue seed tests"});
+    project["reviewPolicies"]["seed-tests"]["clocks"] = json!(["deadline"]);
+    project["calendars"] = json!({"office": {
+        "timezone": "UTC", "holidaySet": "office-holidays",
+        "workingWeekdays": ["monday", "tuesday", "wednesday", "thursday", "friday"]}});
+    project["clocks"] = json!({"deadline": {
+        "type": "stage", "anchor": {"type": "stage-entered"}, "calendar": "office",
+        "after": {"workingDays": 1}, "dueTime": "17:00",
+        "steps": [{"id": "overdue", "because": "The deadline passed", "at": "due",
+                   "action": {"reassign": {"queue": "overdue"}}}]}});
+    f.project = CaseworkProject::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+    f.project.check().expect("the project is valid");
+    f.restart().await;
+    f.db.batch_execute(
+        "INSERT INTO casework_queue_service(queue_id,team_id,revision)
+         VALUES('overdue','laboratory',1)",
+    )
+    .await
+    .unwrap();
+
+    // A result to deliver, the file its case gave up, and a passed deadline.
+    let (settled, task) = f.held("lot-settled").await;
+    f.attach("analyst", task, REPORT).await.ok();
+    f.could_not_test(task).await;
+    assert_eq!(f.files().await, (0, 1));
+    let (_, late) = f.case("lot-late").await;
+    f.db.execute(
+        "UPDATE casework_review_clock_occurrences
+            SET anchor_at='2020-01-06T09:00:00Z',updated_at='2020-01-06T09:00:00Z'
+          WHERE task_id=$1",
+        &[&late],
+    )
+    .await
+    .unwrap();
+    f.service
+        .create_holiday_revision(
+            &ActorContext {
+                principal: IssuerPrincipal {
+                    issuer: f.idp.issuer(),
+                    subject: "administrator".to_owned(),
+                },
+                profile_id: "administrator".to_owned(),
+                role: CaseworkActsAs::Administrator,
+            },
+            &HolidaySetDocument {
+                holiday_set: "office-holidays".to_owned(),
+                revision: 1,
+                dates: Vec::new(),
+            },
+            "publish-office-holidays",
+        )
+        .await
+        .unwrap();
+    let (_, other) = f.case("lot-while-held").await;
+
+    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let deployment = Deployment::apply(&f, |runtime| {
+        runtime["destinations"] = json!({"hooks": {"seed-results": {
+            "url": format!("{}/results", receiver.uri()),
+            "hmacSha256KeyRef": "secret:file/completion-key"}}});
+        runtime["metricsListener"] = json!({"bind": metrics.to_string()});
+    })
+    .await;
+    let scrape = || async {
+        let answer = registry_platform_httputil::reqwest_client()
+            .get(format!("http://{metrics}/metrics"))
+            .send()
+            .await
+            .unwrap();
+        answer.text().await.unwrap()
+    };
+    let erasures = || {
+        f.documents
+            .with(|inner| inner.calls.iter().filter(|call| **call == "erase").count())
+    };
+    let before = stored_work(&f).await;
+    let held = Served::start(&deployment, true).await;
+    three_periods().await;
+    assert_eq!(receiver.received_requests().await.unwrap().len(), 0);
+    assert_eq!(erasures(), 0);
+    assert_eq!(stored_work(&f).await, before, "the work stays");
+    let claimed = registry_platform_httputil::reqwest_client()
+        .post(format!("{}/v1/review-tasks/{other}/claim", deployment.url))
+        .bearer_auth(&deployment.analyst)
+        .header("idempotency-key", "claimed-while-held")
+        .header("if-match", format!("\"{}\"", f.revision(other).await))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claimed.status().as_u16(), 200);
+    assert_eq!(held.workers(), "file reservations");
+    assert_eq!(
+        held.waiting().as_deref(),
+        Some("maintenance, file deletion, review completion delivery")
+    );
+    assert!(scrape().await.contains("\ncasework_sending_held 1\n"));
+    held.stop().await;
+
+    let ordinary = Served::start(&deployment, false).await;
+    let effects = || async {
+        f.db.query_one("SELECT count(*) FROM casework_review_clock_effects", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while receiver.received_requests().await.unwrap().is_empty()
+            || f.files().await != (0, 0)
+            || effects().await == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the ordinary start delivers, removes and applies the deadline");
+    // So that a second time would show.
+    three_periods().await;
+    assert_eq!(
+        ordinary.workers(),
+        "maintenance, file deletion, file reservations, review completion delivery"
+    );
+    assert_eq!(ordinary.waiting(), None);
+    assert!(scrape().await.contains("\ncasework_sending_held 0\n"));
+    ordinary.stop().await;
+    let received = receiver.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    let completion: Value = received[0].body_json().unwrap();
+    assert_eq!(completion["requestId"], settled.to_string());
+    assert_eq!(erasures(), 1);
+    assert_eq!(effects().await, 1);
 }

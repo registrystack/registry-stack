@@ -639,6 +639,7 @@ pub struct StartupInputs {
     declared: DeclaredPosture,
     loaded: LoadedRuntimeConfig<RuntimeConfig>,
     package: crate::LoadedCaseworkPackage,
+    held: bool,
 }
 
 impl StartupInputs {
@@ -656,6 +657,7 @@ impl StartupInputs {
             declared,
             loaded,
             package,
+            held: false,
         })
     }
 
@@ -667,6 +669,25 @@ impl StartupInputs {
     #[must_use]
     pub fn package(&self) -> &crate::LoadedCaseworkPackage {
         &self.package
+    }
+
+    /// Serve without the work that acts on its own, for a start after a
+    /// restore: until a start without this, no clock fires, no retention or
+    /// absence-cover pass runs, no file is removed from the document store and
+    /// no review result is delivered. The API runs, and so does the wait for
+    /// the file reservations its requests started. Deadlines keep running: the
+    /// next ordinary start applies every clock and expiry that passed
+    /// meanwhile, and a result past its retention is never delivered.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
     }
 
     /// Serve until `shutdown` resolves, then drain as
@@ -699,6 +720,7 @@ async fn serve_inputs(
         declared,
         loaded,
         package,
+        held,
     } = inputs;
     loaded.posture.log_startup();
     let config = loaded.config;
@@ -841,7 +863,7 @@ async fn serve_inputs(
     };
     let (finish, maintenance_stop) = tokio::sync::watch::channel(false);
     let completion_stop = finish.subscribe();
-    let workers: Vec<Worker> = vec![
+    let mut workers: Vec<Worker> = vec![
         (
             "maintenance",
             Box::pin(case_maintenance(
@@ -867,6 +889,20 @@ async fn serve_inputs(
             Box::pin(completion_worker.run(completion_stop)),
         ),
     ];
+    // A list of what a held start runs, so other work waits by default.
+    if held {
+        let (running, waiting): (Vec<_>, Vec<_>) = workers
+            .into_iter()
+            .partition(|(name, _)| *name == "file reservations");
+        workers = running;
+        let waiting: Vec<_> = waiting.iter().map(|(name, _)| *name).collect();
+        tracing::warn!(
+            waiting = %waiting.join(", "),
+            "Casework started without sending after a restore; this work does not run until an ordinary start"
+        );
+    }
+    let names: Vec<_> = workers.iter().map(|(name, _)| *name).collect();
+    tracing::info!(workers = %names.join(", "), "Casework background work");
     let metrics_state = crate::metrics::MetricsState::new(
         store,
         project
@@ -875,6 +911,7 @@ async fn serve_inputs(
             .map(|provider| provider.id.clone())
             .collect(),
         package_digest.clone(),
+        held,
     );
     let app = router(HttpState {
         posture: loaded.posture,

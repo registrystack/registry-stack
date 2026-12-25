@@ -3,7 +3,7 @@
 ## Unreleased
 
 - BREAKING: `caseworkctl apply` with the package that is already active now
-  exits `0` when the database is at the target. v0.61.0 exited `1` with
+  exits `0` when the database is at the target. Releases before v0.63.0 exited `1` with
   `casework.activation.already-active`. A pipeline that read that exit code as
   "nothing changed" must read `change` in the JSON report: `none` for an
   unchanged database, `activate` for a recorded activation. Running `apply`
@@ -15,6 +15,17 @@
   refusal still applies, and is now named without `already-active` beside it.
   Its audit entry says `unchanged` and does not complete the entries of an
   earlier `apply`.
+- Casework can start without the work it does on its own, for use after a
+  restore. No result is delivered, no file is deleted, and no clock, expiry or
+  retention runs until the next ordinary start. People can work on tasks, except
+  on decisions that need a newly uploaded file while the Document Store is
+  started this way too. File reservations are still kept. Deadlines keep running:
+  the next ordinary start applies the clocks and expiries that passed, and never
+  delivers a result past its retention. The option for operators is
+  `registry-compact --restore-hold casework`.
+  Rust callers use `StartupInputs::without_sending`. The new gauge
+  `casework_sending_held` is `1` for a process started this way, and a warning
+  at the start names the work that waits. The audit journal does not record it.
 
 ## 0.62.0
 
