@@ -8,7 +8,8 @@ contact directory, the parts of BReg whose result a package decides:
 - a random `code`, and a sequence `number` for each jurisdiction
 - a unique email address and a lookup by number
 - offices, which the module `directory-offices` adds. Their fields are public:
-  a status from a vocabulary, a date, a number and a time
+  a status from a vocabulary, a date, a number and a time. An editor may
+  remove one
 - a contact that may name the office where the contact works
 - values with a limit: a length, a list of codes, a pattern and a range
 - three access profiles that differ in scope, purpose, kind of caller, client,
@@ -27,7 +28,6 @@ contact directory, the parts of BReg whose result a package decides:
   script makes a mistake on purpose, which BReg must refuse
 - `plan-visit`, an Action whose guard needs a true value and a date that has
   not passed
-- a catalogue of the directory, its dataset and its API
 - hooks for a created Record, a patched Record and a finished registration
 
 The requests are in

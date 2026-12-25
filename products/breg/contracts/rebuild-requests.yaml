@@ -223,14 +223,10 @@ projects:
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/actorKind: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
           - "/recordTypes/*/membershipBoundaries: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: one"
           - "/recordTypes/*/accessProfiles/*/principalClaim"
           - "/recordTypes/*/classification: internal"
@@ -238,8 +234,6 @@ projects:
           - "/recordTypes/*/fields/*/classification: internal"
           - "/recordTypes/*/storedFields/[]/classification: internal"
           - "/recordTypes/*/canonicalId/encryption: absent"
-          - "/recordTypes/*/fields/*/encryption: absent"
-          - "/recordTypes/*/storedFields/[]/encryption: absent"
           - "/recordTypes/*/disclosureConditions: absent"
           - "/recordTypes/*/fields/*/classification: restricted"
           - "/recordTypes/*/storedFields/[]/classification: restricted"
@@ -271,14 +265,10 @@ projects:
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/actorKind: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
           - "/recordTypes/*/membershipBoundaries: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
       - id: editor-with-another-purpose-reads-ada
         outcome: refused
         send:
@@ -350,6 +340,9 @@ projects:
           - "/recordTypes/*/accessProfiles/*/actorKind: service"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
       - id: person-reads-ada-as-reader
         outcome: refused
         send:
@@ -377,6 +370,9 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
       - id: editor-without-a-principal-reads-ada
         outcome: refused
         send:
@@ -554,6 +550,13 @@ projects:
           path: /v1/registry
         exercises:
           - "/**: unused"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: tombstone"
       - id: editor-without-the-scope-reads-the-registry-description
         outcome: refused
         send:
@@ -564,17 +567,20 @@ projects:
           scopes: []
         exercises:
           - "/**: unused"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: tombstone"
       - id: reader-reads-the-registry-description
         outcome: allowed
         send:
           profile: directory-reader
           method: GET
           path: /v1/registry
-        exercises:
-          - "/manifestProjection/classificationCeiling: internal"
-          - "/manifestProjection/datasets/*/effectiveClassificationCeiling: internal"
-          - "/manifestProjection/datasets/*/source/status: active"
-          - "/manifestProjection/datasets/*/source/classificationCeiling: absent"
+        exercises: []
       - id: reader-without-the-scope-reads-the-registry-description
         outcome: refused
         send:
@@ -582,11 +588,7 @@ projects:
           method: GET
           path: /v1/registry
           scopes: []
-        exercises:
-          - "/manifestProjection/classificationCeiling: internal"
-          - "/manifestProjection/datasets/*/effectiveClassificationCeiling: internal"
-          - "/manifestProjection/datasets/*/source/status: active"
-          - "/manifestProjection/datasets/*/source/classificationCeiling: absent"
+        exercises: []
       - id: editor-reads-the-api-description
         outcome: allowed
         send:
@@ -594,7 +596,8 @@ projects:
           claims: {jurisdiction: zone-a}
           method: GET
           path: /openapi.json
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
       - id: editor-without-the-scope-reads-the-api-description
         outcome: refused
         send:
@@ -603,7 +606,8 @@ projects:
           method: GET
           path: /openapi.json
           scopes: []
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
       - id: editor-reads-the-schema-of-contacts
         outcome: allowed
         send:
@@ -611,13 +615,7 @@ projects:
           claims: {jurisdiction: zone-a}
           method: GET
           path: /v1/schemas/contact
-        exercises:
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
+        exercises: []
       - id: editor-without-the-scope-reads-the-schema-of-contacts
         outcome: refused
         send:
@@ -627,12 +625,6 @@ projects:
           path: /v1/schemas/contact
           scopes: []
         exercises:
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
       - id: reader-reads-the-schema-of-contacts
@@ -684,7 +676,6 @@ projects:
           - "/recordTypes/*/accessProfiles/*/allowCount: true"
           - "/queryInventory/operations/[]/allowCount: true"
           - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
-          - "/queryInventory/operations/[]/selectorFields/[]"
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
       - id: reader-filters-by-email
         outcome: refused
@@ -695,7 +686,6 @@ projects:
           query: {$filter: "email eq 'cy@example.test'"}
         exercises:
           - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
-          - "/queryInventory/operations/[]/selectorFields/[]"
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: prefix"
@@ -808,6 +798,8 @@ projects:
           - "/recordTypes/*/accessProfiles/*/lookups/[]/valueOrigin: request"
           - "/recordTypes/*/accessProfiles/*/lookups/[]/claimMapping: {}"
           - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/recordTypes/*/accessLog: absent"
       - id: editor-looks-up-an-unknown-number
         outcome: refused
         send:
@@ -829,6 +821,8 @@ projects:
           body: {selector: number, values: {jurisdiction: zone-a, number: SEQ-0001}}
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/recordTypes/*/accessLog: absent"
 
       # Lists that need a search. Any one of the stated sets of fields is enough.
       - id: supervisor-finds-ada-by-email
@@ -974,7 +968,6 @@ projects:
           - "/recordTypes/*/fields/*/allowedWhen: absent"
           - "/recordTypes/*/fields/*/pattern: absent"
           - "/recordTypes/*/constraints/*/type: unique"
-          - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
           - "/recordTypes/*/hooks/*/trigger: created"
           - "/eventDeliveryInventory/deliveries/[]/owner/trigger: created"
@@ -990,6 +983,8 @@ projects:
           - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
           - "/eventDeliveryInventory/deliveries/[]/**: unused"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
       - id: editor-reads-eli
         outcome: allowed
         send:
@@ -1032,7 +1027,6 @@ projects:
           body: {data: {name: Eli, email: eli@example.test, jurisdiction: zone-a}}
         exercises:
           - "/recordTypes/*/constraints/*/type: unique"
-          - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
       - id: editor-creates-in-another-jurisdiction
         outcome: refused
@@ -1271,8 +1265,6 @@ projects:
           keep: {fay-conditions: /preconditions}
         exercises:
           - "/actionInventory/routes/[]/kind: target-conditions"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
-          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
@@ -1282,6 +1274,7 @@ projects:
           - "/actionInventory/actions/[]/targetUses/[]/operation: get"
           - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
           - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
       - id: other-editor-asks-for-the-conditions-of-fay
         outcome: refused
         send:
@@ -1292,8 +1285,6 @@ projects:
           body: {input: {contactId: "{fay}"}}
         exercises:
           - "/actionInventory/routes/[]/kind: target-conditions"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
-          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
@@ -1303,6 +1294,7 @@ projects:
           - "/actionInventory/actions/[]/targetUses/[]/operation: get"
           - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
           - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
       - id: editor-asks-whether-it-can-change-fay
         outcome: allowed
         send:
@@ -1413,8 +1405,6 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
           - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
-          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
@@ -1423,6 +1413,7 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/fieldType/maximumLength"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/type: reference"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
       - id: reader-changes-the-email-of-fay
         outcome: refused
         send:
@@ -1444,8 +1435,6 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
           - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
-          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
           - "/actionInventory/actions/[]/**: unused"
 
       # The same Action for the profile with several scopes, clients, purposes and rows.
@@ -1458,7 +1447,8 @@ projects:
           path: /v1/actions/update-contact-email/target-conditions
           body: {input: {contactId: "{fay}"}}
           keep: {fay-conditions-of-the-supervisor: /preconditions}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
       - id: supervisor-with-another-client-changes-the-email-of-fay
         outcome: refused
         send:
@@ -1492,6 +1482,7 @@ projects:
           body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
         exercises:
           - "/actionInventory/actions/[]/permissions/[]/requiredScopes: several"
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
       - id: supervisor-of-another-sector-changes-the-email-of-fay
         outcome: refused
         send:
@@ -1595,14 +1586,10 @@ projects:
           - "/actionInventory/routes/[]/operation: start"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: start"
           - "/actionInventory/actions/[]/execution/mode: proposal"
-          - "/actionInventory/actions/[]/inputs/[]/required: true"
           - "/actionInventory/actions/[]/inputs/[]/classification: internal"
           - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
-          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/pattern"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
       - id: other-editor-reads-the-registration
         outcome: refused
         send:
@@ -1616,7 +1603,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
       - id: editor-without-the-scope-reads-the-registration
         outcome: refused
         send:
@@ -1648,7 +1634,6 @@ projects:
           body: {input: {name: Hal Edited, email: hal@example.test, jurisdiction: zone-a}}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
       - id: editor-applies-the-registration
         outcome: refused
         send:
@@ -1662,11 +1647,9 @@ projects:
             effectDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
           - "/actionInventory/actions/[]/execution/proposal/application/mode: automatic"
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
-          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
       - id: editor-submits-the-registration
         outcome: allowed
         send:
@@ -1686,12 +1669,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/attests: absent"
           - "/actionInventory/actions/[]/execution/proposal/submitGuards: absent"
           - "/actionInventory/actions/[]/execution/proposal/subject: absent"
-          - "/actionInventory/actions/[]/requires: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
-          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
-          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
           - "/actionInventory/actions/[]/effects/[]/operation: create"
           - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
@@ -1700,7 +1677,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/application/mode: automatic"
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
-          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: one"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: one"
       - id: editor-reads-the-applied-registration
@@ -1716,7 +1692,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
       - id: editor-reads-hal
         outcome: allowed
         send:
@@ -1755,12 +1730,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/attests: absent"
           - "/actionInventory/actions/[]/execution/proposal/submitGuards: absent"
           - "/actionInventory/actions/[]/execution/proposal/subject: absent"
-          - "/actionInventory/actions/[]/requires: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
-          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
-          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
           - "/actionInventory/actions/[]/effects/[]/operation: create"
           - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
@@ -1778,13 +1747,9 @@ projects:
           - "/actionInventory/routes/[]/operation: start"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: start"
           - "/actionInventory/actions/[]/execution/mode: proposal"
-          - "/actionInventory/actions/[]/inputs/[]/required: true"
           - "/actionInventory/actions/[]/inputs/[]/classification: internal"
           - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
-          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
-          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
       - id: editor-starts-a-registration-in-a-jurisdiction-of-another-form
         outcome: refused
         send:
@@ -1841,7 +1806,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: human"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requireAccessReason: absent"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/reviewAuthority: absent"
@@ -1870,7 +1834,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: human"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requireAccessReason: absent"
-          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
       - id: other-reviewer-reads-the-review-context
         outcome: refused
         send:
@@ -1909,6 +1872,7 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: several"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: several"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
       - id: supervisor-with-another-client-reads-the-review-context
         outcome: refused
         send:
@@ -1939,6 +1903,7 @@ projects:
           path: /v1/proposals/{waiting-correction}/review-context
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: several"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
       - id: supervisor-of-another-sector-reads-the-review-context
         outcome: refused
         send:
@@ -1957,6 +1922,34 @@ projects:
           path: /v1/proposals/{waiting-correction}/review-context
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
+      # The profile that BReg takes when a person has two and names neither. The
+      # editor may not read the contact that the correction is for, the reviewer may.
+      - id: person-who-edits-and-reviews-reads-the-correction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: review-desk
+          actorKind: human
+          claims: {jurisdiction: zone-a}
+          scopes: ["registry:directory:write", "registry:directory:review"]
+          method: GET
+          path: /v1/proposals/{waiting-correction}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+      - id: person-who-edits-and-reviews-elsewhere-reads-the-correction
+        outcome: refused
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: review-desk
+          actorKind: human
+          claims: {jurisdiction: zone-b}
+          scopes: ["registry:directory:write", "registry:directory:review"]
+          method: GET
+          path: /v1/proposals/{waiting-correction}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
       - id: reviewer-cancels-the-waiting-correction
         outcome: refused
         send:
@@ -1979,8 +1972,7 @@ projects:
           method: GET
           path: /v1/proposals/{waiting-correction}
           settled: {path: "/v1/proposals/{waiting-correction}", member: /state, equals: applied}
-        exercises:
-          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
+        exercises: []
         withholds:
           - missing: contactId
             shownBy: reviewer-reads-the-review-context
@@ -2024,6 +2016,10 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/source"
           - "/actionInventory/actions/[]/execution/proposal/review/policy/id"
           - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/requires/[]/when: absent"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: true"
       - id: editor-applies-the-correction-before-its-review
         outcome: refused
         send:
@@ -2042,6 +2038,7 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/source"
           - "/actionInventory/actions/[]/execution/proposal/review/policy/id"
           - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
       - id: editor-rebases-the-correction
         outcome: refused
         send:
@@ -2249,7 +2246,8 @@ projects:
           path: /v1/actions/close-office/target-conditions
           body: {input: {office: "{north}"}}
           keep: {close-north: /preconditions}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
       - id: editor-closes-north-after-a-wrong-count
         outcome: refused
         send:
@@ -2263,7 +2261,6 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atLeast: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/greaterThan: absent"
-          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/in: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/isNull: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/lessThan: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/output: absent"
@@ -2321,6 +2318,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires/[]/when/equals: (text)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
       - id: editor-closes-north
         outcome: allowed
         send:
@@ -2331,7 +2329,6 @@ projects:
           body: {input: {office: "{north}", desks: 12, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-north}"}
         exercises:
           - "/actionInventory/actions/[]/inputs/[]/classification: public"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals/input"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atLeast: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost: absent"
@@ -2351,6 +2348,7 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/allOf: several"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/type: int64"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/type: timestamp"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
       - id: editor-asks-for-the-conditions-to-close-the-closed-south
         outcome: allowed
         send:
@@ -2374,6 +2372,7 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (text)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: vocabulary-code"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/in: absent"
       # The guard compares with today in the time zone of the project. The rehearsal
       # fills in {today} and {tomorrow} of that zone.
       - id: editor-creates-an-office-that-opens-today
@@ -2406,7 +2405,6 @@ projects:
           body: {input: {office: "{office-of-today}", desks: 3, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-office-of-today}"}
         exercises:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
-          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
           - "/timezone: (another zone)"
       - id: editor-creates-an-office-that-opens-tomorrow
         outcome: allowed
@@ -2441,6 +2439,7 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
           - "/timezone: (another zone)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: date"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
 
       - id: editor-reads-the-closed-north
         outcome: allowed
@@ -2459,7 +2458,8 @@ projects:
           path: /v1/actions/reopen-office/target-conditions
           body: {input: {office: "{north}"}}
           keep: {reopen-north: /preconditions}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
       - id: editor-reopens-north
         outcome: allowed
         send:
@@ -2484,6 +2484,7 @@ projects:
           body: {input: {officeName: West, openedOn: "2022-02-01", desks: 2, name: Wes, email: eli@example.test, jurisdiction: zone-a}}
         exercises:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-effect"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
       - id: reader-looks-for-west-before-it-opens
         outcome: allowed
         send:
@@ -2504,7 +2505,11 @@ projects:
           method: POST
           path: /v1/actions/open-office
           body: {input: {officeName: West, openedOn: "2022-02-01", desks: 2, name: Wes, email: wes@example.test, jurisdiction: zone-b}}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
       - id: editor-opens-west
         outcome: allowed
         send:
@@ -2516,6 +2521,11 @@ projects:
           keep: {west: /results/office/recordId, wes: /results/contact/recordId}
         exercises:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-effect"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
       - id: editor-reads-wes
         outcome: allowed
         send:
@@ -2586,6 +2596,16 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/handler/writes/[]/operation: patch"
           - "/actionInventory/actions/[]/handler/kind: rhai"
+      - id: editor-records-a-finding-without-a-number-of-desks
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: no number of desks}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
       - id: editor-records-a-finding-with-text-for-a-number
         outcome: refused
         send:
@@ -2676,8 +2696,7 @@ projects:
           - "/actionInventory/actions/[]/handler/kind: rhai"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/type: boolean"
           - "/actionInventory/actions/[]/inputs/[]/fieldType/type: date"
-          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: true"
-          - "/actionInventory/actions/[]/requires/[]/when: absent"
+          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
       - id: editor-records-an-inspection-of-the-changed-west
         outcome: refused
         send:
@@ -2752,6 +2771,7 @@ projects:
         exercises:
           - "/recordTypes/*/constraints/*/type: vocabulary"
           - "/recordTypes/*/constraints/*/values/[]"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
       - id: editor-plans-a-visit-to-west
         outcome: allowed
         send:
@@ -2767,6 +2787,7 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/required: false"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (boolean)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
       - id: editor-asks-for-the-conditions-to-visit-west-again
         outcome: allowed
         send:
@@ -2790,6 +2811,7 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/fieldType/values/[]"
           - "/recordTypes/*/constraints/*/type: vocabulary"
           - "/recordTypes/*/constraints/*/values/[]"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
       - id: editor-creates-an-inaccessible-office
         outcome: allowed
         send:
@@ -2822,6 +2844,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (boolean)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
       - id: editor-creates-an-office-of-unknown-access
         outcome: allowed
         send:
@@ -2986,7 +3009,9 @@ projects:
           principal: synthetic-dora
           method: GET
           path: /v1/records/organizations/{alder}
-        exercises: []
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
       - id: dora-reads-birch
         outcome: allowed
         send:
@@ -3015,6 +3040,8 @@ projects:
           - "/recordTypes/*/membership/validity/until"
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
           - "/recordTypes/*/membershipBoundaries/*: one"
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
       - id: dora-reads-dogwood
         outcome: refused
         send:
@@ -3065,7 +3092,9 @@ projects:
           headers: {Registry-Acting-For: "{birch}"}
           body: {data: {organization: "{birch}", subject: Report of Birch, filedOn: "{tomorrow}", open: true}}
           keep: {filing-of-birch: /data/recordId}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/fields: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/fields: absent"
       - id: dora-reads-the-filing-of-birch-for-birch
         outcome: allowed
         send:
@@ -3074,9 +3103,7 @@ projects:
           method: GET
           path: /v1/records/filings/{filing-of-birch}
           headers: {Registry-Acting-For: "{birch}"}
-        exercises:
-          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
-          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+        exercises: []
       - id: dora-reads-the-filing-of-birch-for-alder
         outcome: refused
         send:
@@ -3086,8 +3113,8 @@ projects:
           path: /v1/records/filings/{filing-of-birch}
           headers: {Registry-Acting-For: "{alder}"}
         exercises:
-          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
-          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/fields: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/fields: absent"
       - id: dora-reads-the-filing-of-birch-for-dogwood
         outcome: refused
         send:
@@ -3128,7 +3155,11 @@ projects:
           path: /v1/actions/close-filing/target-conditions
           body: {input: {filing: "{filing-of-alder}"}}
           keep: {close-filing: /preconditions}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/closureTable: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/hierarchyParent: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/withinHierarchy: absent"
       - id: another-person-closes-the-filing-of-alder
         outcome: refused
         send:
@@ -3154,10 +3185,6 @@ projects:
           body: {input: {filing: "{filing-of-alder}"}, preconditions: "{close-filing}"}
         exercises:
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: one"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/withinHierarchy: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/closureTable: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/hierarchyParent: absent"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/membershipRecordType"
           - "/timezone: UTC"
           - "/actionInventory/actions/[]/requires/[]/reason"
@@ -3194,11 +3221,56 @@ projects:
           method: POST
           path: /v1/records/filings
           body: {data: {organization: "{alder}", subject: Second report, filedOn: "{today}", open: true}}
+          keep: {second-report: /data/recordId}
         exercises:
-          - "/recordTypes/*/constraints/*/activeOnly: true"
           - "/recordTypes/*/constraints/*/when/equals: (boolean)"
           - "/recordTypes/*/constraints/*/when/in: absent"
           - "/recordTypes/*/constraints/*/when/isNull: absent"
+
+      # A filing that the registrar removed no longer counts as the open one of its
+      # organization. Its subject stays taken.
+      - id: dora-removes-the-second-report
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: DELETE
+          path: /v1/records/filings/{second-report}
+          ifMatch: /v1/records/filings/{second-report}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: tombstone"
+          - "/recordTypes/*/tombstone: true"
+      - id: registrar-removes-the-second-report
+        outcome: allowed
+        send:
+          profile: registrar
+          method: DELETE
+          path: /v1/records/filings/{second-report}
+          ifMatch: /v1/records/filings/{second-report}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: tombstone"
+          - "/recordTypes/*/tombstone: true"
+      - id: dora-files-the-removed-report-again
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          body: {data: {organization: "{alder}", subject: Second report, filedOn: "{today}", open: true}}
+        exercises:
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+      - id: dora-files-a-third-report
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          body: {data: {organization: "{alder}", subject: Third report, filedOn: "{today}", open: true}}
+        exercises:
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+          - "/recordTypes/*/constraints/*/activeOnly: true"
 
       # An Action that names an organization needs a mandate for it.
       - id: dora-files-a-closed-report-for-birch
@@ -3211,6 +3283,7 @@ projects:
           body: {input: {organization: "{birch}", subject: Closed report, filedOn: "{today}"}}
         exercises:
           - '/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/field: "id"'
+          - "/actionInventory/actions/[]/requires: absent"
       - id: dora-files-a-closed-report-for-cedar
         outcome: refused
         send:
@@ -3221,6 +3294,7 @@ projects:
           body: {input: {organization: "{cedar}", subject: Closed report, filedOn: "{today}"}}
         exercises:
           - '/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/field: "id"'
+          - "/actionInventory/actions/[]/requires: absent"
 
       # A mandate that the registrar makes inactive no longer counts.
       - id: registrar-ends-the-mandate-for-alder
@@ -3267,22 +3341,14 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
           - '/recordTypes/*/canonicalId/apiName: "id"'
           - '/recordTypes/*/canonicalId/id: "id"'
           - '/recordTypes/*/canonicalId/sqlName: "id"'
           - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
-          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
-          - "/recordTypes/*/membershipBoundaries: absent"
-          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: one"
           - "/recordTypes/*/accessProfiles/*/actorKind: service"
-          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
           - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
           - "/recordTypes/*/canonicalId/fieldType/type: uuid"
       - id: intake-without-the-scope-reads-ada
@@ -3296,19 +3362,12 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
           - '/recordTypes/*/canonicalId/apiName: "id"'
           - '/recordTypes/*/canonicalId/id: "id"'
           - '/recordTypes/*/canonicalId/sqlName: "id"'
           - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
-          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
-          - "/recordTypes/*/membershipBoundaries: absent"
-          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
       - id: intake-with-another-client-reads-ada
         outcome: refused
         send:
@@ -3327,14 +3386,19 @@ projects:
           path: /v1/records/applications/{ada}
         exercises:
           - "/recordTypes/*/accessProfiles/*/actorKind: service"
-          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
       - id: workflow-reads-ada
         outcome: allowed
         send:
           profile: follow-up-reader
           method: GET
           path: /v1/records/applications/{ada}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
       - id: workflow-without-the-scope-reads-ada
         outcome: refused
         send:
@@ -3342,7 +3406,12 @@ projects:
           scopes: []
           method: GET
           path: /v1/records/applications/{ada}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
       - id: workflow-with-another-client-reads-ada
         outcome: refused
         send:
@@ -3358,7 +3427,8 @@ projects:
           actorKind: human
           method: GET
           path: /v1/records/applications/{ada}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
       - id: reviewer-reads-ada
         outcome: allowed
         send:
@@ -3427,8 +3497,6 @@ projects:
           - "/recordTypes/*/fields/*/classification: internal"
           - "/recordTypes/*/storedFields/[]/classification: internal"
           - "/recordTypes/*/canonicalId/encryption: absent"
-          - "/recordTypes/*/fields/*/encryption: absent"
-          - "/recordTypes/*/storedFields/[]/encryption: absent"
           - "/recordTypes/*/disclosureConditions: absent"
       - id: reviewer-selects-the-email-of-ada
         outcome: refused
@@ -3454,6 +3522,8 @@ projects:
           path: /v1/registry
         exercises:
           - "/**: unused"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
       - id: intake-without-the-scope-reads-the-registry-description
         outcome: refused
         send:
@@ -3463,15 +3533,15 @@ projects:
           path: /v1/registry
         exercises:
           - "/**: unused"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
       - id: intake-reads-the-schema-of-applications
         outcome: allowed
         send:
           profile: intake
           method: GET
           path: /v1/schemas/application
-        exercises:
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+        exercises: []
       - id: intake-without-the-scope-reads-the-schema-of-applications
         outcome: refused
         send:
@@ -3480,8 +3550,6 @@ projects:
           method: GET
           path: /v1/schemas/application
         exercises:
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
-          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
           - "/display/**: unused"
@@ -3517,6 +3585,8 @@ projects:
           - "/recordTypes/*/storedFields/[]/fieldType/minimumLength"
           - "/recordTypes/*/fields/*/fieldType/maximumLength"
           - "/recordTypes/*/storedFields/[]/fieldType/maximumLength"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
       - id: intake-reads-bo
         outcome: allowed
         send:
@@ -3710,7 +3780,6 @@ projects:
         exercises:
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
           - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
-          - "/queryInventory/operations/[]/selectorFields/[]"
 
       # Who may read a business: the office of the registrar, or a link to the business.
       - id: registrar-reads-the-mill
@@ -3730,12 +3799,8 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: one"
           - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
           - "/recordTypes/*/accessProfiles/*/actorKind: human"
@@ -3774,12 +3839,8 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
-          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
           - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
-          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
-          - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
-          - "/recordTypes/*/consentRequirements: absent"
       - id: registrar-with-another-client-reads-the-mill
         outcome: refused
         send:
@@ -3869,12 +3930,10 @@ projects:
           - "/recordTypes/*/membershipBoundaries/*/[]/membershipRecordType"
           - "/recordTypes/*/membership/profiles/[]"
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/fields: absent"
-          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField: absent"
-          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField: absent"
           - "/recordTypes/*/membershipBoundaries/*/[]/fields: absent"
-          - "/recordTypes/*/membershipBoundaries/*/[]/validFromColumn: absent"
-          - "/recordTypes/*/membershipBoundaries/*/[]/validUntilColumn: absent"
-          - "/recordTypes/*/membership/validity: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
       - id: bob-reads-the-mill
         outcome: refused
         send:
@@ -3898,6 +3957,9 @@ projects:
           - "/recordTypes/*/membershipBoundaries/*/[]/validFromColumn: absent"
           - "/recordTypes/*/membershipBoundaries/*/[]/validUntilColumn: absent"
           - "/recordTypes/*/membership/validity: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
       - id: alice-reads-the-bakery
         outcome: refused
         send:
@@ -4001,7 +4063,6 @@ projects:
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-null"
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-not-null"
           - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
-          - "/queryInventory/operations/[]/selectorFields/[]"
       - id: steward-filters-the-links-by-some-businesses
         outcome: allowed
         send:
@@ -4105,6 +4166,8 @@ projects:
           - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
           - "/recordTypes/*/accessProfiles/*/actorKind: service"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/recordTypes/*/accessLog: absent"
       - id: service-looks-up-an-unknown-number
         outcome: refused
         send:
@@ -4155,6 +4218,8 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/recordTypes/*/accessLog: absent"
 
       # Registering a business, planned by the script.
       - id: registrar-registers-the-smithy
@@ -4170,14 +4235,8 @@ projects:
           - "/actionInventory/actions/[]/handler/kind: rhai"
           - "/actionInventory/actions/[]/handler/refusals/*"
           - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
-          - "/actionInventory/actions/[]/requires: absent"
           - "/actionInventory/actions/[]/inputs/[]/required: true"
           - "/actionInventory/actions/[]/inputs/[]/classification: internal"
-          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
-          - "/recordTypes/*/fields/*/required: true"
-          - "/recordTypes/*/storedFields/[]/required: true"
-          - "/recordTypes/*/fields/*/required: false"
-          - "/recordTypes/*/storedFields/[]/required: false"
           - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
@@ -4187,7 +4246,6 @@ projects:
           - "/recordTypes/*/fields/*/generate: absent"
           - "/recordTypes/*/fields/*/pattern: absent"
           - "/recordTypes/*/constraints/*/type: unique"
-          - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
@@ -4196,7 +4254,6 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
           - "/actionInventory/actions/[]/targetUses/[]/operation: create"
           - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
-          - "/actionInventory/access/[]/operation: invoke"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
           - "/actionInventory/routes/[]/kind: invoke"
           - "/actionInventory/routes/[]/method: POST"
@@ -4235,7 +4292,6 @@ projects:
           - "/actionInventory/actions/[]/handler/kind: rhai"
           - "/actionInventory/actions/[]/handler/refusals/*"
           - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
-          - "/actionInventory/actions/[]/requires: absent"
       - id: registrar-registers-a-blank-number
         outcome: refused
         send:
@@ -4286,7 +4342,6 @@ projects:
           body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0003}}
         exercises:
           - "/recordTypes/*/constraints/*/type: unique"
-          - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
       - id: registrar-of-another-office-registers-a-business
         outcome: refused
@@ -4363,11 +4418,6 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/inputs/[]/required: true"
           - "/actionInventory/actions/[]/inputs/[]/classification: internal"
-          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
-          - "/recordTypes/*/fields/*/required: true"
-          - "/recordTypes/*/storedFields/[]/required: true"
-          - "/recordTypes/*/fields/*/required: false"
-          - "/recordTypes/*/storedFields/[]/required: false"
           - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
@@ -4384,7 +4434,6 @@ projects:
           path: /v1/actions/register-business
           body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
         exercises:
-          - "/actionInventory/access/[]/operation: invoke"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
           - "/actionInventory/routes/[]/kind: invoke"
           - "/actionInventory/routes/[]/method: POST"
@@ -4416,8 +4465,6 @@ projects:
           keep: {smithy-conditions: /preconditions}
         exercises:
           - "/actionInventory/routes/[]/kind: target-conditions"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
-          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
       - id: registrar-asks-for-the-conditions-of-the-smithy
         outcome: refused
         send:
@@ -4428,8 +4475,6 @@ projects:
           body: {input: {businessId: "{smithy}"}}
         exercises:
           - "/actionInventory/routes/[]/kind: target-conditions"
-          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
-          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
           - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
       - id: steward-issues-a-proof-for-the-smithy
         outcome: allowed
@@ -4486,7 +4531,6 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires: several"
           - "/actionInventory/actions/[]/requires/[]/when/equals/input"
-          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
           - "/actionInventory/actions/[]/evidence: absent"
           - "/actionInventory/actions/[]/commitEvidence: []"
           - "/actionInventory/actions/[]/effects/[]/operation: create"
@@ -4500,6 +4544,7 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (boolean)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (null)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
       - id: steward-claims-the-smithy
         outcome: refused
         send:
@@ -4510,7 +4555,6 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/permissions/[]/actorKind: service"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
@@ -4537,7 +4581,6 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
           - "/actionInventory/actions/[]/requires: several"
           - "/actionInventory/actions/[]/requires/[]/when/equals/input"
-          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
           - "/actionInventory/actions/[]/evidence: absent"
           - "/actionInventory/actions/[]/commitEvidence: []"
           - "/actionInventory/actions/[]/effects/[]/operation: create"
@@ -4555,7 +4598,6 @@ projects:
           - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: service"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
-          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
@@ -4567,6 +4609,7 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
       - id: bob-reads-the-smithy
         outcome: allowed
         send:
@@ -4574,7 +4617,12 @@ projects:
           principal: bob
           method: GET
           path: /v1/records/businesses/{smithy}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validFromColumn: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validUntilColumn: absent"
+          - "/recordTypes/*/membership/validity: absent"
       - id: service-claims-the-smithy-again
         outcome: refused
         send:
@@ -4627,6 +4675,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: reference"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/onDelete: restrict"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
       - id: service-ends-the-link-of-the-mill
         outcome: refused
         send:
@@ -4645,6 +4694,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: reference"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/onDelete: restrict"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
       - id: steward-ends-the-link-of-the-mill-again
         outcome: refused
         send:
@@ -4688,7 +4738,6 @@ projects:
           path: /v1/actions/claim-business
           body: {input: {businessId: "{mill}", proof: DDDDDDDDDD, principal: carol}}
         exercises:
-          - "/recordTypes/*/constraints/*/activeOnly: true"
           - "/recordTypes/*/constraints/*/when/equals: (boolean)"
       - id: carol-reads-the-mill
         outcome: allowed
