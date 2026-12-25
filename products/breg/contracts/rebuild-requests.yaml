@@ -3149,6 +3149,7 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/membershipRecordType"
           - "/timezone: UTC"
+          - "/actionInventory/actions/[]/requires/[]/reason"
           - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetDays: absent"
           - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetMonths: absent"
       - id: dora-asks-for-the-conditions-to-close-the-filing-of-tomorrow
@@ -3171,6 +3172,7 @@ projects:
           body: {input: {filing: "{filing-of-birch}"}, preconditions: "{close-filing-of-tomorrow}"}
         exercises:
           - "/timezone: UTC"
+          - "/actionInventory/actions/[]/requires/[]/reason"
           - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetDays: absent"
           - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetMonths: absent"
       - id: dora-files-for-alder-after-closing
@@ -3186,6 +3188,28 @@ projects:
           - "/recordTypes/*/constraints/*/when/equals: (boolean)"
           - "/recordTypes/*/constraints/*/when/in: absent"
           - "/recordTypes/*/constraints/*/when/isNull: absent"
+
+      # An Action that names an organization needs a mandate for it.
+      - id: dora-files-a-closed-report-for-birch
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/file-closed-report
+          body: {input: {organization: "{birch}", subject: Closed report, filedOn: "{today}"}}
+        exercises:
+          - '/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/field: "id"'
+      - id: dora-files-a-closed-report-for-cedar
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/file-closed-report
+          body: {input: {organization: "{cedar}", subject: Closed report, filedOn: "{today}"}}
+        exercises:
+          - '/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/field: "id"'
 
       # A mandate that the registrar makes inactive no longer counts.
       - id: registrar-ends-the-mandate-for-alder
