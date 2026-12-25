@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve a verified draft to the ordinary compiler's input in memory.
 //! The stored BPMN is the only source of routes and remains non-executable.
-use super::super::{lines, question::CHANGES_REQUESTED_EXIT, AuthoredMapping, Member};
+use super::super::{
+    lines,
+    question::{Purpose, CHANGES_REQUESTED_EXIT},
+    AuthoredMapping, Member,
+};
 use super::{
     located::{listed, misplaced, named, offered, only_result, results, worded},
     refusal, Choices, Installation, Offers, Placement, Preview, Starts, WhenLate,
@@ -105,12 +109,13 @@ fn explain_missing(
                 .roles
                 .iter()
                 .map(|role| {
+                    let shown = installed.and_then(|offer| offer.shown_label(role));
                     let title = installed.and_then(|offer| {
                         let mut facts = offer.facts().into_iter();
                         let fact = facts.find(|&fact| offer.fact_name(fact) == *role)?;
                         offer.contract(fact).ok()?["title"].as_str()
                     });
-                    format!("\"{}\"", title.unwrap_or(role))
+                    format!("\"{}\"", title.or(shown.as_deref()).unwrap_or(role))
                 })
                 .collect::<Vec<_>>()
                 .join(" and ");
@@ -971,6 +976,10 @@ pub(super) fn prepare(
         .iter()
         .filter_map(|p| Some((p.id.as_str(), offers[p.selected()].work.own.as_ref()?)))
         .collect::<BTreeMap<_, _>>();
+    let decides = |id: &str| {
+        let ask = offered(id, choices, offers).and_then(|offer| offer.ask());
+        ask.is_some_and(|ask| ask.purpose == Purpose::Approval)
+    };
     for (id, sources) in &preview.resolved {
         // A disposition keeps a direct fields mapping so `ifUnchanged` sees
         // the reviewed record's `/data/recordId`. A post-disposition service
@@ -1003,12 +1012,13 @@ pub(super) fn prepare(
                 &read,
                 &answers,
                 distinct,
+                decides(id),
             )?;
         }
     }
     // Bind each use of an answer to the exit that supplies it, so that the
     // compiler also refuses a route that arrives without the answer. An order
-    // can need a decision as well.
+    // can need a decision as well. A decision needs no answer that it shows.
     for placement in &choices.placements {
         let activity = &candidate["workflow"]["activities"][&placement.id];
         let ordered = preview.order_links.contains_key(&placement.id);
@@ -1017,7 +1027,12 @@ pub(super) fn prepare(
         }
         let decided = activity["requires"].as_array();
         let mut requires = decided.cloned().unwrap_or_default();
+        let installed = &offers[placement.selected()];
+        let needed = installed.facts();
         for source in preview.resolved.get(&placement.id).into_iter().flatten() {
+            if !needed.contains(&source.fact(installed.alias)) {
+                continue;
+            }
             if choices
                 .placements
                 .iter()

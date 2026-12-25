@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "day": {
+      "title": "Day of the event",
+      "type": "string"
+    },
+    "instructions": {
+      "maxLength": 2000,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "place": {
+      "title": "Place",
+      "type": "string"
+    },
+    "place-answer": {
+      "title": "Answer about the place",
+      "type": "string"
+    },
+    "place-reason": {
+      "title": "Reason about the place",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

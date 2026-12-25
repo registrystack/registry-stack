@@ -4,7 +4,7 @@
 //! the rest of the planner sees one kind of question.
 use super::{
     super::{
-        question::{part, supplier, About, REASON_FIELD, RESULT_FIELD},
+        question::{supplied, supplier, About},
         record_read::RECORD_ID,
         CoordinatorService, Fact, Offer,
     },
@@ -14,10 +14,7 @@ use super::{
     Starts,
 };
 use crate::{
-    authoring::{
-        procedure::packs::{Office, Part},
-        FieldName,
-    },
+    authoring::{procedure::packs::Office, FieldName},
     Result,
 };
 use registry_platform_yaml::{DisplayText, LocalId};
@@ -192,14 +189,8 @@ fn question<'a>(
             ),
             (None, Some(result)) => {
                 sources.push(&result.office);
-                let field = match result.part {
-                    Part::Answer => RESULT_FIELD,
-                    Part::Reason => REASON_FIELD,
-                };
-                (
-                    (supplier(&result.office), part(result.part)),
-                    FieldName(field.to_owned()),
-                )
+                let (pack, role, field) = supplied(result);
+                ((pack, role), FieldName(field.to_owned()))
             }
             (None, None) => return Err(refusal("Review the facts of this office.")),
         };

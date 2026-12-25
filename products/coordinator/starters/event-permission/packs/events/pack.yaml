@@ -3,7 +3,7 @@ kind: CoordinatorPack
 releaseKind: service
 publisher: permits-office
 id: event-applications
-version: 1.0.0
+version: 1.1.0
 entry: service.yaml
 members:
-  service.yaml: sha256:ec1ed231fcbafddc25c475e6c65b2fcac14a0169d6caeb3a371efd82093949df
+  service.yaml: sha256:dd3b4a6dda31e4186ee645aa580a94c7cbb0073afe2aa809a151a2d175300c0f

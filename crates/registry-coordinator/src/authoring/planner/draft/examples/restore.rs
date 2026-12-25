@@ -6,7 +6,7 @@ use super::{
     DEADLINE_RESULT, PENDING_EXIT,
 };
 use crate::{
-    authoring::planner::{event::SAMPLE_TIME, record_read::NEXT_EXIT},
+    authoring::planner::{event::SAMPLE_TIME, question::Purpose, record_read::NEXT_EXIT},
     Result,
 };
 use registry_platform_yaml::{LocalId, Reader};
@@ -83,8 +83,10 @@ pub(in crate::authoring::planner::draft) fn restore(
         let installed = offers.get(placement.selected()).ok_or_else(invalid)?;
         let sent = || {
             let input = &bindings[&placement.id]["input"];
+            let ask = installed.ask();
+            let decides = ask.is_some_and(|ask| ask.purpose == Purpose::Approval);
             let supplied = |visit: &str, path: &str| {
-                super::supplied(choices, offers, &predictions, visit, path)
+                super::supplied(choices, offers, &predictions, (visit, path), decides)
             };
             asked::request(input, &start, &supplied)
         };

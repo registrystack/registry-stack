@@ -268,7 +268,7 @@ fn each_start_value_that_breaks_its_limit_is_named() {
         ),
         (
             "/start/contentDigest",
-            "Content fingerprint: expected a string matching ^sha256:[0-9a-f]{64}$.",
+            "Version seal: expected a string matching ^sha256:[0-9a-f]{64}$.",
         ),
     ];
     let check = |report: &Value, file: &str, entry: &str| {

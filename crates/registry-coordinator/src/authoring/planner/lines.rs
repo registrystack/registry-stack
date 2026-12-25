@@ -7,6 +7,15 @@ use crate::definition::TimeLimit;
 /// The result that every question of an owner has beside the owner's answers.
 pub(super) const COULD_NOT_DO: &str = "Could not do it";
 
+/// What the office that decides reads when the other office did not answer.
+pub(super) const NOT_CHECKED: &str = "Could not do this check";
+pub(super) const CLOSED: &str = "Closed without an answer";
+
+/// What it reads when the service shows an answer that this step cannot have.
+pub(super) const NOT_ASKED: &str = "This office was not asked.";
+pub(super) const NOT_ALWAYS_ASKED: &str =
+    "Not every case asks this office, so its answer is not shown here.";
+
 /// The end of a case that waited for an office until its own limit.
 pub(super) const CASE_LIMIT: &str = "The case reached its limit";
 

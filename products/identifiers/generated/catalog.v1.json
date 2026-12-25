@@ -7734,7 +7734,7 @@
       "description": "Registry Coordinator installed release dependencies JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "c9ce000c61f477f809f50d949c5f41d6266313351246f2b312eab20f22a6cbbe"
+        "sha256": "e35cdd880e593907dbac0222bf2bc9ea3bfcc87ee7c5a99d35a48dd3d58c104a"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/dependencies.schema.json",
@@ -7770,7 +7770,7 @@
       "description": "Registry Coordinator release manifest JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "c9ce000c61f477f809f50d949c5f41d6266313351246f2b312eab20f22a6cbbe"
+        "sha256": "e35cdd880e593907dbac0222bf2bc9ea3bfcc87ee7c5a99d35a48dd3d58c104a"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/pack.schema.json",
@@ -7824,11 +7824,11 @@
       "description": "Registry Coordinator service contract JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/planner.rs",
-        "sha256": "6ac35367565d26089827f59ce056e58f315df0b355d3edc115e914320a2b70b5"
+        "sha256": "65f659ced252c3fa73ba03d0d929b9df557232980009d52457b929b0f7acb1d1"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/service.schema.json",
-        "sha256": "94e31e808d2e518bde56ab7df99d2f245f46ae8735566d663b18858db2b2dc82",
+        "sha256": "fb8607c852386b55776b764809deb915ff65bbcc1e1297ddfee8f5e88b8e50a7",
         "mediaType": "application/schema+json"
       }
     },

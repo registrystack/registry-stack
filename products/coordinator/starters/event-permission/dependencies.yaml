@@ -23,5 +23,5 @@ releases:
   events:
     publisher: permits-office
     id: event-applications
-    version: 1.0.0
-    digest: sha256:ddaf653a6102c9668ea83674ce334190bb893d9e18f43924bd298f5da6a89bbf
+    version: 1.1.0
+    digest: sha256:7cbc304408e4da533f66bb9f09cd039ed94571ee969f0061301f6de45d0b7e4b

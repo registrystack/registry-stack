@@ -193,7 +193,7 @@ fn the_fields_of_a_case_have_their_names_and_limits_beside_them() {
     );
     assert_eq!(
         about["contentDigest"],
-        json!({"label":"Content fingerprint","limits":{"pattern":"^sha256:[0-9a-f]{64}$"}})
+        json!({"label":"Version seal","limits":{"pattern":"^sha256:[0-9a-f]{64}$"}})
     );
     let fields = report["exampleFields"]["start"].as_array().unwrap();
     assert_eq!(about.as_object().unwrap().len(), fields.len());

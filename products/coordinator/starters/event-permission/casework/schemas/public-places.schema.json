@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "day": {
+      "title": "Day of the event",
+      "type": "string"
+    },
+    "event-name": {
+      "title": "Name of the event",
+      "type": "string"
+    },
+    "instructions": {
+      "maxLength": 2000,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "place": {
+      "title": "Place",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

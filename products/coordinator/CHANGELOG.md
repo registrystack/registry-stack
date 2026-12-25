@@ -277,12 +277,27 @@
     procedure, play the cases and save the next version. Package that one.
   - The warning `procedure.order.approval-used-again` names an order that can run
     twice after one approval.
-- The starter `officer-decision` calls the digest of a submitted version "Version seal"
-  and no longer "Content fingerprint". In `officer-answer`, "Plan fingerprint" is now
-  "Plan seal".
-- The services of three starters have a new version and digest: `laboratory-order`
-  1.1.0, `officer-answer` and `officer-decision` 1.0.1. A copy that you made before
-  stays as it is.
+- A decision can show what another office answered to a question of the owner.
+  `review.resultsOf` in `service.yaml` lists the office and the part, `answer` or
+  `reason`. The answer comes with its question in quotation marks, and also says that
+  the office could not do the check or that the request was closed. If a procedure
+  does not ask that office, a fixed text says so. The new warning
+  `procedure.decision.answer-not-shown` names a decision that only some ways reach
+  with an answer, and the question that is left out.
+  `procedure.decision.answer-about-other-information` names a decision about other
+  information than the question was. The approval policy has to list each name in its
+  display schema, without requiring the one of a reason. Services without
+  `resultsOf` and their versions stay as they are.
+- The starter `event-permission` contains one Casework project with the policies
+  of its three offices, and `service.yaml` pins the digest of its decision policy.
+  It also has an activity that issues the permit after the approval, and its
+  decision shows the answer of the fire safety office. (#3664)
+- The starters `event-permission` and `officer-decision` call the digest of a
+  submitted version "Version seal" and no longer "Content fingerprint". In
+  `officer-answer`, "Plan fingerprint" is now "Plan seal".
+- The services of four starters have a new version and digest: `event-permission` and
+  `laboratory-order` 1.1.0, `officer-answer` and `officer-decision` 1.0.1. A copy
+  that you made before stays as it is.
 
 ## 0.62.0
 
