@@ -383,7 +383,7 @@ pub(crate) fn generate_artifacts(
 }
 
 /// Compiled function assets already exclude executable bytes and local paths.
-fn sanitized_effective_model(model: &EffectiveModel<'_>) -> Result<Value, Diagnostic> {
+pub(crate) fn sanitized_effective_model(model: &EffectiveModel<'_>) -> Result<Value, Diagnostic> {
     use crate::contract::presentation::{retain_compiled_display, LegacyDisplay};
 
     let mut value = serde_json::to_value(model).map_err(|_| canonicalization_error())?;

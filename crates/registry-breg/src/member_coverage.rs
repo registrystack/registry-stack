@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! For which parts of a compiled model the release rehearsal has a request.
 //!
-//! [`unproven_members`] reads the raw `compiled/effective-model.json` of a
+//! [`unproven_members`] reads the raw effective model and access inventory of a
 //! package and lists what it uses and no rehearsal request names. It reads
 //! raw JSON, because the model types of this release would refuse or translate
 //! a member they do not know.
@@ -26,6 +26,8 @@
 //! - An entry of [`ANSWER_FILTERS`] or [`EVENT_FILTERS`] needs an allowed request
 //!   whose answer or event lacks something.
 //! - A member or value that the model types do not know is never proven.
+//! - The right to check mandates stands only in the access inventory. It is never
+//!   proven, because no request shows a check that says yes.
 //!
 //! The gate reads the entries of the committed `coverage.json` one by one. A
 //! member that a later release adds is not proven until its own line is there,
@@ -37,7 +39,8 @@
 //! compared, but the answer names only its place.
 //!
 //! The answer covers single features. It does not see a combination of them,
-//! nor the text of a script, an SQL file or a pattern.
+//! nor the text of a script, an SQL file or a pattern. It does not see every
+//! route either, so a test requires a request for each kind of route.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -66,13 +69,31 @@ static COVERAGE: LazyLock<Coverage> = LazyLock::new(|| {
         .expect("the committed member coverage is valid")
 });
 
-/// What a raw effective model uses and no rehearsal request names, sorted.
+/// What a package uses and no rehearsal request names, sorted. The arguments are
+/// its raw `effective-model.json` and `inventories/access.json`.
 ///
 /// Empty means that the requests file names a request for every part that
 /// counts. This check does not test whether the request shows it, and it looks at
 /// each part alone. A text for an operator must state both limits.
-pub fn unproven_members(effective_model: &Value) -> Vec<String> {
-    COVERAGE.unproven_members(effective_model)
+pub fn unproven_members(effective_model: &Value, access_inventory: &Value) -> Vec<String> {
+    COVERAGE.unproven_package(effective_model, access_inventory)
+}
+
+/// What the access inventory holds beside `entries`, which follow from the
+/// access profiles in the effective model.
+fn unproven_rights(access_inventory: &Value) -> BTreeSet<&'static str> {
+    let Some(members) = access_inventory.as_object() else {
+        return BTreeSet::from(["/accessInventory: (unknown value)"]);
+    };
+    members
+        .iter()
+        .filter_map(|(member, value)| match member.as_str() {
+            "entries" => None,
+            "mandateChecks" if value.as_array().is_some_and(Vec::is_empty) => None,
+            "mandateChecks" => Some("/accessInventory/mandateChecks"),
+            _ => Some("/accessInventory: (unknown members or values)"),
+        })
+        .collect()
 }
 
 /// The features that `unproven` entries are about, in words of an operator.
@@ -290,6 +311,14 @@ impl Uses {
 }
 
 impl Coverage {
+    fn unproven_package(&self, effective_model: &Value, access_inventory: &Value) -> Vec<String> {
+        let mut unproven = self.unproven_members(effective_model);
+        let rights = unproven_rights(access_inventory);
+        unproven.extend(rights.into_iter().map(str::to_owned));
+        unproven.sort();
+        unproven
+    }
+
     fn unproven_members(&self, effective_model: &Value) -> Vec<String> {
         let Uses { entries, unknown } = self.model.uses(effective_model);
         entries

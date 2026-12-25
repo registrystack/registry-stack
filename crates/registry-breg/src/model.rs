@@ -3035,6 +3035,82 @@ impl CompiledRegistry {
     pub fn revision(&self) -> &str {
         &self.revision
     }
+
+    /// The parts of this registry that stand in its effective model.
+    ///
+    /// `member_coverage` reads the effective model of a package. This takes the
+    /// registry apart by name, so a new field does not compile here until it
+    /// stands in the effective model, or has a reason why the coverage does not
+    /// need it there.
+    #[cfg(test)]
+    pub(crate) fn effective_model(&self) -> crate::artifacts::EffectiveModel<'_> {
+        let Self {
+            registry_id,
+            version,
+            default_language,
+            display,
+            timezone,
+            review_authorities,
+            datasets,
+            access_profile_displays,
+            // Only the revision of the source. It names the package and allows
+            // nothing.
+            package: _,
+            manifest_projection,
+            module_order,
+            module_closure,
+            entities,
+            statistical_datasets,
+            external_views,
+            physical_names,
+            action_inventory,
+            // Follows from the Record types and their access profiles. A test
+            // also requires a rehearsal request for each kind of route.
+            route_inventory: _,
+            access_inventory,
+            metadata_inventory,
+            query_inventory,
+            event_delivery_inventory,
+            recipients,
+            // Follows from the Record types, physical names, Actions and mandate
+            // checks.
+            ddl: _,
+            // The files made from all other parts.
+            artifacts: _,
+            // Remarks of the compiler for the author.
+            findings: _,
+            // A digest of the files.
+            revision: _,
+        } = self;
+        let CompiledAccessInventory {
+            // Follow from the access profiles of the Record types.
+            entries: _,
+            // The coverage reads them in the access inventory of the package.
+            mandate_checks: _,
+        } = access_inventory;
+        crate::artifacts::EffectiveModel {
+            registry_id,
+            version,
+            default_language,
+            display,
+            timezone: timezone.as_deref(),
+            review_authorities,
+            datasets,
+            access_profiles: access_profile_displays,
+            manifest_projection: manifest_projection.as_ref(),
+            module_order,
+            module_closure,
+            entities,
+            statistical_datasets,
+            external_views,
+            physical_names,
+            action_inventory,
+            metadata_inventory,
+            query_inventory,
+            event_delivery_inventory,
+            recipients,
+        }
+    }
 }
 
 pub(crate) fn display_is_empty(display: &crate::contract::DisplaySource) -> bool {
