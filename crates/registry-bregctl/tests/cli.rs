@@ -11280,6 +11280,15 @@ fn apply_and_migration_reconcile_enforce_shared_operator_reference_grammar() {
             "apply.operator-reference.refused",
         ),
         (
+            &[
+                "apply",
+                "--unattended",
+                "--expected-digest",
+                mismatched_digest.as_str(),
+            ],
+            "apply.operator-reference.refused",
+        ),
+        (
             &["migration", "reconcile"][..],
             "migration.reconcile.operator-reference.refused",
         ),
@@ -11832,6 +11841,7 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
     }
     // Each of these is a person's decision, so none goes with an apply that
     // runs with no person present.
+    let digest = format!("sha256:{}", "0".repeat(64));
     for decision in [
         &["--initial"][..],
         &["--backup", "migrations/backup.json=/backup.json"],
@@ -11846,10 +11856,16 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
             "--package",
             "/package",
             "--unattended",
+            "--operator-reference",
+            "pipeline-run-4711",
+            "--expected-digest",
+            &digest,
         ];
         arguments.extend(decision);
         let output = bregctl(&arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        let message = json_stdout(&output)["diagnostics"][0]["message"].to_string();
+        assert!(message.contains("conflicting use of"), "{message}");
     }
 
     for arguments in [
@@ -11908,6 +11924,74 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
         assert_eq!(
             serde_json::from_str::<Value>(&rendered).unwrap()["diagnostics"][0]["code"],
             "usage.invalid"
+        );
+    }
+}
+
+/// Nobody watches an apply that runs with no person present, so the command
+/// line names the job for the audit journal and the package that is meant.
+/// The refusal comes before the runtime file or the package is opened.
+#[test]
+fn an_unattended_apply_requires_its_operator_reference_and_expected_digest() {
+    const CANARY: &str = "pipeline-run-canary-4711";
+    const REFERENCE: &str = "--operator-reference <REFERENCE>";
+    const DIGEST: &str = "--expected-digest <SHA256_DIGEST>";
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let runtime = directory.path().join("missing-runtime.yaml");
+    let package = directory.path().join("missing-package");
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let reference = ["--operator-reference", CANARY];
+    let expected = ["--expected-digest", digest.as_str()];
+    let apply = |format: &str, options: &[&[&str]]| {
+        let mut arguments = vec!["--format", format, "apply"];
+        arguments.extend(["--runtime-config", path(&runtime)]);
+        arguments.extend(["--package", path(&package)]);
+        arguments.extend(options.concat());
+        bregctl(&arguments)
+    };
+    let unattended = ["--unattended"];
+
+    for (options, missing) in [
+        (vec![&unattended[..], &expected], REFERENCE.to_owned()),
+        (vec![&unattended[..], &reference], DIGEST.to_owned()),
+        (vec![&unattended[..]], format!("{REFERENCE}, {DIGEST}")),
+    ] {
+        let machine = apply("json", &options);
+        assert_eq!(machine.status.code(), Some(2), "{machine:?}");
+        assert!(machine.stderr.is_empty(), "{machine:?}");
+        let report = json_stdout(&machine);
+        assert_eq!(report["diagnostics"][0]["code"], "usage.invalid");
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert_eq!(
+            message.lines().next(),
+            Some(format!("missing required argument {missing}").as_str())
+        );
+        assert!(!message.contains(CANARY), "{message}");
+
+        let human = apply("human", &options);
+        assert_eq!(human.status.code(), Some(2), "{human:?}");
+        let stderr = String::from_utf8(human.stderr).expect("usage error is UTF-8");
+        assert!(
+            stderr.starts_with(&format!("error: missing required argument {missing}\n")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(CANARY), "{stderr}");
+    }
+
+    // With both, and without the option, the command line is complete: the
+    // refusal is about the runtime file, which does not exist.
+    for options in [
+        vec![&unattended[..], &reference, &expected],
+        vec![&reference[..]],
+        vec![&expected[..]],
+        vec![],
+    ] {
+        let output = apply("json", &options);
+        assert_eq!(output.status.code(), Some(3), "{options:?}: {output:?}");
+        assert_eq!(
+            json_stdout(&output)["diagnostics"][0]["code"],
+            "platform.runtime-config.unavailable"
         );
     }
 }

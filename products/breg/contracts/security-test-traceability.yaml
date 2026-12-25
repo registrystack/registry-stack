@@ -416,6 +416,9 @@ traceability:
   - {id: BREG-SEC-340, state: enforced, negativeId: BREG-NEG-340, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: startup_and_check_refuse_unknown_policy_layout}}
   - {id: BREG-SEC-341, state: enforced, negativeId: BREG-NEG-341, negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: each_policy_role_reaches_only_what_its_own_grant_admits}}
   # Unattended apply proof: crates/registry-bregctl/tests/provision_postgres.rs::a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own
+  # Unattended state proof: crates/registry-breg/tests/postgres_migration.rs::real_postgres_an_apply_over_another_state_than_its_plan_is_refused and real_postgres_a_successor_over_a_changed_database_is_named_before_it_begins
+  # Unattended predecessor grants proof: crates/registry-breg/tests/postgres_migration.rs::real_postgres_a_successor_with_a_first_dataset_finds_no_changed_database and crates/registry-breg/tests/role_scoped_ddl.rs::a_predecessor_catalog_leaves_out_the_grants_of_a_successor_only_filter
+  # Unattended command line proof: crates/registry-bregctl/tests/cli.rs::an_unattended_apply_requires_its_operator_reference_and_expected_digest
   - {id: BREG-SEC-342, state: enforced, negativeId: BREG-NEG-342, negativeTest: {path: crates/registry-breg/src/unattended/tests.rs, name: a_document_that_differs_across_releases_needs_a_person}}
   # Row policy comparison proof under one role: crates/registry-breg/tests/postgres_startup.rs::one_role_starts_only_over_the_policies_this_release_computes
   - {id: BREG-SEC-343, state: enforced, negativeId: BREG-NEG-343, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: a_separate_runtime_role_starts_only_over_the_policies_this_release_computes}}

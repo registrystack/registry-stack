@@ -43,10 +43,10 @@ use registry_breg::migration_reconcile::{
     UNRESOLVABLE_CATALOG_UNMATCHED, UNRESOLVABLE_LEDGER_DIFFERS, UNRESOLVABLE_STEPS_COMMITTED,
 };
 use registry_breg::package::{
-    compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeClass,
-    CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline, PackageBuildRequest,
-    PackageLoadContext, PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
-    PreparedPackage, VerifiedPackage,
+    compiled_registry_change_set, load_package, load_predecessor_package, prepare_package,
+    CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
+    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageModuleSource,
+    PackageSourceFile, PreparedPackage, VerifiedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{
     begin_record_transaction, find_runtime_write_authority_for_test, index_revisions_for_test,
@@ -56,9 +56,11 @@ use registry_breg::postgres::{
     RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome, RuntimeWriteAuthority,
     SuccessorMigrationRehearsal,
 };
+use registry_breg::unattended::unattended_reasons;
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
 use registry_platform_crypto::field_encryption::ENVELOPE_MEMBER_TAG;
 use serde::Serialize;
@@ -3601,26 +3603,33 @@ async fn real_postgres_a_repeated_apply_finishes_the_open_activation_of_the_acti
         .admin
         .batch_execute(&format!(
             "REVOKE SELECT ON {table} FROM {runtime};
-             ALTER TABLE {table} ADD COLUMN foreign_column integer"
+             CREATE FUNCTION public.refuse_ddl_in_maintenance() RETURNS event_trigger
+                 LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF (SELECT maintenance_status <> 'ready' FROM registry_internal.registry_state)
+                 THEN
+                     RAISE EXCEPTION 'refused' USING ERRCODE = 'P0001';
+                 END IF;
+             END
+             $$;
+             CREATE EVENT TRIGGER refuse_ddl_in_maintenance ON ddl_command_end
+                 WHEN TAG IN ('CREATE POLICY')
+                 EXECUTE FUNCTION public.refuse_ddl_in_maintenance()"
         ))
         .await
-        .expect("the administrator takes a grant away and adds a column");
+        .expect("the administrator takes a grant away, and the activation cannot finish");
     let role_change = ApplyPrecondition::RoleChange { current: &initial };
-    let stopped = apply(&database, &package, role_change)
+    apply(&database, &package, role_change)
         .await
-        .expect_err("the activation refuses the added column");
-    assert!(matches!(
-        stopped,
-        MigrationError::SchemaFingerprintMismatchAfterMaintenance { .. }
-    ));
+        .expect_err("the activation stops after it began");
     database
         .admin
         .batch_execute(&format!(
-            "ALTER TABLE {table} DROP COLUMN foreign_column;
+            "DROP EVENT TRIGGER refuse_ddl_in_maintenance;
              GRANT SELECT ON {table} TO {runtime}"
         ))
         .await
-        .expect("the administrator drops the column and gives the grant back");
+        .expect("the administrator lets it finish and gives the grant back");
     let status = || async {
         read_activation_status(
             &database.migration_config,
@@ -3658,6 +3667,22 @@ async fn real_postgres_a_repeated_apply_finishes_the_open_activation_of_the_acti
             .await
             .expect_err("an open activation is not an unchanged database"),
         MigrationError::NotAtTarget
+    );
+    // Nor is it the state of a plan that resumes nothing.
+    let mut resumes_nothing = planned.clone();
+    resumes_nothing.resumes_activation_id = None;
+    assert_eq!(
+        apply_verified_package_with_report(
+            request(
+                &database,
+                &package,
+                ApplyPrecondition::RoleChange { current: &initial }
+            )
+            .with_expected_plan(&resumes_nothing),
+        )
+        .await
+        .expect_err("the plan did not name the open activation"),
+        MigrationError::PlanOutdated
     );
     assert_eq!(plan_durable_state(&database).await, before);
 
@@ -3928,6 +3953,412 @@ async fn real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_r
     database.cleanup().await;
 }
 
+/// An apply that expects the state of one plan refuses every other state it
+/// finds under its lock and writes nothing, whichever way the state changed.
+/// Over the state of the plan it activates, and at the target it answers
+/// that nothing changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_an_apply_over_another_state_than_its_plan_is_refused() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    let role_change = || ApplyPrecondition::RoleChange { current: &initial };
+    let planned = || async {
+        plan(&database, &package, role_change(), false)
+            .await
+            .expect("the active package plans")
+    };
+    let apply_expecting = |plan| {
+        apply_verified_package_with_report(
+            request(&database, &package, role_change()).with_expected_plan(plan),
+        )
+    };
+    let revoke = format!("REVOKE SELECT ON {table} FROM {runtime}");
+    let grant = format!("GRANT SELECT ON {table} TO {runtime}");
+
+    let nothing_pending = planned().await;
+    assert_eq!(nothing_pending.activation, PlannedActivation::AlreadyActive);
+    let policy = outdate_a_row_policy(&database, &package).await;
+    let only_policies = planned().await;
+    assert!(only_policies.only_row_policies);
+    let refused = |plan, change: &'static str| {
+        let (database, applied) = (&database, apply_expecting(plan));
+        async move {
+            let before = plan_durable_state(database).await;
+            let audited = database.activation_audit_entries().len();
+            assert_eq!(
+                applied.await.expect_err(change),
+                MigrationError::PlanOutdated,
+                "{change}"
+            );
+            assert_eq!(plan_durable_state(database).await, before, "{change}");
+            assert_eq!(database.activation_audit_entries().len(), audited);
+        }
+    };
+    refused(
+        &nothing_pending,
+        "a row policy is outdated since a plan with nothing pending",
+    )
+    .await;
+    database
+        .admin
+        .batch_execute(&revoke)
+        .await
+        .expect("the administrator takes a grant away");
+    refused(
+        &only_policies,
+        "a grant is lost since a plan with only row policies",
+    )
+    .await;
+    database
+        .admin
+        .batch_execute(&grant)
+        .await
+        .expect("the administrator gives the grant back");
+
+    let ApplyOutcome::Activated(applied) = apply_expecting(&only_policies)
+        .await
+        .expect("the state of the plan is activated")
+    else {
+        panic!("installing row policies is an activation");
+    };
+    assert_eq!(applied.repaired_row_policies, [policy]);
+    let repaired = ApplyPrecondition::RoleChange {
+        current: &applied.identity,
+    };
+    let repeated = apply_verified_package_with_report(
+        request(&database, &package, repaired).with_expected_plan(&only_policies),
+    )
+    .await
+    .expect("a database at the target is answered");
+    assert!(matches!(repeated, ApplyOutcome::Unchanged(_)));
+    database.cleanup().await;
+}
+
+/// The plan of a successor names what differs from the active package's
+/// database, because the activation is no repair of it: a lost runtime grant is
+/// for an apply of the active package, and a foreign claim stays. An apply that
+/// expects a plan refuses a difference that came after it. An apply with no
+/// expected plan is a person's, and activates over a lost grant on a Record
+/// table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_begins() {
+    let mut added = counted_project();
+    added["recordTypes"]["asset"]["fields"]
+        .as_array_mut()
+        .expect("the Record type lists its fields")
+        .push(serde_json::json!({
+            "id": "note", "type": "string", "maximumLength": 16, "classification": "internal"
+        }));
+    let SuccessorOfOwnRelease {
+        database,
+        predecessor,
+        active,
+        successor,
+    } = successor_of_own_release(&counted_project(), &added).await;
+    database.provision_policy_roles(successor.registry()).await;
+    let precondition = || ApplyPrecondition::Successor { current: &active };
+    let planned = || async {
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                &successor,
+                deployment(),
+                precondition(),
+                ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                timeouts(),
+            )
+            .with_verified_predecessor(&predecessor),
+        )
+        .await
+        .expect("the successor plans")
+    };
+    let applying =
+        || request(&database, &successor, precondition()).with_verified_predecessor(&predecessor);
+    let reasons = |plan: &ActivationPlan| -> Vec<&'static str> {
+        unattended_reasons(plan, &successor, Some(&predecessor))
+            .iter()
+            .map(|reason| reason.code)
+            .collect()
+    };
+
+    let ordinary = planned().await;
+    assert_eq!(ordinary.activation, PlannedActivation::Successor);
+    assert_eq!(ordinary.active_catalog_finding, None);
+    assert!(reasons(&ordinary).is_empty(), "{:?}", reasons(&ordinary));
+
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    let live = live_database_oid(&database).await;
+    let claim = "UPDATE registry_internal.registry_state SET database_oid =";
+    let revoke = format!("REVOKE SELECT ON {table} FROM {runtime}");
+    let index = "UPDATE pg_catalog.pg_index SET indisvalid =";
+    let timer_index = "WHERE indexrelid = 'registry_internal.registry_record_timer_generations_due_idx'::pg_catalog.regclass";
+    for (change, restore, expected) in [
+        (
+            revoke.clone(),
+            format!("GRANT SELECT ON {table} TO {runtime}"),
+            "run `bregctl apply` with the active package, which gives it back",
+        ),
+        (
+            format!("{claim} 1 WHERE singleton"),
+            format!("{claim} {live} WHERE singleton"),
+            "`bregctl instance-claim adopt`",
+        ),
+        (
+            format!("ALTER ROLE {runtime} BYPASSRLS"),
+            format!("ALTER ROLE {runtime} NOBYPASSRLS"),
+            "NOBYPASSRLS",
+        ),
+        (
+            format!("ALTER TABLE {table} ADD COLUMN foreign_column integer"),
+            format!("ALTER TABLE {table} DROP COLUMN foreign_column"),
+            "find out who changed the database",
+        ),
+        (
+            format!("{index} false {timer_index}"),
+            format!("{index} true {timer_index}"),
+            "When pg_stat_progress_create_index shows no build of it",
+        ),
+    ] {
+        database
+            .admin
+            .batch_execute(&change)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {change}: {error}"));
+        let before = plan_durable_state(&database).await;
+        let audited = database.activation_audit_entries().len();
+        let named = planned().await;
+        assert_eq!(named.activation, PlannedActivation::Successor);
+        assert_eq!(
+            reasons(&named),
+            ["breg.unattended.package-not-servable"],
+            "{change}"
+        );
+        let finding = named.active_catalog_finding.expect("the plan names it");
+        assert!(finding.contains(expected), "{finding}");
+        assert_eq!(
+            apply_verified_package_with_report(applying().with_expected_plan(&ordinary))
+                .await
+                .expect_err("the plan was made before the change"),
+            MigrationError::PlanOutdated,
+            "{change}"
+        );
+        assert_eq!(plan_durable_state(&database).await, before, "{change}");
+        assert_eq!(database.activation_audit_entries().len(), audited);
+        database
+            .admin
+            .batch_execute(&restore)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {restore}: {error}"));
+    }
+    assert_eq!(planned().await, ordinary);
+
+    database
+        .admin
+        .batch_execute(&revoke)
+        .await
+        .expect("the administrator takes a grant away");
+    let ApplyOutcome::Activated(applied) = apply_verified_package_with_report(applying())
+        .await
+        .expect("a person's apply activates")
+    else {
+        panic!("a successor is an activation");
+    };
+    assert_eq!(applied.identity.package_digest, successor.package_digest());
+    let granted: bool = database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.has_table_privilege($1, $2, 'SELECT')",
+            &[&runtime, &table],
+        )
+        .await
+        .expect("the grant reads")
+        .get(0);
+    assert!(
+        granted,
+        "the activation reissues the grants on Record tables"
+    );
+    database.cleanup().await;
+}
+
+/// The first statistical dataset on a Record type gives its readers grants the
+/// active package never had. The plan of the successor compares the database
+/// with the grants of the active package, so it finds nothing changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_successor_with_a_first_dataset_finds_no_changed_database() {
+    let mut counted = counted_project();
+    counted["accessProfiles"]["reader"]["permissions"]["datasets"] =
+        serde_json::json!([{"dataset": "assets-by-month", "operations": ["read-live"]}]);
+    counted["statisticalDatasets"] = serde_json::json!({"assets-by-month": {
+        "recordType": "asset",
+        "population": {"field": "active", "equals": true},
+        "period": {
+            "type": "flow", "field": "event-date", "granularity": "month",
+            "firstPeriod": "2025-01"
+        },
+        "dimensions": ["active"],
+        "disclosure": {
+            "type": "minimum-count-and-rounding", "minimumCount": 5, "roundingBase": 5,
+            "contributor": {"type": "each-record"}
+        }
+    }});
+    let SuccessorOfOwnRelease {
+        database,
+        predecessor,
+        active,
+        successor,
+    } = successor_of_own_release(&counted_project(), &counted).await;
+    let own = ExpectedManagedCatalog::compiled(&compile_standalone(&counted_project()));
+    assert_ne!(ExpectedManagedCatalog::compiled(successor.registry()), own);
+    assert_eq!(
+        ExpectedManagedCatalog::compiled(
+            &successor
+                .registry()
+                .with_migration_baseline_schema(predecessor.migration_baseline())
+        ),
+        own
+    );
+
+    database.provision_policy_roles(successor.registry()).await;
+    let planned = plan_verified_package(
+        ApplyVerifiedPackageRequest::plan(
+            &database.migration_config,
+            &successor,
+            deployment(),
+            ApplyPrecondition::Successor { current: &active },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            timeouts(),
+        )
+        .with_verified_predecessor(&predecessor),
+    )
+    .await
+    .expect("the successor plans");
+    assert_eq!(planned.activation, PlannedActivation::Successor);
+    assert_eq!(planned.active_catalog_finding, None);
+    let reasons = unattended_reasons(&planned, &successor, Some(&predecessor));
+    assert!(!reasons.is_empty(), "a dataset is a person's decision");
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.code != "breg.unattended.package-not-servable"),
+        "{reasons:?}"
+    );
+    apply_verified_package_with_report(
+        request(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .with_verified_predecessor(&predecessor)
+        .with_expected_plan(&planned),
+    )
+    .await
+    .expect("the state of the plan is activated");
+    database.cleanup().await;
+}
+
+/// One Record type its reader counts, in a project without modules.
+fn counted_project() -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "migration-registry", "version": "1", "defaultLanguage": "en",
+            "canonicalBaseIri": "https://migration.example.test", "timezone": "UTC"
+        },
+        "package": {"sourceRevision": SOURCE_REVISION},
+        "datasets": {"migration-registry": {}},
+        "recordTypes": {"asset": {
+            "primaryDataset": "migration-registry", "route": "assets", "mutationMode": "mutable",
+            "fields": [
+                {"id": "active", "type": "boolean", "required": true, "classification": "internal"},
+                {"id": "event-date", "type": "date", "required": true, "classification": "internal"}
+            ]
+        }},
+        "accessProfiles": {"reader": {
+            "principalClaim": "principal", "requiredScopes": ["records:read"],
+            "permissions": {"records": [{
+                "recordType": "asset", "operations": ["list"],
+                "readableFields": ["active", "event-date"],
+                "filterableFields": ["active", "event-date"],
+                "allowCount": true, "rowBoundaries": "unrestricted"
+            }]}
+        }}
+    })
+}
+
+fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {
+    let bytes = serde_json::to_vec(project).expect("the project encodes");
+    let project = parse_project_yaml(&bytes).expect("the project parses");
+    compile_project(&project, &[], CompileProfile::Production).expect("the project compiles")
+}
+
+/// An active package and a successor of it, both built by this release.
+struct SuccessorOfOwnRelease {
+    database: TestDatabase,
+    predecessor: VerifiedPredecessorPackage,
+    active: ExpectedRegistryIdentity,
+    successor: VerifiedPackage,
+}
+
+/// Activates the project `from` in split mode and packages `to` after it.
+async fn successor_of_own_release(
+    from: &serde_json::Value,
+    to: &serde_json::Value,
+) -> SuccessorOfOwnRelease {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs the required extension");
+    let fingerprint = initial_fingerprint(&database, &compile_standalone(from)).await;
+    let target_fingerprint = initial_fingerprint(&database, &compile_standalone(to)).await;
+    let build = |project: &serde_json::Value, prior: Option<&str>, fingerprint: &str, plan| {
+        let mut request = build_request(Variant::Base, prior, fingerprint, plan);
+        request.project.bytes = serde_json::to_vec(project).expect("the project encodes");
+        request.modules.clear();
+        prepare_package(request).expect("the package prepares")
+    };
+    let published = publish_as(
+        build(
+            from,
+            None,
+            &fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ),
+        None,
+    );
+    let published = published.path().join("package");
+    let package = load_package(&published, &local_context()).expect("initial package loads");
+    let predecessor =
+        load_predecessor_package(&published, &local_context()).expect("it loads as a predecessor");
+    let active = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let successor = publish_and_load(
+        build(
+            to,
+            Some(&active.package_digest),
+            &target_fingerprint,
+            PackageMigrationPlanInput::SuccessorFromBaseline {
+                prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+            },
+        ),
+        local_context(),
+    );
+    SuccessorOfOwnRelease {
+        database,
+        predecessor,
+        active,
+        successor,
+    }
+}
+
 /// Gives the first compiled row policy another marker, and returns the policy
 /// as a report names it.
 async fn outdate_a_row_policy(database: &TestDatabase, package: &VerifiedPackage) -> String {
@@ -3981,22 +4412,20 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
     assert_eq!(alone.active_catalog_finding, None);
 
     let live = live_database_oid(&database).await;
+    let foreign_claim =
+        "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton";
+    let role = format!("`ALTER ROLE {runtime} NOBYPASSRLS`");
+    let adopt = "`bregctl instance-claim adopt`".to_owned();
     for (change, restore, expected) in [
         (
             format!("ALTER ROLE {runtime} BYPASSRLS"),
-            format!("ALTER ROLE {runtime} NOBYPASSRLS"),
-            format!("`ALTER ROLE {runtime} NOBYPASSRLS`"),
-        ),
-        (
-            format!("ALTER TABLE {table} ADD COLUMN foreign_column integer"),
-            format!("ALTER TABLE {table} DROP COLUMN foreign_column"),
-            "find out who changed the database".to_owned(),
-        ),
-        (
-            "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton"
-                .to_owned(),
             String::new(),
-            "`bregctl instance-claim adopt`".to_owned(),
+            vec![role.clone()],
+        ),
+        (
+            foreign_claim.to_owned(),
+            format!("ALTER ROLE {runtime} NOBYPASSRLS"),
+            vec![adopt.clone(), role],
         ),
     ] {
         database
@@ -4010,7 +4439,9 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
         let finding = planned
             .active_catalog_finding
             .unwrap_or_else(|| panic!("the plan names the finding of {change}"));
-        assert!(finding.contains(&expected), "{finding}");
+        for expected in expected {
+            assert!(finding.contains(&expected), "{finding}");
+        }
         assert_eq!(plan_durable_state(&database).await, before, "{change}");
         database
             .admin
@@ -4019,7 +4450,40 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
             .unwrap_or_else(|error| panic!("the administrator runs {restore}: {error}"));
     }
 
-    // The claim still names another database.
+    // The claim still names another database. A changed catalog beside it is
+    // refused before the activation begins, and plan names all of it.
+    let column = format!("ALTER TABLE {table} ADD COLUMN foreign_column integer");
+    database
+        .admin
+        .batch_execute(&column)
+        .await
+        .expect("the administrator adds a column");
+    let before = plan_durable_state(&database).await;
+    let audited = database.activation_audit_entries().len();
+    let named = planned().await;
+    assert_eq!(named.activation, PlannedActivation::AlreadyActive);
+    let named = named.active_catalog_finding.expect("the plan names them");
+    for expected in ["find out who changed the database", "lost a grant", &adopt] {
+        assert!(named.contains(expected), "{named}");
+    }
+    assert_eq!(
+        apply(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange { current: &initial },
+        )
+        .await
+        .expect_err("the activation could not finish over this catalog"),
+        MigrationError::ActivePackageNotServable(named)
+    );
+    assert_eq!(plan_durable_state(&database).await, before);
+    assert_eq!(database.activation_audit_entries().len(), audited);
+    database
+        .admin
+        .batch_execute(&format!("ALTER TABLE {table} DROP COLUMN foreign_column"))
+        .await
+        .expect("the administrator drops the column");
+
     let ApplyOutcome::Activated(applied) = apply_verified_package_with_report(request(
         &database,
         &package,
@@ -4065,6 +4529,178 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
         .expect("the database is at the target"),
         applied.identity
     );
+    database.cleanup().await;
+}
+
+/// An activation that gives a grant back installs the engine's own objects
+/// again and records a claim the database never had. So neither the plan nor
+/// the report asks a person to repair such an object or to adopt the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_the_report_of_an_activation_names_no_step_the_activation_took() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE SELECT ON {table} FROM {runtime};
+             DROP TABLE registry_internal.registry_record_timer_control;
+             UPDATE registry_internal.registry_state
+                SET system_identifier = NULL, database_oid = NULL,
+                    claimed_at = NULL, epoch = 0
+              WHERE singleton"
+        ))
+        .await
+        .expect("the administrator takes a grant, an engine table and the claim away");
+    let planned = plan(
+        &database,
+        &package,
+        ApplyPrecondition::RoleChange { current: &initial },
+        false,
+    )
+    .await
+    .expect("the active package plans");
+    assert_eq!(planned.activation, PlannedActivation::RoleChange);
+    assert_eq!(planned.active_catalog_finding, None);
+    let ApplyOutcome::Activated(applied) = apply_verified_package_with_report(request(
+        &database,
+        &package,
+        ApplyPrecondition::RoleChange { current: &initial },
+    ))
+    .await
+    .expect("the activation installs all of it") else {
+        panic!("giving a grant back is an activation");
+    };
+    assert_eq!(applied.finding, None);
+    assert_eq!(
+        apply(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange {
+                current: &applied.identity
+            },
+        )
+        .await
+        .expect("the database is at the target"),
+        applied.identity
+    );
+    database.cleanup().await;
+}
+
+/// The release that built the active package gives its lost grant back. A
+/// successor package of this release needs that grant first, so the finding
+/// that asks for one names that step before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_lost_grant_of_another_releases_package_names_that_release() {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs the required extension");
+    let base = compile_variant(Variant::Base);
+    let fingerprint = initial_fingerprint(&database, &base).await;
+    let prepared = prepare_package(build_request(
+        Variant::Base,
+        None,
+        &fingerprint,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    ))
+    .expect("initial package prepares");
+    let package = publish_and_load_as(prepared, local_context(), Some("0.0.1"));
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    database
+        .admin
+        .batch_execute(&format!("REVOKE SELECT ON {table} FROM {runtime}"))
+        .await
+        .expect("the administrator takes a grant away");
+    let column = format!("ALTER TABLE {table} ADD COLUMN foreign_column integer");
+    let without = format!("ALTER TABLE {table} DROP COLUMN foreign_column");
+    for (change, restore) in [(column, without), (String::new(), String::new())] {
+        database
+            .admin
+            .batch_execute(&change)
+            .await
+            .expect("the administrator changes the catalog");
+        if change.is_empty() {
+            outdate_a_row_policy(&database, &package).await;
+        }
+        let role_change = ApplyPrecondition::RoleChange { current: &initial };
+        let planned = plan(&database, &package, role_change, false)
+            .await
+            .expect("the active package plans");
+        assert_eq!(planned.activation, PlannedActivation::AlreadyActive);
+        let finding = planned.active_catalog_finding.expect("the plan names it");
+        let steps = [
+            "undo that first",
+            "run `bregctl apply` with the release that built this package",
+            "successor package",
+        ]
+        .map(|step| finding.find(step).unwrap_or_else(|| panic!("{finding}")));
+        assert!(steps.is_sorted(), "{finding}");
+        database
+            .admin
+            .batch_execute(&restore)
+            .await
+            .expect("the administrator restores the catalog");
+    }
+    database.cleanup().await;
+}
+
+/// While the grants are given back for the comparison, another session's lock
+/// is a wait that ran out and no finding about the database. A missing object
+/// is a finding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_lock_held_while_the_grants_are_compared_is_no_finding() {
+    let (mut database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str().to_owned();
+    // Installing this policy again needs the table for itself.
+    let policy = outdate_a_row_policy(&database, &package).await;
+    let (table, _) = policy.rsplit_once('.').expect("a qualified name");
+    database
+        .admin
+        .batch_execute(&format!("REVOKE SELECT ON {table} FROM {runtime}"))
+        .await
+        .expect("the administrator takes a grant away");
+    let lock = database.admin.transaction().await.expect("a transaction");
+    lock.batch_execute(&format!("LOCK TABLE {table} IN ACCESS SHARE MODE"))
+        .await
+        .expect("another session reads the table");
+    let migration_config = database.migration_config.clone();
+    let refused = plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &migration_config,
+        &package,
+        deployment(),
+        ApplyPrecondition::RoleChange { current: &initial },
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        timeouts(),
+    ))
+    .await;
+    lock.rollback().await.expect("the other session ends");
+    assert_eq!(refused, Err(MigrationError::DatabaseUnavailable));
+
+    database
+        .admin
+        .batch_execute(&format!("DROP TABLE {table} CASCADE"))
+        .await
+        .expect("the administrator drops a table");
+    let role_change = ApplyPrecondition::RoleChange { current: &initial };
+    let planned = plan(&database, &package, role_change, false)
+        .await
+        .expect("the active package plans");
+    assert_eq!(planned.activation, PlannedActivation::AlreadyActive);
+    let finding = planned.active_catalog_finding.expect("the table is gone");
+    assert!(finding.contains("changed the database"), "{finding}");
     database.cleanup().await;
 }
 
@@ -7920,6 +8556,25 @@ fn publish_and_load(
     prepared: registry_breg::package::PreparedPackage,
     context: PackageLoadContext,
 ) -> VerifiedPackage {
+    publish_and_load_as(prepared, context, None)
+}
+
+/// Loads the package, sealed again as one that `release` built when given.
+fn publish_and_load_as(
+    prepared: registry_breg::package::PreparedPackage,
+    context: PackageLoadContext,
+    release: Option<&str>,
+) -> VerifiedPackage {
+    let root = publish_as(prepared, release);
+    load_package(&root.path().join("package"), &context)
+        .expect("published package loads with activation intent")
+}
+
+/// Publishes the package into `package` of a directory of its own.
+fn publish_as(
+    prepared: registry_breg::package::PreparedPackage,
+    release: Option<&str>,
+) -> tempfile::TempDir {
     let root = tempfile::Builder::new()
         .prefix("registry-reviewed-runtime-")
         .tempdir_in(
@@ -7932,7 +8587,33 @@ fn publish_and_load(
     prepared
         .publish_to_directory(&package)
         .expect("package publishes");
-    load_package(&package, &context).expect("published package loads with activation intent")
+    if let Some(release) = release {
+        let manifest = package.join("package.json");
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
+                .expect("package manifest parses");
+        envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+        fs::write(
+            &manifest,
+            canonicalize_json(&envelope).expect("package manifest is canonical"),
+        )
+        .expect("package manifest writes");
+        fs::remove_file(package.join("SHA256SUMS")).expect("the earlier sum file goes away");
+        write_sum_file(
+            &package,
+            None,
+            &PackageLimits {
+                max_files: 4096,
+                max_file_bytes: 64 * 1024 * 1024,
+                max_total_bytes: 256 * 1024 * 1024,
+                max_depth: 16,
+                max_path_bytes: 512,
+            },
+            "test package",
+        )
+        .expect("the package closes again");
+    }
+    root
 }
 
 fn local_context() -> PackageLoadContext {

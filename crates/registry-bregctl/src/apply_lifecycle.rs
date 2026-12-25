@@ -80,8 +80,9 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     /// No person is present, so the apply first computes what `plan` reports
     /// and refuses a package that needs one.
     pub unattended: bool,
-    /// The plan found nothing pending, so the apply starts no activation.
-    pub only_unchanged: bool,
+    /// The plan the decision to apply was made from. An apply that finds the
+    /// database in another state refuses.
+    pub expected_plan: Option<&'a ActivationPlan>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -187,11 +188,16 @@ pub(crate) fn run(
     posture: registry_platform_config::DeclaredPosture,
     request: ApplyLifecycleRequest<'_>,
 ) -> Result<ApplyLifecycleOutcome, ApplyLifecycleError> {
-    let planned_digest;
+    let planned;
     let mut request = request;
     if request.unattended {
-        (planned_digest, request.only_unchanged) = planned_unattended(posture, &request)?;
-        request.expected_digest = Some(&planned_digest);
+        // The plan below has no operator reference, so it would not refuse
+        // this one before it reads the database.
+        refuse_malformed_reference(request.operator_reference)?;
+        planned = planned_unattended(posture, &request)?;
+        request.expected_digest = Some(&planned.package_digest);
+        request.expected_database_id = Some(&planned.database_id);
+        request.expected_plan = Some(&planned.plan);
     }
     match execute(posture, request, LifecycleMode::Apply)? {
         Executed::Applied(outcome) => Ok(*outcome),
@@ -200,21 +206,21 @@ pub(crate) fn run(
 }
 
 /// Computes the answer `plan` gives for this package against this database,
-/// and returns the digest of the package it holds for, and whether nothing is
-/// pending.
+/// and returns that plan when it needs no person.
 ///
 /// Threat: a deploy job runs `apply` on an answer an earlier `plan` gave for
 /// another package, another active package or other open work. Enforcement:
 /// the answer is computed again here, before the apply opens its audit
-/// destination or writes anything, and the apply is pinned to the package it
-/// was computed for. The activation binds the active package again under its
-/// lock, and refuses to block any open work. After a plan with nothing
-/// pending, the apply starts no activation, so a grant lost in between still
-/// needs a person.
+/// destination or writes anything, and the apply is pinned to the package and
+/// the state it was computed for. Under its lock the activation binds the
+/// active package again, compares the state it finds with the plan's, and
+/// refuses to block any open work. A grant lost in between, for the active
+/// package or a successor, or an activation that stopped part way, therefore
+/// still needs a person.
 fn planned_unattended(
     posture: registry_platform_config::DeclaredPosture,
     request: &ApplyLifecycleRequest<'_>,
-) -> Result<(String, bool), ApplyLifecycleError> {
+) -> Result<PlanLifecycleOutcome, ApplyLifecycleError> {
     let planned = plan(
         posture,
         PlanLifecycleRequest {
@@ -226,10 +232,7 @@ fn planned_unattended(
         },
     )?;
     if planned.unattended_reasons.is_empty() {
-        Ok((
-            planned.package_digest,
-            !planned.plan.activation.is_pending(),
-        ))
+        Ok(planned)
     } else {
         Err(ApplyLifecycleError::NeedsAPerson(
             planned.unattended_reasons,
@@ -257,7 +260,7 @@ pub(crate) fn plan(
             expected_database_id: request.expected_database_id,
             accepted_blocks: 0,
             unattended: false,
-            only_unchanged: false,
+            expected_plan: None,
         },
         LifecycleMode::Plan,
     )? {
@@ -353,6 +356,15 @@ fn reached_target(
     })
 }
 
+fn refuse_malformed_reference(reference: Option<&str>) -> Result<(), ApplyLifecycleError> {
+    if reference.is_some_and(|reference| !operator_reference_is_well_formed(reference)) {
+        return Err(ApplyLifecycleError::Apply(
+            MigrationError::OperatorReference,
+        ));
+    }
+    Ok(())
+}
+
 fn execute(
     posture: registry_platform_config::DeclaredPosture,
     request: ApplyLifecycleRequest<'_>,
@@ -365,14 +377,7 @@ fn execute(
         return Err(ApplyLifecycleError::TargetPackagePath);
     }
     let backup_arguments = parse_backup_arguments(request.backups)?;
-    if request
-        .operator_reference
-        .is_some_and(|reference| !operator_reference_is_well_formed(reference))
-    {
-        return Err(ApplyLifecycleError::Apply(
-            MigrationError::OperatorReference,
-        ));
-    }
+    refuse_malformed_reference(request.operator_reference)?;
     let (config, target) = registry_breg::startup::StartupInputs::load_for_activation(
         request.runtime_config,
         posture,
@@ -637,7 +642,10 @@ fn execute(
     if let Some(reference) = request.operator_reference {
         apply = apply.with_operator_reference(reference);
     }
-    if repeat.is_some() || request.only_unchanged {
+    if let Some(plan) = request.expected_plan {
+        apply = apply.with_expected_plan(plan);
+    }
+    if repeat.is_some() {
         apply = apply.only_unchanged();
     } else {
         if let Some(package) = current_package.as_ref() {

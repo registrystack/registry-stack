@@ -3367,33 +3367,59 @@ pub(crate) async fn runtime_grants_missing(
 }
 
 /// What differs from the active package's catalog once an activation gave its
-/// runtime grants back. It gives them back in the caller's transaction, which
-/// the caller rolls back.
+/// runtime grants back. It installs what the activation installs in the
+/// caller's transaction, which the caller rolls back.
+///
+/// The install keeps no reason for a failure. A missing or foreign object is
+/// looked for afterwards, and any other failure is returned, as when another
+/// session holds a lock.
 pub(crate) async fn catalog_finding_with_grants(
-    rehearsal: &tokio_postgres::Transaction<'_>,
+    rehearsal: &mut tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
     expected: &ExpectedRegistryIdentity,
     expected_catalog: &ExpectedManagedCatalog,
     migration_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
 ) -> Result<Option<&'static str>> {
-    if super::schema::reconcile_compiled_runtime_acl(rehearsal, registry, runtime_role)
-        .await
-        .is_err()
-    {
-        return Ok(Some(
-            "the runtime grants cannot be given back, as when a managed object is missing",
-        ));
+    let install = rehearsal.transaction().await?;
+    let installed = async {
+        install_registry_state_schema(&install, runtime_role).await?;
+        crate::history_store::install_history_schema_store(&install, runtime_role)
+            .await
+            .map_err(|_| PostgresKernelError::Connection)?;
+        super::interlock::reconcile_runtime_acl_in(&install, registry, runtime_role).await
     }
-    match verify_serving_catalog(
-        rehearsal,
-        expected,
-        expected_catalog,
-        migration_role,
-        runtime_role,
-    )
-    .await
-    {
+    .await;
+    let compared = match installed {
+        Ok(()) => {
+            install.commit().await?;
+            verify_serving_catalog(
+                rehearsal,
+                expected,
+                expected_catalog,
+                migration_role,
+                runtime_role,
+            )
+            .await
+        }
+        Err(error) => {
+            install.rollback().await?;
+            let owners = verify_managed_owners_for_catalog(
+                rehearsal,
+                migration_role,
+                runtime_role,
+                expected_catalog,
+            )
+            .await;
+            match owners {
+                Ok(()) => verify_closed_ambient_catalog(rehearsal, expected_catalog)
+                    .await
+                    .and(Err(error)),
+                refused => refused,
+            }
+        }
+    };
+    match compared {
         Ok(()) => Ok(None),
         Err(PostgresKernelError::CatalogInvariant(finding)) => Ok(Some(finding)),
         Err(PostgresKernelError::SchemaFingerprintMismatch { .. }) => Ok(Some(

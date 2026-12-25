@@ -323,6 +323,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::AlreadyActive
             | MigrationError::ActivePackageNotServable(_)
             | MigrationError::NotAtTarget
+            | MigrationError::PlanOutdated
             | MigrationError::DatabaseMismatch
             | MigrationError::HistoryCoverage
             | MigrationError::RetainedLocalHooks(_)

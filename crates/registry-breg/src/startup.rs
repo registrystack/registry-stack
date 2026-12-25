@@ -3623,7 +3623,8 @@ async fn verify_pending_delivery_source(
 async fn verify_instance_claim(client: &impl GenericClient) -> Result<()> {
     match crate::instance_claim::check(client).await {
         crate::instance_claim::ClaimCheck::Current => Ok(()),
-        crate::instance_claim::ClaimCheck::Mismatch => Err(StartupError::InstanceClaimMismatch),
+        crate::instance_claim::ClaimCheck::Mismatch
+        | crate::instance_claim::ClaimCheck::Unrecorded => Err(StartupError::InstanceClaimMismatch),
         crate::instance_claim::ClaimCheck::Unavailable => Err(StartupError::DatabaseUnready),
     }
 }

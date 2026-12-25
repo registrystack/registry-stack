@@ -5177,6 +5177,29 @@ journeys:
         candidate.statistical_datasets()["records-by-category"].definition_digest
     );
 
+    // A plan made before the release was published does not name the series,
+    // so an apply that expects the state of that plan refuses.
+    let mut before_the_release = plan.clone();
+    before_the_release.statistical_release_impacts.clear();
+    database.provision_policy_roles(successor.registry()).await;
+    let refused = apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            &successor,
+            ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
+            ApplyPrecondition::Successor { current: &active },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
+            database.activation_audit(),
+        )
+        .with_expected_plan(&before_the_release),
+    )
+    .await;
+    assert_eq!(
+        refused,
+        Err(registry_breg::migration::MigrationError::PlanOutdated)
+    );
+
     assert_release_bytes(&app, &period, &old_bytes).await;
     let next = apply(
         &database,

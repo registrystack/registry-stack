@@ -53,8 +53,22 @@
   person too, as `breg.unattended.built-by-another-release`.
 - `bregctl apply --unattended` is for a pipeline. It computes the answer of
   `plan` again, and refuses with every reason and changes nothing when the
-  package needs a person. Without the option, `apply` works as before. Add the
-  option to a pipeline that runs `apply` after it reads `appliesUnattended`.
+  package needs a person. It requires `--operator-reference`, which names the
+  job for the audit journal, and `--expected-digest`, which names the package
+  that the pipeline means. Without one of them it exits `2` before it opens a
+  file or the database. When the database changes between the answer and the
+  activation, for example because a runtime grant is taken away, it refuses
+  with `apply.plan.outdated` and starts no activation. A lost runtime grant, a
+  changed catalog, or an instance claim that names another database is a reason
+  for a person too when the package is a successor of the active one. After a
+  lost grant, run `bregctl apply` with the active package first, which gives
+  the grant back. When another release built the active package, `plan` and
+  `apply` refuse a successor over a lost grant or a changed catalog before the
+  activation begins, with `apply.database.catalog-refused`, or with
+  `apply.package.fingerprint-mismatch` when only the schema fingerprint
+  differs. Without the option, `apply` works as before. Add the three options
+  to a pipeline that runs `apply` after it reads `appliesUnattended`, and give
+  the job the digest by another way than the package folder.
 - `bregctl plan` reports a system apply grant that changed while its Action
   did not, as `breg.unattended.system-grant-changed`, and names what a person
   does before the apply.
@@ -79,11 +93,13 @@
   `apply.package.not-servable`, names what differs and the next step, and
   changes nothing. `bregctl plan` reports the same finding. The check covers
   maintenance, the instance claim, the attributes of the runtime role, the
-  managed catalog and the row policies. A missing runtime grant, or other
-  database roles, start a recorded activation as before. It checks the catalog
-  itself and stops in maintenance if the catalog differs. When a grant is
-  missing, `plan` also names what else keeps `breg` from starting, and `apply`
-  reports it as `finding`.
+  managed catalog and the row policies. The refusal names everything it found.
+- `bregctl apply` still gives a lost runtime grant back in a recorded
+  activation. When the managed catalog differs too, it now refuses before that
+  activation begins, so running servers keep answering. `plan` names what else
+  keeps `breg` from starting, and `apply` reports what is left as `finding`.
+  Other database roles start a recorded activation as before, which checks the
+  catalog itself and stops in maintenance if the catalog differs.
 
 ## 0.62.0
 

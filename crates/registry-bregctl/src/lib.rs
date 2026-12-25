@@ -1045,8 +1045,12 @@ struct ApplyArgs {
     #[arg(long, value_name = "COUNT", default_value_t = 0)]
     accept_blocked: u64,
 
-    /// Apply only a package that needs no person. For a pipeline: apply computes the answer `plan` reports as `appliesUnattended` again, and refuses with every reason, changing nothing, when it is no.
-    #[arg(long, conflicts_with_all = ["initial", "backups", "accept_blocked"])]
+    /// Apply only a package that needs no person. For a pipeline: apply computes the answer `plan` reports as `appliesUnattended` again, and refuses with every reason, changing nothing, when it is no. Needs `--operator-reference`, which names the job, and `--expected-digest`, which names the package.
+    #[arg(
+        long,
+        requires_all = ["operator_reference", "expected_digest"],
+        conflicts_with_all = ["initial", "backups", "accept_blocked"]
+    )]
     unattended: bool,
 }
 
@@ -7796,7 +7800,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             expected_database_id: args.expected_database_id.as_deref(),
             accepted_blocks: args.accept_blocked,
             unattended: args.unattended,
-            only_unchanged: false,
+            expected_plan: None,
         },
     )
     .map_err(|error| match error {
@@ -9333,6 +9337,13 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 DiagnosticArtifact::PackageActivation,
                 SuggestedAction::CorrectRuntimeConfiguration,
             ),
+            registry_breg::migration::MigrationError::PlanOutdated => (
+                "apply.plan.outdated",
+                "database",
+                "the database changed after this apply computed its answer, so the answer does not hold for it. Run `bregctl plan` again and read what it reports. No activation was started",
+                DiagnosticArtifact::PackageActivation,
+                SuggestedAction::RerunPlanOnIntendedPackage,
+            ),
             registry_breg::migration::MigrationError::AlreadyActive => {
                 return FailureReport {
                     ok: false,
@@ -9413,7 +9424,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             registry_breg::migration::MigrationError::DatabaseUnavailable => (
                 "apply.database.unavailable",
                 "database",
-                "the migration database could not be reached before maintenance began. Nothing was changed. Retry the same apply once the database is reachable and accepts the migration role",
+                "the migration database could not be reached, did not finish a statement in time as when another session holds a lock, or refused a statement, before maintenance began. Nothing was changed. Retry the same apply once the database is reachable and accepts the migration role. If it fails again, read the PostgreSQL log, which names a refused statement",
                 DiagnosticArtifact::DatabaseMigration,
                 SuggestedAction::VerifyMigrationAuthority,
             ),
@@ -22864,7 +22875,7 @@ fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_con
                 expected_database_id: None,
                 accepted_blocks: 0,
                 unattended: false,
-                only_unchanged: false,
+                expected_plan: None,
             },
         )
     };
@@ -23026,6 +23037,12 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "bregctl apply --initial",
         ),
         (
+            ApplyLifecycleError::Apply(MigrationError::PlanOutdated),
+            "apply.plan.outdated",
+            "database",
+            "Run `bregctl plan` again",
+        ),
+        (
             ApplyLifecycleError::Apply(MigrationError::AlreadyActive),
             "apply.package.already-active",
             "package",
@@ -23102,8 +23119,15 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "{next}: {}",
             diagnostic.message
         );
+        // An apply may build an index before it finds its answer outdated, so
+        // that refusal speaks only of the activation.
+        let database = if code == "apply.plan.outdated" {
+            "No activation was started"
+        } else {
+            "Nothing was changed"
+        };
         assert!(
-            diagnostic.message.contains("Nothing was changed"),
+            diagnostic.message.contains(database),
             "{}",
             diagnostic.message
         );
@@ -23227,6 +23251,8 @@ fn apply_reports_an_unavailable_database_before_maintenance_as_retryable() {
         "before maintenance began",
         "Nothing was changed",
         "Retry the same apply once the database is reachable",
+        "refused a statement",
+        "the PostgreSQL log",
     ] {
         assert!(
             diagnostic.message.contains(fragment),
