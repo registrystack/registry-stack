@@ -257,6 +257,11 @@
   The warning also comes when the same office decides again on a later reading. If
   that reading always has a newer version, nothing is wrong: accept the warning in
   `check-acceptances.yaml`.
+- The starter `officer-decision` calls the digest of a submitted version "Version seal"
+  and no longer "Content fingerprint". In `officer-answer`, "Plan fingerprint" is now
+  "Plan seal".
+- The services of two starters have a new version and digest: `officer-answer` and
+  `officer-decision` 1.0.1. A copy that you made before stays as it is.
 
 ## 0.62.0
 

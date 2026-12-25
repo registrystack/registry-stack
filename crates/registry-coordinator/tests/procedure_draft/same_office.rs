@@ -200,9 +200,9 @@ fn a_drawn_second_request_to_the_same_office_is_shown_and_can_be_repaired() {
 /// What version 0.61 wrote as `authoring.dependencies` for the starter with
 /// the central office in both places. It covers the services, the offices and
 /// the activity of each step, so it changes with the starter.
-const SELECTION: &str = "sha256:738aec19397cb2c5591ad9114d6d6671025b6389d0828901a8a64f7fba34d671";
+const SELECTION: &str = "sha256:7dca7d88db21a4a09d954206591c40f1a8dbf016496a21a7003ce41775d14b1a";
 /// The same for [`second_fee`], which has one more step.
-const SECOND_FEE: &str = "sha256:786391202e9a1dd4caf2f40a54963675c47cdd0782dc3c1d5384d633e20bd863";
+const SECOND_FEE: &str = "sha256:e88f14059341aac8e695ac0f410271c5d73b92e02633a540c1c7688945ee8180";
 
 /// The files of a version in which work-3 asks under the policy of work-1, as
 /// version 0.61 saved them. `files` hold it with two policies, `both` is an

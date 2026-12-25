@@ -61,7 +61,7 @@ pub const COASTAL_POLICY_DIGEST: &str =
 /// Expected SHA-256 digest of the maintained starter service contract in
 /// `products/coordinator/starters/officer-decision/packs/permits/service.yaml`.
 pub const EXPECTED_DECISION_SERVICE_SHA256: &str =
-    "840474d9961daf7fa3ee015bdaa2fab7b0d19a4e53340f8f8a0469bfe34b5c3f";
+    "51049bea7b0127910c59e5b391e73bcf1dd50b45716f5ba691cb037fa25cf0f8";
 
 pub const EXPECTED_DECISION_TITLE: &str = "Should this permit be granted?";
 

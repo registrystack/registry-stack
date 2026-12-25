@@ -23,7 +23,7 @@ types:
       stop: {title: Stop, type: string, minLength: 1, maxLength: 64}
       planRevision: {title: Plan revision, type: string, minLength: 1, maxLength: 64}
       planDigest:
-        title: Plan fingerprint
+        title: Plan seal
         type: string
         pattern: '^sha256:[0-9a-f]{64}$'
         examples: ['sha256:0000000000000000000000000000000000000000000000000000000000000001']
@@ -123,7 +123,7 @@ operations:
                 stop: {title: Stop, type: string, minLength: 1, maxLength: 64}
                 planRevision: {title: Plan revision, type: string, minLength: 1, maxLength: 64}
                 planDigest:
-                  title: Plan fingerprint
+                  title: Plan seal
                   type: string
                   pattern: '^sha256:[0-9a-f]{64}$'
                   examples: ['sha256:0000000000000000000000000000000000000000000000000000000000000001']

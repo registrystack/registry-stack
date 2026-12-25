@@ -35,8 +35,8 @@ fn a_procedure_in_seconds_keeps_every_file_of_its_draft_and_its_version() {
             decided.path(),
             journey(),
             examples(),
-            "sha256:ef79263c4c9cba674a759e928fd3e0e78ac2fab412c90e2e1ee4a74df982fce7",
-            "sha256:f0498af8ddbb882134de60dece32882178330ebd274d9b6dfe7f02afbb69654a",
+            "sha256:adc94dc631eff140b8a9871fb99774425237d563455634a59ec0e502d8b928ab",
+            "sha256:5e726b88ada77ac8fa8fc69356bab2f7f26f5c41e31a46a091c05c713a3fd282",
         ),
         (
             "correction",

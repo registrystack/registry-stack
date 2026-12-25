@@ -9,5 +9,5 @@ releases:
   district:
     publisher: district-office
     id: district-journeys
-    version: 1.0.0
-    digest: sha256:b88bfb811671f51423d57b6ed25909321e00bb2a36c2dc732fd824a1706457d1
+    version: 1.0.1
+    digest: sha256:1c39ebdbd44a21a4348ce0c5df6c525b4a8a41a1a34720da06d4d576ea88e61e
