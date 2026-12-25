@@ -1,7 +1,7 @@
 apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
 product: casework
-issuer: https://identity.example.test/realms/registry
+issuer: https://identity.example.test
 audience: urn:example:casework
 allowedClients:
 - casework-client

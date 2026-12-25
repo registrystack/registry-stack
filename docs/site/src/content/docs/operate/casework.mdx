@@ -74,7 +74,7 @@ authentication:
   oidc:
     issuers:
       main:
-        issuer: https://identity.example.test/realms/registry
+        issuer: https://identity.example.test
         audience: urn:example:casework
         allowedClients: [casework-console, review-producer]
         scopeClaim: scope
@@ -414,10 +414,10 @@ At revision zero, prepare `directory-bootstrap.json`:
   "teamId": "decisions-team",
   "queueId": "decisions",
   "staff": [
-    {"issuer": "https://identity.example.test/realms/registry", "subject": "<staff subject>"}
+    {"issuer": "https://identity.example.test", "subject": "<staff subject>"}
   ],
   "supervisors": [
-    {"issuer": "https://identity.example.test/realms/registry", "subject": "<supervisor subject>"}
+    {"issuer": "https://identity.example.test", "subject": "<supervisor subject>"}
   ]
 }
 ```
