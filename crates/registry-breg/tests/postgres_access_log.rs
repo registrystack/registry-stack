@@ -17,9 +17,13 @@ use registry_breg::api::{
 };
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
+use registry_breg::event_destination::{
+    ActivatedEventDestinationRegistry, EventDestinationActivationError,
+};
+use registry_breg::hooks::{HookDeliveryService, HookWorkOutcome};
 use registry_breg::mutation::MutationFaultPoint;
 use registry_breg::postgres::{
-    initialize_compiled_registry_state_for_test, install_compiled_schema,
+    initialize_compiled_registry_state_for_test, install_compiled_schema, ExpectedRegistryIdentity,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
     PostgresSnapshotReadService, RegistryLockKey, RegistryStateTestIdentity,
 };
@@ -289,8 +293,19 @@ async fn setup_registry_with_verifier(
     registry: CompiledRegistry,
     call_context: Option<CallContextVerifier>,
 ) -> (TestDatabase, Router, MockIdp) {
+    let (database, app, idp, _) =
+        setup_registry_with_destinations(Arc::new(registry), call_context, None).await;
+    (database, app, idp)
+}
+
+/// Also answers the identity that a delivery service of the same registry
+/// expects.
+async fn setup_registry_with_destinations(
+    registry: Arc<CompiledRegistry>,
+    call_context: Option<CallContextVerifier>,
+    destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
+) -> (TestDatabase, Router, MockIdp, ExpectedRegistryIdentity) {
     let database = TestDatabase::create(2).await;
-    let registry = Arc::new(registry);
     database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
@@ -353,18 +368,23 @@ async fn setup_registry_with_verifier(
         database.audit(AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap()),
         cursors.clone(),
     )
-    .with_event_destinations(None, "access-instance");
+    .with_event_destinations(destinations, "access-instance");
     let service = HttpService::new(
         registry,
         ReadRuntimeIdentity {
-            package_revision: identity.activation_id,
-            schema_fingerprint: identity.schema_fingerprint,
+            package_revision: identity.activation_id.clone(),
+            schema_fingerprint: identity.schema_fingerprint.clone(),
         },
         Arc::new(reads),
         Arc::new(Ready),
         cursors,
     );
-    (database, authenticated_router(Arc::new(service), auth), idp)
+    (
+        database,
+        authenticated_router(Arc::new(service), auth),
+        idp,
+        identity,
+    )
 }
 
 fn token(idp: &MockIdp, client: &str, subject: &str) -> String {
@@ -2521,6 +2541,132 @@ async fn a_read_under_an_alerting_profile_emits_one_event_per_access_log_entry()
         .collect::<Vec<_>>();
     alerted.sort();
     assert_eq!(alerted, logged_event_ids(&db).await);
+    drop(app);
+    drop(idp);
+    db.cleanup().await;
+}
+
+/// The same alert, sent to the destination `alerts`.
+fn compiled_with_sent_read_alert() -> CompiledRegistry {
+    let mut source = access_source(true);
+    source["recordTypes"]["entry"]["hooks"] = json!([
+        {"id":"reasoned-read","phase":"after","trigger":"read","profiles":["reasoned"],
+            "projection":[],"handler":{"type":"url","destinationId":"alerts"}}
+    ]);
+    compile_access_source(source)
+}
+
+/// The destination `alerts` on a loopback port.
+fn alert_destination(
+    registry: &CompiledRegistry,
+    port: u16,
+    ceiling: &str,
+) -> Result<ActivatedEventDestinationRegistry, EventDestinationActivationError> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = root.path().join("alerts-key");
+    std::fs::write(&key, [7_u8; 32]).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut config = include_str!("../../../products/breg/examples/minimal/runtime.example.yaml")
+        .replace("/var/lib/breg/secrets", root.path().to_str().unwrap())
+        .replace("environment: example", "environment: local");
+    config.push_str(&format!(
+        "
+destinations:
+  hooks:
+    alerts:
+      origin: http://127.0.0.1:{port}/
+      path: /alerts
+      networkProfile: loopback-http
+      dnsFamily: dual-stack-strict
+      allowedPrivateCidrs: []
+      hmacSha256KeyRef: secret:file/alerts-key
+      classificationCeiling: {ceiling}
+      deliveryCeilings:
+        attemptTimeoutMilliseconds: 1000
+"
+    ));
+    registry_breg::runtime_config::parse_runtime_config(
+        &config,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    )
+    .unwrap()
+    .activate_event_destinations(registry)
+}
+
+#[test]
+fn a_read_alert_needs_a_destination_for_restricted_data() {
+    let registry = compiled_with_sent_read_alert();
+    let refused = alert_destination(&registry, 9, "internal").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "destinations.hooks.alerts.classificationCeiling is internal, but hook reasoned-read \
+         sends restricted data. Set it to restricted if the receiver may hold such data, or give \
+         the hook another destination."
+    );
+}
+
+#[tokio::test]
+async fn a_read_alert_reaches_the_receiver_of_its_hook() {
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let receiver = Router::new().route(
+        "/alerts",
+        axum::routing::post(move |body: axum::body::Bytes| async move {
+            sender.send(body).unwrap();
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let receiver = tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let registry = Arc::new(compiled_with_sent_read_alert());
+    let destinations = Arc::new(alert_destination(&registry, port, "restricted").unwrap());
+    let (db, app, idp, identity) =
+        setup_registry_with_destinations(registry.clone(), None, Some(destinations.clone())).await;
+    let (status, _) = send_reasoned(
+        &app,
+        &token(&idp, "agency", "officer"),
+        Method::GET,
+        &format!("/v1/records/entries/{RECORD_A}?accessProfile=reasoned"),
+        None,
+        Some(&reason_header("welfare check, case 42")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let handlers = registry_breg::hooks::local_hook_handlers(&registry, &identity.activation_id);
+    let deliveries = HookDeliveryService::new(
+        db.runtime_config.build_pool().unwrap(),
+        destinations,
+        Arc::new(handlers),
+        registry,
+        identity,
+        "access-instance",
+        RegistryLockKey::derive(PACKAGE).unwrap(),
+        Duration::from_secs(2),
+        db.audit(AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap()),
+    );
+    // The delivery erases the copy in the registry.
+    let captured = read_alerts(&db).await.remove(0).1;
+    assert_eq!(
+        deliveries.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    assert_eq!(deliveries.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    let sent: Value = serde_json::from_slice(&received.try_recv().unwrap()).unwrap();
+    assert_eq!(sent, captured);
+    assert_eq!(sent["data"]["values"], json!({}));
+    assert_eq!(sent["data"]["access"]["requester"], "agency");
+    assert_eq!(
+        sent["data"]["access"]["accessLogEventId"],
+        logged_event_ids(&db).await[0]
+    );
+    receiver.abort();
+    drop(deliveries);
     drop(app);
     drop(idp);
     db.cleanup().await;

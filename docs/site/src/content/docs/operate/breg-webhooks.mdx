@@ -78,7 +78,24 @@ Omitting `transitions` on Proposal hooks subscribes to all transitions.
 ### Alert on reads
 
 For `trigger: read`, enable the [subject access log](../breg-access-log/) on the Record type, list monitored `profiles`, set `projection: []`, and omit `when`.
-The alert carries no Record values and links via `accessLogEventId`.
+The alert carries no Record values. It names who read, which Record, the purpose, and the reason as the person wrote it, and it links to the log entry via `accessLogEventId`.
+If a service reads for somebody, the alert names the person that the service stated. The log entry also has `serviceClient`. Look there before you act on a name.
+Treat the alert as personal data. It always counts as `restricted`, so its destination needs `classificationCeiling: restricted`.
+
+- Give it a destination of its own. With this ceiling, a destination may also get restricted fields from other hooks.
+- The alert goes out at once, also for a profile whose reads the access log delays, and also for a Record that a disclosure condition withholds from others. Name such a profile only if the receiver may know.
+- BReg erases its copy after the delivery. An alert that is not delivered stays for `retention.hookPayloadRetentionDays`, 7 days by default. The receiver decides how long it keeps its own.
+- Let the receiver read the register only under a profile that the hook does not name. Otherwise each read raises the next alert, without end. A list raises one alert for each Record.
+
+A hook on reads only notifies. `bregctl check` refuses a `rhai` handler and `principal` on it.
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, event_classification_ceiling;
+    crates/registry-breg/src/compiler/disclosure.rs, validate_read_hooks;
+    crates/registry-breg/src/subject_access_log.rs, record_reads;
+    crates/registry-breg/tests/disclosure_compile.rs, a_read_hook_sends_a_restricted_alert_to_its_receiver,
+    a_read_hook_only_notifies_a_receiver;
+    crates/registry-breg/tests/postgres_access_log.rs, a_read_alert_reaches_the_receiver_of_its_hook,
+    a_read_alert_needs_a_destination_for_restricted_data. */}
 
 ### Authorise a proposing hook
 
@@ -109,7 +126,8 @@ destinations:
         attemptTimeoutMilliseconds: 1000
 ```
 
-`classificationCeiling` must cover both projected and `when` fields, and `deliveryCeilings` can only narrow [delivery limits](../../reference/breg-api/#delivery-retry-and-replay).
+`classificationCeiling` must cover both projected and `when` fields, and must be `restricted` for a [hook on reads](#alert-on-reads).
+`deliveryCeilings` can only narrow [delivery limits](../../reference/breg-api/#delivery-retry-and-replay).
 For HTTPS, list private CIDRs in `allowedPrivateCidrs` and configure optional `tls.caBundleRef`/`tls.clientIdentityRef` (use `loopback-http` without `tls` for local loopback HTTP).
 BReg tries each event up to 100 times over 88 hours, so a receiver can be away for a long weekend.
 Each destination has its own queue. If two destinations lead to the same receiver, it can get events from both at the same time.

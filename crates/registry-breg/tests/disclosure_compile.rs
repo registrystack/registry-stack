@@ -3,7 +3,7 @@
 //! Compile-time rules for `disclosureConditions`, `requireAccessReason` and
 //! the read-trigger hook.
 
-use registry_breg::contract::{ModuleAssetSource, RegistryModule};
+use registry_breg::contract::{Classification, ModuleAssetSource, RegistryModule};
 use registry_breg::model::DisclosureWithhold;
 use registry_breg::{
     compile_project, compile_project_with_assets, parse_project_json, CompileProfile,
@@ -437,6 +437,50 @@ fn an_invalid_read_hook_is_refused() {
         &stray,
         "breg.hook.read-trigger-invalid",
         "recordTypes[id=person].hooks[id=person-created].profiles",
+    );
+}
+
+/// The alert holds no Record value, but it names who read which Record, and
+/// why. The level of the Record type says nothing about that.
+#[test]
+fn a_read_hook_sends_a_restricted_alert_to_its_receiver() {
+    for classification in ["internal", "public"] {
+        let mut value = source();
+        let person = &mut value["recordTypes"]["person"];
+        person["classification"] = json!(classification);
+        for field in person["fields"].as_array_mut().unwrap() {
+            field["classification"] = json!(classification);
+        }
+        person["hooks"][0]["handler"] = json!({"type":"url","destinationId":"alerts"});
+        let registry = compile(&value).expect("a read hook may have a receiver");
+        let [delivery] = registry.event_deliveries().deliveries.as_slice() else {
+            panic!("one delivery");
+        };
+        assert_eq!(delivery.destination_id.as_deref(), Some("alerts"));
+        assert!(delivery.projection_fields.is_empty());
+        assert_eq!(delivery.classification_ceiling, Classification::Restricted);
+    }
+}
+
+#[test]
+fn a_read_hook_only_notifies_a_receiver() {
+    let hook = "recordTypes[id=person].hooks[id=person-read]";
+    let mut local = source();
+    local["recordTypes"]["person"]["hooks"][0]["handler"] =
+        json!({"type":"rhai","script":"hooks/read.rhai","abi":"registry-hook/v1"});
+    assert_refused(
+        &local,
+        "breg.hook.handler-kind-unsupported",
+        &format!("{hook}.handler.type"),
+    );
+    let mut answering = source();
+    let read = &mut answering["recordTypes"]["person"]["hooks"][0];
+    read["handler"] = json!({"type":"url","destinationId":"alerts"});
+    read["principal"] = json!("registrar");
+    assert_refused(
+        &answering,
+        "breg.hook.read-trigger-invalid",
+        &format!("{hook}.principal"),
     );
 }
 

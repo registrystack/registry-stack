@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     ConstraintSource, DisclosureConditionSource, DisclosureWithholdSource, EntitySource,
-    EventTrigger, FieldTypeSource, Operation, ProjectAccessProfileSource, UniqueSet,
+    EventTrigger, FieldTypeSource, HookHandlerSource, Operation, ProjectAccessProfileSource,
+    UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{CompiledDisclosureCondition, CompiledEntity, DisclosureWithhold};
@@ -639,6 +640,20 @@ fn validate_read_hooks(
                 "breg.hook.read-trigger-invalid",
                 format!("{path}.projection"),
                 "a read event carries no record values: declare projection: []",
+            ));
+        }
+        if matches!(hook.handler, Some(HookHandlerSource::Rhai { .. })) {
+            errors.push(Diagnostic::error(
+                "breg.hook.handler-kind-unsupported",
+                format!("{path}.handler.type"),
+                "a read hook notifies a receiver and answers nothing: deliver to a destination with handler type url",
+            ));
+        }
+        if hook.principal.is_some() {
+            errors.push(Diagnostic::error(
+                "breg.hook.read-trigger-invalid",
+                format!("{path}.principal"),
+                "a read hook notifies a receiver and answers nothing: remove principal",
             ));
         }
         // The read event is written with the subject access log entry, so

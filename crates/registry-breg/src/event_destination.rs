@@ -57,6 +57,13 @@ pub enum EventDestinationActivationError {
     InventoryMismatch,
     #[error("event destination runtime ceilings exceed compiled delivery authority")]
     DeliveryCeilingWidening,
+    #[error("destinations.hooks.{destination}.classificationCeiling is {ceiling}, but hook {hook} sends {required} data. Set it to {required} if the receiver may hold such data, or give the hook another destination.")]
+    ClassificationAboveCeiling {
+        destination: String,
+        ceiling: &'static str,
+        hook: String,
+        required: &'static str,
+    },
     #[error("event destination secret resolution failed")]
     Secret,
     #[error("{path} could not be resolved: {reason}. {action}")]
@@ -287,9 +294,21 @@ impl ActivatedEventDestinationRegistry {
             if deliveries.iter().any(|delivery| {
                 config.delivery_ceilings.attempt_timeout_milliseconds > delivery.attempt_timeout_ms
                     || config.delivery_ceilings.maximum_attempts > delivery.maximum_attempts
-                    || delivery.classification_ceiling > config.classification_ceiling
             }) {
                 return Err(EventDestinationActivationError::DeliveryCeilingWidening);
+            }
+            if let Some(delivery) = deliveries
+                .iter()
+                .find(|delivery| delivery.classification_ceiling > config.classification_ceiling)
+            {
+                return Err(
+                    EventDestinationActivationError::ClassificationAboveCeiling {
+                        destination: logical_id.clone(),
+                        ceiling: config.classification_ceiling.as_str(),
+                        hook: delivery.event_id.clone(),
+                        required: delivery.classification_ceiling.as_str(),
+                    },
+                );
             }
             let maximum_payload_bytes = deliveries
                 .iter()

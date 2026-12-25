@@ -67,6 +67,7 @@ Profiles without `requireAccessReason` write no write entry.
 `bregctl check` refuses `requireAccessReason` on profiles holding unsupported operations (`import`, `allowDataExport`, datasets, external views, mandate checks, or projection refresh) with `breg.access-profile.access-reason-operation-unsupported`.
 
 To raise real-time alerts on logged reads, add a `trigger: read` hook (`projection: []`, named `profiles`, requires `accessLog` else `breg.disclosure.read-hook-access-log-required`, written atomically with the log entry, see [Webhooks](../breg-webhooks/#alert-on-reads)).
+An exemption does not delay the alert, and `retentionDays` does not reach the receiver.
 
 {/* Evidence: crates/registry-breg/src/outbox.rs insert_read_events;
     crates/registry-breg/src/subject_access_log.rs access_reason, record_writes, record_action_writes;
