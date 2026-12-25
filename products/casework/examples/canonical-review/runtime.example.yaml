@@ -18,7 +18,7 @@ authentication:
   oidc:
     issuers:
       main:
-        issuer: https://identity.example.test/realms/registry
+        issuer: https://identity.example.test
         audience: urn:example:casework
         allowedClients: [casework-client]
 audit:

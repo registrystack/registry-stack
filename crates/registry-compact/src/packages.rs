@@ -1069,7 +1069,7 @@ mod tests {
         let runtime = product_file("casework/examples/canonical-review/runtime.example.yaml");
         let (runtime, _) = runtime.split_once("contextProviders:").unwrap();
         let runtime = runtime.replace(
-            "https://identity.example.test/realms/registry",
+            "https://identity.example.test",
             "https://identity.standalone.example.test",
         );
         Prepared::with_runtime(

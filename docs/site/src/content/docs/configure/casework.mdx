@@ -134,6 +134,8 @@ state through a [context provider](../../reference/glossary/#context-provider).
 `trustedProducers` binds each caller's profile, issuer, subject, namespaces, and allowed policies.
 When a policy excludes its initiator, the producer must set `trustedInitiatorIssuer` and
 `trustedInitiatorPrincipalClaim` matching every human profile's `principalClaim`.
+Applicants and officers must sign in at the same address: give `trustedInitiatorIssuer` and the
+`issuer` of the officers in the [runtime file](../../reference/casework-configuration/) the same value.
 
 A policy's digest covers its own rules (stages, context, outcomes, schemas, retention, and
 resubmission) and [only what it uses](#pin-a-policy-and-submit-a-request) of the rest of the project.
