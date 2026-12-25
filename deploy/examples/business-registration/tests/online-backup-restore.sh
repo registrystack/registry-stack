@@ -392,8 +392,15 @@ done
 node "$recipe/tests/online-backup-journals.mjs" compare "$retired" "$REFERENCE_CONFIG" "$evidence/marks.json" >"$evidence/journals.json" ||
   refuse 'The audit journals of the backup are not complete.'
 # The same comparison must miss a whole journal, and the file that a rotation
-# sealed during the copy.
-for lost in casework/audit/audit.jsonl "breg/audit/$(basename "$(find "$REFERENCE_CONFIG/breg/audit" -name 'audit.jsonl.[0-9]*' | sort | tail -n 1)")"; do
+# sealed during the copy. That file holds the event marked before the copy. A
+# later one, from a second rotation, holds only events that a backup may lack.
+sealed=''
+while IFS= read -r file; do
+  sealed=$file
+  if jq -es --arg id "$(jq -er '."breg/audit.jsonl"' "$evidence/marks.json")" 'any(.eventId == $id)' "$file" >/dev/null; then break; fi
+done < <(find "$REFERENCE_CONFIG/breg/audit" -name 'audit.jsonl.[0-9]*' | sort)
+[[ -n "$sealed" ]] || refuse 'No rotation sealed a BReg journal.'
+for lost in casework/audit/audit.jsonl "breg/audit/$(basename "$sealed")"; do
   mv "$REFERENCE_CONFIG/$lost" "$evidence/lost"
   if [[ "$lost" == breg/* ]]; then mv "$REFERENCE_CONFIG/breg/audit/audit.jsonl" "$evidence/lost-active"; fi
   if node "$recipe/tests/online-backup-journals.mjs" compare "$retired" "$REFERENCE_CONFIG" "$evidence/marks.json" >/dev/null 2>&1; then
