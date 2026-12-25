@@ -20,6 +20,9 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
+#[path = "sent_record.rs"]
+mod sent_record;
+
 const BINDING: &str = "lanes-binding";
 /// One message over the connection `CONNECTION`.
 const CALL: &str = r#"
@@ -204,8 +207,10 @@ enum Answer {
     Crash,
     /// Nothing was sent, because the service is away.
     Unavailable,
-    /// The answer got lost, so the effect is unknown.
+    /// The effect is unknown, and the step is held for a person.
     Doubt,
+    /// The effect is unknown, and the same command goes again.
+    Lost,
     /// A clear no.
     Refusal,
 }
@@ -341,6 +346,12 @@ impl AdapterSet for Services {
                     code: "transport-uncertain".into(),
                 }
             }
+            Some(Answer::Lost) => {
+                return CallOutcome::UncertainRetryable {
+                    code: "transport-uncertain".into(),
+                    retry_after: None,
+                }
+            }
             Some(Answer::Refusal) => {
                 return CallOutcome::Refused {
                     code: "product-refused".into(),
@@ -410,6 +421,8 @@ struct Rig {
 
 /// The digest of the packages that the store of a [`Rig`] serves.
 const FLOWS: &str = "original-flows";
+/// The mark of the connection settings that it serves with.
+const SETTINGS: &str = "original-settings";
 
 impl Rig {
     async fn new(services: Arc<Services>) -> Self {
@@ -426,11 +439,16 @@ impl Rig {
             client: connect(&url).await,
             url,
             pool,
-            store: Arc::new(store.with_workflows_digest(FLOWS.into())),
+            store: Arc::new(
+                store
+                    .with_workflows_digest(FLOWS.into())
+                    .with_settings(SETTINGS.into()),
+            ),
             namespace,
             services,
         };
         rig.sql(&rig.activation(FLOWS)).await;
+        rig.sql(&rig.settings(SETTINGS)).await;
         rig
     }
 
@@ -509,6 +527,13 @@ impl Rig {
     fn activation(&self, digest: &str) -> String {
         format!(
             "UPDATE {}.control SET active_flows_digest='{digest}' WHERE id",
+            self.namespace
+        )
+    }
+
+    fn settings(&self, mark: &str) -> String {
+        format!(
+            "UPDATE {}.control SET active_settings='{mark}' WHERE id",
             self.namespace
         )
     }
@@ -924,6 +949,34 @@ async fn an_answer_is_recorded_after_the_packages_in_force_changed() {
     assert_eq!(services.calls(), 1);
 }
 
+/// The same with other connection settings: they are treated as the packages
+/// are, by the save of an answer and by the next claim.
+#[tokio::test]
+async fn an_answer_is_recorded_after_other_settings_were_applied() {
+    let services = Services::new(&[("tax", Answer::Gate)]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("tax")).await;
+    let lanes = rig.lanes();
+    assert!(lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap());
+    services.entered.notified().await;
+    rig.sql(&rig.settings("other-settings")).await;
+    services.gate.add_permits(1);
+    lanes.drain().await;
+    assert_eq!(
+        rig.job(run, "call").await,
+        ("delivered".into(), 1, false, None)
+    );
+    lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap_err();
+    assert_eq!(rig.job(run, "done").await.0, "pending");
+    assert_eq!(services.calls(), 1);
+}
+
 /// A step that sent nothing is not recorded by a process whose packages are no
 /// longer in force. The next process does it again.
 #[tokio::test]
@@ -1033,6 +1086,7 @@ async fn a_change_between_the_claim_and_the_send_records_nothing() {
         "UPDATE {schema}.control SET restore_hold=true",
         "UPDATE {schema}.runs SET restore_review_required=true",
         "UPDATE {schema}.control SET active_flows_digest='changed-flows'",
+        "UPDATE {schema}.control SET active_settings='other-settings'",
     ] {
         for kind in ["command", "action", "prepared action", "wait"] {
             let services = Services::new(&[]);
@@ -1073,52 +1127,70 @@ async fn a_change_between_the_claim_and_the_send_records_nothing() {
     }
 }
 
-/// `apply` can commit between the two reads of the packages in force that the
-/// last check before a send makes. The next process then sends the call, once.
+/// `apply` can commit between the two reads of the packages and settings in
+/// force that the last check before a send makes. The command is not marked and
+/// not in doubt, and the next process sends it, once. The claim itself was the
+/// first of its attempts.
 #[tokio::test]
 async fn packages_that_change_inside_the_last_check_leave_the_call_to_the_next_process() {
-    let services = Services::new(&[]);
-    let rig = Rig::new(services.clone()).await;
-    let run = rig.call(&call("casework")).await;
-    let dispatchers = rig.store.lane_dispatchers().unwrap();
-    let job = rig.lease(&dispatchers, "call").await;
-    // The first read takes no lock and sees the old packages. The second one
-    // waits here for the row, and then sees the new ones.
-    let mut apply = connect(&rig.url).await;
-    let transaction = apply.transaction().await.unwrap();
-    transaction
-        .batch_execute(&rig.activation("changed-flows"))
-        .await
-        .unwrap();
-    let worker = rig.worker();
-    let sending = tokio::spawn(async move { worker.send(&job).await.is_err() });
-    let waits = format!(
-        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%{}.control%'",
-        rig.namespace
-    );
-    until("the second read waits", || async {
-        rig.client
-            .query_one(&waits, &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-            == 1
-    })
-    .await;
-    transaction.commit().await.unwrap();
-    assert!(sending.await.unwrap());
-    assert_eq!(
-        rig.job(run, "call").await,
-        ("leased".into(), 1, false, None)
-    );
-    assert_eq!(services.calls(), 0);
+    type Change = fn(&Rig) -> String;
+    let changes: [(Change, &str, &str); 2] = [
+        (
+            |rig| rig.activation("changed-flows"),
+            "changed-flows",
+            SETTINGS,
+        ),
+        (
+            |rig| rig.settings("other-settings"),
+            FLOWS,
+            "other-settings",
+        ),
+    ];
+    for (change, flows, settings) in changes {
+        let services = Services::new(&[]);
+        let rig = Rig::new(services.clone()).await;
+        let change = change(&rig);
+        let run = rig.call(&call("casework")).await;
+        let dispatchers = rig.store.lane_dispatchers().unwrap();
+        let job = rig.lease(&dispatchers, "call").await;
+        // The first read takes no lock and sees the old ones. The second one
+        // waits here for the row, and then sees the new ones.
+        let mut apply = connect(&rig.url).await;
+        let transaction = apply.transaction().await.unwrap();
+        transaction.batch_execute(&change).await.unwrap();
+        let worker = rig.worker();
+        let sending = tokio::spawn(async move { worker.send(&job).await.is_err() });
+        let waits = format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%{}.control%'",
+            rig.namespace
+        );
+        until("the second read waits", || async {
+            rig.client
+                .query_one(&waits, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 1
+        })
+        .await;
+        transaction.commit().await.unwrap();
+        assert!(sending.await.unwrap());
+        assert_eq!(
+            rig.job(run, "call").await,
+            ("leased".into(), 1, false, None)
+        );
+        assert_eq!(services.calls(), 0);
+        assert_eq!(rig.jobs("step='call' AND sent IS NULL").await, 1);
 
-    rig.lapse().await;
-    let next = rig.next_process("changed-flows").await;
-    let lanes = next.lanes();
-    let _loop = Loop::start(&lanes);
-    next.ended(&[run]).await;
-    assert_eq!(services.calls(), 1);
+        rig.lapse().await;
+        let mut next = rig.next_process(flows).await;
+        next.store = Arc::new((*next.store).clone().with_settings(settings.into()));
+        let lanes = next.lanes();
+        let _loop = Loop::start(&lanes);
+        next.ended(&[run]).await;
+        assert_eq!(services.calls(), 1);
+        assert_eq!(rig.job(run, "call").await.1, 2);
+    }
 }
 
 #[tokio::test]
@@ -1260,12 +1332,8 @@ async fn an_outcome_that_could_not_be_recorded_once_is_recorded_again() {
     assert_eq!(rig.job(run, "call").await.1, 1);
 }
 
-/// Reminders that hang hold the lanes of the review connection, because they
-/// go out inside its waits. Each holds one for one attempt, not for good.
-#[tokio::test]
-async fn hanging_reminders_delay_new_reviews_but_do_not_stop_them() {
-    let services = Services::new(&[("notices", Answer::Never)]);
-    let rig = Rig::new(services.clone()).await;
+/// A review whose office is reminded after seven days, and an input for it.
+fn reviews_with_a_reminder() -> (Definition, Value) {
     let mut frozen: Value =
         serde_json::from_str(&load(REVIEW, REVIEW_FUNCTIONS).snapshot().unwrap()).unwrap();
     let unused = "cancel-review-request";
@@ -1298,6 +1366,21 @@ async fn hanging_reminders_delay_new_reviews_but_do_not_stop_them() {
     let definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
     let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","applicationVersion":"3",
         "applicationDigest":format!("sha256:{}", "a".repeat(64)),"email":"applicant@example.invalid"});
+    (definition, input)
+}
+
+/// Every wait has reached the time of its reminder.
+const REMINDER_DUE: &str = "UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '604801 seconds',
+        timeout_at=clock_timestamp()+interval '3 days',not_before=clock_timestamp();
+     UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '1 minute' WHERE state='pending'";
+
+/// Reminders that hang hold the lanes of the review connection, because they
+/// go out inside its waits. Each holds one for one attempt, not for good.
+#[tokio::test]
+async fn hanging_reminders_delay_new_reviews_but_do_not_stop_them() {
+    let services = Services::new(&[("notices", Answer::Never)]);
+    let rig = Rig::new(services.clone()).await;
+    let (definition, input) = reviews_with_a_reminder();
     for _ in 0..5 {
         rig.admit(&definition, input.clone()).await;
     }
@@ -1326,12 +1409,7 @@ async fn hanging_reminders_delay_new_reviews_but_do_not_stop_them() {
         waits(&saved).await == 5
     })
     .await;
-    rig.sql(
-        "UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '604801 seconds',
-            timeout_at=clock_timestamp()+interval '3 days',not_before=clock_timestamp();
-         UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '1 minute' WHERE state='pending'",
-    )
-    .await;
+    rig.sql(REMINDER_DUE).await;
     until("four reminders hang", || async {
         services.running("notices") == 4
     })
@@ -1592,4 +1670,124 @@ async fn one_case_tries_until_the_service_answers_and_all_go_on() {
     services.answer("tax", Answer::After(Duration::ZERO));
     rig.ended(&runs).await;
     assert!(!paused());
+}
+
+/// A command in doubt whose day is over goes to a person. Nobody asked the
+/// service, so as the one try of a paused connection it uses up nothing.
+#[tokio::test]
+async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let run = rig.call(&call("casework")).await;
+    rig.sql("UPDATE {schema}.jobs SET uncertain=true").await;
+    let first = json!({"version":1,"firstSentAt":chrono::Utc::now()-chrono::Duration::hours(25)});
+    sent_record::replace_sent_record(&rig.client, &rig.namespace, run, "call", &first).await;
+
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    assert!(job.job.heard.get().is_none());
+    dispatchers.finish(&job, sent).await.unwrap();
+    assert_eq!(services.calls(), 0);
+    let status = rig.store.status(run).await.unwrap();
+    assert_eq!(status.failure_code.as_deref(), Some("repeat-too-late"));
+    let kept = sent_record::sent_record(&rig.client, &rig.namespace, run, "call").await;
+    assert_eq!(kept, Some(first));
+
+    // An ordinary call of the same service does say something.
+    rig.call(&call("casework")).await;
+    let job = rig.lease(&dispatchers, "call").await;
+    rig.worker().send(&job).await.unwrap();
+    let heard = job.job.heard.get().unwrap();
+    assert!(heard.answered && heard.work);
+}
+
+/// A reminder that was out while `apply` recorded other settings: its receipt
+/// is kept, so nobody sends it again, and nothing else is claimed.
+#[tokio::test]
+async fn the_receipt_of_a_reminder_is_kept_after_other_settings_were_applied() {
+    let services = Services::new(&[("notices", Answer::Gate)]);
+    let rig = Rig::new(services.clone()).await;
+    let (definition, input) = reviews_with_a_reminder();
+    let run = rig.admit(&definition, input).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let job = rig.lease(&dispatchers, "submit-review").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    rig.sql(REMINDER_DUE).await;
+    let lanes = rig.lanes_with(&[("review", 4, false), ("notices", 4, false)]);
+    let tick = || lanes.tick(Duration::ZERO, std::future::pending());
+    assert!(tick().await.unwrap());
+    until("the reminder is out", || async {
+        services.running("notices") == 1
+    })
+    .await;
+
+    rig.sql(&rig.settings("other-settings")).await;
+    services.gate.add_permits(1);
+    lanes.drain().await;
+    let query = format!(
+        "SELECT state,receipt IS NOT NULL FROM {}.run_work WHERE run_id=$1",
+        rig.namespace
+    );
+    let work = rig.client.query_one(&query, &[&run]).await.unwrap();
+    assert_eq!((work.get(0), work.get(1)), ("accepted", true));
+    tick().await.unwrap_err();
+    assert_eq!(services.calls_to("notices"), 1);
+}
+
+/// A refusal of the settings leaves the record of the first send and the code
+/// that a person named for the next one as they were.
+#[tokio::test]
+async fn a_refusal_of_the_settings_uses_up_no_named_code() {
+    let services = Services::new(&[("casework", Answer::Lost)]);
+    let rig = Rig::new(services.clone()).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let run = rig.call(&call("casework")).await;
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    rig.due_now().await;
+    let job = rig.lease(&dispatchers, "call").await;
+    let record = || sent_record::sent_record(&rig.client, &rig.namespace, run, "call");
+    let mut named = record().await.unwrap();
+    named["named"] = json!({"code":"caller-changed","generation":job.fence().generation});
+    sent_record::replace_sent_record(&rig.client, &rig.namespace, run, "call", &named).await;
+
+    rig.sql(&rig.settings("other-settings")).await;
+    assert!(rig.worker().send(&job).await.is_err());
+    assert_eq!(record().await, Some(named));
+    assert_eq!(services.calls(), 1);
+    let (state, attempt, uncertain, _) = rig.job(run, "call").await;
+    assert_eq!((state.as_str(), attempt, uncertain), ("leased", 2, true));
+
+    // With the applied settings the same attempt sends, and uses the name up.
+    rig.sql(&rig.settings(SETTINGS)).await;
+    rig.worker().send(&job).await.unwrap();
+    assert_eq!(services.calls(), 2);
+    assert!(record().await.unwrap().get("named").is_none());
+}
+
+/// A store that was opened for recovery compares no settings, so its lanes get
+/// no step.
+#[tokio::test]
+async fn the_lanes_of_a_recovery_only_process_claim_nothing() {
+    let services = Services::new(&[]);
+    let mut rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("casework")).await;
+    let session = (
+        crate::store::SessionMode::RecoveryOnly,
+        "synthetic".to_owned(),
+    );
+    rig.store = Arc::new(
+        (*rig.store)
+            .clone()
+            .without_settings()
+            .with_session(session),
+    );
+    let lanes = rig.lanes();
+    let tick = lanes.tick(Duration::ZERO, std::future::pending());
+    tick.await.unwrap_err();
+    assert_eq!(rig.job(run, "call").await.0, "pending");
+    assert_eq!(services.calls(), 0);
 }

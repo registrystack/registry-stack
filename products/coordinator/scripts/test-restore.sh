@@ -31,3 +31,6 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 cargo test --locked -p registry-coordinator --features postgres-test \
   --test deployment_postgres restoring_a_two_flow_backup_keeps_every_flow_and_its_runs \
   -- --ignored --exact
+cargo test --locked -p registry-coordinator --features postgres-test \
+  --test deployment_postgres applied_settings::a_loaded_dump_keeps_the_applied_settings \
+  -- --ignored --exact

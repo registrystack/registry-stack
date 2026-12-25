@@ -255,6 +255,12 @@ def coordinator_needs_activation(plan, digest, database_id):
         for workflow in workflows
     ):
         raise OperationError("The Coordinator plan is neither a fresh install nor an exact reopen.")
+    # Coordinator would refuse to start, so say it while the service still runs.
+    if not initial and plan.get("settingsChanged") is True:
+        raise OperationError(
+            "The connections in the Coordinator runtime.yaml are not the ones that were last applied. "
+            "A reviewed bundle reopens only the applied ones. Use the runtime file that was applied."
+        )
     return initial
 
 
