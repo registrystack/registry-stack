@@ -10,8 +10,11 @@ contact directory, the parts of BReg whose result a package decides:
 - offices, which the module `directory-offices` adds. Their fields are public:
   a status from a vocabulary, a date, a number and a time
 - a contact that may name the office where the contact works
+- values with a limit: a length, a list of codes, a pattern and a range
 - three access profiles that differ in scope, purpose, kind of caller, client,
   row boundary and readable fields
+- `directory-supervisor`, a profile that needs two scopes, two matching row
+  values and a search, and takes either of two clients and two purposes
 - `update-contact-email`, an immediate Action with a guard
 - `register-contact`, a Proposal without review that a person applies
 - `auto-register-contact`, a Proposal without review that BReg applies

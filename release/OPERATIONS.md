@@ -1254,7 +1254,9 @@ route as every access profile. It compares the status, headers, body and
 refusal code of each answer. For a write it also compares the stored rows, the
 history entry and the events that BReg captured and delivered. The run fails
 on any difference that `EXPECTED` in `release/scripts/breg_answers.py` does
-not name, and on a request that has another outcome than the file states.
+not name, and on a request that has another outcome than the file states. It
+also fails when an answer or an event contains what the request names under
+`withholds`.
 
 The message names the project, the request, the access profile and the member.
 It repeats a status or a refusal code, but no other value. First decide
@@ -1262,7 +1264,10 @@ whether the new answer is right. Add an entry to `EXPECTED` only for a value
 that is no change of behavior, such as a time, at the exact members where it
 stands. In the report, `breg.answers` gives the number of requests for each
 project and access profile, the expected differences by name, and what
-`bregctl provision` changed in the database roles.
+`bregctl provision` changed in the database roles. It also gives the date in
+the time zone of the project, which a request can use as `{today}` and
+`{tomorrow}`, and whether that date differs from the date in UTC. When the
+date changes between the three points, the rehearsal asks the project again.
 
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and
