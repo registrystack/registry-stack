@@ -191,6 +191,7 @@ pub(crate) enum BlockReason {
     /// could be shown to be a different person.
     ReviewerClaim(String),
     InitiatorClaim,
+    InitiatorIssuer(String),
     /// The producer is gone or signs in as somebody else, so it could not
     /// read a result either.
     ProducerIdentity(String),
@@ -214,6 +215,7 @@ impl BlockReason {
             Self::NoDecidingProfile(_) => "no-deciding-profile",
             Self::ReviewerClaim(_) => "reviewer-claim-changed",
             Self::InitiatorClaim => "initiator-claim-changed",
+            Self::InitiatorIssuer(_) => "initiator-issuer-changed",
             Self::ProducerIdentity(_) => "producer-identity-changed",
             Self::Producer(_) => "producer-changed",
             Self::ContextProvider(_) => "context-provider-changed",
@@ -237,6 +239,9 @@ impl BlockReason {
                 "people are identified by another principal claim than its initiator was recorded under"
                     .to_owned()
             }
+            Self::InitiatorIssuer(producer) => format!(
+                "producer {producer} has another trustedInitiatorIssuer, or none, than the one its initiator was recorded under"
+            ),
             Self::ProducerIdentity(producer) => format!(
                 "producer {producer} is not in this package or is bound to another identity than when the review was accepted"
             ),
@@ -266,6 +271,9 @@ impl BlockReason {
                 Some(format!("the principal claim of access profile {profile}"))
             }
             Self::InitiatorClaim => Some("the principal claim people are identified by".to_owned()),
+            Self::InitiatorIssuer(producer) => {
+                Some(format!("the trustedInitiatorIssuer of producer {producer}"))
+            }
             Self::ProducerIdentity(producer) | Self::Producer(producer) => {
                 Some(format!("producer {producer} as it was"))
             }
@@ -421,6 +429,21 @@ impl CurrentConfiguration<'_> {
             && !self.initiator_claim_unchanged(review.policy, review.producer_id)
         {
             reasons.insert(BlockReason::InitiatorClaim);
+        }
+        // An excluded initiator is compared by address and claim. A producer that
+        // is gone is already a reason of its own.
+        let excludes_initiator = review.names_initiator
+            && policy
+                .stages
+                .iter()
+                .skip(review.active_stage)
+                .any(|stage| stage.exclude_initiator);
+        if let (true, Some(current), Some(frozen)) =
+            (excludes_initiator, current_producer, frozen_producer)
+        {
+            if current.trusted_initiator_issuer != frozen.trusted_initiator_issuer {
+                reasons.insert(BlockReason::InitiatorIssuer(review.producer_id.to_owned()));
+            }
         }
         if let ReviewContextPolicy::CurrentSource { provider, .. } = &policy.context {
             reasons.extend(self.context_provider_block(policy, provider));
