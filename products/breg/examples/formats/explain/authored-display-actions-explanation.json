@@ -224,7 +224,48 @@
         ],
         "type": "fixed"
       },
-      "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75"
+      "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75",
+      "submissionSchema": {
+        "$id": "urn:breg:action:register-entry:submission",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "code": {
+                "maxLength": 80,
+                "minLength": 0,
+                "type": "string"
+              },
+              "recordedOn": {
+                "format": "date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "active",
+              "recordedOn"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "input",
+          "attachments"
+        ],
+        "type": "object"
+      }
     }
   ],
   "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v2",
@@ -327,6 +368,32 @@
       },
       "id": "entry",
       "indexes": {},
+      "inputSchema": {
+        "$id": "urn:breg:record-type:entry:input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "code": {
+            "maxLength": 80,
+            "minLength": 0,
+            "type": "string"
+          },
+          "recordedOn": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "active",
+          "recordedOn"
+        ],
+        "type": "object",
+        "x-registry-mutationMode": "create-only"
+      },
       "label": "Directory entry",
       "lookups": {},
       "moduleOrigins": {},
@@ -344,7 +411,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:76f16417d60a3c87b69faea929789d14122e3f82ffc3ddc39f1b419b4e3e76cd",
+  "revision": "sha256:c4f7467637d044533cb70cc193bafde439b1198084fc607dc798ada983f428f1",
   "statisticalDatasets": [
     {
       "accessProfiles": {

@@ -491,7 +491,61 @@
         },
         "type": "scripted"
       },
-      "revision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9"
+      "revision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
+      "submissionSchema": {
+        "$id": "urn:breg:action:correct-address:submission",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "additionalProperties": false,
+            "properties": {
+              "supporting-document": {
+                "additionalProperties": false,
+                "type": "object"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "addressLine": {
+                "maxLength": 240,
+                "minLength": 1,
+                "type": "string"
+              },
+              "city": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "facilityId": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "postalCode": {
+                "maxLength": 24,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "facilityId",
+              "addressLine",
+              "city",
+              "postalCode"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "input",
+          "attachments"
+        ],
+        "type": "object"
+      }
     },
     {
       "apiName": "deactivateFacility",
@@ -724,7 +778,38 @@
         ],
         "type": "fixed"
       },
-      "revision": "sha256:12c710b28677c9efb1494822fd3c23c226ebb3bc81a0e40788e38a23f7f5834f"
+      "revision": "sha256:12c710b28677c9efb1494822fd3c23c226ebb3bc81a0e40788e38a23f7f5834f",
+      "submissionSchema": {
+        "$id": "urn:breg:action:deactivate-facility:submission",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "facilityId": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "facilityId"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "input",
+          "attachments"
+        ],
+        "type": "object"
+      }
     },
     {
       "apiName": "registerFacility",
@@ -777,6 +862,74 @@
         "mode": "immediate"
       },
       "id": "register-facility",
+      "inputSchema": {
+        "$id": "urn:breg:action:register-facility:invoke-input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "addressLine": {
+                "maxLength": 240,
+                "minLength": 1,
+                "type": "string"
+              },
+              "city": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "facilityCode": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "jurisdiction": {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "operatorId": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "postalCode": {
+                "maxLength": 24,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "facilityCode",
+              "name",
+              "addressLine",
+              "city",
+              "postalCode",
+              "operatorId",
+              "jurisdiction"
+            ],
+            "type": "object"
+          },
+          "preconditions": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object",
+        "x-registry-action": "register-facility",
+        "x-registry-requiredConditionKeys": []
+      },
       "inputs": [
         {
           "apiName": "facilityCode",
@@ -1190,6 +1343,35 @@
           "jurisdiction"
         ]
       },
+      "inputSchema": {
+        "$id": "urn:breg:record-type:directory-entry:input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "minLength": 1,
+            "type": "string"
+          },
+          "jurisdiction": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "email",
+          "jurisdiction"
+        ],
+        "type": "object",
+        "x-registry-mutationMode": "mutable"
+      },
       "label": "Directory entry",
       "lookups": {},
       "moduleOrigins": {},
@@ -1366,6 +1548,62 @@
           "jurisdiction"
         ]
       },
+      "inputSchema": {
+        "$id": "urn:breg:record-type:facility:input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "addressLine": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "city": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "facilityCode": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "jurisdiction": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "postalCode": {
+            "maxLength": 24,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "type": "string",
+            "x-registry-vocabulary": "facility-status"
+          }
+        },
+        "required": [
+          "facilityCode",
+          "name",
+          "addressLine",
+          "city",
+          "postalCode",
+          "status",
+          "jurisdiction"
+        ],
+        "type": "object",
+        "x-registry-mutationMode": "mutable"
+      },
       "label": "Facility",
       "lookups": {},
       "moduleOrigins": {},
@@ -1490,6 +1728,33 @@
         "row-boundary:jurisdiction": [
           "jurisdiction"
         ]
+      },
+      "inputSchema": {
+        "$id": "urn:breg:record-type:facility-assignment:input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "facility": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "operator": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "facility",
+          "operator",
+          "jurisdiction"
+        ],
+        "type": "object",
+        "x-registry-mutationMode": "create-only"
       },
       "label": "Facility assignment",
       "lookups": {},
@@ -1616,6 +1881,38 @@
           "jurisdiction"
         ]
       },
+      "inputSchema": {
+        "$id": "urn:breg:record-type:operator:input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "jurisdiction": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "operatorCode": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "type": "string",
+            "x-registry-vocabulary": "operator-status"
+          }
+        },
+        "required": [
+          "operatorCode",
+          "status",
+          "jurisdiction"
+        ],
+        "type": "object",
+        "x-registry-mutationMode": "mutable"
+      },
       "label": "Operator",
       "lookups": {},
       "moduleOrigins": {},
@@ -1652,6 +1949,6 @@
       "protocol": "id.registrystack.org/protocols/review/v1"
     }
   ],
-  "revision": "sha256:1d1d817c14ce535080bb35990159be48a1f8582e8d445d9053f3d3d66a5b0525",
+  "revision": "sha256:4518b1d09b17bfc6014b4d34df1335602981f82c0efceae843e18321c489f256",
   "statisticalDatasets": []
 }
