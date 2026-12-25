@@ -1584,15 +1584,23 @@ def prepare_breg_carried_action_project(source_project: Path, target_project: Pa
     dump_yaml(manifest, model)
 
 
-def prepare_breg_blocked_action_project(source_project: Path, target_project: Path) -> None:
-    """Copy a project and add an optional contact field so open submissions block."""
-    shutil.copytree(source_project, target_project)
-    manifest = target_project / "registry.yaml"
+def add_breg_conditional_field(project: Path, field_id: str) -> None:
+    """Change the contact write rules. An unread optional field alone carries the submission."""
+    manifest = project / "registry.yaml"
     model = load_yaml(manifest)
-    # Not the field prepare_breg_successor adds: a package without a change has nothing to apply.
-    model["recordTypes"]["contact"]["fields"].append(
-        {"id": "remarks", "type": "string", "maximumLength": 120, "classification": "internal"})
+    model["recordTypes"]["contact"]["fields"].append({
+        "id": field_id, "type": "string", "maximumLength": 120, "classification": "internal",
+        # The number is generated. No profile writes it or needs another grant.
+        "allowedWhen": {"field": "number", "equals": "SEQ-0001"},
+    })
     dump_yaml(manifest, model)
+
+
+def prepare_breg_blocked_action_project(source_project: Path, target_project: Path) -> None:
+    """Copy a project and change the contact shape so open submissions block."""
+    shutil.copytree(source_project, target_project)
+    # Not the field prepare_breg_successor adds: a package without a change has nothing to apply.
+    add_breg_conditional_field(target_project, "remarks")
 
 
 def breg_requires_role_scoped_policies(candidate_tool: str) -> bool:
@@ -1804,7 +1812,7 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
                           *, action_changed: bool, submission_retired: bool) -> dict[str, Any]:
     """Finish the predecessor's open Proposals under the candidate.
 
-    The optional field changes the shape of the contact the submission creates.
+    The conditional field changes the shape of the contact the submission creates.
     Only that submission needs recovery. The draft follows the active Action.
     The upgrade blocks a retired submission, whose Apply is refused. Its owner
     goes on with Rebase and a new Submit, which keep the first submission time.
@@ -1898,14 +1906,10 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
 
 def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
     """Return whether the successor leaves the registry model unchanged."""
-    manifest = project / "registry.yaml"
     if previous_tool.removesuffix("-dev") != candidate_tool.removesuffix("-dev"):
         return True
     # Identical compiler releases need an additive change to exercise activation.
-    model = load_yaml(manifest)
-    model["recordTypes"]["contact"]["fields"].append(
-        {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
-    dump_yaml(manifest, model)
+    add_breg_conditional_field(project, "notes")
     return False
 
 

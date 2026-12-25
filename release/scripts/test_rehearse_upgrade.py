@@ -1359,7 +1359,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertTrue(release_only)
             self.assertEqual(manifest.read_bytes(), source)
 
-    def test_same_release_uses_a_compatible_addition(self) -> None:
+    def test_same_release_adds_a_field_with_a_write_condition(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             manifest = project / "registry.yaml"
@@ -1370,6 +1370,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertFalse(release_only)
             fields = MODULE.load_yaml(manifest)["recordTypes"]["contact"]["fields"]
             self.assertEqual([field["id"] for field in fields], ["notes"])
+            self.assertEqual(fields[0].get("allowedWhen"),
+                             {"field": "number", "equals": "SEQ-0001"})
 
     def test_hook_retention_privilege_check_applies_from_v060_including_dev(self) -> None:
         requires = MODULE.breg_requires_hook_retention_privileges
@@ -1847,6 +1849,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             added = [field for field in blocked_model["recordTypes"]["contact"]["fields"]
                      if field not in carried_model["recordTypes"]["contact"]["fields"]]
             self.assertEqual([field["id"] for field in added], ["remarks"])
+            self.assertEqual(added[0].get("allowedWhen"),
+                             {"field": "number", "equals": "SEQ-0001"})
 
     def test_predecessor_policy_roles_follow_the_predecessor_release(self) -> None:
         for from_version, role_scoped in (("0.60.0", False), ("0.61.0", True)):
