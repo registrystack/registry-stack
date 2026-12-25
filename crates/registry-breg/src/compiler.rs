@@ -635,6 +635,10 @@ fn compile_with_source_rules(
     );
     findings.extend(proposal_recovery_findings(&action_inventory));
     findings.extend(closed_proposal_action_findings(&action_inventory));
+    findings.extend(crate::record_rule_coverage::unclearable_field_findings(
+        &action_inventory,
+        &entities,
+    ));
     let manifest_projection = compile_manifest_projection(project, &entities);
     if let Some(projection) = manifest_projection.as_ref() {
         findings.extend(crate::manifest_adapter::cross_dataset_reference_findings(

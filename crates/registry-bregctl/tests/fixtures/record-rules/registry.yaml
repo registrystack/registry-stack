@@ -1,0 +1,264 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: form-conditions-proof
+  version: '1'
+  defaultLanguage: en
+  canonicalBaseIri: https://licences.example.test
+datasets:
+  licences: {}
+vocabularies:
+  nationality-status:
+    values:
+    - national
+    - foreign
+recordTypes:
+  licence:
+    primaryDataset: licences
+    route: licences
+    mutationMode: mutable
+    fields:
+    - id: applicant-name
+      type: string
+      required: true
+      maximumLength: 160
+      classification: internal
+    - id: nationality-status
+      type: vocabulary-code
+      vocabulary: nationality-status
+      required: true
+      classification: internal
+    - id: permit-number
+      type: string
+      maximumLength: 40
+      classification: internal
+      requiredWhen:
+        field: nationality-status
+        equals: foreign
+      allowedWhen:
+        field: nationality-status
+        equals: foreign
+    - id: birth-date
+      type: date
+      classification: internal
+    - id: guardian-name
+      type: string
+      maximumLength: 160
+      classification: internal
+      requiredWhen:
+        field: birth-date
+        atLeast: '2009-01-01'
+actions:
+  register-licence:
+    label: Register a licence
+    execution:
+      mode: immediate
+    inputs:
+    - id: applicant-name
+      type: string
+      required: true
+      maximumLength: 160
+      classification: internal
+    - id: nationality-status
+      type: vocabulary-code
+      vocabulary: nationality-status
+      required: true
+      classification: internal
+    - id: permit-number
+      type: string
+      maximumLength: 40
+      classification: internal
+    - id: birth-date
+      type: date
+      classification: internal
+    - id: guardian-name
+      type: string
+      maximumLength: 160
+      classification: internal
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          recordType: licence
+        operation: create
+        set:
+          applicant-name:
+            fromInput: applicant-name
+          nationality-status:
+            fromInput: nationality-status
+          permit-number:
+            fromInput: permit-number
+          birth-date:
+            fromInput: birth-date
+          guardian-name:
+            fromInput: guardian-name
+  apply-licence:
+    label: Apply for a licence
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: operator-erase
+    inputs:
+    - id: applicant-name
+      type: string
+      required: true
+      maximumLength: 160
+      classification: internal
+    - id: nationality-status
+      type: vocabulary-code
+      vocabulary: nationality-status
+      required: true
+      classification: internal
+    - id: permit-number
+      type: string
+      maximumLength: 40
+      classification: internal
+    - id: birth-date
+      type: date
+      classification: internal
+    - id: guardian-name
+      type: string
+      maximumLength: 160
+      classification: internal
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          recordType: licence
+        operation: create
+        set:
+          applicant-name:
+            fromInput: applicant-name
+          nationality-status:
+            fromInput: nationality-status
+          permit-number:
+            fromInput: permit-number
+          birth-date:
+            fromInput: birth-date
+          guardian-name:
+            fromInput: guardian-name
+  correct-licence:
+    label: Correct a licence
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: operator-erase
+    inputs:
+    - id: licence
+      type: reference
+      target: licence
+      required: true
+      classification: internal
+    - id: nationality-status
+      type: vocabulary-code
+      vocabulary: nationality-status
+      required: true
+      classification: internal
+    - id: permit-number
+      type: string
+      maximumLength: 40
+      classification: internal
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          fromInput: licence
+        operation: patch
+        set:
+          nationality-status:
+            fromInput: nationality-status
+          permit-number:
+            fromInput: permit-number
+  register-foreign:
+    label: Register a foreign licence
+    execution:
+      mode: immediate
+    inputs:
+    - id: applicant-name
+      type: string
+      required: true
+      maximumLength: 160
+      classification: internal
+    - id: permit-number
+      type: string
+      maximumLength: 40
+      classification: internal
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          recordType: licence
+        operation: create
+        set:
+          applicant-name:
+            fromInput: applicant-name
+          nationality-status: {value: foreign}
+          permit-number:
+            fromInput: permit-number
+accessProfiles:
+  clerk:
+    default: true
+    principalClaim: sub
+    requiredScopes:
+    - licence:manage
+    requiredPurposes:
+    - registry-administration
+    permissions:
+      records:
+      - recordType: licence
+        operations:
+        - create
+        - get
+        - list
+        readableFields:
+        - applicant-name
+        - nationality-status
+        - permit-number
+        - birth-date
+        - guardian-name
+        writableFields:
+        - applicant-name
+        - nationality-status
+        - permit-number
+        - birth-date
+        - guardian-name
+        rowBoundaries: unrestricted
+      actions:
+      - action: register-licence
+        operations:
+        - invoke
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+      - action: apply-licence
+        operations:
+        - start
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+      - action: correct-licence
+        operations:
+        - start
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+      - action: register-foreign
+        operations:
+        - invoke
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted

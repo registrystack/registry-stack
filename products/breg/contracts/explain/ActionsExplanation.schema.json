@@ -366,6 +366,69 @@
             "description": "What Submit requires of a Proposal: its inputs, attachment slots and stated document types, with their rules.",
             "x-registry-foreign": "json-schema-2020-12"
           },
+          "uncarriedRules": {
+            "type": "array",
+            "description": "Record field rules the commit checks and the served schema leaves out, so a form cannot follow them. Absent when there are none.",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "recordType",
+                "effect",
+                "field",
+                "kind",
+                "when",
+                "reads",
+                "reason"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "recordType": {
+                  "$ref": "#/$defs/LocalId"
+                },
+                "effect": {
+                  "type": "string",
+                  "description": "The plan effect, or the write slot of a scripted plan."
+                },
+                "field": {
+                  "$ref": "#/$defs/LocalId"
+                },
+                "kind": {
+                  "enum": [
+                    "required-when",
+                    "allowed-when"
+                  ]
+                },
+                "when": {
+                  "type": "object",
+                  "x-registry-passthrough": "The authored predicate over the fields of the Record type."
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LocalId"
+                  }
+                },
+                "input": {
+                  "$ref": "#/$defs/LocalId",
+                  "description": "The input that sets the governed field, when one does."
+                },
+                "reason": {
+                  "enum": [
+                    "scripted-plan",
+                    "controlling-field-not-an-input",
+                    "governed-field-not-an-input",
+                    "stored-value-kept",
+                    "input-fills-several-fields"
+                  ]
+                }
+              }
+            }
+          },
           "plan": {
             "oneOf": [
               {

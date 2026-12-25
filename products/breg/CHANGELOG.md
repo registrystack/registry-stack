@@ -49,6 +49,14 @@
   (`inputSchema`) and a Proposal Action (`submissionSchema`), with the authored
   conditions. Its text form now prints the conditions of fields, inputs and
   slots in words, where it printed none before.
+- `bregctl explain` lists the Record rules an Action can break and its served
+  schema leaves out, as `uncarriedRules` on the Action. A correction, a fixed
+  value and a scripted plan have such rules. Each names the field, the input
+  that sets it and the reason, so an exported form can say what BReg checks
+  when the change is saved. A caller's metadata does not list them.
+- `bregctl check` warns with `breg.field-rule.governed-field-not-clearable`
+  when an Action can change a field so that another must be empty, and no
+  Action empties that other field.
 - BREAKING: `bregctl apply` with the package that is already active now exits
   `0` when the database is at the target. Releases before v0.63.0 exited `1`
   with `apply.package.already-active`. A pipeline that read that exit code as

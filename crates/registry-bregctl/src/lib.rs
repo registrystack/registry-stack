@@ -13364,7 +13364,8 @@ fn explain_model(compiled: &CompiledRegistry) -> serde_json::Result<Value> {
 fn explain_proposals(compiled: &CompiledRegistry) -> serde_json::Result<Value> {
     Ok(json!({"actions": compiled.actions().actions.iter()
         .filter(|action| action.execution.is_proposal())
-        .map(registry_breg::artifacts::inspect_action).collect::<Vec<_>>()}))
+        .map(|action| registry_breg::artifacts::inspect_registered_action(compiled, action))
+        .collect::<Vec<_>>()}))
 }
 
 fn explain_routes(compiled: &CompiledRegistry) -> serde_json::Result<Value> {

@@ -1304,3 +1304,300 @@ fn multi_effect_create_combines_derived_required_when_with_any_of_and_allowed_wh
         BTreeSet::from(["status-a".to_owned(), "status-b".to_owned()])
     );
 }
+
+const REGISTER_INPUTS: &str = r#"[
+    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+    { "id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal" },
+    { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+    { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" },
+    { "id": "known-spouse", "type": "string", "maximumLength": 80, "required": true, "classification": "internal" }
+]"#;
+
+/// Compile fixed immediate Actions, each with one effect on `person`.
+fn compile_effects(effects: &[(&str, Value)]) -> CompiledRegistry {
+    let mut project = base_person_project();
+    for (id, effect) in effects {
+        project["actions"][id] = json!({
+            "execution": { "mode": "immediate" },
+            "inputs": serde_json::from_str::<Value>(REGISTER_INPUTS).unwrap().as_array().unwrap().iter()
+                .filter(|input| {
+                    let named = format!("\"fromInput\":\"{}\"", input["id"].as_str().unwrap());
+                    effect.to_string().contains(&named)
+                })
+                .collect::<Vec<_>>(),
+            "plan": { "type": "fixed", "effects": [effect] }
+        });
+    }
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = effects
+        .iter()
+        .map(|(id, _)| {
+            json!({
+                "action": id,
+                "operations": ["invoke"],
+                "targets": [{
+                    "recordType": "person",
+                    "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                }]
+            })
+        })
+        .collect();
+    compile_value(&project).expect("the Actions compile")
+}
+
+fn create(set: Value) -> Value {
+    let mut set = set;
+    set["jurisdiction"] = json!({ "fromInput": "jurisdiction" });
+    json!({ "id": "change", "operation": "create", "target": { "recordType": "person" }, "set": set })
+}
+
+fn patch(set: Value, clear: Value) -> Value {
+    json!({ "id": "change", "operation": "patch", "target": { "fromInput": "person" }, "set": set, "clear": clear })
+}
+
+/// `(rule, reason, input)` for each Record rule the report of `action` says no question carries.
+fn uncarried(registry: &CompiledRegistry, action: &str) -> Vec<(String, String, Value)> {
+    let model = registry_breg::artifacts::inspect_registry(registry);
+    let action = model["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == action)
+        .expect("the Action is reported")
+        .clone();
+    action["uncarriedRules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rule| {
+            assert_eq!(rule["recordType"], "person");
+            assert_eq!(rule["field"], "spouse-name");
+            assert_eq!(rule["effect"], "change");
+            assert_eq!(rule["reads"], json!(["marital-status"]));
+            assert_eq!(
+                rule["when"],
+                json!({ "field": "marital-status", "equals": "married" })
+            );
+            (
+                rule["id"].as_str().unwrap().to_owned(),
+                rule["reason"].as_str().unwrap().to_owned(),
+                rule["input"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_report_lists_each_record_rule_no_question_carries() {
+    let status = json!({ "fromInput": "status" });
+    let spouse = json!({ "fromInput": "spouse" });
+    let rule = |kind: &str, reason: &str, input: Value| {
+        (format!("spouse-name.{kind}"), reason.to_owned(), input)
+    };
+    let both = |reason: &str, input: Value| {
+        vec![
+            rule("required-when", reason, input.clone()),
+            rule("allowed-when", reason, input),
+        ]
+    };
+    for (name, effect, expected) in [
+        (
+            "a create that fills each field from its own input",
+            create(json!({ "marital-status": status, "spouse-name": spouse })),
+            vec![],
+        ),
+        (
+            "a create that touches neither field",
+            create(json!({})),
+            vec![],
+        ),
+        (
+            "a correction",
+            patch(
+                json!({ "marital-status": status, "spouse-name": spouse }),
+                json!([]),
+            ),
+            both("stored-value-kept", json!("spouse")),
+        ),
+        (
+            "a correction of the governed field alone",
+            patch(json!({ "spouse-name": spouse }), json!([])),
+            both("controlling-field-not-an-input", json!("spouse")),
+        ),
+        (
+            "a create with a fixed value that always needs the field",
+            create(json!({ "marital-status": { "value": "married" }, "spouse-name": spouse })),
+            vec![rule(
+                "required-when",
+                "controlling-field-not-an-input",
+                json!("spouse"),
+            )],
+        ),
+        (
+            "a create with a fixed value that never allows the field",
+            create(json!({ "marital-status": { "value": "single" }, "spouse-name": spouse })),
+            vec![rule(
+                "allowed-when",
+                "controlling-field-not-an-input",
+                json!("spouse"),
+            )],
+        ),
+        (
+            "a create with a fixed governed value",
+            create(json!({ "marital-status": status, "spouse-name": { "value": "unknown" } })),
+            vec![rule(
+                "allowed-when",
+                "governed-field-not-an-input",
+                Value::Null,
+            )],
+        ),
+        (
+            "a required input that always fills the field",
+            create(json!({
+                "marital-status": { "value": "married" },
+                "spouse-name": { "fromInput": "known-spouse" }
+            })),
+            vec![],
+        ),
+        (
+            "a correction that empties the field",
+            patch(json!({ "marital-status": status }), json!(["spouse-name"])),
+            vec![rule(
+                "required-when",
+                "governed-field-not-an-input",
+                Value::Null,
+            )],
+        ),
+    ] {
+        let registry = compile_effects(&[("change-person", effect)]);
+        assert_eq!(uncarried(&registry, "change-person"), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_report_says_when_one_input_fills_both_fields_of_a_rule() {
+    let mut project = base_person_project();
+    project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "alias", "type": "string", "maximumLength": 80, "classification": "internal" }));
+    project["actions"]["register"] = json!({
+        "execution": { "mode": "immediate" },
+        "inputs": serde_json::from_str::<Value>(REGISTER_INPUTS).unwrap().as_array().unwrap().iter()
+            .filter(|input| ["jurisdiction", "status", "spouse"].contains(&input["id"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        "plan": { "type": "fixed", "effects": [create(json!({
+            "marital-status": { "fromInput": "status" },
+            "spouse-name": { "fromInput": "spouse" },
+            "alias": { "fromInput": "spouse" }
+        }))] }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "register",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+    let registry = compile_value(&project).expect("the Action compiles");
+    let reasons = uncarried(&registry, "register")
+        .into_iter()
+        .map(|(id, reason, _)| (id, reason))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reasons,
+        [
+            ("spouse-name.required-when", "input-fills-several-fields"),
+            ("spouse-name.allowed-when", "input-fills-several-fields"),
+        ]
+        .map(|(id, reason)| (id.to_owned(), reason.to_owned()))
+    );
+}
+
+#[test]
+fn check_warns_about_a_correction_that_cannot_empty_a_field() {
+    let correction = || {
+        patch(
+            json!({ "marital-status": { "fromInput": "status" }, "spouse-name": { "fromInput": "spouse" } }),
+            json!([]),
+        )
+    };
+    let end_marriage = || {
+        patch(
+            json!({ "marital-status": { "value": "single" } }),
+            json!(["spouse-name"]),
+        )
+    };
+    let warned = |effects: &[(&str, Value)]| {
+        compile_effects(effects)
+            .findings()
+            .iter()
+            .filter(|finding| finding.code == "breg.field-rule.governed-field-not-clearable")
+            .map(|finding| (finding.path.clone(), finding.message.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    let findings = warned(&[("correct", correction())]);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].0, "actions[id=correct].plan.effects[id=change]");
+    assert!(
+        findings[0].1.contains("`marital-status`") && findings[0].1.contains("`spouse-name`"),
+        "{findings:?}"
+    );
+
+    assert!(warned(&[("correct", correction()), ("end-marriage", end_marriage())]).is_empty());
+    assert!(warned(&[(
+        "marry",
+        patch(
+            json!({ "marital-status": { "value": "married" }, "spouse-name": { "fromInput": "spouse" } }),
+            json!([]),
+        ),
+    )])
+    .is_empty());
+    assert!(warned(&[(
+        "register",
+        create(json!({ "marital-status": { "fromInput": "status" }, "spouse-name": { "fromInput": "spouse" } })),
+    )])
+    .is_empty());
+    // Changing the governed field alone never ends its condition.
+    assert!(warned(&[(
+        "rename-spouse",
+        patch(
+            json!({ "spouse-name": { "fromInput": "spouse" } }),
+            json!([])
+        ),
+    )])
+    .is_empty());
+}
+
+#[test]
+fn the_report_names_a_record_rule_that_reads_a_generated_field() {
+    let mut project = base_person_project();
+    let fields = project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap();
+    fields.push(json!({
+        "id": "register-number", "type": "string", "minimumLength": 10, "maximumLength": 24,
+        "classification": "internal",
+        "generate": { "type": "sequence", "prefix": "REG-", "minimumDigits": 6, "scope": ["jurisdiction"] }
+    }));
+    fields.push(json!({
+        "id": "note", "type": "string", "maximumLength": 80, "classification": "internal",
+        "allowedWhen": { "field": "register-number", "equals": "REG-000001" }
+    }));
+    let registry = compile_value(&project).expect("the condition compiles");
+    let model = registry_breg::artifacts::inspect_registry(&registry);
+    let person = model["recordTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record_type| record_type["id"] == "person")
+        .unwrap();
+    let checked = &person["inputSchema"]["x-registry-serverChecked"];
+    assert!(
+        checked
+            .as_array()
+            .is_some_and(|ids| ids.contains(&json!("note.allowed-when"))),
+        "{checked}"
+    );
+}
