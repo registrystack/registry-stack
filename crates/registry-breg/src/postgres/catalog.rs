@@ -2233,6 +2233,44 @@ pub(super) async fn reissue_engine_state_grants(
     Ok(())
 }
 
+/// The tables of [`ENGINE_STATE_GRANTS`] that are not in the database, read
+/// from the system catalogs, so a role without `USAGE` on the schema can tell.
+async fn missing_engine_state_tables(client: &impl GenericClient) -> Result<BTreeSet<String>> {
+    let tables: Vec<&str> = ENGINE_STATE_GRANTS
+        .iter()
+        .map(|(table, _)| *table)
+        .collect();
+    Ok(client
+        .query(
+            "SELECT expected.name
+               FROM unnest($1::text[]) AS expected(name)
+              WHERE NOT EXISTS (
+                        SELECT 1
+                          FROM pg_catalog.pg_class c
+                          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                         WHERE c.relkind = 'r'
+                           AND n.nspname || '.' || c.relname = expected.name
+                    )",
+            &[&tables],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Refuses a database without one of the tables of [`ENGINE_STATE_GRANTS`],
+/// before [`install_registry_state_schema`] or
+/// [`crate::history_store::install_history_schema_store`] creates it again.
+pub(super) async fn refuse_missing_engine_state_tables(client: &impl GenericClient) -> Result<()> {
+    if missing_engine_state_tables(client).await?.is_empty() {
+        return Ok(());
+    }
+    Err(PostgresKernelError::CatalogInvariant(
+        MANAGED_OWNERSHIP_FINDING,
+    ))
+}
+
 /// Read only the two posture values the activation tables permit.
 pub(crate) fn recorded_posture(value: &str) -> Result<registry_platform_config::Posture> {
     registry_platform_config::Posture::parse(value).ok_or(PostgresKernelError::CatalogInvariant(
@@ -3399,7 +3437,9 @@ async fn verify_exact_acl(
 /// Whether a split-role runtime role or any derived policy role lacks a grant
 /// the closed catalog gives it. Reassigning an object's ownership back to the
 /// migration role strips the grants held on it, so an apply of the active
-/// package treats missing grants as pending and reissues them.
+/// package treats missing grants as pending and reissues them. A missing table
+/// of [`ENGINE_STATE_GRANTS`] is no lost grant: no apply of the active package
+/// brings it back, and the catalog comparison names it.
 pub(crate) async fn runtime_grants_missing(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -3413,7 +3453,12 @@ pub(crate) async fn runtime_grants_missing(
             .into_iter()
             .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
             .collect();
-    let object_grant_missing = expected_catalog.objects.iter().any(|object| {
+    let missing_tables = missing_engine_state_tables(client).await?;
+    let mut present = expected_catalog
+        .objects
+        .iter()
+        .filter(|object| !missing_tables.contains(&object.name));
+    let object_grant_missing = present.any(|object| {
         object.runtime_privileges.iter().any(|privilege| {
             !held.contains(&(
                 object.kind.as_str().to_owned(),
@@ -3478,6 +3523,7 @@ pub(crate) async fn catalog_finding_with_grants(
 ) -> Result<Option<&'static str>> {
     let install = rehearsal.transaction().await?;
     let installed = async {
+        refuse_missing_engine_state_tables(&install).await?;
         install_registry_state_schema(&install, runtime_role).await?;
         crate::history_store::install_history_schema_store(&install, runtime_role)
             .await

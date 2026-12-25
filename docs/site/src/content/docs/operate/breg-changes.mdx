@@ -256,7 +256,9 @@ it. Undo a change that somebody made to the database by hand: `bregctl doctor` n
 Then run `bregctl apply` with the release that built the active package, which gives the grant back.
 
 If `runtime.yaml` names other database roles, `apply` starts a recorded activation too. That one
-checks the catalog itself, and stops in maintenance if the catalog differs. In every other case,
+checks the catalog itself, and stops in maintenance if the catalog differs. If one of the tables
+`registry_field_encryption_keys`, `registry_field_encryption_flips` or `registry_history_schemas`
+is missing, it refuses before it begins, with `apply.database.catalog-refused`. In every other case,
 `apply` refuses with `apply.package.not-servable`, names everything it found and changes nothing.
 
 {/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, PackageDigestMismatch,

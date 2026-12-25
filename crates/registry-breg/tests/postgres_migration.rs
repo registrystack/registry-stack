@@ -4113,6 +4113,7 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
         predecessor,
         active,
         successor,
+        ..
     } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
     database.provision_policy_roles(successor.registry()).await;
     let precondition = || ApplyPrecondition::Successor { current: &active };
@@ -4434,6 +4435,126 @@ async fn real_postgres_a_successor_does_not_replace_a_missing_engine_state_table
     }
 }
 
+/// A missing table of [`ENGINE_STATE_TABLES`] is a changed catalog and no lost
+/// grant, also when a grant is lost beside it. An apply of the active package
+/// is refused before it begins, with the roles it serves with and with others,
+/// and creates nothing in the table's place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_the_active_package_does_not_replace_a_missing_engine_state_table() {
+    let SuccessorOfOwnRelease {
+        database,
+        initial,
+        active,
+        successor,
+        predecessor,
+    } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
+    let runtime = database.runtime_role.as_str();
+    let record_table = first_model_table(&database).await;
+    // Only the state table tells which package is active, so a database
+    // without it holds none.
+    for table in &ENGINE_STATE_TABLES[1..] {
+        for grant_lost in [false, true] {
+            let (_, name) = table.split_once('.').expect("a qualified name");
+            let mut change =
+                format!("CREATE SCHEMA set_aside; ALTER TABLE {table} SET SCHEMA set_aside;");
+            if grant_lost {
+                change.push_str(&format!("REVOKE SELECT ON {record_table} FROM {runtime};"));
+            }
+            database
+                .admin
+                .batch_execute(&change)
+                .await
+                .expect("the administrator takes the table away");
+            let (ledger, state, catalog, audited) = plan_durable_state(&database).await;
+            let role_change = || ApplyPrecondition::RoleChange { current: &active };
+
+            let planned = plan(&database, &initial, role_change(), false)
+                .await
+                .expect("the active package plans");
+            assert_eq!(
+                planned.activation,
+                PlannedActivation::AlreadyActive,
+                "{table}"
+            );
+            let finding = planned.active_catalog_finding.expect("the plan names it");
+            assert!(finding.contains("changed the database"), "{finding}");
+            assert_eq!(finding.contains("lost a grant"), grant_lost, "{finding}");
+            assert_eq!(
+                apply(&database, &initial, role_change()).await,
+                Err(MigrationError::ActivePackageNotServable(finding)),
+                "{table}"
+            );
+
+            let refused = "managed object ownership differs from the closed catalog";
+            assert_eq!(
+                plan(&database, &initial, role_change(), true).await.err(),
+                Some(MigrationError::CatalogRefused(refused)),
+                "{table}"
+            );
+            assert_eq!(
+                apply_verified_package(ApplyVerifiedPackageRequest::new(
+                    &database.migration_config,
+                    &initial,
+                    deployment(),
+                    role_change(),
+                    ApplyRoles::new(&database.migration_role, &database.migration_role),
+                    timeouts(),
+                    database.activation_audit(),
+                ))
+                .await,
+                Err(MigrationError::CatalogRefused(refused)),
+                "{table}"
+            );
+
+            if !grant_lost {
+                let planned = plan_verified_package(
+                    ApplyVerifiedPackageRequest::plan(
+                        &database.migration_config,
+                        &successor,
+                        deployment(),
+                        ApplyPrecondition::Successor { current: &active },
+                        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                        timeouts(),
+                    )
+                    .with_verified_predecessor(&predecessor),
+                )
+                .await
+                .expect("the successor plans");
+                let finding = planned.active_catalog_finding.expect("the plan names it");
+                assert!(finding.contains("changed the database"), "{finding}");
+            }
+
+            // Only the refused begin leaves something: its two audit entries.
+            assert_eq!(
+                plan_durable_state(&database).await,
+                (ledger, state, catalog, audited + 2),
+                "{table}"
+            );
+            assert!(!table_exists(&database, table).await, "{table}");
+            database
+                .admin
+                .batch_execute(&format!(
+                    "ALTER TABLE set_aside.{name} SET SCHEMA registry_internal;
+                     DROP SCHEMA set_aside;
+                     GRANT SELECT ON {record_table} TO {runtime}"
+                ))
+                .await
+                .expect("the administrator puts the table back");
+        }
+    }
+    assert_eq!(
+        apply(
+            &database,
+            &initial,
+            ApplyPrecondition::RoleChange { current: &active },
+        )
+        .await
+        .expect("the database is at the target"),
+        active
+    );
+    database.cleanup().await;
+}
+
 async fn table_exists(database: &TestDatabase, table: &str) -> bool {
     database
         .admin
@@ -4469,6 +4590,7 @@ async fn real_postgres_a_successor_with_a_first_dataset_finds_no_changed_databas
         predecessor,
         active,
         successor,
+        ..
     } = successor_of_own_release(&counted_project(), &counted).await;
     let own = ExpectedManagedCatalog::compiled(&compile_standalone(&counted_project()));
     assert_ne!(ExpectedManagedCatalog::compiled(successor.registry()), own);
@@ -4570,6 +4692,7 @@ fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {
 /// An active package and a successor of it, both built by this release.
 struct SuccessorOfOwnRelease {
     database: TestDatabase,
+    initial: VerifiedPackage,
     predecessor: VerifiedPredecessorPackage,
     active: ExpectedRegistryIdentity,
     successor: VerifiedPackage,
@@ -4623,6 +4746,7 @@ async fn successor_of_own_release(
     );
     SuccessorOfOwnRelease {
         database,
+        initial: package,
         predecessor,
         active,
         successor,

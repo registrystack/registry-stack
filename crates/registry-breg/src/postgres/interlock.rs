@@ -44,8 +44,9 @@ use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS
 use super::{
     catalog::{
         fingerprint_catalog, install_registry_state_schema, managed_schema_fingerprint,
-        pre_1_0_attachment_verification_present, registry_state_shape, reissue_engine_state_grants,
-        verify_active_catalog, verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
+        pre_1_0_attachment_verification_present, refuse_missing_engine_state_tables,
+        registry_state_shape, reissue_engine_state_grants, verify_active_catalog,
+        verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
     },
     config::ConnectionTls,
     migration_ledger::{
@@ -3597,6 +3598,11 @@ async fn begin_successor_in(
     // successor could add new flip rows while an erase lifecycle is using
     // the current durable flip manifest for crash-resumable correlation.
     verify_complete_history_coverage(transaction).await?;
+    // An activation of the active package installs these tables again. A
+    // successor does not, and its catalog check stops over a missing one.
+    if target.package_digest == current.package_digest {
+        refuse_missing_engine_state_tables(transaction).await?;
+    }
     verify_retained_hook_delivery_bindings(
         transaction,
         registry,
