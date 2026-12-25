@@ -888,6 +888,32 @@ First let BReg deliver the events that wait (`bregctl hook list`). Coordinator r
     products/coordinator/starters/reviewed-copy/packs/copies/service.yaml;
     crates/registry-breg/src/outbox.rs. */}
 
+### Words refused in a start or an event
+
+The schemas of a start or an event have to be quick to check for every text.
+`coordinatorctl check` refuses a package with `coordinator.definition.slow-check` when one of these contains a word whose check can be slow:
+
+- `workflow.input`
+- the type of an event
+- the `inputs` or the `output` of a Transform that maps an event to the input
+- the `inputs` or the `output` of the Transform of a first step `wait-until`
+
+The words are those that [a large reply cannot have](#external-provider-connections), without `uniqueItems`: a list in a start has at most 256 entries, so that check ends soon.
+
+The message names the word, its place and what to write instead:
+
+- For a `$ref` that leads back to itself, write out the levels that you need, and name each type with a path such as `#/$defs/node`.
+- For `unevaluatedProperties`, put all fields into one `properties` and write `additionalProperties` beside it.
+- For `format: regex`, write `maxLength`, and check the expression where it is used.
+- For a word boundary, name the characters around the word. For other patterns, write one that reads the text once.
+
+An installed package and its open cases go on. Replace the word in the next version.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs slow_start_checks;
+    crates/registry-coordinator/src/kept.rs comes_back, slow_word;
+    crates/registry-coordinator/src/event_trigger_tests.rs
+    a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event. */}
+
 ### Refusals from the author command
 
 A refusal names the file, the place in it and the activity, then what to write instead.

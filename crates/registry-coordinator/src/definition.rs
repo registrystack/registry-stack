@@ -1337,6 +1337,7 @@ impl Definition {
             &definition.workflow,
         ));
         findings.extend(definition.workflow.repeated_questions());
+        findings.extend(slow_start_checks(&definition.workflow));
         if !findings.is_empty() {
             return Err(crate::authoring::placed(&document, findings));
         }
@@ -4739,6 +4740,60 @@ fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {
         suggestion,
     );
     document.push_warning(warning);
+}
+
+/// Refuse the words whose check can be slow in the schemas that a start or an
+/// event uses: the input, the events, and the Transforms that run before the
+/// case is saved. These schemas have to be quick to check for every text.
+fn slow_start_checks(flow: &Workflow) -> Vec<CoordinatorError> {
+    let mut checked = vec![("input".to_owned(), &flow.input)];
+    let mut mappings = Vec::new();
+    for (name, trigger) in &flow.event_triggers {
+        let field = format!("workflow.eventTriggers.{name}.event");
+        checked.push((field, &trigger.event));
+        mappings.push(&trigger.input);
+    }
+    if let Some(Step::WaitUntil { wait_until, .. }) = flow.steps.get(&flow.start) {
+        mappings.push(wait_until);
+    }
+    for (name, transform) in &flow.functions {
+        let runs = |mapping: &&Mapping| matches!(mapping, Mapping::Function { function, .. } if function == name);
+        if !mappings.iter().any(runs) {
+            continue;
+        }
+        for (input, schema) in &transform.inputs {
+            checked.push((format!("/transforms/{name}/inputs/{input}"), schema));
+        }
+        checked.push((format!("/transforms/{name}/output"), &transform.output));
+    }
+    checked
+        .into_iter()
+        .filter_map(|(field, schema)| {
+            let (place, word) = crate::kept::comes_back(schema)
+                .map(|place| (place, "the $ref that can lead back to itself"))
+                .or_else(|| crate::kept::slow_word(schema, true))?;
+            let place = if place.is_empty() {
+                "its top level"
+            } else {
+                &place
+            };
+            let instead = if word.contains("$ref") {
+                "Write out the levels that you need, and name each type with a path such as #/$defs/node."
+            } else if word == "unevaluatedProperties" {
+                "Put all fields into one properties and write additionalProperties beside it."
+            } else if word == "format: regex" {
+                "Write maxLength, and check the expression where it is used."
+            } else {
+                "To find a whole word, name the characters around it, as in (^|[^A-Za-z0-9_])word([^A-Za-z0-9_]|$). For other rules write a pattern that reads the text once."
+            };
+            Some(authored(
+                "definition.slow-check",
+                &field,
+                &format!("the check of this schema can be slow because of {word} at {place}"),
+                &format!("Remove {word}. {instead}"),
+            ))
+        })
+        .collect()
 }
 
 fn acting_for_warnings(flow: &Workflow, document: &mut Document) {

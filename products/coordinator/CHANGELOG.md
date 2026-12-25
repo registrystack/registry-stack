@@ -8,6 +8,15 @@
   any earlier version.
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
+- BREAKING: `check` refuses a new version of a package that has a word whose
+  check can be slow in its input, in the type of an event, or in a Transform that
+  runs during the start, with `coordinator.definition.slow-check`. These are a
+  `$ref` that can lead back to itself, `unevaluatedProperties`, `format: regex`,
+  and patterns with look-around, back references, atomic groups, possessive
+  repeats, `\b` or `(?x)`. An installed package and its open cases go on.
+  - Migration: before you build a new version of such a package, replace the word
+    that `check` names. The message says where it is and what to write instead.
+    Replace the word in the next version of an installed package too.
 - BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`,
   and `ExpectedCancel` has `checked` and `attempt`.
   - Migration: code that builds them with a literal has to add these members, with

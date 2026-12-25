@@ -375,7 +375,7 @@ impl ExternalHttpConfig {
         {
             refuse("responseSchema", "Remove the $ref that leads back to itself, or set maximumResponseBytes to 65536 or less. The check of such a schema has no time limit, so it takes no larger response.");
         } else if self.maximum_response_bytes.get() > SMALL_RESPONSE_BYTES {
-            if let Some(word) = crate::kept::slow_word(&self.response_schema.0) {
+            if let Some((_, word)) = crate::kept::slow_word(&self.response_schema.0, false) {
                 refuse("responseSchema", &format!("Remove {word}, or set maximumResponseBytes to 65536 or less. The check of a larger response could take very long and hold up the large responses of all outside services."));
             }
         }
