@@ -8,6 +8,7 @@ use crate::{
         CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
         HELD_RUN_ADVICE,
     },
+    kept::in_lane,
     metrics::{ConnectionLoad, DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
     protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck},
@@ -3271,9 +3272,9 @@ impl Store {
                         .as_ref()
                         .and_then(|values| values.get(&step.step))
                         .is_some_and(|value| {
-                            definition
-                                .operation_contract(call)
-                                .is_ok_and(|contract| contract.check_output(value).is_ok())
+                            definition.operation_contract(call).is_ok_and(|contract| {
+                                in_lane(|| contract.check_output(value)).is_ok()
+                            })
                         });
                 // A later visit that skips an open question has no output for it.
                 let open = review_ids

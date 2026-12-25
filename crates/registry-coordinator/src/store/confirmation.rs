@@ -239,10 +239,10 @@ impl Store {
         let request = command.request();
         if call.operation != Operation::InvokeServiceFunction
             || !command.matches_call(&definition, call)
-            || definition
-                .operation_contract(call)?
-                .check_output(accepted)
-                .is_err()
+            || {
+                let contract = definition.operation_contract(call)?;
+                in_lane(|| contract.check_output(accepted)).is_err()
+            }
             // The receipt stays within the record and revision it was asked for.
             || Confirmation::RECEIPT[1..]
                 .iter()
