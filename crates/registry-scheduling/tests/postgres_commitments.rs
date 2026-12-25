@@ -82,6 +82,8 @@ mod attendance;
 mod booking_party;
 #[path = "postgres_commitments/commit_fate.rs"]
 mod commit_fate;
+#[path = "postgres_commitments/hold_publication.rs"]
+mod hold_publication;
 #[path = "postgres_commitments/multi_window.rs"]
 mod multi_window;
 #[path = "postgres_commitments/operational_reads.rs"]
@@ -4230,9 +4232,9 @@ async fn a_grant_covered_non_owner_is_refused_before_the_hold_state_is_read() {
     assert_eq!(status, StatusCode::CONFLICT, "{problem}");
     assert_eq!(problem["code"], "hold.released");
 
-    // A hold admitted under a policy that has since moved is one the owner
-    // is told is stale. This case runs last: it moves the policy under the
-    // fixture.
+    // A hold met by a process that does not serve the current policy is one
+    // the owner is told to retry. This case runs last: it moves the policy
+    // under the fixture.
     let stale = hold_for("non-owner-stale", 700, 840).await;
     let mut replacement = read_policy(POLICY).expect("the replacement policy");
     replacement.project.version = "2".to_owned();
@@ -4268,8 +4270,8 @@ async fn a_grant_covered_non_owner_is_refused_before_the_hold_state_is_read() {
             confirm(&stale),
         )
         .await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
-    assert_eq!(problem["code"], "policy.changed");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
+    assert_eq!(problem["code"], "service.unavailable");
 }
 
 /// A booking agent of the second issuer: the same scopes and grant as the
@@ -6150,8 +6152,10 @@ async fn a_policy_applied_under_a_running_process_refuses_the_older_revision() {
         .expect("publish a second policy revision");
     assert_eq!(moved, i64::try_from(fx.revision).unwrap() + 1);
 
-    // The hold was admitted under the revision that has now moved, so
-    // confirming it is refused rather than booked under a stale policy.
+    // This process never loaded the revision that now stands, so it cannot
+    // tell whether the hold's offering changed. Confirming the hold books
+    // nothing under a stale policy and leaves the decision to a process that
+    // serves the current one.
     let (status, problem) = fx
         .post(
             "/v1/appointments",
@@ -6160,8 +6164,8 @@ async fn a_policy_applied_under_a_running_process_refuses_the_older_revision() {
             json!({"hold": hold_id, "admission": null}),
         )
         .await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(problem["code"], "policy.changed");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
+    assert_eq!(problem["code"], "service.unavailable");
 
     // So is a direct create carrying the revision availability advertised
     // before the policy moved.

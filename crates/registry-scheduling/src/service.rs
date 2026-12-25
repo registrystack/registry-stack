@@ -2945,10 +2945,11 @@ impl SchedulingService {
     /// a replay of that key answers the same, and is answered only once its
     /// `response` entry is accepted: denied for a decision the ledger took,
     /// `unfinished` with its reason for a failed transaction, a replaced
-    /// environment, a refused idempotency key, or a commit whose outcome
-    /// could not be read back. A commit that took effect though its
-    /// acknowledgment was lost reaches here as minted. Every entry carries the
-    /// `correlation` of the commitment's `request` entry.
+    /// environment, a superseded policy under a hold confirmation, a refused
+    /// idempotency key, or a commit whose outcome could not be read back. A
+    /// commit that took effect though its acknowledgment was lost reaches
+    /// here as minted. Every entry carries the `correlation` of the
+    /// commitment's `request` entry.
     #[allow(clippy::too_many_arguments)]
     async fn commitment_outcome<T>(
         &self,
@@ -3017,6 +3018,16 @@ impl SchedulingService {
                         );
                         Unanswered::Unfinished("commitment.facts-stale")
                     }
+                    // A policy was published after this process loaded the
+                    // one it serves. The hold may still stand, so the caller
+                    // retries until a restarted process answers.
+                    CommitError::PolicyStale => {
+                        tracing::warn!(
+                            %error,
+                            "this process serves an earlier policy than the published one"
+                        );
+                        Unanswered::Unfinished("commitment.policy-stale")
+                    }
                     // The idempotency layer refused the key, not the
                     // commitment, and the key says nothing about what a grant
                     // reaches, so this is no authorization decision.
@@ -3033,18 +3044,20 @@ impl SchedulingService {
                     | CommitError::CutoffPassed => Unanswered::Denied("authorization.profile"),
                 };
                 // A refusal writes its receipt so a replay of the key answers
-                // the same. A failed transaction and a replaced environment
-                // decided nothing, an unacknowledged commit may already hold
-                // the key's receipt, and an expired receipt cannot be
-                // recreated. A reused key still passes through the
-                // insert-or-replay path: a concurrent identical winner is
-                // replayed, while a different request hash remains key-reused.
+                // the same. A failed transaction, a replaced environment, and
+                // a hold met under a superseded policy decided nothing, an
+                // unacknowledged commit may already hold the key's receipt,
+                // and an expired receipt cannot be recreated. A reused key
+                // still passes through the insert-or-replay path: a concurrent
+                // identical winner is replayed, while a different request hash
+                // remains key-reused.
                 let receipted = !matches!(
                     error,
                     CommitError::Store(_)
                         | CommitError::Query(_)
                         | CommitError::Hooks(_)
                         | CommitError::FactsStale
+                        | CommitError::PolicyStale
                         | CommitError::KeyExpired
                         | CommitError::Unacknowledged
                 );
@@ -4006,6 +4019,9 @@ fn problem_of(error: &CommitError) -> ProblemCode {
         CommitError::CutoffPassed => ProblemCode::CancellationCutoffPassed,
         // Nothing was decided: the caller retries against the current records.
         CommitError::FactsStale => ProblemCode::ServiceUnavailable,
+        // Nothing was decided: the caller retries under the same key, and a
+        // process that serves the current policy decides.
+        CommitError::PolicyStale => ProblemCode::ServiceUnavailable,
         // The caller retries under the same key, which replays the receipt
         // if the commit took effect.
         CommitError::Unacknowledged => ProblemCode::ServiceUnavailable,
@@ -4888,6 +4904,10 @@ mod tests {
         assert_eq!(
             problem_of(&CommitError::KeyReused),
             ProblemCode::IdempotencyKeyReused
+        );
+        assert_eq!(
+            problem_of(&CommitError::PolicyStale),
+            ProblemCode::ServiceUnavailable
         );
     }
 

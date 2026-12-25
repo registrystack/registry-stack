@@ -372,7 +372,7 @@ impl ProblemCode {
                 "The party is larger than this offering can ever serve, or its size falls outside the published units."
             }
             Self::PolicyChanged => {
-                "The policy revision changed before the request committed. Reload the catalogue and try again with the current revision."
+                "The policy revision changed before the request committed. Reload the catalogue and try again with the current revision. If you confirmed a hold, its offering changed: release the hold and hold again."
             }
             Self::PreconditionFailed => {
                 "The appointment changed since you loaded it. Reload and try again."

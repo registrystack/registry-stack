@@ -57,15 +57,16 @@ use registry_platform_metrics::{
     sample_error_class, ScrapeDeadline, CLASS_NO_TIME_LEFT, CLASS_POOL,
 };
 use registry_scheduling_core::{
-    assess_window_record_impact, evaluate_exact_time_bundle, evaluate_exact_time_physical_bundle,
-    evaluate_hold_state, evaluate_window_admission, location_closure_intervals,
-    location_open_intervals, maximum_concurrent_units, AdditionalAllocationRequest,
-    AdmissionRefusal, AllocationDocument, AllocationError, AllocationInterval, AllocationLimits,
-    AllocationRequirementDocument, BundleAdmission, BundleAllocation, BundleEvaluationError,
-    ExactTimeBundleContext, ExactTimeBundleLineContext, ExternalReference, LedgerClaim, LedgerKind,
-    LedgerSnapshot, PartyCounts, PartyReference, PolicyCheckReason, PoolMember, PublishedWindow,
-    SchedulingDiagnostic, SchedulingFacts, SchedulingPolicy, StandingAllocation,
-    APPOINTMENT_CANCELLED_TRIGGER, APPOINTMENT_CONFIRMED_TRIGGER, APPOINTMENT_RESCHEDULED_TRIGGER,
+    assess_window_record_impact, covering_opening, evaluate_exact_time_bundle,
+    evaluate_exact_time_physical_bundle, evaluate_hold_state, evaluate_window_admission,
+    location_closure_intervals, location_open_intervals, maximum_concurrent_units,
+    AdditionalAllocationRequest, AdmissionRefusal, AllocationDocument, AllocationError,
+    AllocationInterval, AllocationLimits, AllocationRequirementDocument, BundleAdmission,
+    BundleAllocation, BundleEvaluationError, ExactTimeBundleContext, ExactTimeBundleLineContext,
+    ExternalReference, LedgerClaim, LedgerKind, LedgerSnapshot, PartyCounts, PartyReference,
+    PolicyCheckReason, PoolMember, PublishedWindow, SchedulingDiagnostic, SchedulingFacts,
+    SchedulingPolicy, StandingAllocation, APPOINTMENT_CANCELLED_TRIGGER,
+    APPOINTMENT_CONFIRMED_TRIGGER, APPOINTMENT_RESCHEDULED_TRIGGER,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1161,6 +1162,12 @@ pub enum CommitError {
     /// current records.
     #[error("the environment records were replaced while the request was in flight")]
     FactsStale,
+    /// The policy was published after this process loaded the one it serves,
+    /// so it cannot tell whether a held offering changed. Nothing was
+    /// decided; the caller retries, and a process that serves the current
+    /// policy answers.
+    #[error("the policy was replaced under a hold confirmation in this process")]
+    PolicyStale,
     /// The capacity transaction's `COMMIT` was not acknowledged and reading
     /// its status back failed, so whether it took effect is unknown. A retry
     /// under the same idempotency key replays its receipt if it did.
@@ -1816,17 +1823,9 @@ impl PostgresStore {
         offering: &str,
     ) -> Result<Option<registry_scheduling_core::OfferingPolicy>, StoreError> {
         let client = self.client().await?;
-        let row = client
-            .query_opt(
-                "SELECT policy_document FROM scheduling_policy_revisions \
-                 WHERE policy_revision=$1",
-                &[&policy_revision],
-            )
-            .await?;
-        let Some(document) = row.and_then(|row| row.get::<_, Option<Value>>(0)) else {
-            return Ok(None);
-        };
-        Ok(retained_policy(document)?.offering(offering).cloned())
+        Ok(retained_revision(&client, policy_revision)
+            .await?
+            .and_then(|policy| policy.offering(offering).cloned()))
     }
 
     /// The history of one claim, newest first, bounded by the listing limit.
@@ -2202,11 +2201,12 @@ impl PostgresStore {
 
     /// Confirm a held allocation: the hold converts to an appointment in one
     /// transaction, preserving every exact resource assignment. The hold's
-    /// own allocation is the reservation; the confirm re-checks expiry,
-    /// policy identity, and the grant, then consumes the hold and writes the
-    /// booking beside it. A bundle confirmation carries the admission request
-    /// its hold's allocations are checked under; a single-supply
-    /// confirmation carries none.
+    /// own allocation is the reservation; the confirm re-checks expiry, that
+    /// every offering the hold uses is still published as it was held, and
+    /// the grant, then consumes the hold and writes the booking beside it
+    /// under the current policy revision. A bundle confirmation carries the
+    /// admission request its hold's allocations are checked under; a
+    /// single-supply confirmation carries none.
     pub async fn confirm_hold(
         &self,
         hold_id: Uuid,
@@ -2255,9 +2255,7 @@ impl PostgresStore {
         // booked. Other caller-visible decisions keep the request's single
         // clock observation.
         evaluate_hold_state(&hold_ledger_claim(&hold), self.observed_now())?;
-        if hold.policy_revision != commitment.policy_revision {
-            return Err(AdmissionRefusal::PolicyChanged.into());
-        }
+        check_held_offerings(&transaction, supply, &hold, &commitment).await?;
         let placement = supply.confirm(&hold, request, &locked.snapshot, &commitment)?;
         self.recheck_grant(&commitment)?;
         let mut claim = transaction
@@ -2354,9 +2352,10 @@ impl PostgresStore {
     /// carries them, so such a hold is a window hold that ended before its
     /// offering was republished as exact time: it has nothing to place and
     /// nothing to consume. The transaction answers a stored attempt, then
-    /// refuses on the guards [`Self::confirm_hold`] applies, in its order. A
-    /// hold that passes them all is still live, an inconsistent ledger, and
-    /// fails without writing.
+    /// refuses on the guards [`Self::confirm_hold`] applies, in its order. It
+    /// never books, so it does not read the held offering: any later policy
+    /// revision refuses the hold. A hold that passes every guard is still
+    /// live, an inconsistent ledger, and fails without writing.
     pub async fn confirm_unallocated_hold(
         &self,
         hold_id: Uuid,
@@ -2370,7 +2369,7 @@ impl PostgresStore {
             return Ok(replay);
         }
         let hold = managed_hold(&transaction, hold_id, &commitment).await?;
-        guard_revisions(&transaction, &commitment).await?;
+        guard_revisions(&transaction, &commitment, CommitError::PolicyStale).await?;
         evaluate_hold_state(&hold_ledger_claim(&hold), self.observed_now())?;
         if hold.policy_revision != commitment.policy_revision {
             return Err(AdmissionRefusal::PolicyChanged.into());
@@ -3199,10 +3198,39 @@ impl<'a> CommitSupply<'a> {
     fn snapshot_plan(
         &self,
         request: Option<&'a registry_scheduling_core::AdmissionRequest>,
+        lock: ClaimLock,
     ) -> Result<SnapshotPlan<'a>, CommitError> {
         match *self {
             Self::Single { supply, .. } => Ok(SnapshotPlan::Single(supply)),
-            Self::Bundle(lines) => SnapshotPlan::bundle(lines, request.ok_or(StoreError::Corrupt)?),
+            Self::Bundle(lines) => {
+                let request = request.ok_or(StoreError::Corrupt)?;
+                match lock {
+                    // The request restates the hold's own length. Whether the
+                    // offering still sells it is decided once the hold is
+                    // read, by the comparison that covers every other term.
+                    ClaimLock::Hold(_) => Ok(SnapshotPlan::Bundle {
+                        lines,
+                        request,
+                        duration_minutes: request.duration_minutes.ok_or(StoreError::Corrupt)?,
+                    }),
+                    ClaimLock::NoClaim
+                    | ClaimLock::CallerHolds { .. }
+                    | ClaimLock::Appointment(_) => SnapshotPlan::bundle(lines, request),
+                }
+            }
+        }
+    }
+
+    /// Whether every offering in this commitment stands in `held` exactly as
+    /// it is published now. The whole entry is compared, so a term added to
+    /// an offering later counts without being listed here.
+    fn offerings_unchanged_since(&self, held: &SchedulingPolicy) -> bool {
+        let unchanged = |current: &registry_scheduling_core::OfferingPolicy| {
+            held.offering(&current.id) == Some(current)
+        };
+        match *self {
+            Self::Single { offering, .. } => unchanged(offering),
+            Self::Bundle(lines) => lines.iter().all(|line| unchanged(line.offering)),
         }
     }
 
@@ -3321,10 +3349,18 @@ impl<'a> CommitSupply<'a> {
         commitment: &Commitment<'_>,
     ) -> Result<Placement<'a>, CommitError> {
         match *self {
-            Self::Single { offering, .. } => {
+            Self::Single { offering, supply } => {
+                // The published schedule may close a held day, by policy or
+                // by the records, without changing the offering.
+                covering_opening(
+                    supply.open,
+                    supply.closures,
+                    hold.occupied_start,
+                    hold.occupied_end,
+                )?;
                 // The hold's own reservation transfers to the booking in this
-                // same transaction, so window capacity does not change. Policy
-                // identity is checked above, and an offering that keys
+                // same transaction, so window capacity does not change. The
+                // held offering is checked above, and an offering that keys
                 // duplicate actives still re-checks offering-wide active
                 // bookings under the duplicate advisory lock so another window
                 // cannot have been booked while this hold was live.
@@ -3529,7 +3565,7 @@ async fn lock_commitment(
         }
         ClaimLock::NoClaim | ClaimLock::CallerHolds { .. } | ClaimLock::Hold(_) => Vec::new(),
     };
-    let plan = supply.snapshot_plan(request)?;
+    let plan = supply.snapshot_plan(request, lock)?;
     transaction
         .lock_supply(&plan.anchors(&current_anchors))
         .await?;
@@ -3573,7 +3609,13 @@ async fn lock_commitment(
             Some(active_claim(transaction, appointment_id, LedgerKind::Booking).await?)
         }
     };
-    guard_revisions(transaction, commitment).await?;
+    let superseded = match lock {
+        ClaimLock::Hold(_) => CommitError::PolicyStale,
+        ClaimLock::NoClaim | ClaimLock::CallerHolds { .. } | ClaimLock::Appointment(_) => {
+            AdmissionRefusal::PolicyChanged.into()
+        }
+    };
+    guard_revisions(transaction, commitment, superseded).await?;
     Ok(Locked {
         snapshot,
         claim,
@@ -3603,6 +3645,48 @@ async fn managed_hold(
         return Err(AdmissionRefusal::HoldReleased.into());
     }
     Ok(hold)
+}
+
+/// Refuse to confirm `hold` when an offering it uses changed since the
+/// revision the hold was made under. The caller holds the revision guard's
+/// share lock, so the supply's offerings are the current published ones until
+/// this transaction ends.
+///
+/// A held revision this release cannot read proves nothing about the
+/// offering, so it refuses as a change does; a damaged one fails.
+async fn check_held_offerings(
+    transaction: &deadpool_postgres::Transaction<'_>,
+    supply: &CommitSupply<'_>,
+    hold: &ClaimRow,
+    commitment: &Commitment<'_>,
+) -> Result<(), CommitError> {
+    if hold.policy_revision == commitment.policy_revision {
+        return Ok(());
+    }
+    let held = match retained_revision(transaction, hold.policy_revision).await {
+        Ok(Some(policy)) => policy,
+        Ok(None) => {
+            tracing::warn!(
+                policy_revision = hold.policy_revision,
+                "a hold is refused because the policy document it was made under is unavailable"
+            );
+            return Err(AdmissionRefusal::PolicyChanged.into());
+        }
+        Err(error @ StoreError::StoredByEarlierRelease { .. }) => {
+            tracing::warn!(
+                %error,
+                policy_revision = hold.policy_revision,
+                "a hold is refused because the policy document it was made under cannot be compared"
+            );
+            return Err(AdmissionRefusal::PolicyChanged.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if supply.offerings_unchanged_since(&held) {
+        Ok(())
+    } else {
+        Err(AdmissionRefusal::PolicyChanged.into())
+    }
 }
 
 /// The active claim of `kind` a commitment acts on, locked. A claim that is
@@ -3911,7 +3995,8 @@ async fn bundle_snapshot(
         transaction,
         busy_source_bindings,
         lines,
-        request,
+        request.start,
+        duration_minutes,
         now,
         &mut snapshot,
     )
@@ -4301,6 +4386,9 @@ fn hold_ledger_claim(hold: &ClaimRow) -> LedgerClaim {
 /// policy published by another process, or a records swap another operator
 /// wrote, makes the caller's whole evaluation stale, and the commitment is
 /// refused rather than stamped with a revision whose rules it never saw.
+/// `superseded` is the answer to a moved policy: a refusal for a request that
+/// names a policy revision, and [`CommitError::PolicyStale`] for a hold
+/// confirmation, which names none and may still stand under the current one.
 /// The share lock holds both revisions still for the life of the transaction,
 /// so they cannot move again between the guard and the commit. Exact and
 /// arrival commitments take it after their supply anchor, matching records
@@ -4308,6 +4396,7 @@ fn hold_ledger_claim(hold: &ClaimRow) -> LedgerClaim {
 async fn guard_revisions(
     transaction: &deadpool_postgres::Transaction<'_>,
     commitment: &Commitment<'_>,
+    superseded: CommitError,
 ) -> Result<(), CommitError> {
     let row = transaction
         .query_one(
@@ -4318,7 +4407,7 @@ async fn guard_revisions(
     let current_policy: i64 = row.get(0);
     let current_facts: i64 = row.get(1);
     if current_policy != commitment.policy_revision {
-        return Err(AdmissionRefusal::PolicyChanged.into());
+        return Err(superseded);
     }
     if current_facts != commitment.facts_revision {
         return Err(CommitError::FactsStale);
@@ -4537,6 +4626,24 @@ const LISTED_COLLECTIONS: [(&str, &str); 5] = [
     ("openings", "openings[*].id"),
     ("hooks", "hooks[*].id"),
 ];
+
+/// The policy one published revision retains, or none when the revision or
+/// its document is absent.
+async fn retained_revision(
+    client: &impl DeadpoolGenericClient,
+    policy_revision: i64,
+) -> Result<Option<SchedulingPolicy>, StoreError> {
+    client
+        .query_opt(
+            "SELECT policy_document FROM scheduling_policy_revisions \
+             WHERE policy_revision=$1",
+            &[&policy_revision],
+        )
+        .await?
+        .and_then(|row| row.get::<_, Option<Value>>(0))
+        .map(retained_policy)
+        .transpose()
+}
 
 /// Read a retained policy document without reinterpreting its stored members.
 ///

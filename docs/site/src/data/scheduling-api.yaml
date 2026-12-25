@@ -24,7 +24,7 @@
     - ['`operation.not-authorized`', '403', 'The required task grant is missing, does not cover this operation or failed the status check. Check the service, location and action.']
     - ['`party.capacity-inadequate`', '422', 'The party is larger than the offering can ever serve, or its size falls outside the published units.']
     - ['`platform.task-grant.development-assertion`', '401', 'A verified bearer token is marked as development and the runtime is in production.']
-    - ['`policy.changed`', '412', 'The policy revision changed before the request committed. Reload the catalogue and try again with the current revision.']
+    - ['`policy.changed`', '412', 'The policy revision changed before the request committed. Reload the catalogue and try again with the current revision. If you confirmed a hold, its offering changed: release the hold and hold again.']
     - ['`precondition.failed`', '412', 'A source busy reconciliation does not follow the observation stream already applied for that source, or a busy record crosses the reconciliation coverage boundary. Reload the source state and send a reconciliation that observes after the latest applied one. A stale revision answers `policy.changed` or `revision.mismatch` instead.']
     - ['`precondition.required`', '428', 'The mutation requires the revision the caller loaded, or the duplicate key the offering keys on.']
     - ['`prerequisite.missing`', '422', 'The party is missing a prerequisite the offering requires.']
