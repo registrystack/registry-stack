@@ -77,9 +77,10 @@ async fn alone<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> O
         .ok()
 }
 
-/// Run `job` in its lane and leave the other work of this thread to another one,
-/// because nothing can end a slow check, neither with the schema of the operator
-/// nor with that of the author. A runtime with one thread has no other.
+/// Run `job` in its lane or request and leave the other work of this thread to
+/// another one, because nothing can end a slow check, neither with the schema
+/// of the operator nor with that of the author. A runtime with one thread has
+/// no other.
 pub(crate) fn in_lane<T>(job: impl FnOnce() -> T) -> T {
     match Handle::current().runtime_flavor() {
         RuntimeFlavor::CurrentThread => job(),
