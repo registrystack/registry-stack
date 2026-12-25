@@ -195,7 +195,8 @@ class Day:
 
     def kept(self) -> dict[str, str]:
         """The dates that a request can name."""
-        return {"today": self.local.isoformat(), "tomorrow": (self.local + timedelta(days=1)).isoformat()}
+        return {name: (self.local + timedelta(days=days)).isoformat()
+                for name, days in (("yesterday", -1), ("today", 0), ("tomorrow", 1))}
 
     def report(self) -> dict[str, Any]:
         return {"timeZone": self.zone, "today": self.local.isoformat(), "differsFromUtc": self.local != self.utc}

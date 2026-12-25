@@ -35,13 +35,146 @@ recordTypes:
       - id: closed-at
         type: timestamp
         classification: public
+      - id: jurisdiction
+        type: string
+        minimumLength: 1
+        maximumLength: 40
+        classification: public
+      - id: accessible
+        type: boolean
+        classification: public
+      - id: inspection-due-on
+        type: date
+        classification: public
+      - id: finding
+        type: string
+        minimumLength: 3
+        maximumLength: 20
+        classification: public
+      - id: visit
+        type: uuid
+        classification: public
+      - id: visit-on
+        type: date
+        classification: public
+      - id: visit-purpose
+        type: vocabulary-code
+        vocabulary: visit-purpose
+        classification: public
     constraints:
+      # No visit serves to close an office, although other registries use the code.
+      - type: vocabulary
+        field: visit-purpose
+        values: [inspection, repair]
       - type: int-range
         field: desks
         minimum: 1
         maximum: 500
 
+actionPlans:
+  record-inspection-plan:
+    runtime: rhai
+    source: plans/record-inspection.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+
 actions:
+  # The inputs `finding` and `follow-up` take more than the fields they go to,
+  # so that BReg refuses what the script writes and not what the caller sends.
+  record-inspection:
+    label: Record inspection
+    description: Store what an inspection of one office found.
+    execution:
+      mode: immediate
+    inputs:
+      - id: office
+        type: reference
+        target: office
+        required: true
+        classification: public
+      - id: accessible
+        type: boolean
+        required: true
+        classification: public
+      - id: desks
+        type: int64
+        required: true
+        classification: public
+      - id: due-on
+        type: date
+        required: true
+        classification: public
+      - id: finding
+        type: string
+        required: true
+        maximumLength: 40
+        classification: public
+      - id: follow-up
+        type: string
+        maximumLength: 40
+        classification: public
+    commitGuards:
+      targets:
+        - input: office
+          revision: unchanged
+    plan:
+      type: scripted
+      actionPlan: record-inspection-plan
+      inputs: [office, accessible, desks, due-on, finding, follow-up]
+      writes:
+        - id: office
+          target:
+            fromInput: office
+          operation: patch
+          fields: [accessible, desks, inspection-due-on, finding, visit-purpose]
+
+  plan-visit:
+    label: Plan visit
+    description: Plan a visit to an accessible office whose inspection is not overdue.
+    execution:
+      mode: immediate
+    inputs:
+      - id: office
+        type: reference
+        target: office
+        required: true
+        classification: public
+      - id: visit
+        type: uuid
+        required: true
+        classification: public
+      - id: visit-on
+        type: date
+        required: true
+        classification: public
+      - id: purpose
+        type: vocabulary-code
+        vocabulary: visit-purpose
+        classification: public
+    commitGuards:
+      targets:
+        - input: office
+          when:
+            allOf:
+              - field: accessible
+                equals: true
+              - field: inspection-due-on
+                atLeast: {today: {}}
+    plan:
+      type: fixed
+      effects:
+        - id: office
+          target:
+            fromInput: office
+          operation: patch
+          set:
+            visit:
+              fromInput: visit
+            visit-on:
+              fromInput: visit-on
+            visit-purpose:
+              fromInput: purpose
+
   close-office:
     label: Close office
     description: Close an open office after a count of its desks, once it has opened.
