@@ -4666,6 +4666,69 @@ async fn attested_recovery_holds_a_waiting_run_and_ends_its_row_once_the_deadlin
     }
 }
 
+/// Casework counts every `2xx` as delivered and does not send the event again.
+/// So a deployment that is held takes the event and loses nothing by it: the
+/// event carries no result, and the step reads the result itself once a person
+/// lets it go on.
+#[tokio::test]
+async fn a_result_that_arrives_under_the_restore_hold_is_read_after_the_release() {
+    let person = operator();
+    let recovery = reason(CoordinatorReasonCode::DatabaseRestore, "synthetic-recovery");
+    for recovered_before_it_arrives in [false, true] {
+        let h = harness(true).await;
+        let fake = Fake::new(vec![
+            CompletionObservation::Pending { retry_after: None },
+            CompletionObservation::Settled(result("approved")),
+        ]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        assert_eq!(fake.reads(), 1);
+        // The pause between two reads is over, so only the hold stops the read.
+        h.sql(
+            "UPDATE {schema}.completion_waits SET not_before=clock_timestamp()-interval '1 second'",
+        )
+        .await;
+
+        h.store.set_restore_hold(&person, &recovery).await.unwrap();
+        let recover = || {
+            h.store
+                .complete_execution_recovery(&person, &recovery, true, true)
+        };
+        if recovered_before_it_arrives {
+            recover().await.unwrap();
+        }
+        assert_eq!(
+            complete(&h, fake.as_ref(), REQUEST).await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(h.wait_row(run).await.expect("the wait goes on").woken);
+        assert!(!worker.tick().await.unwrap());
+        assert_eq!(fake.reads(), 1, "nothing is read under the hold");
+        if !recovered_before_it_arrives {
+            assert!(h.due_in(run).await.unwrap() <= 0.0, "the read is due");
+            recover().await.unwrap();
+        }
+
+        h.store
+            .release_restore_hold(&person, &recovery)
+            .await
+            .unwrap();
+        assert!(!worker.tick().await.unwrap(), "a person repeats the step");
+        h.store.retry_same(run, "binding-a").await.unwrap();
+        h.drain(&worker).await;
+        assert_eq!(fake.reads(), 2);
+        assert_eq!(
+            status(&h, run).await,
+            ("finished".into(), Some("notice-sent".into()), None)
+        );
+        assert_eq!(
+            fake.operations(),
+            [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_malformed_mutation_acceptance_holds_an_unknown_command_before_any_wait() {
     let h = harness(true).await;

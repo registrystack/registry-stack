@@ -135,6 +135,19 @@
   snapshot or a plain copy of the files looks like the same database. `apply`,
   `deployment-status` and the start refuse a PostgreSQL whose runtime role cannot
   execute `pg_control_system()`, `pg_current_wal_lsn()` and `pg_walfile_name()`.
+- Added: Coordinator can be started held after a restore. It then serves its
+  recovery operations only, as with `--recovery-only`, and places the restore
+  hold in its database before it listens. If it cannot place the hold, it does not
+  start. A hold that stands stays as it is. No start releases the hold: a person
+  does, with `coordinatorctl`. The option for operators is
+  `registry-compact --restore-hold coordinator`.
+  Rust callers use `StartupInputs::without_sending`. The audit journal records
+  the hold with the action `restore-hold-at-start`, by a fixed system identity.
+  The new gauge `coordinator_sending_held` is `1` for a process that was started
+  this way or with `--recovery-only`.
+- While the restore hold stands, the first warning of a start is about the hold. A
+  last command from another database is then only noted as expected. A start also
+  warns when only the hold on new cases stands.
 - A person can end a run whose command stays in doubt. Before, a command without
   a receipt lookup could keep its run open, and a restored deployment closed.
   After a look at the receiver, `coordinatorctl cancel --expected-step
