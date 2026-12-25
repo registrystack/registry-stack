@@ -40,6 +40,8 @@
   `Registry-Document-Type` header. BReg refuses any other upload to that slot
   with `attachment.document-type`, stores the type with the file, shows it to
   the reviewer as the applicant's statement and freezes it in the submission.
+  Upgrading adds a nullable `document_type` column to
+  `registry_internal.registry_proposal_attachments`.
   The Rust, Node.js, Python and TypeScript clients send and read the type.
   Upgrade the BReg clients before a project declares `documentTypes`: an
   earlier client cannot state one, or open a file that carries one from a review.
@@ -116,10 +118,11 @@
   with `apply.plan.outdated` and starts no activation. A lost runtime grant, a
   changed catalog, or an instance claim that names another database is a reason
   for a person too when the package is a successor of the active one. After a
-  lost grant, run `bregctl apply` with the active package first, which gives
-  the grant back. When another release built the active package and this one the
-  successor, `plan` and `apply` refuse the successor over a lost grant or a
-  changed catalog before the activation begins, with `apply.database.catalog-refused`, or with
+  lost grant, first run `bregctl apply` with the active package and the release
+  that built it to restore the grant. When another release built the active
+  package and this one the successor, `plan` and `apply` refuse the successor
+  over a lost grant or a changed catalog before the activation begins, with
+  `apply.database.catalog-refused`, or with
   `apply.package.fingerprint-mismatch` when only the schema fingerprint
   differs. Without the option, `apply` works as before. Add the three options
   to a pipeline that runs `apply` after it reads `appliesUnattended`, and give

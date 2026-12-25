@@ -1986,11 +1986,14 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
         .map(|reason| reason["message"].as_str().unwrap())
         .collect();
     // The API of this release differs from the one v0.62.0 described.
-    assert_eq!(files.len(), 2, "{planned:#}");
-    for changed in [
+    let expected = [
         "/openapi.json`",
         "/renew-permit.availability.response.schema.json`",
-    ] {
+        "/request-permit.invoke.response.schema.json`",
+        "metadata/registry.json`",
+    ];
+    assert_eq!(files.len(), expected.len(), "{planned:#}");
+    for changed in expected {
         assert!(
             files.iter().any(|message| message.contains(changed)),
             "{changed}: {planned:#}"
