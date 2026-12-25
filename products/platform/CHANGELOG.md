@@ -9,6 +9,9 @@
   and at least 25. Before, Kubernetes used its own 30 seconds.
 - `registry-platform-dispatch` gives a leased job `claimed_at` and `time_left`,
   so that a consumer can count an attempt on its own clock.
+- `registry-platform-yaml`: `circular_reference` finds a `$ref` of a JSON Schema
+  that leads back to itself with the same value, or that cannot be followed within
+  the schema.
 - `registry-platform-httputil`: `BearerToken::caller_digest` tells whether two
   credentials name the same issuer and subject, without showing either.
 - Added: `rstack` checks offline that the release workflow of this repository

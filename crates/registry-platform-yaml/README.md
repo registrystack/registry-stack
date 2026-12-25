@@ -498,6 +498,16 @@ The caller supplies the project-relative file. File discovery belongs to
 `registry-platform-config::apply_check_acceptances`, so this crate stays free
 of filesystem and environment I/O.
 
+## Circular references
+
+`circular_reference` returns the JSON Pointer of a `$ref` in a JSON Schema that
+leads back to itself with the same value, for example two types that name each
+other in `anyOf`. A tree, whose `$ref` is below `properties` or `items`, has none.
+
+It follows a `$ref` that is `#`, or `#` and a JSON Pointer to a place in the schema.
+It returns the place of any other `$ref`, of every `$ref` in a schema with an `$id`,
+and of a tree in a schema with `unevaluatedProperties`.
+
 ## Tests
 
 Test names start with the rule they prove (`cfg_yaml_2_...`,
