@@ -46,6 +46,8 @@ SEND_MEMBERS = {
     "profile", "method", "path", "query", "headers", "body",
     # True where the call names no access profile and `profile` is the default one.
     "defaultProfile",
+    # Runs `bregctl data export`, which reads `path` itself: the Record type and the fields.
+    "export",
     # The caller, where it differs from what the access profile asks for.
     "claims", "principal", "client", "actorKind", "scopes", "purpose",
     # What the rehearsal does around the call.
@@ -356,7 +358,8 @@ class Conversation:
 
     def __init__(self, origin: str, http: Callable[..., tuple[int, dict[str, str], Any]],
                  token: Callable[[dict[str, Any]], str], profiles: dict[str, Any],
-                 database: Database, receiver: HookReceiver, authority: ReviewAuthority) -> None:
+                 database: Database, receiver: HookReceiver, authority: ReviewAuthority,
+                 export: Callable[[dict[str, Any], str], tuple[int, dict[str, str], Any]]) -> None:
         self.origin = origin
         self.http = http
         self.token = token
@@ -364,6 +367,7 @@ class Conversation:
         self.database = database
         self.receiver = receiver
         self.authority = authority
+        self.export = export
         self.kept: dict[str, Any] = {}
         # A client that repeats a write sends the same call again.
         self.first_calls: dict[str, dict[str, Any]] = {}
@@ -408,9 +412,12 @@ class Conversation:
             if reads and "settled" in send:
                 self.settle(send)
             content = {"content_type": "application/json-patch+json"} if call["method"] == "PATCH" else {}
-            status, headers, body = self.http(
-                call["method"], call["url"], headers={**self.authorization(send), **call["headers"]},
-                body=call["body"], **content)
+            if "export" in send:
+                status, headers, body = self.export(send, self.token(caller(self.profiles, send)))
+            else:
+                status, headers, body = self.http(
+                    call["method"], call["url"], headers={**self.authorization(send), **call["headers"]},
+                    body=call["body"], **content)
             code = body.get("code") if isinstance(body, dict) else None
             outcome = request.get("outcome")
             if outcome and (200 <= status < 300) != (outcome == "allowed"):
