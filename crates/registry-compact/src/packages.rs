@@ -1092,21 +1092,28 @@ mod tests {
         );
     }
 
-    #[test]
-    fn coordinator_serves_only_the_declared_workflow() {
+    /// The example workflow with a runtime file that names no package yet.
+    fn delayed_follow_up() -> Prepared {
         let examples = "coordinator/examples";
         let runtime = product_file(&format!("{examples}/single-flow-runtime.yaml"))
             .replace("/opt/registry-coordinator/package", "/srv/package");
-        let prepared = Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime);
+        Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime)
+    }
+
+    /// The digest of a package that a runtime file does not name yet.
+    fn no_package() -> String {
+        format!("sha256:{}", "0".repeat(64))
+    }
+
+    #[test]
+    fn coordinator_serves_only_the_declared_workflow() {
+        let prepared = delayed_follow_up();
         let digest = registry_coordinator::deployment::package(
             &prepared.project,
             &prepared.runtime.with_file_name("package"),
         )
         .unwrap();
-        let unset = format!("sha256:{}", "0".repeat(64));
-        let text = std::fs::read_to_string(&prepared.runtime).unwrap();
-        assert!(text.contains(&unset));
-        std::fs::write(&prepared.runtime, text.replace(&unset, &digest)).unwrap();
+        prepared.edit_runtime(&no_package(), &digest);
         let verified = prepared.verify("coordinator").unwrap();
         assert_eq!(ports(&verified), [8108]);
         assert!(matches!(verified.member, Member::Coordinator(_)));
@@ -1144,6 +1151,66 @@ mod tests {
                 .unwrap(),
             "workflows differ from service.yaml: delayed-follow-up"
         );
+    }
+
+    /// A rule for new packages must not stop the service of an installed one,
+    /// because its cases are open.
+    #[test]
+    fn an_installed_workflow_is_served_although_a_new_package_of_it_is_refused() {
+        let prepared = delayed_follow_up();
+        prepared.edit(
+            "workflow.yaml",
+            "  input:\n    typeRef: workflow-input\n  deadline",
+            "  input:\n    type: object\n    additionalProperties: false\n    \
+             required: [applicationId, sendAfter]\n    properties:\n      \
+             applicationId: {type: string, format: uuid, pattern: '^[0-9a-f]'}\n      \
+             sendAfter: {type: string, format: date-time}\n  deadline",
+        );
+        let accepted = prepared.runtime.with_file_name("accepted");
+        registry_coordinator::deployment::package(&prepared.project, &accepted).unwrap();
+        let slow = ("^[0-9a-f]", r"^\b");
+        prepared.edit("workflow.yaml", slow.0, slow.1);
+        let refused = registry_coordinator::deployment::package(
+            &prepared.project,
+            &prepared.runtime.with_file_name("refused"),
+        );
+        assert_eq!(
+            refused.unwrap_err().code,
+            "coordinator.definition.slow-check"
+        );
+
+        // The same workflow, installed before the rule.
+        let definition = std::fs::read_to_string(accepted.join("definition.json")).unwrap();
+        assert_eq!(definition.matches(slow.0).count(), 1);
+        let definition = definition.replace(slow.0, &slow.1.replace('\\', r"\\"));
+        let limits = registry_platform_config::package::PackageLimits {
+            max_files: 3,
+            max_file_bytes: 1 << 20,
+            max_total_bytes: 1 << 20,
+            max_depth: 1,
+            max_path_bytes: 64,
+        };
+        let package = registry_platform_config::package::write_package(
+            &prepared.runtime.with_file_name("package"),
+            &BTreeMap::from([("definition.json".to_owned(), definition.into_bytes())]),
+            None,
+            &limits,
+            "test",
+        )
+        .unwrap();
+        prepared.edit_runtime(&no_package(), package.digest());
+        assert_eq!(ports(&prepared.verify("coordinator").unwrap()), [8108]);
+
+        // It is still the installed package that has to match.
+        for (from, to) in [
+            ("deadlineSeconds: 2592000", "deadlineSeconds: 2591999"),
+            ("deadlineSeconds: 2591999", "deadlineSeconds: 2592000"),
+        ] {
+            prepared.edit("workflow.yaml", from, to);
+            let differs = "workflows differ from service.yaml: delayed-follow-up";
+            let expected = to.ends_with("99").then_some(differs);
+            assert_eq!(prepared.verify("coordinator").err().as_deref(), expected);
+        }
     }
 
     /// The authored files of a register, and the package made of them.
@@ -1667,21 +1734,17 @@ mod tests {
     /// A Coordinator that takes its issuer's keys from a secret that is not
     /// there, so that it asks no issuer.
     fn coordinator() -> Prepared {
-        let examples = "coordinator/examples";
-        let runtime = product_file(&format!("{examples}/single-flow-runtime.yaml"))
-            .replace("/opt/registry-coordinator/package", "/srv/package")
-            .replace(
-                "type: discovery",
-                "type: static\n          documentRef: secret:file/issuer-jwks.json",
-            );
-        assert!(runtime.contains("issuer-jwks.json"));
-        let prepared = Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime);
+        let prepared = delayed_follow_up();
+        prepared.edit_runtime(
+            "type: discovery",
+            "type: static\n          documentRef: secret:file/issuer-jwks.json",
+        );
         let digest = registry_coordinator::deployment::package(
             &prepared.project,
             &prepared.runtime.with_file_name("package"),
         )
         .unwrap();
-        prepared.edit_runtime(&format!("sha256:{}", "0".repeat(64)), &digest);
+        prepared.edit_runtime(&no_package(), &digest);
         prepared
     }
 
