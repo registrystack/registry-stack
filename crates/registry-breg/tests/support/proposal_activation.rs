@@ -175,13 +175,17 @@ fn prepare(
             changes.changes.iter().all(|change| {
                 change.class
                 == registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive
-                || change.target.kind
-                    == registry_breg::package::CompiledRegistryChangeTargetKind::Action
+                || matches!(
+                    change.target.kind,
+                    registry_breg::package::CompiledRegistryChangeTargetKind::Action
+                        | registry_breg::package::CompiledRegistryChangeTargetKind::Event
+                        | registry_breg::package::CompiledRegistryChangeTargetKind::AccessProfile
+                )
                 || (migration_sql.is_some()
                     && change.code
                         == registry_breg::package::CompiledRegistryChangeCode::FieldApiNameChanged)
             }),
-            "this native fixture reviews only Action metadata and the field its update rewrites: {:?}",
+            "this native fixture reviews only Action metadata, hooks, access profiles and the field its update rewrites: {:?}",
             changes.changes
         );
         let (field_covers, action_covers): (Vec<_>, Vec<_>) = changes

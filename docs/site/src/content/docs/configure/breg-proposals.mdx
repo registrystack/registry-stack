@@ -280,6 +280,8 @@ Even when the table allows the Action to continue, BReg checks each submission.
   v0.61.0 blocks every submission from v0.60.x or earlier for this reason.
 - **Frozen changes.** A field the submission writes has disappeared or changed contract (`field-changed`), or the Record type has changed shape (`shape-changed`).
   Adding an index alone does not change the shape.
+  Neither does adding an optional field without a condition, which BReg does not fill and no rule of a Record type reads, if the same package leaves the grants on the Action and the rules around its Record types alone.
+  The approval stays valid, and BReg does not tell the reviewer about the field.
   A file in a Proposal slot also blocks the submission if the rules for promoting it to Record slots change (`promotion-changed`).
 - **Action permissions.** A frozen effect, guard read or input target falls outside what the candidate Action may write or read (`outside-ceiling`).
 - **Target revision.** After the reviewed migrations, a Record targeted by a frozen Patch has gone or advanced past the revision Submit read (`target-changed`).

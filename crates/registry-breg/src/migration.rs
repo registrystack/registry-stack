@@ -3554,7 +3554,7 @@ async fn guard_open_proposals(
         guard_open_work, lift_target_row_security, open_work_statements,
     };
     let candidate = request.package.registry();
-    let predecessor = request.verified_predecessor_baseline();
+    let predecessor = request.verified_predecessor.map(Into::into);
     let plan = request.package.reviewed_migration_plan();
     let statements = open_work_statements(plan, candidate);
     let rewritten = rewritten_record_types(request.package);
@@ -3594,7 +3594,7 @@ async fn role_change_proposal_impacts(
     open_proposal_impacts_reading(
         client,
         request.package.registry(),
-        request.active_model_baseline().as_deref(),
+        request.active_model_baseline().as_deref().map(Into::into),
         current,
         &crate::proposal_retention::OpenWorkStatements::new(),
         RecordReads::LeftOut,
@@ -3777,7 +3777,7 @@ async fn inspect_field_rule_impacts(
         crate::proposal_retention::lift_target_row_security(
             &transaction,
             candidate,
-            Some(predecessor),
+            Some(predecessor.into()),
             &statements,
         )
         .await

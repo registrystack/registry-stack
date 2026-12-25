@@ -22,7 +22,7 @@ use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
     count_blocks_reading, count_dropped_recovery_targets, count_unsettled_reading, ActivationCarry,
-    BlockDetail, OpenWorkStatements, ProposalRetentionError, RecordReads, Result,
+    BlockDetail, OpenWorkStatements, ProposalRetentionError, RecordReads, ReplacedPackage, Result,
 };
 
 /// The open submitted Proposals of one changed Proposal Action, as one
@@ -211,7 +211,7 @@ pub async fn open_proposal_impacts(
     open_proposal_impacts_reading(
         client,
         candidate,
-        predecessor,
+        predecessor.map(ReplacedPackage::from),
         replaced,
         statements,
         RecordReads::LeftOut,
@@ -228,7 +228,7 @@ pub async fn open_proposal_impacts(
 pub(crate) async fn open_proposal_impacts_reading(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: Option<&CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     replaced: &ExpectedRegistryIdentity,
     statements: &OpenWorkStatements,
     reads: RecordReads,
@@ -251,7 +251,7 @@ pub(crate) async fn open_proposal_impacts_reading(
         count_unsettled_reading(client, candidate, predecessor, statements, reads).await?;
     let mut dropped = BTreeMap::<String, Vec<DroppedTarget>>::new();
     if let Some(predecessor) = predecessor {
-        for target in count_dropped_recovery_targets(client, candidate, predecessor).await? {
+        for target in count_dropped_recovery_targets(client, candidate, predecessor.model).await? {
             dropped
                 .entry(target.action_id)
                 .or_default()
@@ -270,6 +270,7 @@ pub(crate) async fn open_proposal_impacts_reading(
         }
         let before = predecessor.and_then(|predecessor| {
             predecessor
+                .model
                 .actions
                 .actions
                 .iter()

@@ -657,6 +657,36 @@ fn review_packet_refuses_extra_missing_or_altered_frozen_targets() {
     assert!(validate_frozen_targets(&registry, action(&registry), proposal, &targets).is_err());
 }
 #[test]
+fn a_frozen_copy_names_the_fields_added_since_submit_and_keeps_every_other() {
+    let registry = compile(function_source(), Some(SCRIPT));
+    let copy = |value: Value| Some(map(value));
+    let target = |operation, before, after| ProposalTargetSnapshot {
+        entity_id: "target".into(),
+        record_id: TARGET.parse().unwrap(),
+        operation,
+        expected_revision: None,
+        before,
+        after: map(after),
+    };
+    let mut targets = [
+        target(
+            Operation::Patch,
+            copy(json!({"first":"kept","removed":"kept"})),
+            json!({"first":"changed","removed":"kept"}),
+        ),
+        target(Operation::Create, None, json!({"first":"created"})),
+    ];
+    name_added_fields(&registry, &mut targets).unwrap();
+    let named = |first| {
+        map(json!({"first":first,"removed":"kept","second":null,"parent":null,"notes":null}))
+    };
+    assert_eq!(targets[0].before, Some(named("kept")));
+    assert_eq!(targets[0].after, named("changed"));
+    assert_eq!(targets[1].before, None);
+    assert_eq!(targets[1].after, map(json!({"first":"created"})));
+}
+
+#[test]
 fn rhai_plan_refuses_authority_ceiling_escape_before_target_locks() {
     let registry = compile(function_source(), Some(SCRIPT));
     let input = map(json!({"one":TARGET,"value":"changed"}));
