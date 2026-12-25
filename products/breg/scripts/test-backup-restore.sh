@@ -17,7 +17,11 @@ set -euo pipefail
 # roles a dump does not carry. An administrator with CREATEROLE and CREATEDB
 # restores it there. A second registry that answers bbox queries is restored
 # into another empty cluster by a superuser, and serves once `bregctl
-# provision` has added the bbox membership.
+# provision` has added the bbox membership. Another registry holds the
+# definitions whose text a restore changes. `bregctl instance-claim adopt`
+# writes them again and names them, and the restored copy serves. A copy
+# restored without its grants or comments, a restore over the original
+# database, and a row that breaks a rule are each refused with their next step.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_root=$(cd -- "$script_dir/../../.." && pwd)
@@ -376,14 +380,16 @@ dump_database() {
   fi
 }
 
+# Any further argument goes to pg_restore.
 restore_database() {
   local database=$1
   local input=$2
+  shift 2
   if [[ -n "$postgres_container_id" ]]; then
     docker exec -i "$postgres_container_id" \
-      pg_restore --username "$(admin_user)" --exit-on-error --dbname "$database" <"$input"
+      pg_restore --username "$(admin_user)" --exit-on-error "$@" --dbname "$database" <"$input"
   else
-    pg_restore --exit-on-error --dbname "$(derive_database_url "$database")" "$input"
+    pg_restore --exit-on-error "$@" --dbname "$(derive_database_url "$database")" "$input"
   fi
 }
 
@@ -1301,6 +1307,225 @@ if [(record.get("event"), record.get("outcome"), record.get("supersededImportAut
         != [("adopted", "committed", [authority_id])]:
     raise SystemExit(f"the companion audit does not record one committed adoption: {adoptions}")
 PY
+
+checkpoint "applying a registry with definitions whose text a restore changes"
+# Its package has no hook, so its runtime files bind no destination.
+render_definitions_config() {
+  render_runtime_config "$@"
+  sed '/^destinations:$/,$d' "$1" >"$1.without-destinations"
+  mv "$1.without-destinations" "$1"
+}
+definitions_project="$temporary_root/definitions-project"
+cp -R "$repository_root/products/breg/fixtures/restored-definitions" "$definitions_project"
+issue_token synthetic-directory-editor registry:directory:write directory-administration \
+  "$temporary_root/secrets/operator-token" '{"jurisdiction":"zone-a"}'
+python3 - "$temporary_root/definitions-credentials.yaml" <<'PY'
+import sys
+lines = ["apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1",
+         "kind: BRegSchemaTestCredentials", "bindings:"]
+for step in ("create-contact", "read-contact"):
+    lines.append(f"  - {{journeyId: urgent-contact, stepId: {step}, "
+                 "credential: {type: bearer, tokenRef: secret:file/operator-token}}")
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+definitions_test_database="breg_restore_definitions_test_${restore_suffix}"
+definitions_database="breg_restore_definitions_${restore_suffix}"
+definitions_restored="breg_restore_definitions_copy_${restore_suffix}"
+derive_database_url postgres >"$temporary_root/secrets/admin-url"
+listener=127.0.0.1:0
+package_root="$temporary_root/empty-package"
+audit_path="$temporary_root/audit-test/definitions.jsonl"
+write_database_secrets "$definitions_test_database" definitions-test
+write_database_secrets "$definitions_database" definitions
+write_database_secrets "$definitions_restored" definitions-restored
+restore_databases+=("$definitions_test_database" "$definitions_database")
+render_definitions_config "$temporary_root/runtime-definitions-test.yaml" definitions-test generic-registry-test
+run_json "$temporary_root/definitions-test-provision.json" provision "$definitions_project" \
+  --runtime-config "$temporary_root/runtime-definitions-test.yaml" --admin-url-file "$temporary_root/secrets/admin-url"
+run_json "$temporary_root/definitions-test.json" test "$definitions_project" \
+  --runtime-config "$temporary_root/runtime-definitions-test.yaml" \
+  --credentials "$temporary_root/definitions-credentials.yaml" \
+  --output "$temporary_root/definitions-test-receipt.json"
+assert_json_ok "$temporary_root/definitions-test.json" test
+run_json "$temporary_root/definitions-package.json" package "$definitions_project" \
+  --test-receipt "$temporary_root/definitions-test-receipt.json" --output "$temporary_root/definitions-build"
+assert_json_ok "$temporary_root/definitions-package.json" package
+package_root="$temporary_root/definitions-build/package"
+listener=$(select_free_listener)
+base_url="http://$listener/"
+audit_path="$temporary_root/audit-definitions/breg.jsonl"
+mkdir -m 700 "$temporary_root/audit-definitions"
+definitions_config="$temporary_root/runtime-definitions.yaml"
+definitions_restored_config="$temporary_root/runtime-definitions-restored.yaml"
+render_definitions_config "$definitions_config" definitions generic-registry-definitions
+render_definitions_config "$definitions_restored_config" definitions-restored generic-registry-definitions
+run_json "$temporary_root/definitions-provision.json" provision --package "$package_root" \
+  --runtime-config "$definitions_config" --admin-url-file "$temporary_root/secrets/admin-url"
+run_json "$temporary_root/definitions-apply.json" apply --runtime-config "$definitions_config" \
+  --package "$package_root" --initial
+assert_json_ok "$temporary_root/definitions-apply.json" apply
+
+# Creates one contact of a kind that needs opening hours and a unique name.
+create_contact() {
+  printf '{"data":{"name":"%s","email":"office@example.test","jurisdiction":"zone-a","kind":"office","priority":2,"openingHours":"9 to 17"}}\n' \
+    "$1" >"$temporary_root/contact-request.json"
+  http_json POST "${base_url}v1/records/contacts?accessProfile=directory-editor" \
+    "$temporary_root/contact-request.json" "$2"
+  assert_status "$2" "$3"
+}
+
+# The text of every definition the schema fingerprint covers, one a line.
+write_definitions() {
+  psql "$(derive_database_url "$1")" -v ON_ERROR_STOP=1 -tAq -c "
+    SELECT to_jsonb(d)::text FROM (
+      SELECT 'policy' AS kind, schemaname || '.' || tablename || '.' || policyname AS name, concat_ws(' ', cmd, roles, qual, with_check) AS text
+        FROM pg_policies WHERE schemaname LIKE 'registry\_%'
+      UNION ALL SELECT 'constraint', conrelid::regclass || '.' || conname, pg_get_constraintdef(oid)
+        FROM pg_constraint WHERE connamespace IN (SELECT oid FROM pg_namespace WHERE nspname LIKE 'registry\_%')
+      UNION ALL SELECT 'index', schemaname || '.' || indexname, indexdef FROM pg_indexes WHERE schemaname LIKE 'registry\_%'
+      UNION ALL SELECT 'view', schemaname || '.' || viewname, definition
+        FROM pg_views WHERE schemaname LIKE 'registry\_%'
+      UNION ALL SELECT 'function', oid::regprocedure::text, pg_get_functiondef(oid)
+        FROM pg_proc WHERE prokind = 'f' AND pronamespace IN (SELECT oid FROM pg_namespace WHERE nspname LIKE 'registry\_%')
+    ) AS d ORDER BY 1" >"$2"
+}
+
+start_server "$definitions_config" "$temporary_root/server-definitions.log"
+create_contact "First office" "$temporary_root/contact-1.json" 201
+stop_server
+write_definitions "$definitions_database" "$temporary_root/definitions-original.jsonl"
+dump_database "$definitions_database" "$temporary_root/backup/definitions.dump"
+psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
+  -c "ALTER DATABASE \"$definitions_database\" WITH ALLOW_CONNECTIONS false;" >/dev/null
+
+checkpoint "naming the changed definitions of the restored copy"
+create_database "$definitions_restored"
+restore_database "$definitions_restored" "$temporary_root/backup/definitions.dump"
+write_definitions "$definitions_restored" "$temporary_root/definitions-restored.jsonl"
+expect_refusal "$temporary_root/definitions-status.json" instance-claim.database.refused \
+  instance-claim status --runtime-config "$definitions_restored_config"
+expect_refusal "$temporary_root/definitions-doctor.json" startup.instance-claim.mismatch \
+  doctor --runtime-config "$definitions_restored_config"
+expect_refusal "$temporary_root/definitions-reapply.json" apply.package.not-servable \
+  apply --runtime-config "$definitions_restored_config" --package "$package_root"
+for refusal in status doctor reapply; do
+  grep -q 'bregctl instance-claim adopt' "$temporary_root/definitions-$refusal.json" ||
+    fail "the $refusal refusal over a restored copy does not name instance-claim adopt"
+done
+expect_startup_refusal "$definitions_restored_config" "$temporary_root/server-definitions-refused.log" \
+  'the Registry database is not the instance its claim names'
+
+checkpoint "writing the changed definitions again during adoption"
+run_json "$temporary_root/definitions-adopt.json" instance-claim adopt \
+  --runtime-config "$definitions_restored_config" --acknowledge-original-retired
+assert_json_ok "$temporary_root/definitions-adopt.json" "instance-claim adopt"
+write_definitions "$definitions_restored" "$temporary_root/definitions-adopted.jsonl"
+python3 - "$temporary_root/definitions-original.jsonl" "$temporary_root/definitions-restored.jsonl" \
+  "$temporary_root/definitions-adopted.jsonl" "$temporary_root/definitions-adopt.json" <<'PY'
+import json
+import sys
+original, restored, adopted = (
+    {(item["kind"], item["name"]): item["text"] for item in map(json.loads, open(path, encoding="utf-8"))}
+    for path in sys.argv[1:4])
+rewritten = json.load(open(sys.argv[4], encoding="utf-8"))["adoption"]["rewrittenDefinitions"]
+if original.keys() != restored.keys():
+    raise SystemExit("the restore lost or added a definition")
+changed = sorted(item for item in original if original[item] != restored[item])
+if {kind for kind, _ in changed} != {"policy", "view", "constraint", "index"}:
+    raise SystemExit(f"the restore did not change a definition of every kind: {changed}")
+if not any(".registry_disclosure_" in name for _, name in changed):
+    raise SystemExit(f"the restore did not change the policy of the disclosure condition: {changed}")
+if sorted((item["kind"], item["name"]) for item in rewritten) != changed:
+    raise SystemExit(f"adopt reported {rewritten} for the changed definitions {changed}")
+if adopted != original:
+    raise SystemExit("a definition of the adopted copy differs from the original's")
+PY
+for command in "instance-claim status" doctor; do
+  # shellcheck disable=SC2086 # The command and its subcommand are two words.
+  run_json "$temporary_root/definitions-adopted-check.json" $command --runtime-config "$definitions_restored_config"
+  assert_json_ok "$temporary_root/definitions-adopted-check.json" "$command"
+done
+start_server "$definitions_restored_config" "$temporary_root/server-definitions-restored.log"
+create_contact "First office" "$temporary_root/contact-duplicate.json" 409
+create_contact "Second office" "$temporary_root/contact-2.json" 201
+http_json GET "${base_url}v1/records/contacts?accessProfile=directory-editor" "" "$temporary_root/contacts.json"
+assert_status "$temporary_root/contacts.json" 200
+python3 - "$temporary_root/contacts.json" <<'PY'
+import json
+import sys
+items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+if len(items) != 2 or not all(item["domainData"]["urgent"] is True for item in items):
+    raise SystemExit("the adopted copy does not serve both contacts with their derived field")
+PY
+stop_server
+
+checkpoint "naming a step that works for a copy restored without its grants or its comments"
+# Asserts that the refusal in a report names a text.
+assert_names() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+messages = [item["message"] for item in json.load(open(sys.argv[1], encoding="utf-8"))["diagnostics"]]
+if not any(sys.argv[2] in message for message in messages):
+    raise SystemExit(f"no refusal names {sys.argv[2]}: {messages}")
+PY
+}
+for option in no-acl no-comments; do
+  incomplete="breg_restore_definitions_${option//-/_}_${restore_suffix}"
+  write_database_secrets "$incomplete" "definitions-$option"
+  create_database "$incomplete"
+  restore_database "$incomplete" "$temporary_root/backup/definitions.dump" "--$option"
+  incomplete_config="$temporary_root/runtime-definitions-$option.yaml"
+  render_definitions_config "$incomplete_config" "definitions-$option" generic-registry-definitions
+  expect_refusal "$temporary_root/definitions-$option.json" instance-claim.database.refused \
+    instance-claim adopt --runtime-config "$incomplete_config" --acknowledge-original-retired
+  assert_names "$temporary_root/definitions-$option.json" "--$option"
+done
+expect_refusal "$temporary_root/definitions-no-acl-doctor.json" startup.runtime-role.grants-missing \
+  doctor --runtime-config "$temporary_root/runtime-definitions-no-acl.yaml"
+expect_refusal "$temporary_root/definitions-no-acl-apply.json" apply.package.not-servable \
+  apply --runtime-config "$temporary_root/runtime-definitions-no-acl.yaml" --package "$package_root"
+assert_names "$temporary_root/definitions-no-acl-apply.json" '--no-acl'
+
+checkpoint "restoring over the original database, whose claim fits"
+psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
+  -c "ALTER DATABASE \"$definitions_database\" WITH ALLOW_CONNECTIONS true;" >/dev/null
+restore_database "$definitions_database" "$temporary_root/backup/definitions.dump" --clean --if-exists
+expect_refusal "$temporary_root/definitions-same-doctor.json" startup.database.definitions-changed \
+  doctor --runtime-config "$definitions_config"
+expect_refusal "$temporary_root/definitions-same-apply.json" apply.package.not-servable \
+  apply --runtime-config "$definitions_config" --package "$package_root"
+for command in doctor apply; do
+  assert_names "$temporary_root/definitions-same-$command.json" 'bregctl instance-claim adopt'
+done
+# A row that breaks a rule, written while the rule was gone.
+psql "$(derive_database_url "$definitions_database")" -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE TABLE public.changed_rule AS
+  SELECT conrelid::regclass::text AS contacts, conname, pg_get_constraintdef(oid) AS definition,
+         substring(pg_get_constraintdef(oid) FROM 'breg_f_contact_kind_[0-9a-f]+') AS kind
+    FROM pg_constraint WHERE contype = 'c' AND pg_get_constraintdef(oid) LIKE '%depot%';
+SELECT format('ALTER TABLE %s DROP CONSTRAINT %I, ADD CONSTRAINT %I CHECK (true)', contacts, conname, conname),
+       format('UPDATE %s SET %I = ''kiosk''', contacts, kind) FROM public.changed_rule
+\gexec
+SQL
+expect_refusal "$temporary_root/definitions-same-row.json" instance-claim.database.refused \
+  instance-claim adopt --runtime-config "$definitions_config" --acknowledge-original-retired
+assert_names "$temporary_root/definitions-same-row.json" 'A row breaks this rule of the active package'
+psql "$(derive_database_url "$definitions_database")" -v ON_ERROR_STOP=1 -q <<'SQL'
+SELECT format('UPDATE %s SET %I = ''office''', contacts, kind) FROM public.changed_rule
+\gexec
+DROP TABLE public.changed_rule;
+SQL
+run_json "$temporary_root/definitions-same-adopt.json" instance-claim adopt \
+  --runtime-config "$definitions_config" --acknowledge-original-retired
+assert_json_ok "$temporary_root/definitions-same-adopt.json" "instance-claim adopt"
+write_definitions "$definitions_database" "$temporary_root/definitions-same.jsonl"
+cmp "$temporary_root/definitions-original.jsonl" "$temporary_root/definitions-same.jsonl" ||
+  fail "a definition of the database restored over itself differs from the original's"
+run_json "$temporary_root/definitions-same-check.json" doctor --runtime-config "$definitions_config"
+assert_json_ok "$temporary_root/definitions-same-check.json" doctor
+issue_token generic-registry-operator registry:generic:operate registry-operations \
+  "$temporary_root/secrets/operator-token"
 
 if [[ -n "$postgres_container_id" ]]; then
   checkpoint "applying a registry that answers bbox queries"

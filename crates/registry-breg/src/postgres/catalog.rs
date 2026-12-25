@@ -3595,9 +3595,9 @@ pub(crate) async fn catalog_finding_with_grants(
     match compared {
         Ok(()) => Ok(None),
         Err(PostgresKernelError::CatalogInvariant(finding)) => Ok(Some(finding)),
-        Err(PostgresKernelError::SchemaFingerprintMismatch { .. }) => Ok(Some(
-            "managed schema fingerprint differs from the active package",
-        )),
+        Err(PostgresKernelError::SchemaFingerprintMismatch { .. }) => {
+            Ok(Some(super::interlock::SCHEMA_FINGERPRINT_FINDING))
+        }
         Err(error) => Err(error),
     }
 }

@@ -324,8 +324,19 @@ bregctl verify --runtime-config /etc/breg/runtime.yaml
 bregctl --format json instance-claim status --runtime-config /etc/breg/runtime.yaml
 ```
 
-A restored database pinned in maintenance needs
-[`migration reconcile`](../../breg-changes/#recover-a-failed-activation) first. Then retire the
+A restore changes how PostgreSQL writes some definitions, such as the row policies of a Proposal
+Action or of `disclosureConditions` with `withhold: record`, and not what they mean. For such a
+copy, `instance-claim status` refuses with `instance-claim.database.refused` and names
+`instance-claim adopt` as the next step.
+
+Restore the dump with its grants and comments. After `pg_restore --no-acl` or `--no-comments`, the
+adopt refuses, and you restore again without that option. If the original itself lacks a grant, or
+`bregctl doctor` reports outdated row policies there, repair the original before you take the dump.
+If the original is gone, keep the copy stopped and ask for help.
+
+Use a backup that was taken outside maintenance. A restored database pinned in maintenance needs
+[`migration reconcile`](../../breg-changes/#recover-a-failed-activation) first, and that refuses a
+copy whose definitions the restore changed. Then retire the
 original for good and adopt the copy:
 
 ```sh
@@ -337,16 +348,35 @@ bregctl --format json instance-claim adopt \
 Pass `--acknowledge-original-retired` only once no client can reach the original. Two databases
 serving one registry both accept writes, and nothing can merge their histories afterwards. Until
 the adopt, `bregctl import-authority list` shows every authority the backup held open as `open`,
-including one you closed after the backup point. Adopting supersedes every import authority the
+including one you closed after the backup point. It refuses a copy whose definitions the restore
+changed. Adopting supersedes every import authority the
 copy held open, so open again the ones you still need.
+
+If the copy differs from the active package only in definitions that a restore can change, the
+adopt writes them again as the package defines them, and then compares the whole schema once more.
+These are row policies, views, `requiredWhen` and `allowedWhen` constraints, and the indexes of
+`unique` constraints with `when`. The report and the audit entry name each one whose text differed in
+`rewrittenDefinitions`. A restore can cause this, and so can a person. Compare these with the
+original or an older backup. If anything else differs, the adopt refuses, says so, and changes nothing.
+If no step that it names works, keep the copy stopped and ask for help.
+
+On large tables the adopt can take a while, because PostgreSQL checks the rows again. Nobody uses the
+copy at that time. If a statement takes longer than
+`operationalTimeouts.migrationStatementMilliseconds`, raise that value and run the adopt again.
 
 {/* Evidence: products/breg/scripts/test-backup-restore.sh, checkpoints "restoring the backup onto a
     second, empty cluster without a superuser", "restoring the bbox registry onto a second, empty
     cluster as a superuser" and "refusing to serve the
     restored copy before adoption" (startup.instance-claim.mismatch, the startup refusal, the
     reopened authority, instance-claim.acknowledgement.required), "adopting the restored copy"
-    (supersededImportAuthorities), and "refusing a restored runtime file that renames the instance
-    while deliveries are pending" (startup.instance-id.pending-deliveries);
+    (supersededImportAuthorities), "naming the changed definitions of the restored copy" and "writing
+    the changed definitions again during adoption" (rewrittenDefinitions), "naming a step that works
+    for a copy restored without its grants or its comments", "restoring over the original database,
+    whose claim fits", and "refusing a restored
+    runtime file that renames the instance while deliveries are pending"
+    (startup.instance-id.pending-deliveries);
+    crates/registry-breg/src/postgres/restored_definitions.rs;
+    crates/registry-breg/tests/postgres_restored_definitions.rs;
     crates/registry-breg/src/instance_claim.rs, module docs (checked at startup and on every
     readiness probe); crates/registry-breg/src/startup.rs, verify_instance_claim() and
     InstanceIdChangedWithPendingDeliveries; crates/registry-bregctl/src/doctor.rs,
@@ -725,8 +755,9 @@ Stop that isolated Evidence instance.
    keep `messaging` stopped, and follow [Restore Registry Messaging](#restore-registry-messaging)
    with the backed-up `messagingctl`. Compare the lost window with the archived audit and provider
    records, and record whether the supported actions can reconcile the restored dispatch state.
-2. Run `bregctl verify` and `bregctl instance-claim status`, and confirm the status reports that
-   the claim names another database, then adopt the copy. Passing `--acknowledge-original-retired`
+2. Run `bregctl verify` and `bregctl instance-claim status`. The status reports that the claim names
+   another database, or refuses and names the adopt as the next step. Then adopt the copy, and
+   compare the definitions that the report names with the original. Passing `--acknowledge-original-retired`
    is sound here only because the drill network cannot reach production or its clients.
 3. Run `bregctl doctor`, `caseworkctl doctor`, and `evidence check
    --require-runtime-dependencies`, start BReg, Casework, and Evidence, and wait for `GET /ready`

@@ -1,0 +1,181 @@
+# Every definition here that a logical restore writes in another way is named in
+# README.md.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: restored-definitions
+  canonicalBaseIri: https://restored-definitions.example.test
+  version: 0.1.0
+  defaultLanguage: en
+
+package:
+  sourceRevision: restored-definitions-0.1.0
+
+modules:
+  contact-priority:
+    version: 0.1.0
+    digest: "sha256:5addbb807ffdf09d777ab5961daef5d41bea51af33cd166ce1497fa75d0633ea"
+
+datasets:
+  directory:
+    label: Directory
+    description: Institutional contact records.
+
+recordTypes:
+  contact:
+    route: contacts
+    primaryDataset: directory
+    mutationMode: mutable
+    label: Contact
+    description: A named institutional contact.
+    fields:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: kind
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: priority
+        type: int64
+        classification: internal
+      - id: opening-hours
+        type: string
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+        requiredWhen:
+          field: kind
+          in: [office, branch]
+        allowedWhen:
+          field: kind
+          in: [office, branch, depot]
+    disclosureConditions:
+      hide-closed:
+        when:
+          field: kind
+          in: [closed, withdrawn]
+        withhold: record
+        exemptProfiles: [directory-editor]
+    constraints:
+      - id: office-name-unique
+        type: unique
+        fields: [name]
+        when:
+          field: kind
+          in: [office, branch]
+
+actions:
+  register-contact:
+    label: Register contact
+    description: Create one contact through a Proposal that applies on submit without external review.
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: none
+        retention:
+          mode: retain
+    inputs:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: kind
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: opening-hours
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: contact
+          target:
+            recordType: contact
+          operation: create
+          set:
+            name:
+              fromInput: name
+            email:
+              fromInput: email
+            jurisdiction:
+              fromInput: jurisdiction
+            kind:
+              fromInput: kind
+            opening-hours:
+              fromInput: opening-hours
+
+accessProfiles:
+  directory-editor:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: ["registry:directory:write"]
+    requiredPurposes: [directory-administration]
+    permissions:
+      records:
+        - recordType: contact
+          operations: [create, get, list, patch]
+          readableFields: [name, email, jurisdiction, kind, priority, opening-hours, urgent]
+          writableFields: [name, email, jurisdiction, kind, priority, opening-hours]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
+      actions:
+        - action: register-contact
+          operations: [start]
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+      proposals:
+        - action: register-contact
+          operations: [get, list, edit, submit, cancel]
+          readableInputs: [name, email, jurisdiction, kind, opening-hours]
+          party: owner
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals

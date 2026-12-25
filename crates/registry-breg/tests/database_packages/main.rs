@@ -45,6 +45,8 @@ mod postgres_predicate_conformance;
 mod postgres_reference_indexes;
 #[path = "../postgres_registry_extensibility.rs"]
 mod postgres_registry_extensibility;
+#[path = "../postgres_restored_definitions.rs"]
+mod postgres_restored_definitions;
 #[path = "../postgres_spatial_migration.rs"]
 mod postgres_spatial_migration;
 #[path = "../postgres_within.rs"]

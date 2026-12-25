@@ -5395,6 +5395,11 @@ fn instance_claim_failure(command: &'static str, error: InstanceClaimCliError) -
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::VerifyPackageBinding,
         ),
+        InstanceClaimCliError::Claim(InstanceClaimError::DatabaseRefused(message)) => (
+            diagnostic("instance-claim.database.refused", "database", &message),
+            DiagnosticArtifact::InstanceClaim,
+            SuggestedAction::VerifyInstanceClaim,
+        ),
     };
     FailureReport {
         ok: false,
@@ -5485,6 +5490,15 @@ fn write_instance_claim_adoption(
         ));
         lines.blank();
         lines.pairs(&instance_claim_pairs(&adoption.current));
+        let rewritten = &adoption.rewritten_definitions;
+        if !rewritten.is_empty() {
+            lines.heading(
+                "Definitions that differed from the active package, written again. A restore can cause this, and so can a person. Compare these with the original or an older backup",
+            );
+            for definition in rewritten {
+                lines.bullet(&format!("{} {}", definition.kind, definition.name));
+            }
+        }
         if !adoption.superseded_import_authorities.is_empty() {
             lines.heading(
                 "Superseded import authorities the copy carried open; open a new one before importing again",
@@ -9472,7 +9486,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "apply.package.fingerprint-mismatch",
                         "package",
                         &format!(
-                            "the package declares schema fingerprint {declared}, but its DDL installs {measured} on this database, as when the package was built by another release. Nothing was changed. Rebuild the package with this release: run `bregctl test`, then `bregctl package`"
+                            "the package declares schema fingerprint {declared}, but its DDL installs {measured} on this database, as when the package was built by another release. Nothing was changed. If the database was restored from pg_dump, first run `bregctl instance-claim adopt`, which writes again the definitions whose text a restore changes. Otherwise rebuild the package with this release: run `bregctl test`, then `bregctl package`"
                         ),
                     ),
                     DiagnosticArtifact::PackageActivation,
@@ -24013,6 +24027,52 @@ fn cutoff_retention_reports_distinguish_preview_from_apply() {
             }
         }
     }
+}
+
+/// The report of an adoption names each definition that holds the active
+/// package's text again, and says nothing about them when there is none.
+#[cfg(test)]
+#[test]
+fn an_adoption_reports_the_definitions_it_wrote_again() {
+    use registry_breg::instance_claim::{InstanceClaim, InstanceClaimAdoption, InstanceIdentity};
+    use registry_breg::postgres::RewrittenDefinition;
+
+    let report = |rewritten_definitions| {
+        let adoption = InstanceClaimAdoption {
+            previous: None,
+            current: InstanceClaim {
+                identity: InstanceIdentity {
+                    system_identifier: None,
+                    database_oid: 5,
+                },
+                epoch: 2,
+                claimed_at: chrono::DateTime::UNIX_EPOCH,
+            },
+            superseded_import_authorities: Vec::new(),
+            rewritten_definitions,
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code =
+            write_instance_claim_adoption(&adoption, OutputFormat::Human, &mut stdout, &mut stderr);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        String::from_utf8(stdout).unwrap()
+    };
+    assert!(!report(Vec::new()).contains("written again"));
+    let text = report(vec![RewrittenDefinition {
+        kind: "policy".to_owned(),
+        name: "registry_data.contacts.read".to_owned(),
+    }]);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("written again"), "{text}");
+    assert!(
+        text.contains("A restore can cause this, and so can a person."),
+        "{text}"
+    );
+    assert!(
+        text.contains("policy registry_data.contacts.read"),
+        "{text}"
+    );
 }
 
 /// A migration lock held when an operator maintenance transaction takes it

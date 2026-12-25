@@ -329,6 +329,16 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             "database",
             "the database is not ready for the runtime package",
         ),
+        StartupError::DatabaseInMaintenance => (
+            "startup.database.unready",
+            "database",
+            "the database is in maintenance after an apply that did not finish. Run the same `bregctl apply` again, or assess it with `bregctl migration reconcile`. `bregctl status` names the package",
+        ),
+        StartupError::DefinitionsChanged => (
+            "startup.database.definitions-changed",
+            "database.catalog",
+            "a definition or a column in the database differs from the runtime package, and no other managed object is missing or added. A restore from pg_dump can cause this, and so can a person. Keep the registry stopped and run `bregctl instance-claim adopt`: it writes the row policies, the views, the field rules and the conditional unique indexes of the package again, names each one that it changed, and refuses when anything else differs. Compare these with the original or an older backup. If it refuses, find out who changed the database, or restore a backup taken under the active package",
+        ),
         StartupError::PolicyRole(fault) => ("startup.database.unready", "database", fault.reason()),
         StartupError::PrerequisiteMissing(reason) => {
             ("startup.database.unready", "database", reason)
@@ -545,6 +555,8 @@ mod tests {
             StartupError::PackageRefused(PackageError::Integrity),
             StartupError::DatabaseConnection(DatabaseConnectionCause::Unreachable),
             StartupError::DatabaseUnready,
+            StartupError::DatabaseInMaintenance,
+            StartupError::DefinitionsChanged,
             StartupError::DatabaseCatalogDrift {
                 objects: vec!["registry_data.example_idx".to_owned()],
             },
@@ -759,6 +771,16 @@ mod tests {
                 StartupError::DatabaseUnready,
                 "startup.database.unready",
                 "database",
+            ),
+            (
+                StartupError::DatabaseInMaintenance,
+                "startup.database.unready",
+                "database",
+            ),
+            (
+                StartupError::DefinitionsChanged,
+                "startup.database.definitions-changed",
+                "database.catalog",
             ),
             (
                 StartupError::TimerTestControl,

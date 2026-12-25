@@ -5121,8 +5121,9 @@ async fn real_postgres_the_report_of_an_activation_names_no_step_the_activation_
 }
 
 /// The release that built the active package gives its lost grant back. A
-/// successor package of this release needs that grant first, so the finding
-/// that asks for one names that step before it.
+/// successor package of this release needs that grant first, so a finding
+/// that asks for one names that step before it. A changed definition beside
+/// the lost grant asks who changed the database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_a_lost_grant_of_another_releases_package_names_that_release() {
     let database = TestDatabase::create(1).await;
@@ -5153,7 +5154,10 @@ async fn real_postgres_a_lost_grant_of_another_releases_package_names_that_relea
         .expect("the administrator takes a grant away");
     let column = format!("ALTER TABLE {table} ADD COLUMN foreign_column integer");
     let without = format!("ALTER TABLE {table} DROP COLUMN foreign_column");
-    for (change, restore) in [(column, without), (String::new(), String::new())] {
+    for (change, restore, last) in [
+        (column, without, "find out who changed the database"),
+        (String::new(), String::new(), "successor package"),
+    ] {
         database
             .admin
             .batch_execute(&change)
@@ -5171,7 +5175,7 @@ async fn real_postgres_a_lost_grant_of_another_releases_package_names_that_relea
         let steps = [
             "undo that first",
             "run `bregctl apply` with the release that built this package",
-            "successor package",
+            last,
         ]
         .map(|step| finding.find(step).unwrap_or_else(|| panic!("{finding}")));
         assert!(steps.is_sorted(), "{finding}");

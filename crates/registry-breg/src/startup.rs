@@ -91,6 +91,13 @@ pub enum StartupError {
     /// connection details are included.
     #[error("the Registry database catalog differs from the runtime package")]
     DatabaseCatalogDrift { objects: Vec<String> },
+    /// An apply that did not finish left its target pinned.
+    #[error("the Registry database is in maintenance after an apply that did not finish")]
+    DatabaseInMaintenance,
+    /// Only the schema fingerprint differs, so a definition or a column does,
+    /// and there is no missing or added object to name.
+    #[error("a definition or a column in the Registry database differs from the runtime package")]
+    DefinitionsChanged,
     /// Installed row policies this release computes differently for the
     /// runtime package, as schema, table and policy name, and what installs
     /// the computed ones.
@@ -955,6 +962,12 @@ impl StartupError {
             Self::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
             Self::DatabaseCatalogDrift { .. } => {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
+            }
+            Self::DatabaseInMaintenance => {
+                "the Registry database is in maintenance after an apply that did not finish; run `bregctl doctor` for the next step"
+            }
+            Self::DefinitionsChanged => {
+                "a definition or a column in the Registry database differs from the runtime package; run `bregctl doctor` for the next step"
             }
             Self::RowPoliciesOutdated {
                 remedy: RowPolicyRemedy::ActivateSuccessor,
@@ -3183,6 +3196,28 @@ pub(crate) async fn prepare_loaded_startup(
     .await
 }
 
+/// Verify database readiness for an instance claim command, which compares the
+/// schema fingerprint in its own transaction: an adoption may write again what
+/// a logical restore changed before it does.
+#[cfg(feature = "tooling")]
+pub(crate) async fn prepare_loaded_claim(
+    package: VerifiedPackage,
+    database_id: &str,
+    client: &mut Client,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<VerifiedStartup> {
+    verify_opened_startup(
+        package,
+        database_id,
+        client,
+        migration_role,
+        runtime_role,
+        StartupPurpose::Claim,
+    )
+    .await
+}
+
 /// Who opens the verified startup, which decides whether the instance claim
 /// is checked.
 enum StartupPurpose<'a> {
@@ -3191,6 +3226,10 @@ enum StartupPurpose<'a> {
     /// Operator tooling, which must keep working on a copy so the copy can be
     /// inspected, verified, and adopted.
     Inspect,
+    /// The instance claim commands, which work on a copy too and verify the
+    /// catalog themselves.
+    #[cfg(feature = "tooling")]
+    Claim,
     /// Doctor checks dependencies and reports an activation posture mismatch.
     ObservePosture(Option<&'a mut Option<registry_platform_config::Posture>>),
 }
@@ -3279,7 +3318,10 @@ async fn verify_opened_startup(
     // The physical claim is checked before the recorded identity, so a
     // restored copy is named as a copy whatever package or database id it
     // records.
-    if !matches!(purpose, StartupPurpose::Inspect) {
+    if matches!(
+        purpose,
+        StartupPurpose::Serve | StartupPurpose::ObservePosture(_)
+    ) {
         verify_instance_claim(&transaction).await?;
     }
     let observer = match &mut purpose {
@@ -3310,7 +3352,7 @@ async fn verify_opened_startup(
             _ => StartupError::DatabaseUnready,
         })?;
     }
-    let catalog_verified = match verify_catalog_identity_for_catalog(
+    let changed = match verify_catalog_identity_for_catalog(
         &transaction,
         &expected,
         &expected_catalog,
@@ -3319,7 +3361,7 @@ async fn verify_opened_startup(
     )
     .await
     {
-        Ok(_) => true,
+        Ok(_) => None,
         Err(crate::postgres::PostgresKernelError::IndexInvalid { index, repair }) => {
             return Err(StartupError::DatabaseIndexInvalid { index, repair });
         }
@@ -3329,7 +3371,7 @@ async fn verify_opened_startup(
                 index,
             });
         }
-        Err(_) => {
+        Err(error) => {
             let objects =
                 catalog_drift_objects(&transaction, package.registry(), &expected_catalog)
                     .await
@@ -3337,7 +3379,12 @@ async fn verify_opened_startup(
             if !objects.is_empty() {
                 return Err(StartupError::DatabaseCatalogDrift { objects });
             }
-            false
+            Some(match error {
+                crate::postgres::PostgresKernelError::SchemaFingerprintMismatch { .. } => {
+                    StartupError::DefinitionsChanged
+                }
+                _ => StartupError::DatabaseUnready,
+            })
         }
     };
     // Compare the installed row policies with the ones this release computes
@@ -3354,13 +3401,15 @@ async fn verify_opened_startup(
         return Err(StartupError::RowPoliciesOutdated {
             policies: outdated
                 .iter()
-                .map(crate::postgres::OutdatedPolicy::qualified_name)
+                .map(crate::postgres::RecordPolicy::qualified_name)
                 .collect(),
-            remedy: RowPolicyRemedy::of(&package, catalog_verified),
+            remedy: RowPolicyRemedy::of(&package, changed.is_none()),
         });
     }
-    if !catalog_verified {
-        return Err(StartupError::DatabaseUnready);
+    #[cfg(feature = "tooling")]
+    let changed = changed.filter(|_| !matches!(purpose, StartupPurpose::Claim));
+    if let Some(changed) = changed {
+        return Err(changed);
     }
     let unactivated_unique_indexes =
         crate::postgres::unactivated_unique_indexes(&transaction, &expected.package_digest)
@@ -3428,7 +3477,7 @@ async fn recorded_startup_identity(
         return Err(StartupError::ActivePackageMismatch);
     }
     if row.get::<_, String>(4) != "ready" {
-        return Err(StartupError::DatabaseUnready);
+        return Err(StartupError::DatabaseInMaintenance);
     }
     let recorded = recorded.map_err(|_| StartupError::DatabaseUnready)?;
     let policy_layout = crate::postgres::PolicyLayout::parse(row.get::<_, &str>(6))

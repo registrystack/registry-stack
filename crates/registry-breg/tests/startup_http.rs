@@ -513,7 +513,7 @@ const AUDIT_DESTINATION_REASON: &str = "the audit file could not be opened: audi
 
 const EVENT_DESTINATION_REASON: &str = "the configured delivery key file is unavailable";
 
-fn startup_errors() -> [StartupError; 46] {
+fn startup_errors() -> [StartupError; 48] {
     [
         // The wrapped cause never changes the rendered operational message: it
         // only lets `bregctl doctor` name it. Any `RuntimeConfigError` variant
@@ -543,6 +543,8 @@ fn startup_errors() -> [StartupError; 46] {
         ),
         StartupError::DatabaseConnection(registry_breg::postgres::DatabaseConnectionCause::Secret),
         StartupError::DatabaseUnready,
+        StartupError::DatabaseInMaintenance,
+        StartupError::DefinitionsChanged,
         StartupError::DatabaseCatalogDrift {
             objects: vec!["registry_data.example_idx".to_owned()],
         },
@@ -831,6 +833,8 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         StartupError::PackageEnvelopeRefused(_) => "the Registry package was refused",
         StartupError::DatabaseConnection(cause) => cause.message(),
         StartupError::DatabaseUnready => "the Registry database is not ready for this package",
+        StartupError::DatabaseInMaintenance => "the Registry database is in maintenance after an apply that did not finish; run `bregctl doctor` for the next step",
+        StartupError::DefinitionsChanged => "a definition or a column in the Registry database differs from the runtime package; run `bregctl doctor` for the next step",
         StartupError::PolicyRole(fault) => fault.reason(),
         StartupError::PrerequisiteMissing(reason) => reason,
         StartupError::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",

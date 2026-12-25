@@ -1314,6 +1314,7 @@ async fn restored_copy_journey(withhold_system_identifier: bool) {
             AuditProfile::production_from_secret_bytes(AUDIT_KEY.as_bytes().to_vec().into())
                 .expect("test audit profile is keyed"),
         ),
+        verified.registry().clone(),
     );
     let original = claims.status().await.expect("the claim reads");
     assert!(

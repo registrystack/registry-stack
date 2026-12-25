@@ -124,19 +124,80 @@ pub async fn install_compiled_schema(
     reconcile_compiled_runtime_acl(migration, registry, runtime_role).await
 }
 
-/// One compiled Record table policy the database does not hold as this
-/// release computes it, with the statements that install it.
-pub(crate) struct OutdatedPolicy {
+/// One compiled Record table policy as this release computes it, with the
+/// statements that install it.
+pub(crate) struct RecordPolicy {
     table: String,
     name: String,
     sql: String,
+    marker: String,
+    roles: Vec<String>,
 }
 
-impl OutdatedPolicy {
+impl RecordPolicy {
     /// The policy as an operator finds it in the database.
     pub(crate) fn qualified_name(&self) -> String {
         format!("registry_data.{}.{}", self.table, self.name)
     }
+
+    /// Installs the policy in the place of the one with its name.
+    pub(super) async fn install(
+        &self,
+        client: &impl GenericClient,
+    ) -> std::result::Result<(), tokio_postgres::Error> {
+        client
+            .batch_execute(&format!(
+                "DROP POLICY IF EXISTS {} ON registry_data.{};\n{};",
+                crate::generated_ddl::quote_identifier(&self.name),
+                quote_compiled_identifier(&self.table),
+                self.sql,
+            ))
+            .await
+    }
+}
+
+/// Every compiled Record table policy.
+pub(super) fn record_policies(
+    registry: &CompiledRegistry,
+    owner_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<Vec<RecordPolicy>> {
+    let policy_roles = super::roles::required_policy_roles(registry, runtime_role);
+    let bbox_role = spatial_bbox_role(runtime_role);
+    let requires_spatial_bbox = registry.ddl().requires_spatial_bbox();
+    let mut policies = Vec::new();
+    for table in &registry.ddl().tables {
+        let table_name = quote_compiled_identifier(&table.physical_name);
+        for policy in &table.policies {
+            let role_names: Vec<&str> = match &policy.applies_to {
+                DdlPolicyRole::Public => Vec::new(),
+                DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
+                DdlPolicyRole::Owner => vec![owner_role.as_str()],
+                DdlPolicyRole::SpatialBbox if requires_spatial_bbox => vec![bbox_role.as_str()],
+                DdlPolicyRole::SpatialBbox => {
+                    return Err(PostgresKernelError::Configuration(
+                        "spatial bbox role membership is incomplete or invalid",
+                    ));
+                }
+                DdlPolicyRole::PolicyRoles(keys) => {
+                    let mut names: Vec<&str> =
+                        keys.iter().map(|key| policy_roles[key].as_str()).collect();
+                    names.sort_unstable();
+                    names.dedup();
+                    names
+                }
+            };
+            let definition = policy_definition_sql_for_roles(&table_name, policy, &role_names);
+            policies.push(RecordPolicy {
+                table: table.physical_name.clone(),
+                name: policy.name.clone(),
+                sql: policy_sql_for_roles(&table_name, policy, &role_names),
+                marker: policy_marker(&definition),
+                roles: role_names.into_iter().map(str::to_owned).collect(),
+            });
+        }
+    }
+    Ok(policies)
 }
 
 /// The compiled Record table policies that are missing, apply to other roles,
@@ -148,10 +209,7 @@ pub(crate) async fn outdated_policies(
     registry: &CompiledRegistry,
     owner_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
-) -> Result<Vec<OutdatedPolicy>> {
-    let policy_roles = super::roles::required_policy_roles(registry, runtime_role);
-    let bbox_role = spatial_bbox_role(runtime_role);
-    let requires_spatial_bbox = registry.ddl().requires_spatial_bbox();
+) -> Result<Vec<RecordPolicy>> {
     let installed = client
         .query(
             "SELECT c.relname::text, p.polname::text,
@@ -179,49 +237,15 @@ pub(crate) async fn outdated_policies(
             ((row.get(0), row.get(1)), (marker, roles))
         })
         .collect::<BTreeMap<(String, String), _>>();
-    let mut outdated = Vec::new();
-    for table in &registry.ddl().tables {
-        let table_name = quote_compiled_identifier(&table.physical_name);
-        for policy in &table.policies {
-            let role_names: Vec<&str> = match &policy.applies_to {
-                DdlPolicyRole::Public => Vec::new(),
-                DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
-                DdlPolicyRole::Owner => vec![owner_role.as_str()],
-                DdlPolicyRole::SpatialBbox if requires_spatial_bbox => vec![bbox_role.as_str()],
-                DdlPolicyRole::SpatialBbox => {
-                    return Err(PostgresKernelError::Configuration(
-                        "spatial bbox role membership is incomplete or invalid",
-                    ));
-                }
-                DdlPolicyRole::PolicyRoles(keys) => {
-                    let mut names: Vec<&str> =
-                        keys.iter().map(|key| policy_roles[key].as_str()).collect();
-                    names.sort_unstable();
-                    names.dedup();
-                    names
-                }
-            };
-            let definition = policy_definition_sql_for_roles(&table_name, policy, &role_names);
-            let expected_marker = policy_marker(&definition);
-            let current = installed
-                .get(&(table.physical_name.clone(), policy.name.clone()))
-                .is_some_and(|(marker, roles)| {
-                    marker.as_deref() == Some(expected_marker.as_str())
-                        && roles
-                            .iter()
-                            .map(String::as_str)
-                            .eq(role_names.iter().copied())
-                });
-            if !current {
-                outdated.push(OutdatedPolicy {
-                    table: table.physical_name.clone(),
-                    name: policy.name.clone(),
-                    sql: policy_sql_for_roles(&table_name, policy, &role_names),
-                });
-            }
-        }
-    }
-    Ok(outdated)
+    let mut policies = record_policies(registry, owner_role, runtime_role)?;
+    policies.retain(|policy| {
+        !installed
+            .get(&(policy.table.clone(), policy.name.clone()))
+            .is_some_and(|(marker, roles)| {
+                marker.as_deref() == Some(policy.marker.as_str()) && *roles == policy.roles
+            })
+    });
+    Ok(policies)
 }
 
 pub(crate) async fn reconcile_compiled_runtime_acl(
@@ -367,15 +391,7 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
         }
     }
     for policy in outdated_policies(client, registry, &owner_role, runtime_role).await? {
-        client
-            .batch_execute(&format!(
-                "DROP POLICY IF EXISTS {} ON registry_data.{};
-{};",
-                crate::generated_ddl::quote_identifier(&policy.name),
-                quote_compiled_identifier(&policy.table),
-                policy.sql,
-            ))
-            .await?;
+        policy.install(client).await?;
     }
     // Closure tables carry no row policy, so the grants alone decide who
     // reads them. Revoke before the policy-role grants below.
@@ -810,8 +826,8 @@ async fn execute_spatial_candidate_view_create(
             bbox_role.quoted(),
             bbox_role.quoted(),
         ))
-        .await?;
-    Ok(())
+        .await
+        .map_err(|error| PostgresKernelError::from_statement_error(&error))
 }
 
 async fn execute_spatial_candidate_view_as_bbox(
@@ -845,8 +861,8 @@ async fn execute_spatial_candidate_view_as_bbox(
              {create_revoke}",
             bbox_role.quoted(),
         ))
-        .await?;
-    Ok(())
+        .await
+        .map_err(|error| PostgresKernelError::from_statement_error(&error))
 }
 
 /// Moves each spatial candidate view the compiled registry declares from the

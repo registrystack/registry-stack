@@ -2016,6 +2016,202 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     doctor();
 }
 
+/// A restored copy is adopted, also when another release sealed its active
+/// package. A copy restored without its grants or without its comments, or
+/// taken in maintenance, is refused with the next step for that package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_copy_is_adopted_and_a_refusal_names_the_next_step() {
+    adopt_a_restored_copy(None).await;
+    adopt_a_restored_copy(Some(&release_outside_the_window())).await;
+}
+
+/// `sealed_by` is the release that sealed the package, if not this one.
+async fn adopt_a_restored_copy(sealed_by: Option<&str>) {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_copy_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let measured = ctl_ok(&[
+        "test".as_ref(),
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let package = deployment.path("package");
+    prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "provision-proof".into(),
+        schema_fingerprint: measured["schemaFingerprint"].as_str().unwrap().into(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: std::fs::read(project_root.join("registry.yaml")).unwrap(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap()
+    .publish_to_directory(&package)
+    .unwrap();
+    if let Some(release) = sealed_by {
+        seal_as(&package, release);
+    }
+    let runtime = deployment.write_runtime("copy", &database, &package, "127.0.0.1:0");
+    ctl_ok(&[
+        "apply".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--package".as_ref(),
+        package.as_os_str(),
+        "--initial".as_ref(),
+    ]);
+    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    let row = session
+        .query_one(
+            "SELECT (SELECT format('%I.%I', schemaname, viewname) FROM pg_views
+                      WHERE schemaname = 'registry_source' ORDER BY 1 LIMIT 1),
+                    (SELECT format('%I ON %I.%I', policyname, schemaname, tablename)
+                       FROM pg_policies WHERE schemaname = 'registry_data' ORDER BY 1 LIMIT 1),
+                    (SELECT obj_description(p.oid, 'pg_policy') FROM pg_policy p
+                       JOIN pg_policies s ON s.policyname = p.polname
+                        AND format('%I.%I', s.schemaname, s.tablename)::regclass = p.polrelid
+                      WHERE s.schemaname = 'registry_data'
+                      ORDER BY format('%I ON %I.%I', s.policyname, s.schemaname, s.tablename) LIMIT 1)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (view, policy, comment): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+    let role = &deployment.runtime_role;
+    // The claim names another database, and one definition differs.
+    session
+        .batch_execute(&format!(
+            "UPDATE registry_internal.registry_state SET database_oid = 1;
+             ALTER VIEW {view} SET (security_invoker = false)"
+        ))
+        .await
+        .unwrap();
+    let refused = |arguments: &[&str]| {
+        let mut command: Vec<&std::ffi::OsStr> =
+            arguments.iter().map(|word| word.as_ref()).collect();
+        command.extend(["--runtime-config".as_ref(), runtime.as_ref()] as [&std::ffi::OsStr; 2]);
+        let (code, report) = ctl(&command);
+        assert_eq!(code, 1, "{report:#}");
+        report["diagnostics"][0].clone()
+    };
+    let adopt = ["instance-claim", "adopt", "--acknowledge-original-retired"];
+    let maintenance = "UPDATE registry_internal.registry_state SET maintenance_status = 'failed',
+                              maintenance_target_package_digest = active_package_digest";
+    let ready = "UPDATE registry_internal.registry_state SET maintenance_status = 'ready',
+                        maintenance_target_package_digest = NULL";
+    let (definitions_differ, policies_differ) = if sealed_by.is_none() {
+        (
+            "Find out who changed the database, or restore a backup taken under the active package",
+            "If the instance claim names this database, run `bregctl apply` with the active package again",
+        )
+    } else {
+        (
+            "Keep the database stopped and ask for help",
+            "run this command with the `bregctl` of the release that built the active package",
+        )
+    };
+    for (change, undo, step) in [
+        (
+            format!("REVOKE SELECT ON {view} FROM \"{role}\""),
+            format!("GRANT SELECT ON {view} TO \"{role}\""),
+            "If the dump was restored with `--no-acl`, restore it again without that option",
+        ),
+        (
+            format!("COMMENT ON POLICY {policy} IS NULL"),
+            format!("COMMENT ON POLICY {policy} IS '{comment}'"),
+            definitions_differ,
+        ),
+        (
+            format!("COMMENT ON POLICY {policy} IS NULL; ALTER VIEW {view} SET (security_invoker = true)"),
+            format!("COMMENT ON POLICY {policy} IS '{comment}'; ALTER VIEW {view} SET (security_invoker = false)"),
+            policies_differ,
+        ),
+        (
+            maintenance.to_owned(),
+            ready.to_owned(),
+            "Run `bregctl migration reconcile --apply` with the package that `bregctl status` names as the maintenance target. If that activates the package, point the runtime file to it. Then run this command again. If reconcile refuses, use a backup taken outside maintenance",
+        ),
+    ] {
+        session.batch_execute(&change).await.unwrap();
+        let finding = refused(&adopt);
+        assert_eq!(
+            finding["code"], "instance-claim.database.refused",
+            "{finding:#}"
+        );
+        let message = finding["message"].as_str().unwrap();
+        assert!(message.contains(step), "{change}: {message}");
+        if change.starts_with("REVOKE") {
+            let applied = refused(&["apply", "--package", &package.display().to_string()]);
+            let message = applied["message"].as_str().unwrap();
+            assert!(message.contains(step), "{message}");
+        }
+        session.batch_execute(&undo).await.unwrap();
+    }
+    assert_eq!(
+        refused(&["doctor"])["code"],
+        "startup.instance-claim.mismatch"
+    );
+
+    let adopted = ctl_ok(&[
+        "instance-claim".as_ref(),
+        "adopt".as_ref(),
+        "--acknowledge-original-retired".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
+    assert_eq!(
+        adopted["adoption"]["rewrittenDefinitions"],
+        json!([{"kind": "view", "name": view.replace('"', "")}])
+    );
+    ctl_ok(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
+
+    // The claim fits now, and a definition differs again.
+    session
+        .batch_execute(&format!("ALTER VIEW {view} SET (security_invoker = false)"))
+        .await
+        .unwrap();
+    let finding = refused(&["doctor"]);
+    assert_eq!(
+        finding["code"], "startup.database.definitions-changed",
+        "{finding:#}"
+    );
+    assert!(
+        finding["message"]
+            .as_str()
+            .unwrap()
+            .contains("`bregctl instance-claim adopt`"),
+        "{finding:#}"
+    );
+    session.batch_execute(maintenance).await.unwrap();
+    let finding = refused(&["doctor"]);
+    assert!(
+        finding["message"]
+            .as_str()
+            .unwrap()
+            .contains("assess it with `bregctl migration reconcile`"),
+        "{finding:#}"
+    );
+}
+
 /// A package v0.62.0 sealed waits while the operator moves to this release. It
 /// is refused before anything changes. Built again on top of the active
 /// package it activates and brings the engine's table.
