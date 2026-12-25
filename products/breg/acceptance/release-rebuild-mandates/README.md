@@ -5,10 +5,10 @@ The upgrade rehearsal builds this project twice, as it does with
 membership, in a registry of organizations and their delegates:
 
 - a mandate that counts between two moments, or until it is made inactive
-- reads, writes, history and an Action that need a current mandate
+- reads, writes, history and Actions that need a current mandate
 - a caller with several mandates who names the organization a request is for
 - a unique rule that counts only open filings
-- a guard that compares a date with today in the time zone UTC
+- a guard with a reason that compares a date with today in the time zone UTC
 
 The requests are in
 [`rebuild-requests.yaml`](../../contracts/rebuild-requests.yaml). The project

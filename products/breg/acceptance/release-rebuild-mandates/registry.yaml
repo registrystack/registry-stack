@@ -122,6 +122,7 @@ actions:
           when:
             field: filed-on
             atMost: {today: {}}
+          reason: date-not-reached
     plan:
       type: fixed
       effects:
@@ -130,6 +131,44 @@ actions:
             fromInput: filing
           operation: patch
           set:
+            open:
+              value: false
+  file-closed-report:
+    label: File closed report
+    description: File one report for an organization that needs no further work.
+    execution:
+      mode: immediate
+    inputs:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: subject
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: filed-on
+        apiName: filedOn
+        type: date
+        required: true
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: filing
+          target:
+            recordType: filing
+          operation: create
+          set:
+            organization:
+              fromInput: organization
+            subject:
+              fromInput: subject
+            filed-on:
+              fromInput: filed-on
             open:
               value: false
 
@@ -187,4 +226,15 @@ accessProfiles:
               rowBoundaries:
                 - field: organization
                   membership: mandate
+          results: [filing]
+        # The filing is created, so the mandate for the organization alone decides.
+        - action: file-closed-report
+          operations: [invoke]
+          targets:
+            - recordType: organization
+              rowBoundaries:
+                - field: id
+                  membership: mandate
+            - recordType: filing
+              rowBoundaries: unrestricted
           results: [filing]
