@@ -88,6 +88,10 @@ recordTypes:
         minimumLength: 1
         maximumLength: 160
         classification: internal
+      - id: filed-on
+        type: date
+        required: true
+        classification: internal
       - id: open
         type: boolean
         required: true
@@ -103,7 +107,7 @@ recordTypes:
 actions:
   close-filing:
     label: Close filing
-    description: Close one filing.
+    description: Close one filing, once its date has come.
     execution:
       mode: immediate
     inputs:
@@ -112,6 +116,12 @@ actions:
         target: filing
         required: true
         classification: internal
+    commitGuards:
+      targets:
+        - input: filing
+          when:
+            field: filed-on
+            atMost: {today: {}}
     plan:
       type: fixed
       effects:
@@ -141,6 +151,11 @@ accessProfiles:
           readableFields: [organization, delegate, active, valid-from, valid-until]
           writableFields: [organization, delegate, active, valid-from, valid-until]
           rowBoundaries: unrestricted
+        - recordType: filing
+          operations: [get, revisions]
+          readableFields: [organization, subject, open]
+          revisionAccess: true
+          rowBoundaries: unrestricted
 
   delegate:
     label: Delegate
@@ -157,8 +172,8 @@ accessProfiles:
               membership: mandate
         - recordType: filing
           operations: [create, get, list, revisions]
-          readableFields: [organization, subject, open]
-          writableFields: [organization, subject, open]
+          readableFields: [organization, subject, filed-on, open]
+          writableFields: [organization, subject, filed-on, open]
           revisionAccess: true
           provenanceFields: [actingFor]
           rowBoundaries:

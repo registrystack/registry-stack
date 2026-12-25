@@ -3028,7 +3028,7 @@ projects:
           principal: synthetic-dora
           method: POST
           path: /v1/records/filings
-          body: {data: {organization: "{alder}", subject: Report of Alder, open: true}}
+          body: {data: {organization: "{alder}", subject: Report of Alder, filedOn: "{today}", open: true}}
           keep: {filing-of-alder: /data/recordId}
         exercises: []
       - id: dora-files-for-alder-again
@@ -3038,7 +3038,7 @@ projects:
           principal: synthetic-dora
           method: POST
           path: /v1/records/filings
-          body: {data: {organization: "{alder}", subject: Second report, open: true}}
+          body: {data: {organization: "{alder}", subject: Second report, filedOn: "{today}", open: true}}
         exercises:
           - "/recordTypes/*/constraints/*/activeOnly: true"
           - "/recordTypes/*/constraints/*/when/equals: (boolean)"
@@ -3052,7 +3052,7 @@ projects:
           method: POST
           path: /v1/records/filings
           headers: {Registry-Acting-For: "{birch}"}
-          body: {data: {organization: "{birch}", subject: Report of Birch, open: true}}
+          body: {data: {organization: "{birch}", subject: Report of Birch, filedOn: "{tomorrow}", open: true}}
           keep: {filing-of-birch: /data/recordId}
         exercises: []
       - id: dora-reads-the-filing-of-birch-for-birch
@@ -3095,6 +3095,18 @@ projects:
           path: /v1/records/filings/{filing-of-birch}/revisions
         exercises: []
 
+      - id: registrar-reads-who-filed-for-birch
+        outcome: allowed
+        send:
+          profile: registrar
+          method: GET
+          path: /v1/records/filings/{filing-of-birch}/revisions
+        exercises: []
+        withholds:
+          - missing: actingFor
+            shownBy: dora-reads-who-filed-for-birch
+            entries:
+              - "/recordTypes/*/accessProfiles/*/provenanceFields/[]: actingFor"
       # An Action reaches only the filings of these organizations.
       - id: dora-asks-for-the-conditions-to-close-the-filing-of-alder
         outcome: allowed
@@ -3136,6 +3148,31 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/hierarchyParent: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/membershipRecordType"
+          - "/timezone: UTC"
+          - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetDays: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetMonths: absent"
+      - id: dora-asks-for-the-conditions-to-close-the-filing-of-tomorrow
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/close-filing/target-conditions
+          body: {input: {filing: "{filing-of-birch}"}}
+          keep: {close-filing-of-tomorrow: /preconditions}
+        exercises: []
+      - id: dora-closes-the-filing-of-tomorrow
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/close-filing
+          body: {input: {filing: "{filing-of-birch}"}, preconditions: "{close-filing-of-tomorrow}"}
+        exercises:
+          - "/timezone: UTC"
+          - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetDays: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/atMost/today/offsetMonths: absent"
       - id: dora-files-for-alder-after-closing
         outcome: allowed
         send:
@@ -3143,7 +3180,7 @@ projects:
           principal: synthetic-dora
           method: POST
           path: /v1/records/filings
-          body: {data: {organization: "{alder}", subject: Second report, open: true}}
+          body: {data: {organization: "{alder}", subject: Second report, filedOn: "{today}", open: true}}
         exercises:
           - "/recordTypes/*/constraints/*/activeOnly: true"
           - "/recordTypes/*/constraints/*/when/equals: (boolean)"
