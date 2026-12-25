@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 mod support;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters, TaskAuthorityConfig},
     contracts::contract,
     protocol::{AdapterSet, CallOutcome, CallRequest, Operation, ReconciliationOutcome},
 };
-use registry_platform_crypto::{sign, PrivateJwk};
 use registry_scheduling_client::{
     BearerToken, SchedulingAuth, SchedulingClient, SchedulingClientConfig, SchedulingClientError,
 };
@@ -301,29 +299,6 @@ fn scheduling_command(operation: Operation, _deadline: i64, input: Value) -> Cal
     }
 }
 
-fn grant_assertion(deadline: i64, subject: &str, resource: &str) -> (String, i64) {
-    let now = chrono::Utc::now().timestamp();
-    let header =
-        URL_SAFE_NO_PAD.encode(json!({"alg":"EdDSA","kid":"fixture","typ":"JWT"}).to_string());
-    let payload = URL_SAFE_NO_PAD.encode(
-        json!({"iss":"https://casework.example","sub":subject,
-        "aud":"urn:example:exchange","iat":now,"exp":now+50,"jti":"fresh-authority",
-        "scope":"scheduling:read scheduling:book","registry_actor_kind":"agent",
-        "registry_grant_id":GRANT,"registry_grant_client":"application-reader",
-        "registry_grant_resource":resource,"registry_grant_exp":deadline})
-        .to_string(),
-    );
-    let signing = format!("{header}.{payload}");
-    let key = PrivateJwk::parse(registry_platform_testing::fixtures::ED25519_PRIVATE_JWK).unwrap();
-    (
-        format!(
-            "{signing}.{}",
-            URL_SAFE_NO_PAD.encode(sign(signing.as_bytes(), &key).unwrap())
-        ),
-        now + 50,
-    )
-}
-
 struct FixtureBinding<'a> {
     task: bool,
     subject: &'a str,
@@ -396,7 +371,8 @@ async fn fixture(
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token":"fixture-token",
             "token_type":"Bearer","expires_in":40,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token"})))
         .mount(token).await;
-    let (assertion, assertion_expiry) = grant_assertion(deadline, subject, resource);
+    let (assertion, assertion_expiry) =
+        support::grant_assertion(GRANT, deadline, subject, resource);
     Mock::given(method("POST"))
         .and(path(format!("/v1/task-grants/{GRANT}/assertion")))
         .respond_with(

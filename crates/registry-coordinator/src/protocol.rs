@@ -2,9 +2,12 @@
 //! The small boundary between durable execution and maintained product clients.
 
 use async_trait::async_trait;
+use registry_platform_dispatch::postgres::Fence;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
+
+use crate::store::CallPermit;
 
 /// An operation resolved from the reviewed binding catalog. An identifier alone
 /// grants no product authority and cannot register an arbitrary HTTP operation.
@@ -339,6 +342,49 @@ pub struct FunctionAttempt<'a> {
     pub deadline: tokio::time::Instant,
 }
 
+/// One call that only has to go. What a command needs first, such as an
+/// address, a sign-in or a check of the register, is done and stays inside. It
+/// lives for one attempt, goes once and is never saved.
+pub struct ReadyCall<'a> {
+    operation: Operation,
+    time: Duration,
+    call: Pin<Box<dyn Future<Output = CallOutcome> + Send + 'a>>,
+}
+
+impl<'a> ReadyCall<'a> {
+    /// `time` is how long the call may take once it goes.
+    pub fn new(
+        operation: Operation,
+        time: Duration,
+        call: impl Future<Output = CallOutcome> + Send + 'a,
+    ) -> Self {
+        Self {
+            operation,
+            time,
+            call: Box::pin(call),
+        }
+    }
+
+    pub fn time(&self) -> Duration {
+        self.time
+    }
+
+    /// Send under the permit of this attempt. A permit of another attempt, or
+    /// one without the mark that a command needs, sends nothing.
+    pub async fn send(self, permit: CallPermit<'_>, attempt: Fence<'_>) -> CallOutcome {
+        if !permit.allows(attempt, self.operation.has_dispatch_risk()) {
+            return crate::adapters::refused("protected-state-invalid");
+        }
+        self.go().await
+    }
+
+    /// Send without a permit. Only for a caller that keeps a record of its own
+    /// before it sends, as a notice does.
+    pub async fn go(self) -> CallOutcome {
+        self.call.await
+    }
+}
+
 /// One package-declared business refusal from a validated product response.
 ///
 /// The code is deliberately absent from `Debug`; callers must opt in to reading
@@ -658,6 +704,40 @@ pub trait AdapterSet: Send + Sync {
             AttemptCaller::Service => self.call_attempt(request, prepared, final_attempt).await,
             AttemptCaller::Party { .. } => crate::adapters::refused("operation-unbound"),
         }
+    }
+
+    /// Do what a call needs before it may be marked as sent. The error is the
+    /// outcome of an attempt that sends nothing.
+    ///
+    /// An adapter that signs in or reads anything for a command does it here.
+    /// Without an implementation of its own all of that happens in the send,
+    /// after the mark.
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        Ok(ReadyCall::new(
+            request.operation,
+            Duration::ZERO,
+            self.call_attempt_as(request, prepared, final_attempt, caller),
+        ))
+    }
+
+    /// The same for a function, with the worker's current lease metadata.
+    async fn ready_function<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        attempt: &'a FunctionAttempt<'a>,
+        final_attempt: bool,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        Ok(ReadyCall::new(
+            request.operation,
+            Duration::ZERO,
+            self.call_function_attempt(request, attempt, final_attempt),
+        ))
     }
 
     /// Read what the service now reports about one receipt it issued for an

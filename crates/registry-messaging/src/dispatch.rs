@@ -1595,6 +1595,7 @@ mod tests {
             generation: 1,
             attempt: 1,
             attempt_started_at: SystemTime::UNIX_EPOCH,
+            claimed_at: std::time::Instant::now(),
             lease_token,
             policy: JobPolicy {
                 attempt_timeout: Duration::from_secs(1),

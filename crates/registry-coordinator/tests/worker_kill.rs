@@ -2,6 +2,8 @@
 //! `SIGKILL` to a real worker process, then a new process and no command of a
 //! person. The products are stand-ins that count what reaches them.
 #![cfg(feature = "postgres-test")]
+#[path = "support/facility_register.rs"]
+mod facility_register;
 mod support;
 #[path = "support/worker_cli.rs"]
 mod worker_cli;
@@ -21,6 +23,7 @@ use axum::{
     http::{Request, Response},
     Router,
 };
+use facility_register::{registry, ACTION};
 use registry_casework_client::{submission_digest, ReviewCreateRequest};
 use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters, RuntimeConfig},
@@ -33,7 +36,7 @@ use tokio::sync::Notify;
 use worker_cli::{cli, serve, status_until, Process};
 
 const ID: &str = "00000000-0000-4000-8000-0000000000a1";
-const ACTION: &str = "/v1/actions/register-facility";
+const BILLS: &str = "/bills";
 
 /// The files of a project, by name.
 type Project = Vec<(&'static str, String)>;
@@ -97,6 +100,24 @@ fn action_project() -> Project {
     ]
 }
 
+/// The maintained outside command.
+fn command_project() -> Project {
+    vec![
+        (
+            "workflow.yaml",
+            include_str!("fixtures/external-command/workflow.yaml").to_owned(),
+        ),
+        (
+            "functions.rhai",
+            include_str!("fixtures/external-command/functions.rhai").to_owned(),
+        ),
+    ]
+}
+
+fn command_input() -> Value {
+    json!({"applicationId": "application-7", "amount": 2500})
+}
+
 fn review_input() -> Value {
     json!({"policy": {"id": "notice-review", "version": "1",
             "digest": format!("sha256:{}", "b".repeat(64))},
@@ -128,53 +149,6 @@ fn action_input() -> Value {
         "jurisdiction": "north"}})
 }
 
-/// What the register says about its Action, as pinned in the project.
-fn registry() -> Value {
-    let contract: Value = serde_json::from_str(include_str!(
-        "fixtures/breg-contracts/facilities.contract.json"
-    ))
-    .unwrap();
-    let action = contract["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|action| action["id"] == "register-facility")
-        .unwrap();
-    let text = |id: &str, name: &str, length: u32| {
-        json!({"id": id, "apiName": name, "required": true, "nullable": false,
-            "classification": "internal",
-            "schema": {"type": "string", "minLength": 1, "maxLength": length},
-            "fieldType": {"type": "string", "minimumLength": 1, "maximumLength": length}})
-    };
-    json!({"id": "facility-registry", "version": "1", "revision": format!("sha256:{}", "c".repeat(64)),
-    "metadataVersion": "2", "recordTypes": [], "operations": [], "actions": [{
-        "id": "register-facility", "route": ACTION, "conditionRoute": null,
-        "apiName": "registerFacility", "revision": action["revision"], "display": {},
-        "execution": {"mode": "immediate"}, "inputMode": "fixed", "maximumInputStringBytes": null,
-        "inputs": [
-            text("facility-code", "facilityCode", 64), text("name", "name", 200),
-            text("address-line", "addressLine", 240), text("city", "city", 120),
-            text("postal-code", "postalCode", 24), text("jurisdiction", "jurisdiction", 40),
-            {"id": "operator", "apiName": "operatorId", "required": true, "nullable": false,
-                "classification": "internal", "schema": {"type": "string", "format": "uuid"},
-                "fieldType": {"type": "reference", "target": "operator", "onDelete": "restrict"}}
-        ],
-        "referenceInputs": [{"input": "operator", "apiName": "operatorId",
-            "targetRecordType": "operator"}],
-        "requiredConditionKeys": [],
-        "resultEffects": [
-                {"effect": "facility", "recordType": "facility", "operation": "create"},
-                {"effect": "assignment", "recordType": "facility-assignment", "operation": "create"}],
-        "access": {"selectedProfile": "writer"},
-        "routes": {"invoke": {"method": "POST", "path": ACTION,
-            "operationId": "actions.register-facility.invoke", "requiresIdempotencyKey": true,
-            "inputSchema": "action-register-facility-invoke-input",
-            "responseSchema": "action-register-facility-invoke-response"}},
-        "bounds": {"maximumTargets": 16, "maximumFieldMutations": 128,
-            "maximumSnapshotBytes": 2_097_152}
-    }]})
-}
-
 /// The products and the sign-in on one address. A request to the path in `hang`
 /// is received and never answered.
 #[derive(Clone, Default)]
@@ -190,6 +164,7 @@ struct Products {
     reviews: Arc<AtomicUsize>,
     reads: Arc<AtomicUsize>,
     registered: Arc<Mutex<Vec<String>>>,
+    billed: Arc<Mutex<Vec<String>>>,
 }
 
 const TOKEN: &str = "/token";
@@ -198,9 +173,14 @@ const REGISTRY: &str = "/v1/registry";
 
 async fn answer(State(products): State<Products>, request: Request<Body>) -> Response<Body> {
     let path = request.uri().path().to_owned();
-    if path == ACTION {
+    let commands = match path.as_str() {
+        ACTION => Some(&products.registered),
+        BILLS => Some(&products.billed),
+        _ => None,
+    };
+    if let Some(commands) = commands {
         let key = request.headers()["idempotency-key"].to_str().unwrap();
-        products.registered.lock().unwrap().push(key.to_owned());
+        commands.lock().unwrap().push(key.to_owned());
     }
     to_bytes(request.into_body(), 65_536).await.unwrap();
     if products
@@ -248,6 +228,7 @@ async fn answer(State(products): State<Products>, request: Request<Body>) -> Res
                 "facility": {"recordType": "facility", "recordId": ID, "revision": 1},
                 "assignment": {"recordType": "facility-assignment", "recordId": ID, "revision": 1}}}),
         ),
+        BILLS => (201, json!({"billId": "bill-7"})),
         other => panic!("nothing calls {other}"),
     };
     let response = Response::builder()
@@ -286,9 +267,18 @@ impl Installation {
         let mut value = serde_json::to_value(&config.connections["applications"]).unwrap();
         value["authorization"]["tokenEndpoint"] = json!(format!("{url}{TOKEN}"));
         value["profile"] = json!("writer");
-        if connection == "review" {
-            value["type"] = json!("casework-review-producer");
-            value["producer"] = json!("coordinator");
+        match connection {
+            "review" => {
+                value["type"] = json!("casework-review-producer");
+                value["producer"] = json!("coordinator");
+            }
+            "payments" => {
+                value = json!({"type": "external-http", "baseUrl": url,
+                    "paths": ["bills/status"], "commandPath": "bills",
+                    "authorization": value["authorization"],
+                    "responseSchema": {"type": "object", "required": ["status", "body"]}});
+            }
+            _ => {}
         }
         let settings: ConnectionConfig = serde_json::from_value(value).unwrap();
         config.connections = [(connection.to_owned(), settings)].into();
@@ -351,16 +341,31 @@ impl Installation {
         *self.products.hang.lock().unwrap() = None;
     }
 
-    async fn sql(&self, sql: &str) {
+    async fn database(&self) -> tokio_postgres::Client {
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
         let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
             .await
             .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         client
+    }
+
+    async fn sql(&self, sql: &str) {
+        self.database()
+            .await
             .batch_execute(&sql.replace("{schema}", &self.namespace))
             .await
             .unwrap();
+    }
+
+    /// The kinds of history entries that a step has.
+    async fn history(&self, step: &str) -> Vec<String> {
+        let query = format!(
+            "SELECT kind FROM {}.run_history WHERE step=$1 ORDER BY seq",
+            self.namespace
+        );
+        let rows = self.database().await.query(&query, &[&step]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
     }
 
     /// Let the lease of the killed worker pass.
@@ -494,15 +499,15 @@ async fn an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person()
     installation.stop();
 }
 
-/// The worker reads the register a second time after it marked the command as
-/// sent. It is killed there, and the Action changes before the next start. The
-/// result is unknown to Coordinator, so the text of the refused lookup must not
-/// lead to a cancel. The same command settles it when the Action is back.
+/// The worker is killed while it writes, and the Action changes before the next
+/// start. The result is unknown to Coordinator, so the text of the refused
+/// lookup must not lead to a cancel. The same command settles it when the
+/// Action is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_be_settled() {
     let installation = Installation::new("facilities").await;
     let run = installation.start(action_project(), &action_input());
-    installation.kill_after(1, REGISTRY).await;
+    installation.kill_during(ACTION).await;
     installation.products.changed.store(true, Ordering::SeqCst);
     installation.pass_the_lease().await;
     let mut restarted = Process::worker(&installation.runtime);
@@ -516,7 +521,7 @@ async fn an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_
         .await;
     assert_eq!(refused["state"], "attention");
     assert_eq!(refused["uncertain"], true);
-    assert!(installation.products.registered.lock().unwrap().is_empty());
+    assert_eq!(installation.products.registered.lock().unwrap().len(), 1);
 
     let runtime = RuntimeConfig::load(&installation.runtime).unwrap();
     let store = Store::connect(&runtime.database_url().unwrap(), &runtime.namespace)
@@ -553,7 +558,120 @@ async fn an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_
     let ended = status_until(&installation.runtime, &run, "finished").await;
     restarted.terminate();
     assert_eq!(ended["outcome"], "registered");
+    let keys = installation.products.registered.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+    installation.stop();
+}
+
+/// Casework gets no request before the worker is signed in, so nothing is in
+/// doubt and the office is asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_request_whose_worker_is_killed_while_it_signs_in_goes_out_once() {
+    let installation = Installation::new("review").await;
+    let run = installation.start(review_project("P14D"), &review_input());
+    installation.kill_during(TOKEN).await;
+    assert_eq!(installation.products.reviews.load(Ordering::SeqCst), 0);
+    assert_eq!(installation.status(&run)["uncertain"], false);
+    installation.pass_the_lease().await;
+    *installation.products.decided.lock().unwrap() =
+        Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let mut restarted = Process::worker(&installation.runtime);
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "review-result");
+    assert_eq!(installation.products.reviews.load(Ordering::SeqCst), 1);
+    installation.stop();
+}
+
+/// The same for an outside service, whose commands always wait for a person
+/// once they are marked as sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outside_command_whose_worker_is_killed_while_it_signs_in_goes_out_once() {
+    let installation = Installation::new("payments").await;
+    let run = installation.start(command_project(), &command_input());
+    installation.kill_during(TOKEN).await;
+    assert!(installation.products.billed.lock().unwrap().is_empty());
+    assert_eq!(installation.status(&run)["uncertain"], false);
+    installation.pass_the_lease().await;
+    let mut restarted = Process::worker(&installation.runtime);
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "billed");
+    assert_eq!(installation.products.billed.lock().unwrap().len(), 1);
+    installation.stop();
+}
+
+/// The first read of the register prepares the command, the second one checks
+/// it. A kill in the check leaves nothing in doubt, and no request comes
+/// between the check and the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_whose_worker_is_killed_while_it_checks_the_register_goes_out_once() {
+    let installation = Installation::new("facilities").await;
+    let run = installation.start(action_project(), &action_input());
+    installation.kill_after(1, REGISTRY).await;
+    assert_eq!(installation.status(&run)["uncertain"], false);
+    installation.pass_the_lease().await;
+    let mut restarted = Process::worker(&installation.runtime);
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "registered");
     assert_eq!(installation.products.registered.lock().unwrap().len(), 1);
+    installation.stop();
+}
+
+/// The register changes its Action while the service is down. The case waits
+/// for a person with the reason, and it is certain that nothing was sent. When
+/// the Action is back, the same command goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_killed_in_its_check_and_then_changed_waits_without_a_doubt() {
+    let installation = Installation::new("facilities").await;
+    let run = installation.start(action_project(), &action_input());
+    installation.kill_after(1, REGISTRY).await;
+    installation.pass_the_lease().await;
+    installation.products.changed.store(true, Ordering::SeqCst);
+    let mut restarted = Process::worker(&installation.runtime);
+    let held = status_until(&installation.runtime, &run, "attention").await;
+    assert_eq!(held["failureCode"], "action-contract-changed");
+    assert_eq!(held["uncertain"], false);
+    assert!(installation.products.registered.lock().unwrap().is_empty());
+
+    installation.products.changed.store(false, Ordering::SeqCst);
+    cli(&installation.runtime, &["retry-same", "--run", &run]);
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "registered");
+    assert_eq!(installation.products.registered.lock().unwrap().len(), 1);
+    installation.stop();
+}
+
+/// A sign-in that never answers is tried again. The history of the case does
+/// not say that something was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_that_hangs_leaves_no_trace_of_a_send() {
+    let installation = Installation::new("payments").await;
+    let run = installation.start(command_project(), &command_input());
+    *installation.products.hang.lock().unwrap() = Some(TOKEN);
+    let mut worker = Process::worker(&installation.runtime);
+    // The second request for a token shows that the first attempt has ended.
+    for _ in 0..2 {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            installation.products.hanging.notified(),
+        )
+        .await
+        .expect("the worker signs in");
+    }
+    let waiting = installation.status(&run);
+    assert_eq!(waiting["state"], "running");
+    assert_eq!(waiting["uncertain"], false);
+    let history = installation.history("create").await;
+    assert!(!history.contains(&"call-sent".to_owned()), "{history:?}");
+    *installation.products.hang.lock().unwrap() = None;
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    worker.terminate();
+    assert_eq!(ended["outcome"], "billed");
+    assert_eq!(installation.products.billed.lock().unwrap().len(), 1);
     installation.stop();
 }
 

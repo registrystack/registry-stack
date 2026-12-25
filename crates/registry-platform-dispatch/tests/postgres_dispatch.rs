@@ -3622,6 +3622,37 @@ async fn sixty_seconds_is_an_accepted_attempt_timeout() {
     );
 }
 
+/// The time that the claim itself took belongs to the attempt, because the
+/// lease already runs.
+#[tokio::test]
+async fn a_slow_claim_takes_its_time_from_the_attempt() {
+    let harness = harness().await;
+    enqueue_message(
+        &harness,
+        &Message {
+            attempt_timeout_ms: 60_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    harness
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION {schema}.slow_claim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$; CREATE TRIGGER slow_claim BEFORE UPDATE OF state ON {schema}.{JOB_TABLE} FOR EACH ROW WHEN (NEW.state='leased') EXECUTE FUNCTION {schema}.slow_claim();",
+            schema = harness.schema
+        ))
+        .await
+        .expect("a slow claim");
+    let job = dispatcher(&harness)
+        .claim()
+        .await
+        .expect("claim")
+        .leased()
+        .expect("due");
+    let left = job.time_left().expect("time is left");
+    assert!(left <= Duration::from_millis(59_500), "{left:?}");
+}
+
 fn quarantine_events(harness: &Harness) -> Vec<QuarantineReason> {
     harness
         .events

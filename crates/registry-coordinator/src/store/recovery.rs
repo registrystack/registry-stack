@@ -76,7 +76,7 @@ impl HeldRun {
     }
 }
 
-const LIVE_BINDING_ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
+const LIVE_BINDING_ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch. An attemptTimeoutMilliseconds below 2000 or a maximumResponseBytes below 65536 belongs to an external-http or service-function connection";
 
 /// The most run IDs one live-binding refusal lists.
 const LISTED_CONFLICTS: usize = 20;
@@ -1268,7 +1268,7 @@ impl Store {
                 let input_row=tx.query_one(&format!("SELECT input FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
                 let input:Value=self.open_value(run,"input","",&input_row.get::<_,Value>(0))?;
                 let payload=Payload{snapshot,input,outputs,review_ids,review_history,command:Some(command)};
-                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None,result_of:None};
+                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,marked_not_sent:false,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None,result_of:None};
                 let cancel = StepCancelIntent::for_step(
                     ended || current.get(4),
                     current.get::<_, Option<String>>(6).as_deref(),

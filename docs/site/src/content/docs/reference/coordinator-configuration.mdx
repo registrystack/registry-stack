@@ -1635,7 +1635,7 @@ A `breg` connection serves `breg.invoke-action/v1` and Proposal operations using
 
 An `external-http` connection serves `external.get/v1` (`paths`, optional `queryParameters`) and optionally `external.command/v1` (exact relative `commandPath` for POST). Omitting `authorization` makes a public read. `authorization.taskAuthority` is refused.
 
-- Defaults: 2,000 ms attempt timeout (including DNS and token acquisition), 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
+- Defaults: 2,000 ms attempt timeout (including DNS and token acquisition for a read; for a command it starts when the command is sent, and DNS and token acquisition must end within 5 seconds from the start of the attempt), 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 

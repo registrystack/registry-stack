@@ -1060,10 +1060,33 @@ impl ValidatedFetchUrl {
         self.pinned_request(method, timeout, &[])
     }
 
+    /// Build an immediate request whose connection has a shorter time than the
+    /// request. A peer that never answers then fails as a connect error, which
+    /// proves that no request was sent.
+    pub fn immediate_request_with_connect_timeout(
+        &self,
+        method: reqwest::Method,
+        timeout: Duration,
+        connect_timeout: Duration,
+    ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
+        self.require_credential_capable_transport()?;
+        self.pinned_request_connecting_within(method, timeout, connect_timeout, &[])
+    }
+
     fn pinned_request(
         &self,
         method: reqwest::Method,
         timeout: Duration,
+        additional_roots: &[reqwest::Certificate],
+    ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
+        self.pinned_request_connecting_within(method, timeout, timeout, additional_roots)
+    }
+
+    fn pinned_request_connecting_within(
+        &self,
+        method: reqwest::Method,
+        timeout: Duration,
+        connect_timeout: Duration,
         additional_roots: &[reqwest::Certificate],
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
         self.validate_configured_roots(!additional_roots.is_empty())?;
@@ -1075,7 +1098,7 @@ impl ValidatedFetchUrl {
         let builder = try_reqwest_client_builder()
             .map_err(|_| FetchUrlError::OutboundClientBuild(OutboundClientBuildError::TlsProvider))?
             .timeout(timeout)
-            .connect_timeout(timeout.min(DEFAULT_VALIDATED_FETCH_CONNECT_TIMEOUT))
+            .connect_timeout(connect_timeout.min(DEFAULT_VALIDATED_FETCH_CONNECT_TIMEOUT))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .retry(reqwest::retry::never())
@@ -2700,6 +2723,50 @@ mod tests {
             .immediate_post_with_outbound_options(timeout, timeout, None, None)
             .is_err());
         assert!(validated.read_only_get(timeout, &[]).is_ok());
+    }
+
+    /// A listener that takes no more connections, so a further one waits.
+    async fn silent_listener() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>) {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("loopback"))
+            .expect("bind");
+        let listener = socket.listen(1).expect("listen");
+        let address = listener.local_addr().expect("address");
+        let mut waiting = Vec::new();
+        while let Ok(connected) = tokio::time::timeout(
+            Duration::from_millis(200),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await
+        {
+            waiting.push(connected.expect("connect"));
+        }
+        (listener, waiting)
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_a_time_of_its_own_fails_before_the_request_does() {
+        let (listener, _waiting) = silent_listener().await;
+        let url = format!("http://{}/", listener.local_addr().expect("address"));
+        let validated = FetchUrlPolicy::https_or_loopback()
+            .validate_dns_pinned_for_immediate_fetch(&url.parse().expect("url"))
+            .expect("loopback is allowed");
+        for seconds in [2, 10, 30] {
+            let started = std::time::Instant::now();
+            let error = validated
+                .immediate_request_with_connect_timeout(
+                    reqwest::Method::POST,
+                    Duration::from_secs(seconds),
+                    Duration::from_millis(300),
+                )
+                .expect("request")
+                .send()
+                .await
+                .expect_err("nobody answers");
+            assert!(error.is_connect(), "{seconds} seconds: {error:?}");
+            assert!(started.elapsed() < Duration::from_millis(1_900));
+        }
     }
 
     #[test]

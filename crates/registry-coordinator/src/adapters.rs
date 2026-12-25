@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded product bindings over maintained Registry clients.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use registry_breg_client::{
@@ -20,7 +20,9 @@ use registry_payment_client::{
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{
-    client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider, TransportKind},
+    client::{
+        BearerToken, PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider, TransportKind,
+    },
     ExchangeAuthorization, ExchangeContext, FetchUrlPolicy, PeerPolicy,
 };
 use registry_scheduling_client::{
@@ -29,7 +31,7 @@ use registry_scheduling_client::{
     SchedulingAuth, SchedulingClient, SchedulingClientConfig, SchedulingClientError,
     MAXIMUM_BOOKING_DURATION_MINUTES,
 };
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use url::Url;
 use uuid::Uuid;
 
@@ -37,7 +39,7 @@ use crate::{
     definition::CallAs,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, Operation,
-        ReconciliationOutcome,
+        ReadyCall, ReconciliationOutcome,
     },
     CoordinatorError, Result,
 };
@@ -581,6 +583,33 @@ fn distinct_function_keys(
     Ok(())
 }
 
+/// A signed-in command to a maintained product. A Proposal submit writes twice.
+pub(crate) fn product_call<'a>(
+    operation: Operation,
+    call: impl Future<Output = CallOutcome> + Send + 'a,
+) -> ReadyCall<'a> {
+    let writes = if operation == Operation::SubmitProposal {
+        2
+    } else {
+        1
+    };
+    ReadyCall::new(operation, REQUEST_TIMEOUT * writes, call)
+}
+
+pub(crate) fn command_input<T: DeserializeOwned>(
+    request: &CallRequest,
+) -> std::result::Result<T, CallOutcome> {
+    serde_json::from_value(request.input.clone()).map_err(|_| refused("invalid-command"))
+}
+
+pub(crate) fn command_key(request: &CallRequest) -> std::result::Result<&str, CallOutcome> {
+    request
+        .idempotency_key
+        .as_deref()
+        .filter(|key| valid_key(key))
+        .ok_or_else(|| refused("invalid-command"))
+}
+
 pub(crate) fn refused(code: &str) -> CallOutcome {
     CallOutcome::Refused {
         code: code.to_owned(),
@@ -615,7 +644,7 @@ pub(crate) fn token_failure(error: &TokenError) -> CallOutcome {
 
 async fn payment_token(
     connection: &PaymentConnection,
-) -> std::result::Result<registry_platform_httputil::client::BearerToken, CallOutcome> {
+) -> std::result::Result<BearerToken, CallOutcome> {
     connection
         .tokens
         .bearer_token()
@@ -719,29 +748,12 @@ fn payment_success<T: serde::Serialize>(value: T, operation: Operation) -> CallO
     }
 }
 
-async fn payment_call(connection: &PaymentConnection, request: &CallRequest) -> CallOutcome {
+async fn payment_read(connection: &PaymentConnection, request: &CallRequest) -> CallOutcome {
     let token = match payment_token(connection).await {
         Ok(token) => token,
         Err(outcome) => return outcome,
     };
     match request.operation {
-        Operation::RequestCollection => {
-            let input: RequestCollection = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            match connection
-                .client
-                .request_collection(&token, key, &input)
-                .await
-            {
-                Ok(answer) => payment_success(answer.value, request.operation),
-                Err(error) => payment_failure(error, request.operation),
-            }
-        }
         Operation::ReadCollection => {
             let input: ReadCollection = match serde_json::from_value(request.input.clone()) {
                 Ok(input) => input,
@@ -751,36 +763,6 @@ async fn payment_call(connection: &PaymentConnection, request: &CallRequest) -> 
                 return refused("invalid-command");
             }
             match connection.client.read_collection(&token, &input).await {
-                Ok(answer) => payment_success(answer.value, request.operation),
-                Err(error) => payment_failure(error, request.operation),
-            }
-        }
-        Operation::RecordReceipt => {
-            let input: RecordReceipt = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            match connection.client.record_receipt(&token, key, &input).await {
-                Ok(answer) => payment_success(answer.value, request.operation),
-                Err(error) => payment_failure(error, request.operation),
-            }
-        }
-        Operation::RequestDisbursement => {
-            let input: RequestDisbursement = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            match connection
-                .client
-                .request_disbursement(&token, key, &input)
-                .await
-            {
                 Ok(answer) => payment_success(answer.value, request.operation),
                 Err(error) => payment_failure(error, request.operation),
             }
@@ -798,26 +780,64 @@ async fn payment_call(connection: &PaymentConnection, request: &CallRequest) -> 
                 Err(error) => payment_failure(error, request.operation),
             }
         }
-        Operation::RecordProviderConfirmation => {
-            let input: RecordProviderConfirmation =
-                match serde_json::from_value(request.input.clone()) {
-                    Ok(input) => input,
-                    Err(_) => return refused("invalid-command"),
-                };
-            let Some(key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            match connection
-                .client
-                .record_provider_confirmation(&token, key, &input)
-                .await
-            {
-                Ok(answer) => payment_success(answer.value, request.operation),
-                Err(error) => payment_failure(error, request.operation),
-            }
-        }
         _ => refused("operation-unbound"),
     }
+}
+
+/// A payment command, signed in. The token goes with the call.
+async fn ready_payment<'a>(
+    connection: &'a PaymentConnection,
+    request: &'a CallRequest,
+) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+    let operation = request.operation;
+    let client = &connection.client;
+    let key = command_key(request)?;
+    Ok(match operation {
+        Operation::RequestCollection => {
+            let input: RequestCollection = command_input(request)?;
+            let token = payment_token(connection).await?;
+            product_call(operation, async move {
+                match client.request_collection(&token, key, &input).await {
+                    Ok(answer) => payment_success(answer.value, operation),
+                    Err(error) => payment_failure(error, operation),
+                }
+            })
+        }
+        Operation::RecordReceipt => {
+            let input: RecordReceipt = command_input(request)?;
+            let token = payment_token(connection).await?;
+            product_call(operation, async move {
+                match client.record_receipt(&token, key, &input).await {
+                    Ok(answer) => payment_success(answer.value, operation),
+                    Err(error) => payment_failure(error, operation),
+                }
+            })
+        }
+        Operation::RequestDisbursement => {
+            let input: RequestDisbursement = command_input(request)?;
+            let token = payment_token(connection).await?;
+            product_call(operation, async move {
+                match client.request_disbursement(&token, key, &input).await {
+                    Ok(answer) => payment_success(answer.value, operation),
+                    Err(error) => payment_failure(error, operation),
+                }
+            })
+        }
+        Operation::RecordProviderConfirmation => {
+            let input: RecordProviderConfirmation = command_input(request)?;
+            let token = payment_token(connection).await?;
+            product_call(operation, async move {
+                match client
+                    .record_provider_confirmation(&token, key, &input)
+                    .await
+                {
+                    Ok(answer) => payment_success(answer.value, operation),
+                    Err(error) => payment_failure(error, operation),
+                }
+            })
+        }
+        _ => return Err(refused("operation-unbound")),
+    })
 }
 
 fn disbursement_acceptance(status: &DisbursementStatus) -> DisbursementAccepted {
@@ -1138,6 +1158,229 @@ pub(crate) fn read_failure(error: BaseRegistryClientError, call_as: CallAs) -> C
     crate::breg_action::failure(error, false, call_as)
 }
 
+impl HttpAdapters {
+    /// Everything before the write of a command: the look-up of an outside
+    /// address, the sign-in and the comparison with the register.
+    async fn ready_command<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+        let connection = self.connections.get(&request.connection);
+        if matches!(
+            request.operation,
+            Operation::InvokeBregAction
+                | Operation::StartProposal
+                | Operation::SubmitProposal
+                | Operation::CancelProposal
+        ) {
+            let (
+                Some(Connection::Breg {
+                    client, profile, ..
+                }),
+                Some(prepared),
+            ) = (connection, prepared)
+            else {
+                return Err(refused("operation-unbound"));
+            };
+            let stated = match caller {
+                AttemptCaller::Service => None,
+                AttemptCaller::Party { .. } if pinned_breg_mutation(request) => {
+                    Some(stated_breg_client(client, caller)?)
+                }
+                AttemptCaller::Party { .. } => return Err(refused("operation-unbound")),
+            };
+            return if request.operation == Operation::CancelProposal {
+                crate::breg_proposal::ready_cancel(client, profile, request, prepared, stated).await
+            } else {
+                crate::breg_action::ready(client, profile, request, prepared, stated).await
+            };
+        }
+        if matches!(caller, AttemptCaller::Party { .. }) {
+            return Err(refused("operation-unbound"));
+        }
+        if prepared.is_some() {
+            return Err(refused("invalid-command"));
+        }
+        match (connection, request.operation) {
+            (Some(Connection::External(connection)), Operation::ExternalCommand)
+            | (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
+                connection
+                    .ready_command(
+                        request.operation,
+                        &request.input,
+                        command_key(request)?,
+                        final_attempt,
+                        None,
+                    )
+                    .await
+            }
+            (Some(Connection::Scheduling(connection)), operation)
+                if operation.product() == "scheduling" =>
+            {
+                ready_scheduling(connection, request, peer_policy(self.config.posture())).await
+            }
+            (Some(Connection::Casework(connection)), operation)
+                if operation.product() == "casework" =>
+            {
+                connection.ready(request).await
+            }
+            (Some(Connection::Messaging { client, tokens }), Operation::SubmitMessage) => {
+                ready_message(client, tokens, request).await
+            }
+            (Some(Connection::Payments(connection)), operation)
+                if operation.product() == "payments" =>
+            {
+                ready_payment(connection, request).await
+            }
+            _ => Err(refused("operation-unbound")),
+        }
+    }
+
+    async fn read_or_evaluate(
+        &self,
+        request: &CallRequest,
+        prepared: Option<&[u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'_>,
+    ) -> CallOutcome {
+        if matches!(caller, AttemptCaller::Party { .. }) {
+            return self.read_for_party(request, prepared, caller).await;
+        }
+        let call_as = CallAs::Service;
+        if request.operation == Operation::EvaluateDecision {
+            return match (self.connections.get(&request.connection), prepared) {
+                (Some(Connection::Decision(connection)), Some(bytes))
+                    if request.idempotency_key.is_none() =>
+                {
+                    connection.call_prepared(&request.input, bytes).await
+                }
+                _ => refused("operation-unbound"),
+            };
+        }
+        if prepared.is_some() {
+            return refused("invalid-command");
+        }
+        match (self.connections.get(&request.connection), request.operation) {
+            (Some(Connection::External(connection)), Operation::ExternalGet) => {
+                connection.get(&request.input, final_attempt).await
+            }
+            (
+                Some(Connection::Breg {
+                    client, options, ..
+                }),
+                Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce,
+            ) => breg_record_read(client, options, request, call_as).await,
+            (
+                Some(Connection::Breg {
+                    client, options, ..
+                }),
+                Operation::ReadRecordV2,
+            ) => {
+                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
+                    Ok(input) => input,
+                    Err(_) => return refused("invalid-command"),
+                };
+                if input.grant.is_some() {
+                    return refused("invalid-command");
+                }
+                read_record_v2(client, options, &input).await
+            }
+            (
+                Some(Connection::Breg {
+                    client, profile, ..
+                }),
+                Operation::ReadProposal,
+            ) => crate::breg_proposal::read(client, profile, request, call_as).await,
+            (Some(Connection::BregTask(connection)), Operation::ReadRecord) => {
+                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
+                    Ok(input) => input,
+                    Err(_) => return refused("invalid-command"),
+                };
+                let Some(grant) = &input.grant else {
+                    return refused("invalid-command");
+                };
+                let client = match connection.client(grant) {
+                    Ok(client) => client,
+                    Err(outcome) => return outcome,
+                };
+                read_record(&client, &connection.options, &input, CallAs::Service).await
+            }
+            (Some(Connection::BregTask(connection)), Operation::ReadRecordV2) => {
+                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
+                    Ok(input) => input,
+                    Err(_) => return refused("invalid-command"),
+                };
+                let Some(grant) = &input.grant else {
+                    return refused("invalid-command");
+                };
+                let client = match connection.client(grant) {
+                    Ok(client) => client,
+                    Err(outcome) => return outcome,
+                };
+                read_record_v2(&client, &connection.options, &input).await
+            }
+            (Some(Connection::Scheduling(connection)), operation)
+                if operation.product() == "scheduling" =>
+            {
+                scheduling_read(
+                    &connection.client,
+                    &connection.authorization,
+                    &connection.key,
+                    connection.standing.as_deref(),
+                    request,
+                    peer_policy(self.config.posture()),
+                )
+                .await
+            }
+            (Some(Connection::Payments(connection)), operation)
+                if operation.product() == "payments" =>
+            {
+                payment_read(connection, request).await
+            }
+            _ => refused("operation-unbound"),
+        }
+    }
+
+    async fn read_for_party(
+        &self,
+        request: &CallRequest,
+        prepared: Option<&[u8]>,
+        caller: AttemptCaller<'_>,
+    ) -> CallOutcome {
+        let Some(Connection::Breg {
+            client,
+            options,
+            profile,
+        }) = self.connections.get(&request.connection)
+        else {
+            return refused("operation-unbound");
+        };
+        match (request.operation, prepared) {
+            (Operation::ReadProposal, None) if request.operation_contract.is_some() => {
+                match stated_breg_client(client, caller) {
+                    Ok(stated) => {
+                        crate::breg_proposal::read(&stated, profile, request, CallAs::Party).await
+                    }
+                    Err(outcome) => outcome,
+                }
+            }
+            (Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce, _) => {
+                if prepared.is_some() {
+                    return refused("invalid-command");
+                }
+                match stated_breg_client(client, caller) {
+                    Ok(stated) => breg_record_read(&stated, options, request, CallAs::Party).await,
+                    Err(outcome) => outcome,
+                }
+            }
+            _ => refused("operation-unbound"),
+        }
+    }
+}
+
 #[async_trait]
 impl AdapterSet for HttpAdapters {
     async fn reviewed_action_receipt(
@@ -1316,49 +1559,12 @@ impl AdapterSet for HttpAdapters {
         final_attempt: bool,
         caller: AttemptCaller<'_>,
     ) -> CallOutcome {
-        if matches!(caller, AttemptCaller::Service) {
-            return self.call_attempt(request, prepared, final_attempt).await;
-        }
-        let Some(Connection::Breg {
-            client,
-            options,
-            profile,
-        }) = self.connections.get(&request.connection)
-        else {
-            return refused("operation-unbound");
-        };
-        match (request.operation, prepared) {
-            (_, Some(bytes)) if pinned_breg_mutation(request) => {
-                let stated = match stated_breg_client(client, caller) {
-                    Ok(stated) => stated,
-                    Err(outcome) => return outcome,
-                };
-                if request.operation == Operation::CancelProposal {
-                    crate::breg_proposal::cancel(&stated, profile, request, bytes, CallAs::Party)
-                        .await
-                } else {
-                    crate::breg_action::execute_as(client, profile, request, bytes, Some(&stated))
-                        .await
-                }
-            }
-            (Operation::ReadProposal, None) if request.operation_contract.is_some() => {
-                match stated_breg_client(client, caller) {
-                    Ok(stated) => {
-                        crate::breg_proposal::read(&stated, profile, request, CallAs::Party).await
-                    }
-                    Err(outcome) => outcome,
-                }
-            }
-            (Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce, _) => {
-                if prepared.is_some() {
-                    return refused("invalid-command");
-                }
-                match stated_breg_client(client, caller) {
-                    Ok(stated) => breg_record_read(&stated, options, request, CallAs::Party).await,
-                    Err(outcome) => outcome,
-                }
-            }
-            _ => refused("operation-unbound"),
+        match self
+            .ready_call(request, prepared, final_attempt, caller)
+            .await
+        {
+            Ok(call) => call.go().await,
+            Err(outcome) => outcome,
         }
     }
 
@@ -1368,196 +1574,28 @@ impl AdapterSet for HttpAdapters {
         prepared: Option<&[u8]>,
         final_attempt: bool,
     ) -> CallOutcome {
-        let call_as = CallAs::Service;
-        if request.operation == Operation::EvaluateDecision {
-            return match (self.connections.get(&request.connection), prepared) {
-                (Some(Connection::Decision(connection)), Some(bytes))
-                    if request.idempotency_key.is_none() =>
-                {
-                    connection.call_prepared(&request.input, bytes).await
-                }
-                _ => refused("operation-unbound"),
-            };
-        }
-        if matches!(
-            request.operation,
-            Operation::InvokeBregAction
-                | Operation::StartProposal
-                | Operation::SubmitProposal
-                | Operation::CancelProposal
-        ) {
-            return match (self.connections.get(&request.connection), prepared) {
-                (
-                    Some(Connection::Breg {
-                        client, profile, ..
-                    }),
-                    Some(bytes),
-                ) if request.operation == Operation::CancelProposal => {
-                    crate::breg_proposal::cancel(client, profile, request, bytes, call_as).await
-                }
-                (
-                    Some(Connection::Breg {
-                        client, profile, ..
-                    }),
-                    Some(bytes),
-                ) => crate::breg_action::execute(client, profile, request, bytes).await,
-                _ => refused("operation-unbound"),
-            };
-        }
-        if prepared.is_some() {
-            return refused("invalid-command");
-        }
-        match (self.connections.get(&request.connection), request.operation) {
-            (Some(Connection::External(connection)), Operation::ExternalGet) => {
-                connection.get(&request.input, final_attempt).await
-            }
-            (Some(Connection::External(connection)), Operation::ExternalCommand) => {
-                let Some(key) = &request.idempotency_key else {
-                    return refused("invalid-command");
-                };
-                connection.command(&request.input, key, final_attempt).await
-            }
-            (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
-                let Some(key) = &request.idempotency_key else {
-                    return refused("invalid-command");
-                };
-                connection.command(&request.input, key, final_attempt).await
-            }
-            (
-                Some(Connection::Breg {
-                    client, options, ..
-                }),
-                Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce,
-            ) => breg_record_read(client, options, request, call_as).await,
-            (
-                Some(Connection::Breg {
-                    client, options, ..
-                }),
-                Operation::ReadRecordV2,
-            ) => {
-                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
-                    Ok(input) => input,
-                    Err(_) => return refused("invalid-command"),
-                };
-                if input.grant.is_some() {
-                    return refused("invalid-command");
-                }
-                read_record_v2(client, options, &input).await
-            }
-            (
-                Some(Connection::Breg {
-                    client, profile, ..
-                }),
-                Operation::ReadProposal,
-            ) => crate::breg_proposal::read(client, profile, request, call_as).await,
-            (Some(Connection::BregTask(connection)), Operation::ReadRecord) => {
-                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
-                    Ok(input) => input,
-                    Err(_) => return refused("invalid-command"),
-                };
-                let Some(grant) = &input.grant else {
-                    return refused("invalid-command");
-                };
-                let client = match connection.client(grant) {
-                    Ok(client) => client,
-                    Err(outcome) => return outcome,
-                };
-                read_record(&client, &connection.options, &input, CallAs::Service).await
-            }
-            (Some(Connection::BregTask(connection)), Operation::ReadRecordV2) => {
-                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
-                    Ok(input) => input,
-                    Err(_) => return refused("invalid-command"),
-                };
-                let Some(grant) = &input.grant else {
-                    return refused("invalid-command");
-                };
-                let client = match connection.client(grant) {
-                    Ok(client) => client,
-                    Err(outcome) => return outcome,
-                };
-                read_record_v2(&client, &connection.options, &input).await
-            }
-            (Some(Connection::Scheduling(connection)), operation)
-                if operation.product() == "scheduling" =>
-            {
-                scheduling_call(
-                    &connection.client,
-                    &connection.authorization,
-                    &connection.key,
-                    connection.standing.as_deref(),
-                    request,
-                    peer_policy(self.config.posture()),
-                )
+        self.call_attempt_as(request, prepared, final_attempt, AttemptCaller::Service)
+            .await
+    }
+
+    /// A read sends nothing that could be in doubt, so all of it is the call.
+    /// An evaluation looks up its address and reads its secret inside its call too.
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+        if request.operation.is_mutating() {
+            self.ready_command(request, prepared, final_attempt, caller)
                 .await
-            }
-            (Some(Connection::Casework(connection)), operation)
-                if operation.product() == "casework" =>
-            {
-                connection.call(request).await
-            }
-            (Some(Connection::Messaging { client, tokens }), Operation::SubmitMessage) => {
-                let Some(key) = &request.idempotency_key else {
-                    return refused("invalid-command");
-                };
-                let input: SubmitMessageRequest =
-                    match serde_json::from_value(request.input.clone()) {
-                        Ok(input) => input,
-                        Err(_) => return refused("invalid-command"),
-                    };
-                if key.is_empty()
-                    || key.len() > 128
-                    || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-                    || input.template.as_ref().is_some_and(|template| {
-                        !registry_messaging_core::valid_identifier(&template.id)
-                            || !registry_messaging_core::valid_template_version(&template.version)
-                    })
-                {
-                    return refused("invalid-command");
-                }
-                let token = match tokens.bearer_token().await {
-                    Ok(token) => token,
-                    Err(error) => return token_failure(&error),
-                };
-                match client.submit(&token, key, &input).await {
-                    Ok(answer) => match serde_json::to_value(answer.value) {
-                        Ok(value) => CallOutcome::Success(value),
-                        Err(_) => CallOutcome::Uncertain {
-                            code: "invalid-response".to_owned(),
-                        },
-                    },
-                    Err(MessagingClientError::Problem {
-                        code: ProblemCode::IdempotencyExpired,
-                        ..
-                    }) => CallOutcome::ReceiptExpired,
-                    Err(error) if error.is_outcome_unknown() => CallOutcome::Uncertain {
-                        code: "transport-uncertain".to_owned(),
-                    },
-                    Err(MessagingClientError::Transport { .. }) => {
-                        retryable("transport-unavailable")
-                    }
-                    Err(MessagingClientError::Problem {
-                        status: 429,
-                        retry_after_seconds,
-                        ..
-                    }) => rate_limited(retry_after_seconds),
-                    Err(MessagingClientError::Problem {
-                        status: 401 | 403, ..
-                    }) => refused("product-forbidden"),
-                    Err(MessagingClientError::Problem {
-                        code: ProblemCode::TemplateNotFound | ProblemCode::TemplateLocaleUnavailable,
-                        ..
-                    }) => refused("product-not-found"),
-                    Err(MessagingClientError::InvalidRequest { .. }) => refused("invalid-command"),
-                    Err(_) => refused("product-refused"),
-                }
-            }
-            (Some(Connection::Payments(connection)), operation)
-                if operation.product() == "payments" =>
-            {
-                payment_call(connection, request).await
-            }
-            _ => refused("operation-unbound"),
+        } else {
+            Ok(ReadyCall::new(
+                request.operation,
+                Duration::ZERO,
+                self.read_or_evaluate(request, prepared, final_attempt, caller),
+            ))
         }
     }
 
@@ -1581,16 +1619,31 @@ impl AdapterSet for HttpAdapters {
         attempt: &crate::protocol::FunctionAttempt<'_>,
         final_attempt: bool,
     ) -> CallOutcome {
+        match self.ready_function(request, attempt, final_attempt).await {
+            Ok(call) => call.go().await,
+            Err(outcome) => outcome,
+        }
+    }
+
+    async fn ready_function<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        attempt: &'a crate::protocol::FunctionAttempt<'a>,
+        final_attempt: bool,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
         let (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) =
             (self.connections.get(&request.connection), request.operation)
         else {
-            return refused("operation-unbound");
-        };
-        let Some(key) = &request.idempotency_key else {
-            return refused("invalid-command");
+            return Err(refused("operation-unbound"));
         };
         connection
-            .function_command(&request.input, key, final_attempt, attempt)
+            .ready_command(
+                request.operation,
+                &request.input,
+                command_key(request)?,
+                final_attempt,
+                Some(attempt),
+            )
             .await
     }
 
@@ -1973,13 +2026,65 @@ pub(crate) struct CancellationRequest {
     cancellation: CancelAppointmentRequest,
 }
 
+/// A message, signed in. The token goes with the call.
+async fn ready_message<'a>(
+    client: &'a MessagingClient,
+    tokens: &PrivateKeyJwt,
+    request: &'a CallRequest,
+) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+    let key = command_key(request)?;
+    let input: SubmitMessageRequest = command_input(request)?;
+    if input.template.as_ref().is_some_and(|template| {
+        !registry_messaging_core::valid_identifier(&template.id)
+            || !registry_messaging_core::valid_template_version(&template.version)
+    }) {
+        return Err(refused("invalid-command"));
+    }
+    let token = tokens
+        .bearer_token()
+        .await
+        .map_err(|error| token_failure(&error))?;
+    Ok(product_call(request.operation, async move {
+        match client.submit(&token, key, &input).await {
+            Ok(answer) => match serde_json::to_value(answer.value) {
+                Ok(value) => CallOutcome::Success(value),
+                Err(_) => CallOutcome::Uncertain {
+                    code: "invalid-response".to_owned(),
+                },
+            },
+            Err(MessagingClientError::Problem {
+                code: ProblemCode::IdempotencyExpired,
+                ..
+            }) => CallOutcome::ReceiptExpired,
+            Err(error) if error.is_outcome_unknown() => CallOutcome::Uncertain {
+                code: "transport-uncertain".to_owned(),
+            },
+            Err(MessagingClientError::Transport { .. }) => retryable("transport-unavailable"),
+            Err(MessagingClientError::Problem {
+                status: 429,
+                retry_after_seconds,
+                ..
+            }) => rate_limited(retry_after_seconds),
+            Err(MessagingClientError::Problem {
+                status: 401 | 403, ..
+            }) => refused("product-forbidden"),
+            Err(MessagingClientError::Problem {
+                code: ProblemCode::TemplateNotFound | ProblemCode::TemplateLocaleUnavailable,
+                ..
+            }) => refused("product-not-found"),
+            Err(MessagingClientError::InvalidRequest { .. }) => refused("invalid-command"),
+            Err(_) => refused("product-refused"),
+        }
+    }))
+}
+
 async fn scheduling_token(
     auth: &AuthorizationConfig,
     key: &PrivateJwk,
     standing: Option<&PrivateKeyJwt>,
     grant: Option<&GrantReference>,
     peer_policy: PeerPolicy,
-) -> std::result::Result<registry_platform_httputil::client::BearerToken, CallOutcome> {
+) -> std::result::Result<BearerToken, CallOutcome> {
     if auth.task_authority.is_some() {
         let grant = grant.ok_or_else(|| refused("invalid-command"))?;
         task_provider(auth, key, grant, peer_policy)?
@@ -2049,7 +2154,7 @@ fn scheduling_success<T: serde::Serialize>(value: T, operation: Operation) -> Ca
     }
 }
 
-async fn scheduling_call(
+async fn scheduling_read(
     client: &SchedulingClient,
     auth: &AuthorizationConfig,
     key: &PrivateJwk,
@@ -2179,149 +2284,122 @@ async fn scheduling_call(
                 Err(error) => scheduling_failure(error, request.operation),
             }
         }
-        Operation::CreateHold => {
-            let input: HoldRequest = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(idempotency_key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            if auth.task_authority.is_none() || !valid_key(idempotency_key) {
-                return refused("invalid-command");
-            }
-            let token =
-                match scheduling_token(auth, key, None, Some(&input.grant), peer_policy).await {
-                    Ok(token) => token,
-                    Err(outcome) => return outcome,
-                };
-            match client
-                .create_hold(
-                    SchedulingAuth::new(&token),
-                    idempotency_key,
-                    &input.admission,
-                )
-                .await
-            {
-                Ok(answer) => scheduling_success(answer.value, request.operation),
-                Err(error) => scheduling_failure(error, request.operation),
-            }
-        }
-        Operation::ReleaseHold => {
-            let input: ReleaseHoldRequest = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            if auth.task_authority.is_none() || request.idempotency_key.is_some() {
-                return refused("invalid-command");
-            }
-            let token =
-                match scheduling_token(auth, key, None, Some(&input.grant), peer_policy).await {
-                    Ok(token) => token,
-                    Err(outcome) => return outcome,
-                };
-            match client
-                .release_hold(SchedulingAuth::new(&token), &input.hold_id)
-                .await
-            {
-                Ok(answer) => {
-                    let _: () = answer.value;
-                    scheduling_success((), request.operation)
-                }
-                Err(error) => scheduling_failure(error, request.operation),
-            }
-        }
-        Operation::CreateAppointment | Operation::ConfirmHold => {
-            let input: AppointmentRequest = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(idempotency_key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            if auth.task_authority.is_none()
-                || !valid_key(idempotency_key)
-                || !valid_appointment_shape(request.operation, &input.appointment)
-            {
-                return refused("invalid-command");
-            }
-            let token =
-                match scheduling_token(auth, key, None, Some(&input.grant), peer_policy).await {
-                    Ok(token) => token,
-                    Err(outcome) => return outcome,
-                };
-            match client
-                .create_appointment(
-                    SchedulingAuth::new(&token),
-                    idempotency_key,
-                    &input.appointment,
-                )
-                .await
-            {
-                Ok(answer) => scheduling_success(answer.value, request.operation),
-                Err(error) => scheduling_failure(error, request.operation),
-            }
-        }
-        Operation::RescheduleAppointment => {
-            let input: RescheduleRequest = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(idempotency_key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            if auth.task_authority.is_none() || !valid_key(idempotency_key) {
-                return refused("invalid-command");
-            }
-            let token =
-                match scheduling_token(auth, key, None, Some(&input.grant), peer_policy).await {
-                    Ok(token) => token,
-                    Err(outcome) => return outcome,
-                };
-            match client
-                .reschedule_appointment(
-                    SchedulingAuth::new(&token),
-                    &input.appointment_id,
-                    idempotency_key,
-                    &input.reschedule,
-                )
-                .await
-            {
-                Ok(answer) => scheduling_success(answer.value, request.operation),
-                Err(error) => scheduling_failure(error, request.operation),
-            }
-        }
-        Operation::CancelAppointment => {
-            let input: CancellationRequest = match serde_json::from_value(request.input.clone()) {
-                Ok(input) => input,
-                Err(_) => return refused("invalid-command"),
-            };
-            let Some(idempotency_key) = request.idempotency_key.as_deref() else {
-                return refused("invalid-command");
-            };
-            if auth.task_authority.is_none() || !valid_key(idempotency_key) {
-                return refused("invalid-command");
-            }
-            let token =
-                match scheduling_token(auth, key, None, Some(&input.grant), peer_policy).await {
-                    Ok(token) => token,
-                    Err(outcome) => return outcome,
-                };
-            match client
-                .cancel_appointment(
-                    SchedulingAuth::new(&token),
-                    &input.appointment_id,
-                    idempotency_key,
-                    &input.cancellation,
-                )
-                .await
-            {
-                Ok(answer) => scheduling_success(answer.value, request.operation),
-                Err(error) => scheduling_failure(error, request.operation),
-            }
-        }
         _ => refused("operation-unbound"),
     }
+}
+
+/// A Scheduling command under the task grant of its input. The token goes with
+/// the call, so one attempt exchanges its grant once.
+async fn ready_scheduling<'a>(
+    connection: &'a SchedulingConnection,
+    request: &'a CallRequest,
+    peer_policy: PeerPolicy,
+) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+    let operation = request.operation;
+    let client = &connection.client;
+    Ok(match operation {
+        Operation::CreateHold => {
+            let key = command_key(request)?;
+            let input: HoldRequest = command_input(request)?;
+            let token = grant_token(connection, &input.grant, peer_policy).await?;
+            product_call(operation, async move {
+                match client
+                    .create_hold(SchedulingAuth::new(&token), key, &input.admission)
+                    .await
+                {
+                    Ok(answer) => scheduling_success(answer.value, operation),
+                    Err(error) => scheduling_failure(error, operation),
+                }
+            })
+        }
+        Operation::ReleaseHold => {
+            if request.idempotency_key.is_some() {
+                return Err(refused("invalid-command"));
+            }
+            let input: ReleaseHoldRequest = command_input(request)?;
+            let token = grant_token(connection, &input.grant, peer_policy).await?;
+            product_call(operation, async move {
+                match client
+                    .release_hold(SchedulingAuth::new(&token), &input.hold_id)
+                    .await
+                {
+                    Ok(answer) => {
+                        let _: () = answer.value;
+                        scheduling_success((), operation)
+                    }
+                    Err(error) => scheduling_failure(error, operation),
+                }
+            })
+        }
+        Operation::CreateAppointment | Operation::ConfirmHold => {
+            let key = command_key(request)?;
+            let input: AppointmentRequest = command_input(request)?;
+            if !valid_appointment_shape(operation, &input.appointment) {
+                return Err(refused("invalid-command"));
+            }
+            let token = grant_token(connection, &input.grant, peer_policy).await?;
+            product_call(operation, async move {
+                match client
+                    .create_appointment(SchedulingAuth::new(&token), key, &input.appointment)
+                    .await
+                {
+                    Ok(answer) => scheduling_success(answer.value, operation),
+                    Err(error) => scheduling_failure(error, operation),
+                }
+            })
+        }
+        Operation::RescheduleAppointment => {
+            let key = command_key(request)?;
+            let input: RescheduleRequest = command_input(request)?;
+            let token = grant_token(connection, &input.grant, peer_policy).await?;
+            product_call(operation, async move {
+                match client
+                    .reschedule_appointment(
+                        SchedulingAuth::new(&token),
+                        &input.appointment_id,
+                        key,
+                        &input.reschedule,
+                    )
+                    .await
+                {
+                    Ok(answer) => scheduling_success(answer.value, operation),
+                    Err(error) => scheduling_failure(error, operation),
+                }
+            })
+        }
+        Operation::CancelAppointment => {
+            let key = command_key(request)?;
+            let input: CancellationRequest = command_input(request)?;
+            let token = grant_token(connection, &input.grant, peer_policy).await?;
+            product_call(operation, async move {
+                match client
+                    .cancel_appointment(
+                        SchedulingAuth::new(&token),
+                        &input.appointment_id,
+                        key,
+                        &input.cancellation,
+                    )
+                    .await
+                {
+                    Ok(answer) => scheduling_success(answer.value, operation),
+                    Err(error) => scheduling_failure(error, operation),
+                }
+            })
+        }
+        _ => return Err(refused("operation-unbound")),
+    })
+}
+
+async fn grant_token(
+    connection: &SchedulingConnection,
+    grant: &GrantReference,
+    peer_policy: PeerPolicy,
+) -> std::result::Result<BearerToken, CallOutcome> {
+    let auth = &connection.authorization;
+    if auth.task_authority.is_none() {
+        return Err(refused("invalid-command"));
+    }
+    scheduling_token(auth, &connection.key, None, Some(grant), peer_policy).await
 }
 
 fn valid_appointment_shape(operation: Operation, request: &CreateAppointmentRequest) -> bool {

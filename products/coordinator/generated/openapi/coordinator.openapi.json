@@ -496,7 +496,7 @@
             ]
           },
           "kind": {
-            "description": "started, call-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-failed can also mean that the call was not made.",
+            "description": "started, call-sent, call-not-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-not-sent after it says that this call never left Coordinator. call-failed can also mean that the call was not made.",
             "type": "string"
           },
           "operatorReference": {

@@ -256,6 +256,7 @@ coordinator --runtime-config /etc/registry-coordinator/runtime.yaml
 
 Startup verifies package closure, pins, ABI, schema, runtime role, custody and retained live-run bindings before serving.
 If a runtime edit alters a live run's endpoint, `clientAssertionAudience`, identity, scopes or task authority, startup refuses with `live-binding-conflict`.
+For an `external-http` or `service-function` connection this also holds for `attemptTimeoutMilliseconds` below 2,000 and `maximumResponseBytes` below 65,536.
 To find this out before you restart, run `coordinatorctl --runtime-config FILE plan` with the changed file. `plan`, `deployment-status` and `apply` name the live runs that would be refused.
 With `--format json`, `conflictingRuns` has their `total`, at most 20 `runIds`, and the number of runs and the connection names for each workflow.
 Coordinator can't tell which of these connections changed.
@@ -661,7 +662,8 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `kind` | What happened |
 |---|---|
 | `started` | The run began. `cause` is `request`, `event`, `calendar` or `late-decision` |
-| `call-sent` | A call that changes something left Coordinator |
+| `call-sent` | Coordinator marked a call that changes something as sent. The call follows at once |
+| `call-not-sent` | The call of the `call-sent` before it never left Coordinator, because its mark took too long. Nothing happened at the service. `cause` says why. The next attempt writes its own `call-sent` |
 | `call-accepted`, `call-refused` | The service answered. `result` is the next step |
 | `call-uncertain` | Nobody knows whether the call took effect |
 | `call-failed` | The call gave no result that the workflow can use. It is also written when Coordinator could not make the call |
@@ -689,8 +691,9 @@ What you should know when you read it:
 
 Retention erases the history together with the rest of the case. The answer is then `409 run.payload-erased`.
 
-{/* Evidence: crates/registry-coordinator/src/store/history.rs kind, cause, note_when, note_state, history_owned, erase_history;
+{/* Evidence: crates/registry-coordinator/src/store/history.rs kind, cause, note_when, note_not_sent, note_state, history_owned, erase_history;
     crates/registry-coordinator/tests/support/run_history.rs a_finished_run_tells_every_step_once_and_pages_in_a_stable_order, an_unknown_result_and_what_operators_do_are_told_without_a_person_or_a_value, receipt_checks_with_the_same_answer_are_one_entry, retention_erases_the_history_with_the_case_and_no_other;
+    crates/registry-coordinator/tests/postgres_state.rs a_slow_mark_sends_nothing_and_leaves_no_doubt, an_attempt_that_sends_nothing_keeps_the_doubt_of_an_earlier_one;
     crates/registry-coordinator/tests/correction_postgres.rs the_history_tells_a_corrected_case_that_ran_out_of_time;
     crates/registry-coordinator/tests/deployment_postgres.rs access_profile_roles_and_workflow_grants_enforce_every_route_boundary. */}
 

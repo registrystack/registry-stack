@@ -314,23 +314,78 @@ async fn a_timeout_after_sending_is_uncertain_and_never_a_provider_failure() {
     provider.abort();
 }
 
-struct SlowTokens;
+struct SlowTokens(Duration);
 
 #[async_trait::async_trait]
 impl TokenProvider for SlowTokens {
     async fn bearer_token(&self) -> Result<BearerToken, TokenError> {
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::time::sleep(self.0).await;
         BearerToken::new("synthetic-token")
+    }
+}
+
+/// The time of the call starts when it is sent.
+#[tokio::test]
+async fn a_slow_sign_in_that_works_takes_no_time_from_the_call() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"billId":"bill-001"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut config = config(&server.uri());
+    config.authorization = Some(authorization());
+    config.attempt_timeout_milliseconds = 1_000.try_into().unwrap();
+    let tokens = Arc::new(SlowTokens(Duration::from_millis(2_500)));
+    let connection = ExternalHttpConnection::new(&config, Some(tokens)).unwrap();
+    let outcome = connection.command(&bill(), REQUEST_ID, false).await;
+    assert!(
+        matches!(outcome, CallOutcome::Success(_)),
+        "{}",
+        describe(&outcome)
+    );
+}
+
+/// A service whose machine is off does not refuse, it stays silent.
+#[tokio::test]
+async fn a_service_that_never_answers_a_connection_leaves_no_doubt() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let address = listener.local_addr().unwrap();
+    // Fill the queue of the listener, so that a further connection waits.
+    let mut waiting = Vec::new();
+    while let Ok(connected) = tokio::time::timeout(
+        Duration::from_millis(200),
+        tokio::net::TcpStream::connect(address),
+    )
+    .await
+    {
+        waiting.push(connected.unwrap());
+    }
+    for sign_in in [Duration::ZERO, Duration::from_millis(2_500)] {
+        let mut config = config(&format!("http://{address}"));
+        config.authorization = Some(authorization());
+        config.attempt_timeout_milliseconds = 2_000.try_into().unwrap();
+        let tokens = Arc::new(SlowTokens(sign_in));
+        let connection = ExternalHttpConnection::new(&config, Some(tokens)).unwrap();
+        let outcome = connection.command(&bill(), REQUEST_ID, false).await;
+        assert!(
+            matches!(&outcome, CallOutcome::Retryable { code, .. } if code == "external-unavailable"),
+            "{sign_in:?}: {}",
+            describe(&outcome)
+        );
     }
 }
 
 #[tokio::test]
 async fn failures_before_anything_is_sent_stay_retryable_or_refused() {
+    let never = || Arc::new(SlowTokens(Duration::from_secs(10)));
     let server = MockServer::start().await;
     let mut slow = config(&server.uri());
     slow.authorization = Some(authorization());
     slow.attempt_timeout_milliseconds = 80.try_into().unwrap();
-    let slow = ExternalHttpConnection::new(&slow, Some(Arc::new(SlowTokens))).unwrap();
+    let slow = ExternalHttpConnection::new(&slow, Some(never())).unwrap();
     assert!(matches!(
         slow.command(&bill(), REQUEST_ID, false).await,
         CallOutcome::Retryable { code, .. } if code == "external-unavailable"
@@ -347,7 +402,7 @@ async fn failures_before_anything_is_sent_stay_retryable_or_refused() {
 
     let mut metadata = config("https://169.254.169.254");
     metadata.authorization = Some(authorization());
-    let metadata = ExternalHttpConnection::new(&metadata, Some(Arc::new(SlowTokens))).unwrap();
+    let metadata = ExternalHttpConnection::new(&metadata, Some(never())).unwrap();
     assert!(matches!(
         metadata.command(&bill(), REQUEST_ID, false).await,
         CallOutcome::Refused { code } if code == "external-destination-refused"

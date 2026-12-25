@@ -13,13 +13,14 @@ pub mod scheduling;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_coordinator::adapters::{AuthorizationConfig, ConnectionConfig, RuntimeConfig};
 use registry_coordinator::runtime::{BregConnectionConfig, MessagingConnectionConfig};
 use registry_platform_config::{
     EnvironmentSecretProviderConfig, FileSecretProviderConfig, SecretProvidersConfig,
     SecretReference,
 };
-use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_testing::{fixtures, TestActorKind, TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 use url::Url;
@@ -27,6 +28,30 @@ use url::Url;
 pub const RECORD: &str = "00000000-0000-4000-8000-000000000001";
 pub const MESSAGE: &str = "00000000-0000-4000-8000-000000000002";
 pub const TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+/// What Casework signs for one task grant, and when that ends.
+pub fn grant_assertion(grant: &str, deadline: i64, subject: &str, resource: &str) -> (String, i64) {
+    let now = chrono::Utc::now().timestamp();
+    let header =
+        URL_SAFE_NO_PAD.encode(json!({"alg":"EdDSA","kid":"fixture","typ":"JWT"}).to_string());
+    let payload = URL_SAFE_NO_PAD.encode(
+        json!({"iss":"https://casework.example","sub":subject,
+        "aud":"urn:example:exchange","iat":now,"exp":now+50,"jti":"fresh-authority",
+        "scope":"scheduling:read scheduling:book","registry_actor_kind":"agent",
+        "registry_grant_id":grant,"registry_grant_client":"application-reader",
+        "registry_grant_resource":resource,"registry_grant_exp":deadline})
+        .to_string(),
+    );
+    let signing = format!("{header}.{payload}");
+    let key = PrivateJwk::parse(fixtures::ED25519_PRIVATE_JWK).unwrap();
+    (
+        format!(
+            "{signing}.{}",
+            URL_SAFE_NO_PAD.encode(sign(signing.as_bytes(), &key).unwrap())
+        ),
+        now + 50,
+    )
+}
 
 pub async fn issuer() -> TestAuthorizationServer {
     let (_, public) = fixtures::ed25519_pair();

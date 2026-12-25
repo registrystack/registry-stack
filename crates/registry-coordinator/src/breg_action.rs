@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    adapters::{refused, retryable, token_failure, unresolved},
+    adapters::{product_call, refused, retryable, token_failure, unresolved},
     definition::{CallAs, MANDATE_NOT_HELD},
-    protocol::{CallOutcome, CallRequest, DeclaredRefusal, Operation, ReconciliationOutcome},
+    protocol::{
+        CallOutcome, CallRequest, DeclaredRefusal, Operation, ReadyCall, ReconciliationOutcome,
+    },
 };
 
 /// Package-pinned specialization exported by the owning BReg compiler.
@@ -208,7 +210,7 @@ async fn binding(
 }
 
 // Only data requests use the stated client. Metadata always uses the service.
-fn data_client<'a>(
+pub(crate) fn data_client<'a>(
     service: &'a BaseRegistryClient,
     stated: Option<&'a BaseRegistryClient>,
 ) -> (&'a BaseRegistryClient, CallAs) {
@@ -374,56 +376,57 @@ pub async fn execute(
     request: &CallRequest,
     prepared: &[u8],
 ) -> CallOutcome {
-    execute_as(client, profile, request, prepared, None).await
+    match ready(client, profile, request, prepared, None).await {
+        Ok(call) => call.go().await,
+        Err(outcome) => outcome,
+    }
 }
 
-pub(crate) async fn execute_as(
-    service: &BaseRegistryClient,
+/// The same command, up to its write. The register is compared here, and the
+/// write that follows uses the Action that this comparison returned.
+pub(crate) async fn ready<'a>(
+    service: &'a BaseRegistryClient,
     profile: &str,
     request: &CallRequest,
     prepared: &[u8],
-    stated: Option<&BaseRegistryClient>,
-) -> CallOutcome {
-    let (input, key) = match input(request) {
-        Ok(input) => input,
-        Err(outcome) => return outcome,
-    };
-    let prepared = match BRegPreparedAction::from_slice(prepared) {
-        Ok(prepared) => prepared,
-        Err(_) => return refused("invalid-command"),
-    };
-    let Some(expected) = request.operation_contract.as_ref() else {
-        return refused("action-contract-missing");
-    };
-    let action = match binding(service, profile, request.operation, expected).await {
-        Ok(action) => action,
-        Err(outcome) => return outcome,
-    };
-    let (client, call_as) = data_client(service, stated);
-    let invocation = match client.recover_action(&action, &prepared, &input.input, &key) {
-        Ok(invocation) => invocation,
-        Err(_) => return refused("prepared-command-mismatch"),
-    };
-    if request.operation != Operation::InvokeBregAction {
-        return crate::breg_proposal::start(
-            client,
-            &action,
-            &invocation,
-            &key,
-            request.operation,
-            call_as,
-        )
-        .await;
-    }
-    match client.invoke_action(&action, &invocation, &key).await {
-        Ok(answer) => match serde_json::to_value(answer.value) {
-            Ok(value) => CallOutcome::Success(value),
-            Err(_) => CallOutcome::Uncertain {
-                code: "invalid-response".into(),
+    stated: Option<BaseRegistryClient>,
+) -> Result<ReadyCall<'a>, CallOutcome> {
+    let (input, key) = input(request)?;
+    let prepared =
+        BRegPreparedAction::from_slice(prepared).map_err(|_| refused("invalid-command"))?;
+    let expected = request
+        .operation_contract
+        .as_ref()
+        .ok_or_else(|| refused("action-contract-missing"))?;
+    let action = binding(service, profile, request.operation, expected).await?;
+    let invocation = data_client(service, stated.as_ref())
+        .0
+        .recover_action(&action, &prepared, &input.input, &key)
+        .map_err(|_| refused("prepared-command-mismatch"))?;
+    let operation = request.operation;
+    Ok(product_call(operation, async move {
+        let (client, call_as) = data_client(service, stated.as_ref());
+        if operation != Operation::InvokeBregAction {
+            return crate::breg_proposal::start(
+                client,
+                &action,
+                &invocation,
+                &key,
+                operation,
+                call_as,
+            )
+            .await;
+        }
+        match client.invoke_action(&action, &invocation, &key).await {
+            Ok(answer) => match serde_json::to_value(answer.value) {
+                Ok(value) => CallOutcome::Success(value),
+                Err(_) => CallOutcome::Uncertain {
+                    code: "invalid-response".into(),
+                },
             },
-        },
-        Err(error) => failure(error, true, call_as),
-    }
+            Err(error) => failure(error, true, call_as),
+        }
+    }))
 }
 
 #[cfg(test)]

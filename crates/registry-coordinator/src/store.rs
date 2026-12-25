@@ -21,7 +21,7 @@ use registry_platform_audit::{AuditEntry, AuditProfile, AuditRequest, AuditWrite
 use registry_platform_crypto::domain_separated_sha256;
 use registry_platform_dispatch::postgres::{
     enqueue, AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection,
-    DispatchEvent, DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, JobKey,
+    DispatchEvent, DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, Fence, JobKey,
     JobState, JobTable, LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition,
     TransitionAudit, TransitionOutcome,
 };
@@ -845,6 +845,22 @@ impl FrozenCommand {
     }
 }
 
+/// Proof that one attempt may call now. Only the store gives one, after it
+/// checked the lease, the holds, the cancel and the limit of the run.
+#[must_use]
+pub struct CallPermit<'a> {
+    fence: Fence<'a>,
+    marked: bool,
+}
+
+impl CallPermit<'_> {
+    /// Whether this permit is for that attempt. A command also needs the commit
+    /// that marks it as sent.
+    pub fn allows(&self, attempt: Fence<'_>, command: bool) -> bool {
+        self.fence == attempt && (self.marked || !command)
+    }
+}
+
 pub(crate) enum ObservationPermit {
     /// Interpret the durable response before reserving an additional provider read.
     Opening {
@@ -893,6 +909,8 @@ pub struct Detail {
     pub completed_without_effect: bool,
     /// BReg accepted the draft before a definite submit failure.
     pub draft_accepted: bool,
+    /// This attempt marked its command as sent and then did not send it.
+    pub(crate) marked_not_sent: bool,
     /// Set by a completed revision read: the code of a newer revision that
     /// does not answer the correction, or none.
     pub(crate) revision_read: Option<Option<&'static str>>,
@@ -924,6 +942,7 @@ impl Detail {
             receipt_expired: false,
             completed_without_effect: false,
             draft_accepted: false,
+            marked_not_sent: false,
             revision_read: None,
             recheck_seconds: None,
             follow: None,
@@ -4068,12 +4087,14 @@ impl Store {
         Ok(untold)
     }
 
-    /// Commit that a call goes out now, or name what keeps it from going.
-    pub(crate) async fn before_io(
+    /// Permit a call of this attempt, or name what keeps it from going. With
+    /// `dispatch_risk` the permit is given after the commit that marks the
+    /// command as sent.
+    pub(crate) async fn before_io<'a>(
         &self,
-        job: &LeasedJob<Job>,
+        job: &'a LeasedJob<Job>,
         dispatch_risk: bool,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
@@ -4086,7 +4107,7 @@ impl Store {
                 _ => return Err(error),
             };
             tx.commit().await.map_err(unavailable)?;
-            return Ok(Some(held));
+            return Ok(Err(held));
         }
         let fence = job.fence();
         let row = tx
@@ -4113,9 +4134,9 @@ impl Store {
                 _ => Some("deadline-reached"),
             }
         });
-        if refusal.is_some() {
+        if let Some(refusal) = refusal {
             tx.commit().await.map_err(unavailable)?;
-            return Ok(refusal);
+            return Ok(Err(refusal));
         }
         if dispatch_risk {
             tx.execute(
@@ -4132,7 +4153,10 @@ impl Store {
                 .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
-        Ok(None)
+        Ok(Ok(CallPermit {
+            fence,
+            marked: dispatch_risk,
+        }))
     }
 
     pub(crate) async fn accepted_command(
@@ -4968,6 +4992,11 @@ impl DispatchStore for Store {
             None
         };
         tx.execute(&format!("UPDATE {}.jobs SET uncertain=$3,receipt_expired=receipt_expired OR $4,failure_code=COALESCE($5,failure_code),failure_path=CASE WHEN $5::text IS NULL THEN failure_path ELSE $6 END,hold_detail=$7,command=COALESCE($8,command) WHERE run_id=$1 AND step=$2", self.namespace), &[&id, &step, &detail.uncertain, &detail.receipt_expired, &detail.failure_code, &detail.failure_path, &hold_detail, &marked_command]).await?;
+        // While an earlier attempt is in doubt, "not sent" would say too much.
+        if detail.marked_not_sent && !detail.uncertain {
+            self.note_not_sent(tx, id, step, detail.failure_code)
+                .await?;
+        }
         let state = if detail.recovery_hold {
             "attention"
         } else {
@@ -5580,6 +5609,63 @@ mod tests {
     use super::*;
     use registry_platform_testing::MIGRATION_PIN_RULE;
     use sha2::{Digest, Sha256};
+
+    /// A permit is good for the attempt that got it, and for a command only
+    /// when the command is marked as sent.
+    #[tokio::test]
+    async fn a_permit_lets_only_the_marked_call_of_its_own_attempt_go() {
+        use crate::protocol::{CallOutcome, Operation, ReadyCall};
+        let own = Fence {
+            id: Uuid::new_v4(),
+            part: "send",
+            generation: 2,
+            attempt: 3,
+            lease_token: Uuid::new_v4(),
+        };
+        let others = [
+            Fence {
+                id: Uuid::new_v4(),
+                ..own
+            },
+            Fence {
+                part: "other",
+                ..own
+            },
+            Fence {
+                generation: 1,
+                ..own
+            },
+            Fence { attempt: 2, ..own },
+            Fence {
+                lease_token: Uuid::new_v4(),
+                ..own
+            },
+        ];
+        let (command, read) = (Operation::SubmitMessage, Operation::ReadRecord);
+        let cases = others
+            .into_iter()
+            .map(|fence| (command, fence, true, false))
+            .chain([
+                (command, own, true, true),
+                (command, own, false, false),
+                (read, own, false, true),
+                (read, others[0], false, false),
+            ]);
+        for (operation, fence, marked, goes) in cases {
+            let mut sent = false;
+            let call = ReadyCall::new(operation, std::time::Duration::ZERO, async {
+                sent = true;
+                CallOutcome::Success(Value::Null)
+            });
+            let outcome = call.send(CallPermit { fence, marked }, own).await;
+            assert_eq!(sent, goes, "{operation:?} {fence:?} {marked}");
+            assert!(match outcome {
+                CallOutcome::Success(_) => goes,
+                CallOutcome::Refused { code } => !goes && code == "protected-state-invalid",
+                _ => false,
+            });
+        }
+    }
 
     #[test]
     fn the_final_read_budget_includes_partial_service_intervals() {

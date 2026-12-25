@@ -17,6 +17,8 @@ pub(crate) const HISTORY_TABLE: &str = "run_history";
 pub(super) mod kind {
     pub const STARTED: &str = "started";
     pub const CALL_SENT: &str = "call-sent";
+    /// The attempt that wrote `CALL_SENT` ended before it sent anything.
+    pub const CALL_NOT_SENT: &str = "call-not-sent";
     pub const CALL_ACCEPTED: &str = "call-accepted";
     pub const CALL_REFUSED: &str = "call-refused";
     pub const CALL_UNCERTAIN: &str = "call-uncertain";
@@ -46,9 +48,10 @@ pub(super) mod kind {
 
 /// Every kind, for the check of the documented answer.
 #[cfg(test)]
-pub(crate) const HISTORY_KINDS: [&str; 24] = [
+pub(crate) const HISTORY_KINDS: [&str; 25] = [
     kind::STARTED,
     kind::CALL_SENT,
+    kind::CALL_NOT_SENT,
     kind::CALL_ACCEPTED,
     kind::CALL_REFUSED,
     kind::CALL_UNCERTAIN,
@@ -97,6 +100,11 @@ const MAXIMUM_CURSOR_BYTES: usize = 1024;
 /// sent again after a definite refusal, or a lease that lapses after the reply
 /// was lost, adds nothing.
 const FIRST_OF_CALL: &str = "$2 IS DISTINCT FROM (SELECT h.kind FROM {ns}.run_history h
+    WHERE h.run_id=$1 AND h.step=$3 AND h.kind LIKE 'call-%' ORDER BY h.seq DESC LIMIT 1)";
+/// The latest call of the step was told by this same attempt. After an earlier
+/// attempt that did send, "not sent" would say too much.
+const TOLD_BY_THIS_ATTEMPT: &str = "(SELECT h.kind='call-sent' AND h.attempts=j.attempt
+    FROM {ns}.run_history h JOIN {ns}.jobs j ON j.run_id=h.run_id AND j.step=h.step
     WHERE h.run_id=$1 AND h.step=$3 AND h.kind LIKE 'call-%' ORDER BY h.seq DESC LIMIT 1)";
 /// The last check of this call or reminder found something else.
 const OTHER_CHECK_RESULT: &str = "$5 IS DISTINCT FROM (SELECT CASE WHEN h.kind='receipt-check' THEN h.result END FROM {ns}.run_history h
@@ -382,6 +390,22 @@ impl Store {
     ) -> std::result::Result<(), DispatchError> {
         self.note_when(tx, run, Entry::at(kind::CALL_SENT, step), FIRST_OF_CALL)
             .await
+    }
+
+    /// The mark of this attempt was saved, but the command never left. The entry
+    /// of the mark stays, and this one after it says what became of it.
+    pub(super) async fn note_not_sent(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        cause: Option<&str>,
+    ) -> std::result::Result<(), DispatchError> {
+        let entry = Entry {
+            cause,
+            ..Entry::at(kind::CALL_NOT_SENT, step)
+        };
+        self.note_when(tx, run, entry, TOLD_BY_THIS_ATTEMPT).await
     }
 
     /// An operator asked for an early read. Written before the wait is woken,

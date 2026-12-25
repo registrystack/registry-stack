@@ -1367,7 +1367,10 @@ async fn the_cancellation_of_a_proposal_that_moved_on_holds_the_run() {
         run.server.reset().await;
 
         if !still_open {
-            assert_eq!(run.cancel().await, "cancelled-after-effect");
+            // The state speaks of this step only. The effects name the Proposal
+            // that an earlier step opened.
+            assert_eq!(run.cancel().await, "cancelled");
+            assert_draft_effect(&run.inspect_after_restart().await, true);
             continue;
         }
         Mock::given(method("GET"))

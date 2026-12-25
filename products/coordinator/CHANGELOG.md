@@ -13,12 +13,33 @@
   and the office gets its work, also after a lapsed read. A choice or an ending
   still goes on. A mutation or evaluation that may have been sent still holds for
   a person. Runs that are already in `attention` stay there and need `retry-same`.
+- Coordinator signs in and checks the register before it marks a command as sent.
+  A crash, an outage or a slow sign-in at that point leaves nothing in doubt, and
+  the step goes on by itself. Before, such a step waited for a person. A command
+  to an outside service or a function has the whole
+  `attemptTimeoutMilliseconds` from the moment it is sent. Before that, the
+  look-up of the name and the sign-in must end within 5 seconds from the start of
+  the attempt. An attempt can therefore take longer than before. An evaluation and an Evidence request keep the old order.
+- The history of a run can have an entry `call-not-sent`. It follows a
+  `call-sent` whose call never left Coordinator, because saving the mark took too
+  long. The next attempt sends the call. The entry is missing
+  while an earlier attempt is in doubt.
+- An attempt no longer depends on the difference between the clocks of the worker
+  and the database. Before, a worker whose clock was ahead lost that time in
+  every attempt.
+- A command to an outside service or a function whose machine is off is tried
+  again and no longer waits for a person. The connection now has half of the time
+  of the call, and at most 5 seconds. A service that needs longer than that to
+  take a connection is not reached any more.
 - A switch to a database copy that may lack the last commits counts as a restore:
   stop Coordinator before the switch, and place the restore hold before an
   ordinary worker starts on the copy. A running service continues by itself, so
   with automatic switching only a copy that confirms each commit protects you.
 - The service log has a line with `reminder-unconfirmed` when a worker stopped
   while it sent a reminder. The reminder is not sent again.
+- The refusal `live-binding-conflict` now says that a lower
+  `attemptTimeoutMilliseconds` or `maximumResponseBytes` of an `external-http` or
+  `service-function` connection belongs to the connection of a live run.
 - A saved draft can be opened after any change to `dependencies.yaml`, also after
   a new comment. `author --draft` and `--plan` work it out again from the choices
   of the owner and warn with `procedure.draft.installation-changed` until the

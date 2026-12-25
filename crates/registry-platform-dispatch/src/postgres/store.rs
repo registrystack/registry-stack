@@ -4,7 +4,7 @@
 //! and extra columns) and its transport.
 
 use std::ops::DerefMut;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use tokio_postgres::{Row, Transaction};
@@ -60,6 +60,10 @@ pub struct LeasedJob<J> {
     pub attempt: i16,
     /// The database clock when the lease was taken.
     pub attempt_started_at: SystemTime,
+    /// The monotonic clock of this process just before it asked for the lease.
+    /// The lease begins later, so an attempt that counts from here ends before
+    /// its lease does, also after a slow claim.
+    pub claimed_at: Instant,
     pub lease_token: Uuid,
     pub policy: JobPolicy,
     pub job: J,
@@ -82,6 +86,17 @@ impl<J> LeasedJob<J> {
     #[must_use]
     pub fn remaining_budget(&self, now: SystemTime) -> Option<Duration> {
         remaining_attempt_budget(self.policy.attempt_timeout, self.attempt_started_at, now)
+    }
+
+    /// The attempt budget left on the monotonic clock of this process, or
+    /// `None` once it is spent. It counts from [`Self::claimed_at`], so a
+    /// difference between the clocks of this host and the database changes
+    /// nothing.
+    #[must_use]
+    pub fn time_left(&self) -> Option<Duration> {
+        self.policy
+            .attempt_timeout
+            .checked_sub(self.claimed_at.elapsed())
     }
 }
 

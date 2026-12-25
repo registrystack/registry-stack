@@ -4933,6 +4933,7 @@ async fn a_verification_attempt_waits_for_transfer_budget_only_within_its_attemp
         generation: 1,
         attempt: 1,
         attempt_started_at: std::time::SystemTime::now(),
+        claimed_at: std::time::Instant::now(),
         lease_token: Uuid::new_v4(),
         policy: registry_platform_dispatch::JobPolicy {
             attempt_timeout,
