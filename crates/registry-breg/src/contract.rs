@@ -3805,6 +3805,18 @@ pub enum Classification {
     Restricted,
 }
 
+impl Classification {
+    /// The name a project declares it by.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Internal => "internal",
+            Self::Restricted => "restricted",
+        }
+    }
+}
+
 fn default_classification() -> Classification {
     Classification::Internal
 }

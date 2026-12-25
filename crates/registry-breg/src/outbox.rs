@@ -17,8 +17,7 @@ use uuid::Uuid;
 
 use crate::artifacts::event_data_schema_binding;
 use crate::contract::{
-    Classification, EventConditionSource, EventTrigger, HookAuthenticationProfile,
-    HookDeadLetterMode,
+    EventConditionSource, EventTrigger, HookAuthenticationProfile, HookDeadLetterMode,
 };
 use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::hooks::DELIVERY_SCHEMA;
@@ -734,7 +733,7 @@ pub(crate) async fn insert_hook_delivery(
             package_revision,
             schema_fingerprint,
             data_schema: &delivery.data_schema,
-            classification_ceiling: classification_name(delivery.classification_ceiling),
+            classification_ceiling: delivery.classification_ceiling.as_str(),
             authentication_profile: authentication_profile_name(delivery.authentication_profile),
             delivery_mode: delivery_mode_name(delivery.delivery_mode),
             attempt_timeout_ms: i64::from(delivery.attempt_timeout_ms),
@@ -753,14 +752,6 @@ pub(crate) async fn insert_hook_delivery(
     )
     .await
     .map_err(|_| OutboxError::Unavailable)
-}
-
-fn classification_name(classification: Classification) -> &'static str {
-    match classification {
-        Classification::Public => "public",
-        Classification::Internal => "internal",
-        Classification::Restricted => "restricted",
-    }
 }
 
 fn authentication_profile_name(profile: HookAuthenticationProfile) -> &'static str {
@@ -793,6 +784,7 @@ fn trigger_name(trigger: EventTrigger) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::Classification;
 
     const EVENT_ID: &str = "4e2f6d6c-6f0a-4c2f-9c1a-2d0f7a8b6c51";
     const SOURCE: &str = "urn:registrystack:registry:permits:instance:eu-west-1";
