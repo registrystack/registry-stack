@@ -1349,6 +1349,10 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
     activation_report(report, plan)
 }
 
+/// What an operator does after an apply that found the database at the target.
+/// Whether the service was restarted since the activation is not known here.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `caseworkctl doctor --runtime-config FILE`.";
+
 pub(super) fn apply(
     runtime_config: &Path,
     request: registry_casework::ApplyRequest,
@@ -1401,19 +1405,23 @@ pub(super) fn apply(
         })
         .context("applying the Casework package")?;
     let role_mode = applied.activation.role_mode;
-    let report = activation_report(
-        json!({
-            "ok": true,
-            "command": "apply",
-            "runtimeConfig": inputs.runtime_config,
-            "diagnostics": blocked_work_warnings(&applied.effects.open_work),
-            "schemaVersionsApplied": applied.schema_versions_applied,
-            "effects": applied.effects,
-            "singleRoleStatement": single_role_statement(Some(role_mode)),
-        }),
-        applied.activation,
-    )?;
-    Ok(report)
+    let mut report = json!({
+        "ok": true,
+        "command": "apply",
+        "runtimeConfig": inputs.runtime_config,
+        "change": if applied.recorded { "activate" } else { "none" },
+        "applied": applied.recorded,
+        "diagnostics": blocked_work_warnings(&applied.effects.open_work),
+        "schemaVersionsApplied": applied.schema_versions_applied,
+        "effects": applied.effects,
+        "singleRoleStatement": single_role_statement(Some(role_mode)),
+    });
+    if !applied.recorded {
+        report["activeActivationId"] = json!(applied.activation.activation_id);
+        report["activatedAt"] = json!(applied.activation.applied_at);
+        report["nextStep"] = json!(UNCHANGED_NEXT_STEP);
+    }
+    activation_report(report, applied.activation)
 }
 
 /// Cancel one blocked review for a named operator.

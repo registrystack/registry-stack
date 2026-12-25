@@ -458,11 +458,16 @@ fn unattended_reasons(
     reasons
 }
 
-/// What `caseworkctl apply` recorded.
+/// What one `caseworkctl apply` did.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivationApplied {
+    /// The package's row in the ledger: the one this apply recorded, or the
+    /// active one when `recorded` is false.
     pub activation: Activation,
+    /// Whether this apply recorded an activation. False when the database is
+    /// already at the target, and then this apply changed nothing.
+    pub recorded: bool,
     pub schema_versions_applied: Vec<i64>,
     pub effects: ActivationEffects,
 }
@@ -500,10 +505,10 @@ pub enum ActivationError {
         open_work: Box<OpenWork>,
         accepted: u64,
     },
-    /// The activation committed, but the audit destination did not accept
-    /// its response entry.
+    /// The activation stands in the ledger, but the audit destination did not
+    /// accept the response entry of the apply that recorded or found it.
     #[error(
-        "package {package_digest} is active as activation {activation_id}, but the audit destination did not accept the activation's response entry; restore the audit destination, then confirm the activation with `caseworkctl status --runtime-config FILE`"
+        "package {package_digest} is active as activation {activation_id}, but the audit destination did not accept this command's response entry; restore the audit destination, then confirm the activation with `caseworkctl status --runtime-config FILE`"
     )]
     AppliedUnaudited {
         activation_id: Uuid,
@@ -538,6 +543,15 @@ struct Analysis {
     refusals: Vec<ActivationRefusal>,
     /// Whether the runtime role's authority over the ledger was observed.
     role_observed: bool,
+}
+
+impl Analysis {
+    /// Whether the database is at the target. [`analyze`] names
+    /// `already-active` only when nothing else refuses, so it stands alone.
+    fn already_active(&self) -> bool {
+        matches!(self.refusals.as_slice(), [refusal]
+            if refusal.code == format!("{REFUSAL_PREFIX}.already-active"))
+    }
 }
 
 impl PostgresStore {
@@ -606,6 +620,10 @@ impl PostgresStore {
     /// it the service's privileges without write access to the ledgers, and
     /// records the activation split-role only if, after those grants, the
     /// role still cannot write the activation ledger.
+    ///
+    /// When the package is already active and nothing in the database differs
+    /// from the target, it writes nothing and answers with the active
+    /// activation.
     ///
     /// The audit `request` entry is accepted before the transaction opens,
     /// and the `response` entry follows the commit. Any refusal rolls the
@@ -819,6 +837,9 @@ async fn apply_in(
     // Every refusal known from the ledger and the schema is raised here,
     // before any statement that changes anything.
     let before = analyze(transaction, candidate, observation, true).await?;
+    if before.already_active() {
+        return unchanged_in(audit, candidate, before);
+    }
     let early: Vec<_> = before
         .refusals
         .iter()
@@ -913,7 +934,40 @@ async fn apply_in(
     )?;
     Ok(ActivationApplied {
         activation,
+        recorded: true,
         schema_versions_applied,
+        effects,
+    })
+}
+
+/// Answer an apply that found the database at the target. It records no
+/// activation, and its audit entry names the active one beside an id of its
+/// own. The open work blocked today is reported and needs no acceptance,
+/// because this apply blocks nothing.
+fn unchanged_in(
+    audit: &mut crate::audit::AuditOperation,
+    candidate: &ActivationCandidate<'_>,
+    before: Analysis,
+) -> Result<ActivationApplied, ActivationError> {
+    let (Some(activation), Some(effects)) = (before.active, before.effects) else {
+        return Err(StoreError::Corrupt.into());
+    };
+    audit.record(
+        Uuid::new_v4(),
+        json!({
+            "event": ACTIVATION_EVENT,
+            "profileId": OPERATOR_PROFILE,
+            "activeActivationId": activation.activation_id,
+            "packageDigest": candidate.package_digest,
+            "planKind": activation.plan_kind.as_str(),
+            "roleMode": activation.role_mode.as_str(),
+            "outcome": "unchanged",
+        }),
+    )?;
+    Ok(ActivationApplied {
+        activation,
+        recorded: false,
+        schema_versions_applied: Vec::new(),
         effects,
     })
 }
@@ -931,7 +985,7 @@ fn refuse_unaccepted_blocks(open_work: &OpenWork, accepted: u64) -> Result<(), A
 }
 
 fn is_ledger_refusal(refusal: &ActivationRefusal) -> bool {
-    ["database-id-mismatch", "already-active", "schema-newer"]
+    ["database-id-mismatch", "schema-newer"]
         .iter()
         .any(|code| refusal.code == format!("{REFUSAL_PREFIX}.{code}"))
 }
@@ -958,9 +1012,9 @@ fn migration_refusal_code(error: &StoreError) -> Option<&'static str> {
 /// Read, without writing, every refusal and effect applying `candidate`
 /// would meet. `role` is the runtime role's observed authority; an active
 /// package is already active only when the ledger row records that role's
-/// mode and, split-role, the role holds every grant apply issues. Effects
-/// are evaluated only when `readable`, and without them the active package
-/// is never already active.
+/// mode and, split-role, the role holds every grant apply issues. It is
+/// named so only when nothing else refuses. Effects are evaluated only when
+/// `readable`, and without them the active package is never already active.
 async fn analyze(
     transaction: &Transaction<'_>,
     candidate: &ActivationCandidate<'_>,
@@ -1033,7 +1087,8 @@ async fn analyze(
         Some(_) => None,
     };
     if let (Some(active), Some(effects)) = (&active, &effects) {
-        if active.package_digest == candidate.package_digest
+        if refusals.is_empty()
+            && active.package_digest == candidate.package_digest
             && pending_schema_versions.is_empty()
             && effects.changes_nothing()
             && database_id_check == DatabaseIdCheck::Matches

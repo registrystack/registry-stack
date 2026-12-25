@@ -4630,12 +4630,37 @@
               },
               {
                 "required": [
+                  "activatedAt"
+                ]
+              },
+              {
+                "required": [
                   "activation"
                 ]
               },
               {
                 "required": [
+                  "activeActivationId"
+                ]
+              },
+              {
+                "required": [
+                  "applied"
+                ]
+              },
+              {
+                "required": [
+                  "change"
+                ]
+              },
+              {
+                "required": [
                   "effects"
+                ]
+              },
+              {
+                "required": [
+                  "nextStep"
                 ]
               },
               {
@@ -4658,6 +4683,8 @@
           "then": {
             "required": [
               "runtimeConfig",
+              "change",
+              "applied",
               "activation",
               "schemaVersionsApplied",
               "effects",
@@ -4667,11 +4694,34 @@
         }
       ],
       "properties": {
+        "activatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "activation": {
           "$ref": "#/$defs/Activation"
         },
+        "activeActivationId": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "apiVersion": {
           "const": "id.registrystack.org/formats/casework/report/v1",
+          "type": "string"
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "change": {
+          "enum": [
+            "activate",
+            "none"
+          ],
           "type": "string"
         },
         "command": {
@@ -4690,6 +4740,12 @@
         "kind": {
           "const": "CaseworkReport",
           "type": "string"
+        },
+        "nextStep": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ok": {
           "type": "boolean"

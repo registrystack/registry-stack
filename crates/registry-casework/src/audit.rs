@@ -707,6 +707,7 @@ fn published_audit_record(
         "outcome",
         "publicReasonGiven",
         "activationId",
+        "activeActivationId",
         "packageDigest",
         "predecessorPackageDigest",
         "planKind",

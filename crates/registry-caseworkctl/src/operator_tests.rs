@@ -466,7 +466,27 @@ fn blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator() {
     let (exit, applied) = deployment.invoke(&["apply"], development, &["--accept-blocked", "1"]);
     assert_eq!(exit, ExitCode::SUCCESS, "{applied:?}");
     assert_eq!(applied["effects"]["openWork"]["reviews"]["blocked"], 1);
+    assert_eq!(applied["change"], "activate");
+    assert_eq!(applied["applied"], true);
     assert!(warned(&applied).is_some(), "{applied:?}");
+
+    // A repeat changes nothing, so it needs no acceptance and still says what
+    // is blocked today.
+    let (exit, unchanged) = deployment.invoke(&["apply"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{unchanged:?}");
+    assert_eq!(unchanged["change"], "none");
+    assert_eq!(unchanged["applied"], false);
+    assert_eq!(
+        unchanged["activeActivationId"],
+        applied["activation"]["activationId"]
+    );
+    assert_eq!(unchanged["activatedAt"], applied["activation"]["appliedAt"]);
+    assert_eq!(unchanged["nextStep"], "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `caseworkctl doctor --runtime-config FILE`.");
+    assert!(unchanged.get("restartRequired").is_none());
+    assert_eq!(warned(&unchanged), warned(&applied));
+    let (exit, status) = deployment.invoke(&["status"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{status:?}");
+    assert_eq!(status["activation"]["history"].as_array().unwrap().len(), 2);
     let (exit, doctor) = deployment.invoke(&["doctor"], development, &[]);
     assert_eq!(exit, ExitCode::SUCCESS, "blocked work is not a fault");
     assert!(warned(&doctor).is_some(), "{doctor:?}");

@@ -523,7 +523,10 @@ payload!(CancelReviewData {
     result_id: uuid::Uuid,
     blocked_by: Vec<String>
 });
-payload!(ApplyData {runtime_config:PathBuf,#[cfg_attr(feature="schema",schemars(with="registry_casework::Activation"))]activation:Value,
+payload!(ApplyData {runtime_config:PathBuf,#[cfg_attr(feature="schema",schemars(extend("enum"=["activate","none"])))]change:String,applied:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]active_activation_id:Option<uuid::Uuid>,
+    #[serde(default,skip_serializing_if="Option::is_none")]activated_at:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]next_step:Option<String>,#[cfg_attr(feature="schema",schemars(with="registry_casework::Activation"))]activation:Value,
     schema_versions_applied:Vec<i64>,#[cfg_attr(feature="schema",schemars(with="registry_casework::ActivationEffects"))]effects:Value,single_role_statement:Option<String>});
 payload!(StatusData {runtime_config:PathBuf,#[cfg_attr(feature="schema",schemars(with="registry_casework::ActivationStatus"))]activation:Value,single_role_statement:Option<String>});
 payload!(UsageData {});
@@ -645,7 +648,20 @@ impl CliReport {
                     .remove("effects")
                     .ok_or_else(|| anyhow::anyhow!("apply report has no effects"))?;
                 let statement = fields.remove("singleRoleStatement").unwrap_or(Value::Null);
-                serde_json::json!({"runtimeConfig":runtime,"schemaVersionsApplied":versions,"effects":effects,"singleRoleStatement":statement,"activation":fields})
+                let mut data = serde_json::json!({"runtimeConfig":runtime,"schemaVersionsApplied":versions,"effects":effects,"singleRoleStatement":statement});
+                for member in [
+                    "change",
+                    "applied",
+                    "activeActivationId",
+                    "activatedAt",
+                    "nextStep",
+                ] {
+                    if let Some(value) = fields.remove(member) {
+                        data[member] = value;
+                    }
+                }
+                data["activation"] = Value::Object(fields);
+                data
             }
             _ => Value::Object(fields),
         };

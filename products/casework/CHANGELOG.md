@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- BREAKING: `caseworkctl apply` with the package that is already active now
+  exits `0` when the database is at the target. v0.61.0 exited `1` with
+  `casework.activation.already-active`. A pipeline that read that exit code as
+  "nothing changed" must read `change` in the JSON report: `none` for an
+  unchanged database, `activate` for a recorded activation. Running `apply`
+  again after an interrupted update is therefore safe. An unchanged `apply`
+  writes no activation and needs no `--accept-blocked`, but still warns about
+  the open work that is blocked now. It reports `activeActivationId` and
+  `activatedAt` from the ledger, and a `nextStep`: restart Casework unless you
+  know that it was restarted after that activation finished. Every other
+  refusal still applies, and is now named without `already-active` beside it.
+  Its audit entry says `unchanged` and does not complete the entries of an
+  earlier `apply`.
+
 ## 0.62.0
 
 - A review request can name the piece of work it is for: `work` with a

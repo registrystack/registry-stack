@@ -5286,14 +5286,11 @@ fn blocked_open_work(project: &str, applied: &Value) -> Result<Option<Value>> {
     }))
 }
 
-/// The refusal of an unchanged Casework project, which leaves the run ready.
-const CASEWORK_ALREADY_ACTIVE: &str = "casework.activation.already-active";
-
 /// The open work one `caseworkctl apply` report says it blocked, or `None` when
-/// it blocked nothing. An unchanged project activates nothing, so its refusal
-/// carries no counts.
+/// it blocked nothing. An unchanged project activates nothing, so the work its
+/// report counts was blocked and reported by an earlier start.
 fn blocked_casework(applied: &Value) -> Result<Option<Value>> {
-    if only_refusal(applied, CASEWORK_ALREADY_ACTIVE) {
+    if applied["change"] == "none" {
         return Ok(None);
     }
     let count = |kind: &str| {
@@ -5337,19 +5334,6 @@ fn run_logged_tool(
         .with_context(|| format!("cannot start {product} {stage}"))
         .map_err(operational)?;
     let status = wait_for_guarded_tool(&mut child, active)?;
-    if product == "casework" && stage == "apply" && !status.success() {
-        output.rewind()?;
-        let mut bytes = Vec::new();
-        (&mut output)
-            .take(MAX_TOOL_REPORT + 1)
-            .read_to_end(&mut bytes)?;
-        if serde_json::from_slice::<Value>(&bytes)
-            .is_ok_and(|report| only_refusal(&report, CASEWORK_ALREADY_ACTIVE))
-        {
-            return Ok(output);
-        }
-        output.rewind()?;
-    }
     logged_tool_result(status, &mut output, root, (product, stage))?;
     if retain_receipt {
         retain_tool_receipt(&mut output, root, product, stage)?;
@@ -15651,15 +15635,15 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(blocked_casework(&applied(0, 0)).unwrap(), None);
         // A report without the counts is refused, never read as nothing blocked.
         assert!(blocked_casework(&json!({"effects": {}})).is_err());
-        // An unchanged project is refused as already active. The run goes on,
-        // and that report has no counts because nothing was activated.
-        let refused =
-            |code: &str| json!({"ok": false, "diagnostics": [{"severity": "error", "code": code}]});
-        assert_eq!(
-            blocked_casework(&refused("casework.activation.already-active")).unwrap(),
-            None
-        );
-        assert!(blocked_casework(&refused("casework.activation.schema-newer")).is_err());
+        // An unchanged project blocks nothing new, so the run does not repeat
+        // the work the database already holds back at every start.
+        let mut unchanged = applied(2, 1);
+        unchanged["change"] = json!("none");
+        assert_eq!(blocked_casework(&unchanged).unwrap(), None);
+        let refused = json!({"ok": false, "diagnostics": [
+            {"severity": "error", "code": "casework.activation.already-active"}
+        ]});
+        assert!(blocked_casework(&refused).is_err());
     }
 
     #[test]
