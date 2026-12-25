@@ -432,7 +432,8 @@ pub(crate) fn comes_back(root: &Value) -> Option<String> {
 /// The word of a schema whose check can get slow with a reply that is made for
 /// it. `uniqueItems` can compare each entry with each other one, some patterns
 /// try one way after the other, and `format: regex` compiles what the service
-/// sends. Everything inside a value counts as a part of the schema.
+/// sends. `unevaluatedProperties` can check the whole object again for each of its
+/// fields. Everything inside a value counts as a part of the schema.
 pub(crate) fn slow_word(schema: &Value) -> Option<&'static str> {
     let words = match schema {
         Value::Object(words) => words,
@@ -442,6 +443,13 @@ pub(crate) fn slow_word(schema: &Value) -> Option<&'static str> {
     let text = |word: &str| words.get(word).and_then(Value::as_str);
     if words.get("uniqueItems") == Some(&Value::Bool(true)) {
         return Some("uniqueItems");
+    }
+    // The library ignores the value `true`.
+    if words
+        .get("unevaluatedProperties")
+        .is_some_and(|value| *value != Value::Bool(true))
+    {
+        return Some("unevaluatedProperties");
     }
     if text("format") == Some("regex") {
         return Some("format: regex");
