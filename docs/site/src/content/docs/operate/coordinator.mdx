@@ -1105,9 +1105,10 @@ In the API the code is `expected.code`. It has to be the `failureCode` that the 
 - The audit journal and the history keep the code that you named, with your reference. The journal also has a keyed reference to you.
 - The time of the first send stays. If the answer is lost again more than a day after it, the run waits for you again.
 - Coordinator checks the caller first, then the database and then the time. A name also covers the checks after it: `caller-changed` covers all three, but `database-changed` doesn't cover another caller.
+- Under a restore hold or a restore review this is refused. Use `reconcile`, or look at the receiver and end the run.
 
 {/* Evidence: crates/registry-coordinator/src/store/sent.rs named_refusal, name_refusal, covers;
-    crates/registry-coordinator/tests/support/first_send.rs a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record;
+    crates/registry-coordinator/tests/support/first_send.rs a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record, a_restore_refuses_the_named_retry_and_says_so;
     crates/registry-coordinator/tests/cli_remote.rs retry_same_can_name_what_was_inspected. */}
 
 ### End a run that stays in doubt

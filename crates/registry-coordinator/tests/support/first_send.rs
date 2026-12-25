@@ -252,6 +252,49 @@ async fn another_caller_is_named_before_another_database() {
     assert_eq!(adapters.sent(), 2);
 }
 
+/// A restore keeps the command back, also when a person names the right code,
+/// and the refusal says why and what is left to do.
+#[tokio::test]
+async fn a_restore_refuses_the_named_retry_and_says_so() {
+    let fixed = registry_coordinator::problem::ProblemCode::RetryRefused.detail();
+    for hold in [true, false] {
+        let (h, run, adapters, worker) = held_under("database-changed").await;
+        let operator = actor("operator", true);
+        if hold {
+            let restore =
+                attested_reason(CoordinatorReasonCode::DatabaseRestore, "restored-backup");
+            h.store.set_restore_hold(&operator, &restore).await.unwrap();
+        } else {
+            // The hold is released, and this run still waits for its review.
+            h.sql("UPDATE {schema}.runs SET restore_review_required=true")
+                .await;
+        }
+        let before = restored_current_job(&h, run).await;
+        let looked = attested_reason(CoordinatorReasonCode::ReceiverRecovered, "looked");
+        for code in [Some("database-changed"), None] {
+            let expected = ExpectedRetry {
+                step: "message".into(),
+                generation: before["generation"].as_i64().unwrap(),
+                code: code.map(str::to_owned),
+            };
+            let refusal = h
+                .store
+                .retry_same_owned_if(run, "binding-a", &operator, &looked, Some(&expected))
+                .await
+                .unwrap_err();
+            assert_eq!(refusal.code, "retry-refused", "{hold} {code:?}");
+            for told in [refusal.message.as_str(), fixed] {
+                for word in ["restore hold", "restore review", "reconcile"] {
+                    assert!(told.contains(word), "{hold} {code:?}: {told}");
+                }
+            }
+        }
+        assert_eq!(restored_current_job(&h, run).await, before);
+        assert!(!worker.tick().await.unwrap());
+        assert_eq!(adapters.sent(), 1);
+    }
+}
+
 /// What `doctor` says and what a start writes to the log.
 async fn from_another_database(store: &Store) -> (Option<bool>, usize) {
     let logs = CapturedDiagnosticLogs::default();
