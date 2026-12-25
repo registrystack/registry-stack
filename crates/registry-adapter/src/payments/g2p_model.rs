@@ -40,6 +40,8 @@ pub enum G2pError {
     OutcomeUnknown,
     #[error("the G2P attempt is held for read-only recovery")]
     RecoveryHeld,
+    #[error("no G2P command is saved under this key")]
+    ReceiptUnresolved,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

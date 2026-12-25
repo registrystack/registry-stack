@@ -943,6 +943,7 @@ fn g2p_error(error: G2pError) -> PaymentFailure {
         G2pError::Unavailable => Error::Unavailable,
         G2pError::OutcomeUnknown => Error::OutcomeUnknown,
         G2pError::RecoveryHeld => Error::RecoveryHeld,
+        G2pError::ReceiptUnresolved => Error::ReceiptUnresolved,
     })
 }
 

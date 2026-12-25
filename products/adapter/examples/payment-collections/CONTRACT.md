@@ -28,7 +28,7 @@ amounts, provider outcomes, tenant/biller routing and Action names are refused.
 | `payments.collection-checkout/v1` | `POST /collections/{collectionId}/checkout` | `billId`, positive `billVersion` | 200 with `collectionId`, `billId`, `billVersion` and an optional `destination` |
 | `payments.record-receipt/v1` | `POST /collections/{collectionId}/record-receipt` | Matching `collectionId`; `Idempotency-Key` header | 200 only after exact BReg receipt readback |
 | `payments.request-disbursement/v1` | `POST /disbursements` | `instructionRecordId`, positive `instructionVersion`; `Idempotency-Key` header | 202, durable disbursement identity after provider acceptance; an uncertain send is held, never resent |
-| Recovery lookup | `POST /disbursements/receipt` | Original request and key | 200 if acceptance is known; lookup never dispatches |
+| Recovery lookup | `POST /disbursements/receipt` | Original request and key | 200 if acceptance is known; 404 `adapter.payment.receipt-unresolved` if this caller has no saved command under the key; lookup never dispatches |
 | `payments.read-disbursement/v1` | `GET /disbursements/{disbursementId}` | Disbursement identifier | 200 with exact identity, money and current validated provider observation |
 | `payments.record-provider-confirmation/v1` | `POST /disbursements/{disbursementId}/record-provider-confirmation` | Matching `disbursementId`; `Idempotency-Key` header | 200 only after the provider confirmation is reported to the instruction registry |
 

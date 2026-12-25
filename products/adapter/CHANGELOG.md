@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The receipt lookup of a disbursement answers
+  `adapter.payment.receipt-unresolved` when the caller has no saved command
+  under the key, as the lookup of a collection does. Before, it answered
+  `adapter.payment.not-found`, which a connection that does not exist still
+  answers.
+
 ## 0.62.0
 
 - A disbursement request answers `adapter.payment.outcome-unknown` when the
