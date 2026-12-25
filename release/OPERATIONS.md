@@ -642,6 +642,20 @@ of these is enforced by a tool yet, so the reviewer reads them:
 - [ ] `docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx` names
       the floor `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py`
       and the builds `release-upgrade-rehearsal.yml` uses.
+- [ ] From predecessor `v0.63.0` on:
+      [the output of BReg was compared](#compare-what-breg-generates) with the
+      previous release. `release/notes/<version>.md` says whether operators have
+      to build the package again before they start this release, and whether a
+      person decides about it.
+- [ ] A person who did not write it read the diff of the SQL and grants that the
+      engine installs, since the previous release, and signed it here:
+      `git diff <previous tag> -- crates/registry-breg/src
+      crates/registry-platform-hooks/src crates/registry-platform-dispatch/src`.
+- [ ] First release after `v0.63.0`: the upgrade rehearsal of BReg from the
+      previous release is a condition for merging into `main`. If it is not,
+      this release holds back `bregctl apply --unattended` across releases:
+      `release_reasons` in `crates/registry-breg/src/unattended.rs` gives a
+      reason for every package that another release built, and the notes say so.
 - [ ] `git diff <previous tag> -- products/*/CHANGELOG.md`: each changed
       changelog has a heading for this release.
 - [ ] Each changed `release/security/*-advisory-baseline.json` names the exact
@@ -1213,6 +1227,45 @@ an asynchronous publication smoke rather than a candidate-build gate.
 Release documentation also resumes with `0.19.1`. Version `0.19.0` remains a
 published historical exception and must not be modified after publication.
 
+### Compare what BReg generates
+
+BReg starts on a package of another release only when it generates the same files
+from the sources in it. `bregctl apply --unattended` accepts a rebuild across
+releases only when the files and the schema are the same. From predecessor
+`v0.63.0` on, compare the committed output of both releases:
+
+```bash
+previous=v0.63.0
+git diff --stat "$previous" -- products/breg/generated/minimal \
+  products/breg/generated/facility \
+  products/breg/examples/household-head/openapi.json \
+  products/breg/examples/required-attachment/openapi.json
+git diff --stat "$previous" -- products/breg/examples/minimal \
+  products/breg/examples/facility products/breg/examples/household-head \
+  products/breg/examples/required-attachment ':(exclude)*/openapi.json'
+```
+
+The second command shows whether an example itself changed. Set a difference
+that comes from there aside. Then follow the first answer that fits:
+
+- **No difference.** This is no proof, because four examples do not use every
+  feature. The rehearsal below has to pass from the published previous release.
+- **A difference that the release does not need.** Take it out, or let BReg write
+  the earlier form for a package of the previous release. Collect such changes
+  for one release instead of spreading them over several.
+- **A difference that the release needs.** The new BReg then does not start on
+  the old package, and a person decides about the rebuilt one. In one reviewed
+  change, raise `BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR` in
+  `release/scripts/rehearse-upgrade.py` with the reason beside it, the same
+  version in `release-upgrade-rehearsal.yml`, and `unattended_from` in
+  `deploy/examples/business-registration/tests/rehearse-upgrade.sh`. Say in the
+  release notes that operators build the package again first.
+
+BReg cannot list a changed generated file as expected. `RELEASE_STEPS` in
+`crates/registry-breg/src/release_steps.rs` names new tables of BReg only, for
+one pair of releases, one PostgreSQL major version and one role mode. Add a row
+only after the rehearsal has passed from the published previous release.
+
 ### Rehearse the upgrade from the previous release
 
 BReg starts from the native Record, Dataset, Action, and Proposal model. State
@@ -1264,6 +1317,15 @@ versions differ. BReg `v0.63.0` does not serve a package that an earlier
 release sealed, and no release rebuilds its own unchanged package. A run that
 does not compare them prints the reason. In the report it stands in `legs`,
 under `breg-answers`.
+
+A stand-in can run the comparison before the previous release is published.
+Both sides are the same commit. Build the old side with
+`REGISTRY_RELEASE_TAG=v<version>`, then raise the workspace version by one minor
+version and build the new side. Pass both folders with `--from-bin-dir` and
+`--to-bin-dir`. This shows that the comparison runs and that a change of version
+alone changes no answer. It does not show a change between two releases, and an
+older program did not write the data. Call it a stand-in wherever you report it.
+It does not replace the run from the published release.
 
 The message names the project, the request, the access profile and the member.
 It repeats a status or a refusal code, but no other value. First decide
