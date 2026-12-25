@@ -333,19 +333,7 @@ pub fn evaluate_exact_time_admission(
         OpeningCoverage::ServiceInterval => (request.start, end),
         OpeningCoverage::OccupiedInterval => (occupied_start, occupied_end),
     };
-    let covered = open
-        .iter()
-        .find(|interval| interval.start <= coverage_start && coverage_end <= interval.end);
-    let Some(covering) = covered else {
-        let overlaps_closure = closures
-            .iter()
-            .any(|closure| coverage_start < closure.end && closure.start < coverage_end);
-        return Err(if overlaps_closure {
-            AdmissionRefusal::LocationClosed
-        } else {
-            AdmissionRefusal::ScheduleUnpublished
-        });
-    };
+    let covering = covering_opening(open, closures, coverage_start, coverage_end)?;
     // The start grid is part of the published schedule: the offering serves
     // starts at fixed increments from the opening's start. A zero increment
     // publishes no grid at all, so every start is off it; the check refuses
@@ -678,23 +666,7 @@ fn resolve_physical_bundle_line(
         OpeningCoverage::ServiceInterval => (start, end),
         OpeningCoverage::OccupiedInterval => (occupied_start, occupied_end),
     };
-    let Some(covering) = line
-        .open
-        .iter()
-        .find(|interval| interval.start <= coverage_start && coverage_end <= interval.end)
-    else {
-        return Err(
-            if line
-                .closures
-                .iter()
-                .any(|closure| closure.start < coverage_end && coverage_start < closure.end)
-            {
-                AdmissionRefusal::LocationClosed
-            } else {
-                AdmissionRefusal::ScheduleUnpublished
-            },
-        );
-    };
+    let covering = covering_opening(line.open, line.closures, coverage_start, coverage_end)?;
     // Like the horizon, the start grid judges new requests only: a held
     // start was on the grid its admission saw, and confirming the hold
     // transfers that reservation. Opening coverage above still binds it.
@@ -806,19 +778,7 @@ pub fn evaluate_window_admission(
     if request.start != window.start {
         return Err(AdmissionRefusal::ScheduleUnpublished);
     }
-    let covered = open
-        .iter()
-        .any(|interval| interval.start <= window.start && window.end <= interval.end);
-    if !covered {
-        let overlaps_closure = closures
-            .iter()
-            .any(|closure| window.start < closure.end && closure.start < window.end);
-        return Err(if overlaps_closure {
-            AdmissionRefusal::LocationClosed
-        } else {
-            AdmissionRefusal::ScheduleUnpublished
-        });
-    }
+    covering_opening(open, closures, window.start, window.end)?;
 
     let Some(party) = request.party else {
         return Err(AdmissionRefusal::PartyCapacityInadequate);
@@ -877,6 +837,33 @@ pub fn evaluate_window_admission(
         resource: None,
         units: required,
     })
+}
+
+/// The published opening that covers the whole interval from `start` to
+/// `end`: the check every new booking passes, and a confirmed hold passes
+/// again.
+///
+/// `open` holds the effective openings, after closures and authorized
+/// reopenings. `closures` only tells `location.closed` from an interval no
+/// schedule publishes.
+pub fn covering_opening<'a>(
+    open: &'a [CalendarInterval],
+    closures: &[CalendarInterval],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<&'a CalendarInterval, AdmissionRefusal> {
+    open.iter()
+        .find(|interval| interval.start <= start && end <= interval.end)
+        .ok_or_else(|| {
+            if closures
+                .iter()
+                .any(|closure| start < closure.end && closure.start < end)
+            {
+                AdmissionRefusal::LocationClosed
+            } else {
+                AdmissionRefusal::ScheduleUnpublished
+            }
+        })
 }
 
 /// Evaluate a hold's state at an instant.
