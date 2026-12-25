@@ -99,7 +99,8 @@
   activation begins, so running servers keep answering. `plan` names what else
   keeps `breg` from starting, and `apply` reports what is left as `finding`.
   Other database roles start a recorded activation as before, which checks the
-  catalog itself and stops in maintenance if the catalog differs.
+  catalog itself and stops in maintenance if the catalog differs. When a field
+  encryption or history schemas table is missing, it refuses before it begins.
 - Each activation records, per Action and access profile, the earlier register
   revisions under which a prepared call means the same as under the active
   one. The record is the table `registry_internal.registry_action_continuations`.
@@ -164,6 +165,12 @@
   a stopped activation, give the grant back by hand as the owner, and run the
   same `apply` with the release that built the package. When one of these four
   tables is missing, the activation still stops.
+- Fixed: `bregctl plan` reports a missing `registry_field_encryption_keys`,
+  `registry_field_encryption_flips` or `registry_history_schemas` table as a
+  changed catalog, and `bregctl apply` with the active package refuses before
+  the activation begins. Both took the missing table for a lost runtime grant.
+  With separate database roles, startup and `bregctl doctor` did so too, and now
+  report a changed catalog.
 
 ## 0.62.0
 
