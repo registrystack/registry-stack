@@ -785,6 +785,7 @@ projects:
           - "/recordTypes/*/accessProfiles/*/allowCount: absent"
           - "/queryInventory/operations/[]/allowCount: true"
           - "/queryInventory/operations/[]/allowCount: false"
+      # `bregctl data export` refuses this from the package. The server has no such rule.
       - id: reader-exports-contacts
         outcome: refused
         send:
