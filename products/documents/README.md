@@ -132,7 +132,8 @@ A cleanup sweep runs every minute. Each pass:
   finished or was dead-lettered, the horizon being the longer of
   `retention.receiptRetentionDays` and `retention.hookPayloadRetentionDays`.
   A dead letter is pruned only once its payload retention has ended. This
-  step runs whatever the erasure setting;
+  step runs whatever the erasure setting, but not in a process started
+  without sending after a restore;
 - arms an erasure job on `registry-platform-dispatch` for each version past
   its due time;
 - on S3, deletes objects an upload staged but never committed once they are

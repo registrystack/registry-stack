@@ -27,7 +27,8 @@
 //! metadata older than the hook metadata horizon, whatever the erasure
 //! setting: delivered and expired deliveries, and dead letters whose payload
 //! the hook expiry pass has already erased. That pass writes their audit
-//! entry first, and pruning never touches the audit journal.
+//! entry first, and pruning never touches the audit journal. A process
+//! started without sending after a restore does not prune.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -611,6 +612,8 @@ pub struct CleanupPass {
 /// hook delivery metadata older than `hook_horizon` in `hook_schema` is
 /// pruned whatever the erasure setting; erasure jobs are armed and orphaned
 /// objects older than `orphan_age` erased only while erasure is active.
+/// Without a `hook_horizon` nothing is pruned: a process started without
+/// sending passes none, so the deliveries in a restored database stay.
 ///
 /// The prune runs last, so a failure there never holds back the erasure
 /// steps. Its error is still the pass's answer, after those steps have
@@ -622,7 +625,7 @@ pub async fn cleanup_once(
     erasure: Erasure,
     orphan_age: Duration,
     hook_schema: &str,
-    hook_horizon: Duration,
+    hook_horizon: Option<Duration>,
 ) -> Result<CleanupPass, CleanupError> {
     let mut pass = CleanupPass {
         expired_uploads: expire_uploads(store, audit).await?,
@@ -634,7 +637,9 @@ pub async fn cleanup_once(
         pass.erased_orphans = orphans.erased;
         pass.failed_orphans = orphans.failed;
     }
-    pass.pruned_hook_deliveries = prune_hook_deliveries(store, hook_schema, hook_horizon).await?;
+    if let Some(horizon) = hook_horizon {
+        pass.pruned_hook_deliveries = prune_hook_deliveries(store, hook_schema, horizon).await?;
+    }
     Ok(pass)
 }
 
