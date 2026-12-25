@@ -117,9 +117,9 @@ esac
         text = README.read_text() + (RECIPE / "README.md").read_text()
         script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
         used = set(re.findall(r"run_page ([a-z-]+)", script))
-        self.assertTrue({"build", "coordinator-check", "breg-check", "stop", "switch", "packages", "plan", "apply",
-                         "apply-as-a-person", "activate", "stage", "serve", "retire", "stopped-restore",
-                         "put-back"} <= used)
+        self.assertLessEqual({"build", "coordinator-check", "breg-check", "stop", "switch", "packages", "plan", "apply",
+                              "apply-as-a-person", "activate", "stage", "serve", "retire", "stopped-restore",
+                              "put-back"}, used)
         # An unchanged service needs no new PostgreSQL role.
         self.assertNotIn("roles", used)
         for name in used:

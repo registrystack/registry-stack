@@ -27,7 +27,6 @@ const yaml = (path, value) => write(path, stringify(value, { aliasDuplicateObjec
 const random = () => randomBytes(32).toString('hex')
 // Coordinator reads its state, admission and audit keys as 32 raw bytes.
 const rawKey = () => randomBytes(32)
-const issuer = 'https://identity.reference.test:9443'
 
 // People and the issuer.
 const bootstrap = random()
