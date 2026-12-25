@@ -131,7 +131,7 @@ What 1.0 promises the institutions that run this.
       run).
       The [upgrade rehearsal](../.github/workflows/release-upgrade-rehearsal.yml)
       runs on every pull request that changes a release manifest, the rehearsal
-      or the BReg runtime crate:
+      or a crate of the `breg` and `bregctl` programs:
       [`rehearse-upgrade.py`](scripts/rehearse-upgrade.py) writes state with the
       previous release's verified Evidence, Messaging, BReg, Casework and
       Scheduling binaries, upgrades it with binaries built from the source, and

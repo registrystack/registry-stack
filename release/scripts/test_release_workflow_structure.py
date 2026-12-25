@@ -3531,7 +3531,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         projects = yaml.safe_load((ROOT / requests).read_text(encoding="utf-8"))["projects"]
         # YAML reads the key `on` as true.
         paths = document[True]["pull_request"]["paths"]
-        for path in ("crates/registry-breg/**", "release/scripts/breg_answers.py", requests,
+        for path in ("crates/registry-breg/**", "crates/registry-bregctl/**", "release/scripts/breg_answers.py", requests,
                      *(f"{project['path']}/**" for project in projects)):
             with self.subTest(path=path):
                 self.assertIn(path, paths)
