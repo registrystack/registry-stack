@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio_postgres::error::Severity;
 use tokio_postgres::types::ToSql;
@@ -493,6 +493,8 @@ impl<S: DispatchStore> Dispatcher<S> {
         context: &S::Context,
     ) -> Result<ControlFlow<Claim<S::Job>, DispatchConnection>, DispatchError> {
         let store = &self.inner.store;
+        // The lease counts from the start of this transaction.
+        let claimed_at = Instant::now();
         let transaction = client.transaction().await?;
         if store.verify_transaction(&transaction).await.is_err() {
             self.refused(TransitionCode::ClaimIdentityRefused);
@@ -590,6 +592,7 @@ impl<S: DispatchStore> Dispatcher<S> {
             generation,
             attempt,
             attempt_started_at,
+            claimed_at,
             lease_token,
             policy: decoded.policy,
             job: decoded.job,

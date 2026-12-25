@@ -46,6 +46,14 @@ fn document(path: &Path, value: Value) {
     crate::support::private_file(path, serde_norway::to_string(&value).unwrap().as_bytes());
 }
 
+fn read(path: &Path) -> Value {
+    registry_platform_yaml::Reader::new("breg.yaml")
+        .scan(&std::fs::read(path).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
 /// One more client and the registry source it needs, for a single test.
 pub struct Extension {
     pub client: &'static str,
@@ -565,8 +573,7 @@ impl Breg {
         let ctl = binary("COORDINATOR_BREGCTL_BIN");
         let project = self.root.join("project");
         let source = project.join("registry.yaml");
-        let mut registry: Value =
-            serde_norway::from_str(&std::fs::read_to_string(&source).unwrap()).unwrap();
+        let mut registry = read(&source);
         change(&mut registry);
         document(&source, registry);
 
@@ -662,8 +669,7 @@ impl Breg {
             ],
             &self.root.join("successor-apply.log"),
         );
-        let mut runtime: Value =
-            serde_norway::from_str(&std::fs::read_to_string(&live).unwrap()).unwrap();
+        let mut runtime = read(&live);
         runtime["package"]["root"] = json!(package);
         let successor = self.root.join("successor-live.yaml");
         document(&successor, runtime);

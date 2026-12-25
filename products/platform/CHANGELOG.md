@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `registry-platform-dispatch` gives a leased job `claimed_at` and `time_left`,
+  so that a consumer can count an attempt on its own clock.
+
 ## 0.62.0
 
 - `rstack service check`, `rstack dev check` and `rstack dev start` compare the

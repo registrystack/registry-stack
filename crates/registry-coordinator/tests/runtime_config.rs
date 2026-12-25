@@ -3030,6 +3030,71 @@ fn external_and_evaluation_identity_permits_rotation_but_pins_authority_and_dest
     }
 }
 
+/// A live run is held to the identity its connections had when it started.
+/// The values are what `coordinatorctl` 0.61.0 reports for these connections.
+#[test]
+fn outside_connections_keep_the_identity_of_released_versions() {
+    let directory = json!({
+        "type":"external-http", "baseUrl":"https://directory.example.test/tenant/v2",
+        "paths":["offices"], "queryParameters":["district"],
+        "responseSchema":{"type":"object"}
+    });
+    let notices = json!({
+        "type":"service-function", "baseUrl":"http://127.0.0.1:9020/",
+        "function":"draft-notice",
+        "authorization":{
+            "tokenEndpoint":"http://127.0.0.1:8090/token",
+            "clientAssertionAudience":"http://127.0.0.1:8090",
+            "clientId":"coordinator-functions",
+            "signingKeyRef":"secret:file/function-client-key",
+            "resource":"urn:example:notice-functions", "scopes":["functions:invoke"]
+        },
+        "responseSchema":{"type":"object"}
+    });
+    for (name, connection, released, short, small) in [
+        (
+            "directory",
+            directory,
+            "sha256:e1fbe29cd4644a24d75732220c01279834448f4fa7bc1f61e8dcb766d0387903",
+            "sha256:36df9e23db10e1b922a7c295d029a05f8e096db3d28b54e366a5a0809898dde2",
+            "sha256:3b0f6819c7fa19f15e664b9cae3b8bb41bb910f76832a00515028d3504dd1f84",
+        ),
+        (
+            "notices",
+            notices,
+            "sha256:064220bd11ff33549ecfb36b9364093625912a4eb20a6f56cbec76c2f4d15aa1",
+            "sha256:784d25476f3fcc30e4eb8f00e64f571677b404156dcb86e2018d9715aee2b0da",
+            "sha256:57aad520e1858741d0b4db2538c1140e3a9c94cd1ec4a85cc2ae8aa3b05ee473",
+        ),
+    ] {
+        for (limits, expected) in [
+            (json!({}), released),
+            (
+                json!({"attemptTimeoutMilliseconds":2000, "maximumResponseBytes":65536}),
+                released,
+            ),
+            (json!({"attemptTimeoutMilliseconds":500}), short),
+            (json!({"maximumResponseBytes":8192}), small),
+        ] {
+            let mut document = yaml_value(RUNTIME).unwrap();
+            let mut binding = connection.clone();
+            binding
+                .as_object_mut()
+                .unwrap()
+                .extend(limits.as_object().unwrap().clone());
+            document["connections"] = json!({name:binding});
+            assert_eq!(
+                load(&document.to_string())
+                    .unwrap()
+                    .binding_digest()
+                    .unwrap(),
+                expected,
+                "{name} {limits}"
+            );
+        }
+    }
+}
+
 #[test]
 fn stricter_observation_spacing_is_bounded_and_part_of_the_binding() {
     let original = yaml_value(SCHEDULING_RUNTIME).unwrap();

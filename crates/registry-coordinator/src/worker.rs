@@ -6,7 +6,8 @@ use crate::{
     definition::{CallAs, CompletionKind, Definition, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
     metrics::StepAttempt,
     protocol::{
-        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, SubmitFailure,
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, ReadyCall,
+        SubmitFailure,
     },
     store::{
         Detail, FrozenCommand, Job, RunSnapshot, Store, NOTICE_UNCONFIRMED, RESULT_EXPIRED,
@@ -87,6 +88,7 @@ fn safe_code(code: &str, fallback: &'static str) -> &'static str {
         "rate-limited" => "rate-limited",
         "operation-unbound" => "operation-unbound",
         "attempt-timeout" => "attempt-timeout",
+        "protected-state-invalid" => "protected-state-invalid",
         _ => crate::operations::failure_code(code).unwrap_or(fallback),
     }
 }
@@ -107,6 +109,7 @@ fn advance(next: String, output: Option<Value>) -> Detail {
         receipt_expired: false,
         completed_without_effect: false,
         draft_accepted: false,
+        marked_not_sent: false,
         revision_read: None,
         recheck_seconds: None,
         follow: None,
@@ -360,6 +363,18 @@ fn withdraw_later(code: &'static str, uncertain: bool) -> Sent<Detail> {
     Sent {
         outcome: SendOutcome::Transient { retry_after: None },
         detail: Detail::failure(code, uncertain),
+    }
+}
+
+/// The mark of a command may take this long. After it, the call still has its
+/// whole time, and what was checked before it still holds.
+const MARK_TIME: Duration = Duration::from_secs(1);
+
+/// The attempt has no time left for a call, and this call was not sent.
+fn out_of_time() -> CallOutcome {
+    CallOutcome::Retryable {
+        code: "attempt-timeout".to_owned(),
+        retry_after: None,
     }
 }
 
@@ -619,7 +634,7 @@ impl Worker {
         else {
             return Ok(());
         };
-        let outcome = match (&notice.request, job.remaining_budget(SystemTime::now())) {
+        let outcome = match (&notice.request, job.time_left()) {
             (Some(request), Some(budget)) => {
                 tokio::time::timeout(budget / 2, self.adapters.call(request))
                     .await
@@ -764,7 +779,7 @@ impl Worker {
                     .before_io(job, false)
                     .await
                     .map_err(|_| DispatchError::Unavailable)?
-                    .is_some()
+                    .is_err()
                 {
                     return Ok(failed("deadline-reached", false));
                 }
@@ -876,7 +891,7 @@ impl Worker {
                         None => return Ok(held("protected-state-invalid")),
                     };
                 let on_service_deadline = deadline_target.filter(|_| service_deadline);
-                let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
+                let Some(budget) = job.time_left() else {
                     return Ok(wait_result(
                         completion_contract,
                         None,
@@ -962,7 +977,7 @@ impl Worker {
                             .reserve_reminder(job, visit, reminder.after_seconds, request.as_ref())
                             .await?
                         {
-                            let outcome = match (request, job.remaining_budget(SystemTime::now())) {
+                            let outcome = match (request, job.time_left()) {
                                 (Some(request), Some(budget)) => {
                                     tokio::time::timeout(budget, self.adapters.call(&request))
                                         .await
@@ -1080,6 +1095,7 @@ impl Worker {
                     receipt_expired: false,
                     completed_without_effect: false,
                     draft_accepted: false,
+                    marked_not_sent: false,
                     revision_read: None,
                     recheck_seconds: None,
                     follow: None,
@@ -1213,12 +1229,11 @@ impl Worker {
                             .before_io(job, false)
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
-                            .is_some()
+                            .is_err()
                         {
                             return Ok(failed("deadline-reached", job.job.uncertain));
                         }
-                        let Some(budget) = job.remaining_budget(std::time::SystemTime::now())
-                        else {
+                        let Some(budget) = job.time_left() else {
                             return Ok(failed("attempt-timeout", job.job.uncertain));
                         };
                         let preparation = async {
@@ -1334,7 +1349,7 @@ impl Worker {
                     {
                         return Ok(held("invalid-command"));
                     }
-                    let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
+                    let Some(budget) = job.time_left() else {
                         return Ok(held("deadline-reached"));
                     };
                     if !matches!(
@@ -1443,53 +1458,69 @@ impl Worker {
                 }
                 let withdraws =
                     request.operation == crate::protocol::Operation::CancelReviewRequest;
-                if let Some(reason) = self
-                    .store
-                    .before_io(job, request.operation.has_dispatch_risk())
-                    .await
-                    .map_err(|_| DispatchError::Unavailable)?
-                {
+                let stopped = |reason| {
                     if withdraws {
-                        return Ok(withdraw_later(reason, job.job.uncertain));
+                        withdraw_later(reason, job.job.uncertain)
+                    } else {
+                        failed("deadline-reached", job.job.uncertain)
                     }
-                    return Ok(failed("deadline-reached", job.job.uncertain));
-                }
-                let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
-                    if withdraws {
-                        return Ok(withdraw_later("attempt-timeout", job.job.uncertain));
-                    }
-                    return Ok(failed(
-                        "attempt-timeout",
-                        request.operation.has_dispatch_risk() || job.job.uncertain,
-                    ));
                 };
+                // A sign-in can ask for authority, so the attempt has to be
+                // allowed before it, too.
+                if request.operation.is_mutating() {
+                    if let Err(reason) = self
+                        .store
+                        .before_io(job, false)
+                        .await
+                        .map_err(|_| DispatchError::Unavailable)?
+                    {
+                        return Ok(stopped(reason));
+                    }
+                }
                 let final_attempt = job.attempt >= job.policy.maximum_attempts;
                 // Preserve the retryable category on the final external GET
                 // when the workflow declares an availability edge.
                 let adapter_final_attempt = final_attempt
                     && !(request.operation == crate::protocol::Operation::ExternalGet
                         && on_failure.is_some());
-                let deadline = tokio::time::Instant::now() + budget;
-                let result = tokio::time::timeout_at(deadline, async {
+                let outside = matches!(
+                    request.operation,
+                    crate::protocol::Operation::ExternalCommand
+                        | crate::protocol::Operation::InvokeServiceFunction
+                );
+                // Both count on the clock of this process from just before the
+                // claim. The clock of the database can differ by seconds.
+                let started = tokio::time::Instant::from_std(job.claimed_at);
+                let deadline = started + job.policy.attempt_timeout;
+                let ready_by = if outside {
+                    started + crate::external_http::PREPARATION_TIMEOUT
+                } else {
+                    deadline
+                };
+                let function = crate::protocol::FunctionAttempt {
+                    run_id: job.key.id(),
+                    step: job.key.part(),
+                    number: job.attempt,
+                    deadline,
+                };
+                let ready = tokio::time::timeout_at(ready_by, async {
                     if let Some((connection, visit)) = evidence {
                         match command.preparation() {
-                            Some(bytes) => connection.dispatch(&request.input, visit, bytes).await,
-                            None => crate::adapters::refused("evidence-unavailable"),
+                            Some(bytes) => Ok(ReadyCall::new(
+                                request.operation,
+                                Duration::ZERO,
+                                connection.dispatch(&request.input, visit, bytes),
+                            )),
+                            None => Err(crate::adapters::refused("evidence-unavailable")),
                         }
                     } else if request.operation == crate::protocol::Operation::InvokeServiceFunction
                     {
-                        let attempt = crate::protocol::FunctionAttempt {
-                            run_id: job.key.id(),
-                            step: job.key.part(),
-                            number: job.attempt,
-                            deadline,
-                        };
                         self.adapters
-                            .call_function_attempt(request, &attempt, adapter_final_attempt)
+                            .ready_function(request, &function, adapter_final_attempt)
                             .await
                     } else {
                         self.adapters
-                            .call_attempt_as(
+                            .ready_call(
                                 request,
                                 command.preparation(),
                                 adapter_final_attempt,
@@ -1498,20 +1529,59 @@ impl Worker {
                             .await
                     }
                 })
-                .await;
-                let result = match result {
-                    Ok(result) => result,
-                    Err(_) if withdraws => CallOutcome::UncertainRetryable {
-                        code: "attempt-timeout".to_owned(),
-                        retry_after: None,
-                    },
-                    Err(_) if request.operation.has_dispatch_risk() => CallOutcome::Uncertain {
-                        code: "attempt-timeout".to_owned(),
-                    },
-                    Err(_) => CallOutcome::Retryable {
-                        code: "attempt-timeout".to_owned(),
-                        retry_after: None,
-                    },
+                .await
+                .unwrap_or_else(|_| {
+                    Err(if outside {
+                        crate::external_http::unavailable()
+                    } else {
+                        out_of_time()
+                    })
+                })
+                .and_then(|ready| {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if request.operation.has_dispatch_risk() && left < ready.time() + MARK_TIME {
+                        Err(out_of_time())
+                    } else {
+                        Ok(ready)
+                    }
+                });
+                let mut marked_not_sent = false;
+                let result = match ready {
+                    Err(outcome) => outcome,
+                    Ok(ready) => {
+                        let ready_at = tokio::time::Instant::now();
+                        let permit = match self
+                            .store
+                            .before_io(job, request.operation.has_dispatch_risk())
+                            .await
+                            .map_err(|_| DispatchError::Unavailable)?
+                        {
+                            Ok(permit) => permit,
+                            Err(reason) => return Ok(stopped(reason)),
+                        };
+                        if request.operation.has_dispatch_risk() && ready_at.elapsed() > MARK_TIME {
+                            // Nothing was sent, and what was checked is old.
+                            // The step goes back as this attempt found it.
+                            marked_not_sent = true;
+                            out_of_time()
+                        } else {
+                            tokio::time::timeout_at(deadline, ready.send(permit, job.fence()))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    let code = "attempt-timeout".to_owned();
+                                    if withdraws {
+                                        CallOutcome::UncertainRetryable {
+                                            code,
+                                            retry_after: None,
+                                        }
+                                    } else if request.operation.has_dispatch_risk() {
+                                        CallOutcome::Uncertain { code }
+                                    } else {
+                                        out_of_time()
+                                    }
+                                })
+                        }
+                    }
                 };
                 // A command's provider response becomes its step result only
                 // through the project's pinned interpretation Transform.
@@ -1731,6 +1801,7 @@ impl Worker {
                     exhausted,
                 );
                 sent.detail.revision_read = revision_read;
+                sent.detail.marked_not_sent = marked_not_sent;
                 Ok(sent)
             }
         }
@@ -1820,6 +1891,14 @@ mod tests {
     };
     use serde_json::{json, Value};
     use std::time::{Duration, SystemTime};
+
+    /// A sign-in that needs all of its time is still followed by a send.
+    #[test]
+    fn preparation_mark_and_the_longest_call_fit_into_one_attempt() {
+        use crate::external_http::{MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS, PREPARATION_TIMEOUT};
+        let call = Duration::from_millis(MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS);
+        assert!(PREPARATION_TIMEOUT + super::MARK_TIME + call <= crate::store::ATTEMPT_TIMEOUT);
+    }
 
     /// While an earlier attempt may have sent the notice, no answer but a
     /// receipt settles it. A refusal still names the repair in both cases.

@@ -20,6 +20,9 @@ pub(crate) const RETRY_MAXIMUM_DELAY_SECONDS: u64 = 300;
 pub(crate) const MAXIMUM_PREPARATION_BYTES: usize = 65_536;
 pub(crate) const MINIMUM_OBSERVATION_INTERVAL_SECONDS: u32 = 30;
 pub(crate) const MAXIMUM_OBSERVATION_INTERVAL_SECONDS: u32 = 86_400;
+// The HTTP numbers are sealed in the contract of every operation of every
+// pinned package, so another number refuses them all. The settings of an
+// outside connection have limits of their own in `external_http`.
 pub(crate) const MAXIMUM_HTTP_RESPONSE_BYTES: u64 = 65_536;
 pub(crate) const HTTP_REQUEST_TIMEOUT_MILLISECONDS: u64 = 2_000;
 pub(crate) const HTTP_CONNECT_TIMEOUT_MILLISECONDS: u64 = 1_000;

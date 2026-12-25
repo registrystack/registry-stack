@@ -17,11 +17,11 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::{
-    adapters::refused,
-    breg_action::{failure, ActionContract},
+    adapters::{product_call, refused},
+    breg_action::{data_client, failure, ActionContract},
     definition::{CallAs, MANDATE_NOT_HELD},
     protocol::{
-        CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation,
+        CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation, ReadyCall,
         SubmitFailure,
     },
 };
@@ -369,38 +369,36 @@ pub(crate) async fn prepare_cancel(
         .map_err(|error| failure(error, false, call_as))
 }
 
-/// `breg.cancel-proposal/v1` execution: rebind the frozen transition to a
-/// current read and send it. A Proposal already cancelled, by this command
-/// or by anyone, needs no further request.
-pub(crate) async fn cancel(
-    client: &BaseRegistryClient,
+/// `breg.cancel-proposal/v1` execution, up to its write: rebind the frozen
+/// transition to a current read. A Proposal already cancelled, by this command
+/// or by anyone, needs no further request and settles the step here.
+pub(crate) async fn ready_cancel<'a>(
+    service: &'a BaseRegistryClient,
     profile: &str,
     request: &CallRequest,
     prepared: &[u8],
-    call_as: CallAs,
-) -> CallOutcome {
-    let (id, expected) = match reference(request).and_then(|id| Ok((id, pinned(request)?))) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let Ok(prepared) = BRegPreparedProposal::from_slice(prepared) else {
-        return refused("invalid-command");
-    };
-    let proposal = match current(client, profile, expected, id).await {
-        Ok(proposal) => proposal,
-        Err(reading) => return reading.call_outcome(call_as),
-    };
+    stated: Option<BaseRegistryClient>,
+) -> Result<ReadyCall<'a>, CallOutcome> {
+    let (id, expected) = (reference(request)?, pinned(request)?);
+    let prepared =
+        BRegPreparedProposal::from_slice(prepared).map_err(|_| refused("invalid-command"))?;
+    let (client, call_as) = data_client(service, stated.as_ref());
+    let proposal = current(client, profile, expected, id)
+        .await
+        .map_err(|reading| reading.call_outcome(call_as))?;
     if proposal.state() == BRegProposalState::Cancelled {
-        return receipt(&proposal);
+        return Err(receipt(&proposal));
     }
-    let attempt = match client.recover_proposal(&proposal, &prepared) {
-        Ok(attempt) => attempt,
-        Err(_) => return refused("prepared-command-mismatch"),
-    };
-    match client.execute_proposal(&attempt).await {
-        Ok(answer) => receipt(&answer.value),
-        Err(error) => mutation_failure(error, call_as),
-    }
+    let attempt = client
+        .recover_proposal(&proposal, &prepared)
+        .map_err(|_| refused("prepared-command-mismatch"))?;
+    Ok(product_call(request.operation, async move {
+        let (client, call_as) = data_client(service, stated.as_ref());
+        match client.execute_proposal(&attempt).await {
+            Ok(answer) => receipt(&answer.value),
+            Err(error) => mutation_failure(error, call_as),
+        }
+    }))
 }
 
 /// One scheduled or early read of a followed Proposal.

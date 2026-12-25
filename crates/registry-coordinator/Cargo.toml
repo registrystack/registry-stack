@@ -83,6 +83,11 @@ path = "tests/process_restart.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "command_order"
+path = "tests/command_order.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "worker_kill"
 path = "tests/worker_kill.rs"
 required-features = ["postgres-test"]

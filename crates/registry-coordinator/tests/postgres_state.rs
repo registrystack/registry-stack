@@ -6,7 +6,9 @@ use chrono::{Duration, Utc};
 use registry_coordinator::{
     definition::Definition,
     metrics::scrape,
-    protocol::{AdapterSet, CallOutcome, CallRequest, DeclaredRefusal, Operation},
+    protocol::{
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, DeclaredRefusal, Operation, ReadyCall,
+    },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{RetryBlockReason, Store},
     worker::Worker,
@@ -5295,6 +5297,266 @@ async fn pre_io_control_refusals_and_deadlines_still_prevent_mutation_intent() {
             assert!(h.store.status(run).await.unwrap().deadline_at > Utc::now());
         }
     }
+}
+
+/// Makes a command ready before its mark, as the product clients do, and counts
+/// what is sent after it.
+struct ReadyFirst {
+    url: String,
+    /// What changes in the database while the command is made ready.
+    change: String,
+    /// How long a call may take.
+    time: std::time::Duration,
+    made_ready: std::sync::atomic::AtomicUsize,
+    sent: std::sync::atomic::AtomicUsize,
+    outcomes: Mutex<VecDeque<CallOutcome>>,
+}
+
+impl ReadyFirst {
+    fn new(h: &Harness, outcomes: Vec<CallOutcome>) -> Self {
+        Self {
+            url: h.url.clone(),
+            change: String::new(),
+            time: std::time::Duration::from_secs(2),
+            made_ready: 0.into(),
+            sent: 0.into(),
+            outcomes: Mutex::new(outcomes.into()),
+        }
+    }
+
+    fn sent(&self) -> usize {
+        self.sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl AdapterSet for ReadyFirst {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        _: Option<&'a [u8]>,
+        _: bool,
+        _: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        self.made_ready
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (client, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        client.batch_execute(&self.change).await.unwrap();
+        Ok(ReadyCall::new(
+            request.operation,
+            self.time,
+            self.call(request),
+        ))
+    }
+
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        assert_eq!(request.operation, Operation::SubmitMessage);
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.outcomes.lock().unwrap().pop_front();
+        answer.expect("one outcome for each send")
+    }
+}
+
+/// A run whose next step sends a message.
+async fn before_a_message() -> (Harness, Uuid) {
+    let h = invalid_following_wait("message", "input.at").await;
+    let run = h.admit().await;
+    let reader = Worker::new(h.store.clone(), Fake::new(vec![]));
+    assert!(reader.tick().await.unwrap());
+    (h, run)
+}
+
+/// What the history tells about the calls of the message, oldest first.
+async fn calls_of_the_message(h: &Harness, run: Uuid) -> Vec<String> {
+    let mut told = story::story(&h.store, run).await;
+    told.retain(|line| {
+        line.starts_with("call-") && line.split_whitespace().nth(1) == Some("message")
+    });
+    told
+}
+
+const DUE_AGAIN: &str = "UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE state='pending'";
+const LAPSED: &str = "UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'";
+/// The commit of the mark takes longer than a ready call stays good.
+const SLOW_MARK: &str = "CREATE FUNCTION {schema}.slow_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.2); RETURN NEW; END $$; CREATE TRIGGER slow_mark BEFORE UPDATE OF uncertain ON {schema}.jobs FOR EACH ROW WHEN (NEW.uncertain AND NEW.state='leased') EXECUTE FUNCTION {schema}.slow_mark();";
+
+/// The longer the sign-in, the more can change in it. The mark still sees it,
+/// and then nothing goes out.
+#[tokio::test]
+async fn a_change_between_the_sign_in_and_the_mark_stops_the_send() {
+    for (name, change) in [
+        ("cancel", "UPDATE {schema}.runs SET cancel_requested=true"),
+        (
+            "restore hold",
+            "UPDATE {schema}.control SET restore_hold=true WHERE id",
+        ),
+        (
+            "restore review",
+            "UPDATE {schema}.runs SET restore_review_required=true",
+        ),
+        (
+            "limit of the case",
+            "UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'",
+        ),
+        ("lost lease", LAPSED),
+    ] {
+        let (h, run) = before_a_message().await;
+        let adapters = Arc::new(ReadyFirst {
+            change: change.replace("{schema}", &h.namespace),
+            ..ReadyFirst::new(&h, vec![])
+        });
+        // The result of the pass differs, since a lost lease saves nothing.
+        // What counts is the row and what went out.
+        let _ = Worker::new(h.store.clone(), adapters.clone()).tick().await;
+        let made_ready = adapters
+            .made_ready
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(made_ready, 1, "{name}");
+        assert_eq!(adapters.sent(), 0, "{name}");
+        let job = restored_current_job(&h, run).await;
+        assert_eq!(job["uncertain"], false, "{name}");
+    }
+}
+
+/// What was checked before a slow mark is old. The call is not sent, the doubt
+/// of this attempt is taken back, and the next attempt sends.
+#[tokio::test]
+async fn a_slow_mark_sends_nothing_and_leaves_no_doubt() {
+    let (h, run) = before_a_message().await;
+    h.sql(SLOW_MARK).await;
+    let adapters = Arc::new(ReadyFirst::new(&h, vec![uncertain()]));
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    assert!(worker.tick().await.unwrap());
+    let job = restored_current_job(&h, run).await;
+    assert_eq!(job["state"], "pending");
+    assert_eq!(job["uncertain"], false);
+    assert_eq!(job["failure_code"], "attempt-timeout");
+    assert_eq!(adapters.sent(), 0);
+    let not_sent = [
+        "call-sent message",
+        "call-not-sent message (attempt-timeout)",
+    ];
+    assert_eq!(calls_of_the_message(&h, run).await, not_sent);
+
+    h.sql("DROP TRIGGER slow_mark ON {schema}.jobs").await;
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 1);
+    let told = calls_of_the_message(&h, run).await;
+    assert_eq!(told[..2], not_sent);
+    assert_eq!(told[2], "call-sent message");
+    assert!(told[3].starts_with("call-uncertain message"), "{told:?}");
+    assert_eq!(told.len(), 4);
+}
+
+/// An earlier attempt may have arrived. Neither a slow mark nor a service that
+/// cannot be reached says anything about that attempt.
+#[tokio::test]
+async fn an_attempt_that_sends_nothing_keeps_the_doubt_of_an_earlier_one() {
+    for slow in [true, false] {
+        let (h, run) = before_a_message().await;
+        let adapters = Arc::new(ReadyFirst::new(
+            &h,
+            vec![
+                CallOutcome::UncertainRetryable {
+                    code: "transport-uncertain".into(),
+                    retry_after: None,
+                },
+                CallOutcome::Retryable {
+                    code: "external-unavailable".into(),
+                    retry_after: None,
+                },
+            ],
+        ));
+        let worker = Worker::new(h.store.clone(), adapters.clone());
+        assert!(worker.tick().await.unwrap());
+        let job = restored_current_job(&h, run).await;
+        assert_eq!(
+            (&job["state"], &job["uncertain"]),
+            (&json!("pending"), &json!(true))
+        );
+        if slow {
+            h.sql(SLOW_MARK).await;
+        }
+        h.sql(DUE_AGAIN).await;
+        assert!(worker.tick().await.unwrap());
+        assert_eq!(adapters.sent(), if slow { 1 } else { 2 });
+        assert_eq!(restored_current_job(&h, run).await["uncertain"], true);
+        // The first attempt did send, so nothing says that the call was not.
+        let told = calls_of_the_message(&h, run).await;
+        assert_eq!(told[0], "call-sent message");
+        assert!(told[1].starts_with("call-uncertain message"), "{told:?}");
+        assert_eq!(told.len(), 2);
+        let status = h.store.status(run).await.unwrap();
+        assert_eq!(status.state, "attention");
+        assert!(status.uncertain);
+    }
+
+    // After `retry-same` the attempts count from one again. The first call may
+    // still have arrived.
+    let (h, run) = before_a_message().await;
+    let adapters = Arc::new(ReadyFirst::new(&h, vec![uncertain()]));
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    assert!(worker.tick().await.unwrap());
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.sql(SLOW_MARK).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 1);
+    let told = calls_of_the_message(&h, run).await;
+    assert!(
+        !told.iter().any(|line| line.starts_with("call-not-sent")),
+        "{told:?}"
+    );
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(status.state, "attention");
+    assert!(status.uncertain);
+}
+
+/// The doubt is taken back with the end of the attempt or not at all.
+#[tokio::test]
+async fn a_slow_mark_stays_in_doubt_when_its_end_cannot_be_saved() {
+    let (h, run) = before_a_message().await;
+    h.sql(SLOW_MARK).await;
+    h.sql("CREATE FUNCTION {schema}.no_end() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$; CREATE TRIGGER no_end BEFORE UPDATE OF uncertain ON {schema}.jobs FOR EACH ROW WHEN (OLD.uncertain AND NOT NEW.uncertain) EXECUTE FUNCTION {schema}.no_end();").await;
+    let adapters = Arc::new(ReadyFirst::new(&h, vec![]));
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    assert!(worker.tick().await.is_err());
+    let job = restored_current_job(&h, run).await;
+    assert_eq!(
+        (&job["state"], &job["uncertain"]),
+        (&json!("leased"), &json!(true))
+    );
+    h.sql(LAPSED).await;
+    assert!(!worker.tick().await.unwrap());
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(status.state, "attention");
+    assert!(status.uncertain);
+    assert_eq!(adapters.sent(), 0);
+}
+
+/// A call goes out only while its whole time fits into the attempt.
+#[tokio::test]
+async fn an_attempt_without_time_for_its_call_is_due_again_and_not_marked() {
+    let (h, run) = before_a_message().await;
+    let adapters = Arc::new(ReadyFirst {
+        time: std::time::Duration::from_millis(9_500),
+        ..ReadyFirst::new(&h, vec![])
+    });
+    h.sql("CREATE FUNCTION {schema}.no_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$; CREATE TRIGGER no_mark BEFORE UPDATE OF uncertain ON {schema}.jobs FOR EACH ROW WHEN (NEW.uncertain) EXECUTE FUNCTION {schema}.no_mark();").await;
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    assert!(worker.tick().await.unwrap());
+    let job = restored_current_job(&h, run).await;
+    assert_eq!(job["state"], "pending");
+    assert_eq!(job["uncertain"], false);
+    assert_eq!(job["failure_code"], "attempt-timeout");
+    assert_eq!(adapters.sent(), 0);
 }
 
 struct PausedRecoveryRead {

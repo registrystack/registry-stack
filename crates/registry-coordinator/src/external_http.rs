@@ -18,8 +18,21 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::{protocol::CallOutcome, runtime::AuthorizationConfig, CoordinatorError, Result};
+use crate::{
+    protocol::{CallOutcome, FunctionAttempt, Operation, ReadyCall},
+    runtime::AuthorizationConfig,
+    CoordinatorError, Result,
+};
 use registry_platform_config::SecretReference;
+
+// What a deployment may write for an external read, an external command or a
+// service function, and what it gets when it writes nothing. The numbers of
+// the same kind in `operations` are sealed in every pinned package and never
+// move, so these are separate.
+const DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 2_000;
+pub(crate) const MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 2_000;
+const DEFAULT_RESPONSE_BYTES: u64 = 65_536;
+const MAXIMUM_RESPONSE_BYTES: u64 = 65_536;
 
 /// The reviewed directory contract and environment-specific destination.
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,10 +61,9 @@ pub struct ExternalHttpConfig {
     #[cfg_attr(feature = "schema", schemars(extend("x-registry-foreign" = "json-schema-2020-12")))]
     pub response_schema: ForeignValue,
     #[serde(default = "default_timeout")]
-    pub attempt_timeout_milliseconds:
-        BoundedU64<1, { crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS }>,
+    pub attempt_timeout_milliseconds: BoundedU64<1, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS>,
     #[serde(default = "default_response_bytes")]
-    pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
+    pub maximum_response_bytes: BoundedU64<1, MAXIMUM_RESPONSE_BYTES>,
 }
 
 /// One service function, bound by the deployment to its function host and to a
@@ -86,10 +98,9 @@ pub struct ServiceFunctionConfig {
     #[cfg_attr(feature = "schema", schemars(extend("x-registry-foreign" = "json-schema-2020-12")))]
     pub response_schema: ForeignValue,
     #[serde(default = "default_timeout")]
-    pub attempt_timeout_milliseconds:
-        BoundedU64<1, { crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS }>,
+    pub attempt_timeout_milliseconds: BoundedU64<1, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS>,
     #[serde(default = "default_response_bytes")]
-    pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
+    pub maximum_response_bytes: BoundedU64<1, MAXIMUM_RESPONSE_BYTES>,
 }
 
 impl ServiceFunctionConfig {
@@ -142,14 +153,52 @@ fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Erro
     written.as_str().parse().map_err(serde::de::Error::custom)
 }
 
-fn default_timeout() -> BoundedU64<1, { crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS }> {
-    BoundedU64::new(crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS)
+fn default_timeout() -> BoundedU64<1, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS> {
+    BoundedU64::new(DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS)
         .expect("the default is within the declared bound")
 }
 
-fn default_response_bytes() -> BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }> {
-    BoundedU64::new(crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES)
-        .expect("the default is within the declared bound")
+fn default_response_bytes() -> BoundedU64<1, MAXIMUM_RESPONSE_BYTES> {
+    BoundedU64::new(DEFAULT_RESPONSE_BYTES).expect("the default is within the declared bound")
+}
+
+/// Count the limits of a connection in its identity only up to the numbers the
+/// operation contract is sealed with. A lower limit is part of what a live run
+/// started under. A higher one, or a higher default, is not, so raising it
+/// strands no run.
+pub(crate) fn cap_identity_limits(identity: &mut Value) {
+    for (member, counted) in [
+        (
+            "attemptTimeoutMilliseconds",
+            crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS,
+        ),
+        (
+            "maximumResponseBytes",
+            crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES,
+        ),
+    ] {
+        if identity[member]
+            .as_u64()
+            .is_some_and(|written| written > counted)
+        {
+            identity[member] = counted.into();
+        }
+    }
+}
+
+/// How long a command may look up its destination and sign in. Nothing is sent
+/// in this time, so it does not count against the time of the call. This time,
+/// the time of the mark and the time of the call must fit into one attempt.
+/// Otherwise a slow sign-in would succeed again and again without a send. The
+/// worker counts it from the start of the attempt.
+pub(crate) const PREPARATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a command waits for its connection: half of its time, and at most
+/// five seconds. A service that is switched off stays silent. Its connection
+/// must fail before the call runs out of time, because only then it is certain
+/// that nothing was sent.
+fn connection_time(timeout: Duration) -> Duration {
+    (timeout / 2).min(Duration::from_secs(5))
 }
 
 /// The longest `Retry-After` wait taken from a directory, the bound the
@@ -373,8 +422,19 @@ impl ExternalHttpConnection {
         request_id: &str,
         final_attempt: bool,
     ) -> CallOutcome {
-        self.command_with_attempt(input, request_id, final_attempt, None)
+        match self
+            .ready_command(
+                Operation::ExternalCommand,
+                input,
+                request_id,
+                final_attempt,
+                None,
+            )
             .await
+        {
+            Ok(call) => call.go().await,
+            Err(outcome) => outcome,
+        }
     }
 
     pub async fn function_command(
@@ -382,24 +442,39 @@ impl ExternalHttpConnection {
         input: &Value,
         request_id: &str,
         final_attempt: bool,
-        attempt: &crate::protocol::FunctionAttempt<'_>,
+        attempt: &FunctionAttempt<'_>,
     ) -> CallOutcome {
-        self.command_with_attempt(input, request_id, final_attempt, Some(attempt))
+        match self
+            .ready_command(
+                Operation::InvokeServiceFunction,
+                input,
+                request_id,
+                final_attempt,
+                Some(attempt),
+            )
             .await
+        {
+            Ok(call) => call.go().await,
+            Err(outcome) => outcome,
+        }
     }
 
-    async fn command_with_attempt(
-        &self,
+    /// Look up and check the destination, then sign in. The call that comes
+    /// back goes to the addresses that were checked here, and has its whole
+    /// time from the moment it is sent.
+    pub(crate) async fn ready_command<'a>(
+        &'a self,
+        operation: Operation,
         input: &Value,
         request_id: &str,
         final_attempt: bool,
-        attempt: Option<&crate::protocol::FunctionAttempt<'_>>,
-    ) -> CallOutcome {
+        attempt: Option<&'a FunctionAttempt<'a>>,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
         let Some(path) = &self.config.command_path else {
-            return refused("operation-unbound");
+            return Err(refused("operation-unbound"));
         };
         if !crate::adapters::valid_key(request_id) {
-            return refused("invalid-command");
+            return Err(refused("invalid-command"));
         }
         let body = match serde_json::to_vec(input) {
             Ok(body)
@@ -408,32 +483,19 @@ impl ExternalHttpConnection {
             {
                 body
             }
-            _ => return refused("external-invalid-command"),
+            _ => return Err(refused("external-invalid-command")),
         };
-        let url = match self.base.join(path.as_str()) {
-            Ok(url) => url,
-            Err(_) => return refused("external-invalid-command"),
-        };
+        let url = self
+            .base
+            .join(path.as_str())
+            .map_err(|_| refused("external-invalid-command"))?;
         let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
-        let now = tokio::time::Instant::now();
-        let transport_deadline = now + timeout;
-        let deadline = attempt.map_or(transport_deadline, |attempt| {
-            transport_deadline.min(attempt.deadline)
-        });
-        if deadline <= now {
-            return unavailable();
-        }
-        // Nothing has been sent while the destination and credential are prepared.
-        let request = match tokio::time::timeout_at(
-            deadline,
-            self.request(url, reqwest::Method::POST, deadline - now),
+        let request = tokio::time::timeout(
+            PREPARATION_TIMEOUT,
+            self.request(url, reqwest::Method::POST, PREPARATION_TIMEOUT, timeout),
         )
         .await
-        {
-            Ok(Ok(request)) => request,
-            Ok(Err(outcome)) => return outcome,
-            Err(_) => return unavailable(),
-        };
+        .unwrap_or_else(|_| Err(unavailable()))?;
         let mut request = request
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", request_id)
@@ -441,16 +503,19 @@ impl ExternalHttpConnection {
         if self.is_service_function {
             request = request.header(reqwest::header::ACCEPT_ENCODING, "identity");
         }
-        if let Some(attempt) = attempt {
-            request = match run_context(request, attempt, deadline) {
-                Some(request) => request,
-                None => return unavailable(),
-            };
-        }
-        match tokio::time::timeout_at(deadline, self.send_command(request, final_attempt)).await {
-            Ok(outcome) => outcome,
-            Err(_) => uncertain("attempt-timeout"),
-        }
+        Ok(ReadyCall::new(operation, timeout, async move {
+            let mut deadline = tokio::time::Instant::now() + timeout;
+            if let Some(attempt) = attempt {
+                deadline = deadline.min(attempt.deadline);
+                request = match run_context(request, attempt, deadline) {
+                    Some(request) => request,
+                    None => return unavailable(),
+                };
+            }
+            tokio::time::timeout_at(deadline, self.send_command(request, final_attempt))
+                .await
+                .unwrap_or_else(|_| uncertain("attempt-timeout"))
+        }))
     }
 
     async fn send_command(
@@ -513,7 +578,10 @@ impl ExternalHttpConnection {
     }
 
     async fn fetch(&self, url: Url, timeout: Duration, final_attempt: bool) -> CallOutcome {
-        let request = match self.request(url, reqwest::Method::GET, timeout).await {
+        let request = match self
+            .request(url, reqwest::Method::GET, timeout, timeout)
+            .await
+        {
             Ok(request) => request,
             Err(outcome) => return outcome,
         };
@@ -555,7 +623,7 @@ impl ExternalHttpConnection {
     pub async fn function_receipt(
         &self,
         receipt: &[(&str, &str)],
-        attempt: &crate::protocol::FunctionAttempt<'_>,
+        attempt: &FunctionAttempt<'_>,
     ) -> CallOutcome {
         let Some(route) = self
             .config
@@ -573,7 +641,10 @@ impl ExternalHttpConnection {
         let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
         let deadline = attempt.deadline.min(tokio::time::Instant::now() + timeout);
         let read = async {
-            let request = match self.request(url, reqwest::Method::GET, timeout).await {
+            let request = match self
+                .request(url, reqwest::Method::GET, timeout, timeout)
+                .await
+            {
                 Ok(request) => request.header(reqwest::header::ACCEPT_ENCODING, "identity"),
                 Err(outcome) => return outcome,
             };
@@ -611,6 +682,7 @@ impl ExternalHttpConnection {
         &self,
         url: Url,
         method: reqwest::Method,
+        lookup: Duration,
         timeout: Duration,
     ) -> std::result::Result<reqwest::RequestBuilder, CallOutcome> {
         // The destination was reviewed by the operator. Institutional HTTPS
@@ -620,7 +692,7 @@ impl ExternalHttpConnection {
             return Err(refused("external-destination-refused"));
         };
         let validated = match crate::outbound::fetch_policy(&selected)
-            .validate_dns_pinned_for_immediate_fetch_with_timeout(&url, timeout)
+            .validate_dns_pinned_for_immediate_fetch_with_timeout(&url, lookup)
             .await
         {
             Ok(validated) => validated,
@@ -632,10 +704,16 @@ impl ExternalHttpConnection {
             ) => return Err(unavailable()),
             Err(_) => return Err(refused("external-destination-refused")),
         };
-        let mut request = match validated.immediate_request_with_timeout(method, timeout) {
-            Ok(request) => request.header(reqwest::header::ACCEPT, "application/json"),
-            Err(_) => return Err(refused("external-destination-refused")),
+        let connect = if method == reqwest::Method::POST {
+            connection_time(timeout)
+        } else {
+            timeout
         };
+        let mut request =
+            match validated.immediate_request_with_connect_timeout(method, timeout, connect) {
+                Ok(request) => request.header(reqwest::header::ACCEPT, "application/json"),
+                Err(_) => return Err(refused("external-destination-refused")),
+            };
         if let Some(tokens) = &self.tokens {
             let token = match tokens.bearer_token().await {
                 Ok(token) => token,
@@ -770,7 +848,7 @@ pub fn interpret_command(
 /// `None` when no time is left to send it.
 fn run_context(
     request: reqwest::RequestBuilder,
-    attempt: &crate::protocol::FunctionAttempt<'_>,
+    attempt: &FunctionAttempt<'_>,
     deadline: tokio::time::Instant,
 ) -> Option<reqwest::RequestBuilder> {
     let millis = deadline
@@ -836,9 +914,124 @@ fn refused(code: &str) -> CallOutcome {
     CallOutcome::Refused { code: code.into() }
 }
 
-fn unavailable() -> CallOutcome {
+pub(crate) fn unavailable() -> CallOutcome {
     CallOutcome::Retryable {
         code: "external-unavailable".into(),
         retry_after: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn members(value: &impl Serialize) -> Vec<String> {
+        let value = serde_json::to_value(value).unwrap();
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_connection_has_half_of_the_time_and_at_most_five_seconds() {
+        for (call, connection) in [(1, 500), (2, 1_000), (10, 5_000), (30, 5_000)] {
+            assert_eq!(
+                connection_time(Duration::from_secs(call)),
+                Duration::from_millis(connection)
+            );
+        }
+    }
+
+    /// Every member that is written here enters the identity of a connection,
+    /// and a change of it refuses the open runs. A setting that only tunes how
+    /// calls are made has to be taken out in `binding_digest_names`.
+    #[test]
+    fn the_members_that_enter_a_binding_identity_are_named() {
+        let authorization = json!({
+            "tokenEndpoint":"https://issuer.example.test/token", "clientId":"reader",
+            "clientAssertionAudience":"https://issuer.example.test",
+            "signingKeyRef":"secret:file/reader", "resource":"urn:example:directory",
+            "scopes":["directory:read"]
+        });
+        let external: ExternalHttpConfig = serde_json::from_value(json!({
+            "baseUrl":"https://directory.example.test", "paths":["offices"],
+            "queryParameters":["district"], "authorization":authorization,
+            "commandPath":"requests", "responseSchema":{"type":"object"}
+        }))
+        .unwrap();
+        // Without `..`, so that a new member has to be decided here.
+        let ExternalHttpConfig {
+            base_url: _,
+            paths: _,
+            query_parameters: _,
+            authorization: _,
+            command_path: _,
+            response_schema: _,
+            attempt_timeout_milliseconds: _,
+            maximum_response_bytes: _,
+        } = &external;
+        assert_eq!(
+            members(&external),
+            [
+                "attemptTimeoutMilliseconds",
+                "authorization",
+                "baseUrl",
+                "commandPath",
+                "maximumResponseBytes",
+                "paths",
+                "queryParameters",
+                "responseSchema",
+            ]
+        );
+        let function: ServiceFunctionConfig = serde_json::from_value(json!({
+            "baseUrl":"https://functions.example.test", "function":"draft-notice",
+            "authorization":authorization, "hostKeyRef":"secret:file/host-key",
+            "responseSchema":{"type":"object"}
+        }))
+        .unwrap();
+        let ServiceFunctionConfig {
+            base_url: _,
+            function: _,
+            authorization: _,
+            host_key_ref: _,
+            response_schema: _,
+            attempt_timeout_milliseconds: _,
+            maximum_response_bytes: _,
+        } = &function;
+        assert_eq!(
+            members(&function),
+            [
+                "attemptTimeoutMilliseconds",
+                "authorization",
+                "baseUrl",
+                "function",
+                "hostKeyRef",
+                "maximumResponseBytes",
+                "responseSchema",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_binding_identity_counts_a_limit_only_up_to_the_released_maximum() {
+        for (written, counted) in [
+            ((500, 8_192), (500, 8_192)),
+            ((2_000, 65_536), (2_000, 65_536)),
+            ((2_001, 65_537), (2_000, 65_536)),
+            ((120_000, 1_048_576), (2_000, 65_536)),
+        ] {
+            let mut identity = json!({
+                "baseUrl":"https://directory.example.test",
+                "attemptTimeoutMilliseconds":written.0, "maximumResponseBytes":written.1
+            });
+            cap_identity_limits(&mut identity);
+            assert_eq!(
+                identity,
+                json!({
+                    "baseUrl":"https://directory.example.test",
+                    "attemptTimeoutMilliseconds":counted.0, "maximumResponseBytes":counted.1
+                })
+            );
+        }
     }
 }

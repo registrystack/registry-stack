@@ -12,16 +12,16 @@ use registry_casework_client::{
     ReviewCancelRequest, ReviewCreateRequest, ReviewRequestAccepted, ReviewResultResponse,
     ReviewValidationReason,
 };
-use registry_platform_httputil::client::{PrivateKeyJwt, RetryAfter, TokenProvider};
+use registry_platform_httputil::client::{BearerToken, PrivateKeyJwt, RetryAfter, TokenProvider};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    adapters::{refused, retryable, token_failure, valid_key},
+    adapters::{command_input, command_key, product_call, refused, retryable, token_failure},
     own_work::{
         CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
     },
-    protocol::{CallOutcome, CallRequest, CompletionObservation, Operation},
+    protocol::{CallOutcome, CallRequest, CompletionObservation, Operation, ReadyCall},
     store::RESULT_EXPIRED,
 };
 
@@ -129,80 +129,75 @@ impl CaseworkConnection {
         }
     }
 
-    pub(crate) async fn call(&self, request: &CallRequest) -> CallOutcome {
-        let Some(key) = request
-            .idempotency_key
-            .as_deref()
-            .filter(|key| valid_key(key))
-        else {
-            return refused("invalid-command");
-        };
+    /// A command of the producer, signed in. The token goes with the call.
+    pub(crate) async fn ready<'a>(
+        &'a self,
+        request: &'a CallRequest,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        let key = command_key(request)?;
         match request.operation {
             Operation::SubmitReviewRequest => {
-                let Ok(input) =
-                    serde_json::from_value::<ReviewCreateRequest>(request.input.clone())
-                else {
-                    return refused("invalid-command");
-                };
+                let input: ReviewCreateRequest = command_input(request)?;
                 // Casework binds the digest to the producer and to the
                 // subject's source namespace, so a recovered acceptance for
                 // other content or another producer is never taken as this one.
-                let Ok(expected) = submission_digest(&self.producer, &input.subject.source, &input)
-                else {
-                    return refused("invalid-command");
-                };
-                let token = match self.tokens.bearer_token().await {
-                    Ok(token) => token,
-                    Err(error) => return token_failure(&error),
-                };
-                match self
-                    .client
-                    .create_or_recover_review_request(
-                        CaseworkAuth::new(&token, &self.profile),
-                        key,
-                        &input,
-                        &expected,
-                    )
-                    .await
-                {
-                    Ok(answer) => success(answer.value),
-                    Err(error) => match own_work_refusal(&input, &error) {
-                        Some(reason) => refused(reason),
-                        None => failure(error),
-                    },
-                }
+                let expected = submission_digest(&self.producer, &input.subject.source, &input)
+                    .map_err(|_| refused("invalid-command"))?;
+                let token = self.token().await?;
+                Ok(product_call(request.operation, async move {
+                    match self
+                        .client
+                        .create_or_recover_review_request(
+                            CaseworkAuth::new(&token, &self.profile),
+                            key,
+                            &input,
+                            &expected,
+                        )
+                        .await
+                    {
+                        Ok(answer) => success(answer.value),
+                        Err(error) => match own_work_refusal(&input, &error) {
+                            Some(reason) => refused(reason),
+                            None => failure(error),
+                        },
+                    }
+                }))
             }
             Operation::CancelReviewRequest => {
-                let Ok(input) = serde_json::from_value::<CancelReviewInput>(request.input.clone())
-                else {
-                    return refused("invalid-command");
-                };
+                let input: CancelReviewInput = command_input(request)?;
                 let cancellation = ReviewCancelRequest {
                     subject: input.request.subject.clone(),
                     reason: input.reason,
                 };
-                let token = match self.tokens.bearer_token().await {
-                    Ok(token) => token,
-                    Err(error) => return token_failure(&error),
-                };
+                let accepted = input.request;
+                let token = self.token().await?;
                 // A request that already ended answers `already-terminal`
                 // with its result; either answer leaves nothing to withdraw.
-                match self
-                    .client
-                    .cancel_review_request(
-                        CaseworkAuth::new(&token, &self.profile),
-                        &input.request,
-                        key,
-                        &cancellation,
-                    )
-                    .await
-                {
-                    Ok(answer) => success(answer.value),
-                    Err(error) => withdrawal_failure(error),
-                }
+                Ok(product_call(request.operation, async move {
+                    match self
+                        .client
+                        .cancel_review_request(
+                            CaseworkAuth::new(&token, &self.profile),
+                            &accepted,
+                            key,
+                            &cancellation,
+                        )
+                        .await
+                    {
+                        Ok(answer) => success(answer.value),
+                        Err(error) => withdrawal_failure(error),
+                    }
+                }))
             }
-            _ => refused("operation-unbound"),
+            _ => Err(refused("operation-unbound")),
         }
+    }
+
+    async fn token(&self) -> Result<BearerToken, CallOutcome> {
+        self.tokens
+            .bearer_token()
+            .await
+            .map_err(|error| token_failure(&error))
     }
 }
 

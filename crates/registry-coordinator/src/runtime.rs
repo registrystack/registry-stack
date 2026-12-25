@@ -1625,6 +1625,7 @@ impl RuntimeConfig {
                         values.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
                     }
                 }
+                crate::external_http::cap_identity_limits(&mut identity);
                 identity["product"] = json!("external-http");
                 identity["abi"] = json!("coordinator-external-http/v1");
                 identities.insert(name, identity);
@@ -1657,6 +1658,7 @@ impl RuntimeConfig {
                         binding.insert("credential".into(), json!("host-key"));
                     }
                 }
+                crate::external_http::cap_identity_limits(&mut identity);
                 identity["product"] = json!("service-function");
                 identity["abi"] = json!("coordinator-service-function/v1");
                 identities.insert(name, identity);
