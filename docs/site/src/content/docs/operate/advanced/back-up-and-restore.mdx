@@ -334,6 +334,15 @@ adopt refuses, and you restore again without that option. If the original itself
 `bregctl doctor` reports outdated row policies there, repair the original before you take the dump.
 If the original is gone, keep the copy stopped and ask for help.
 
+Adopt the copy with the `bregctl` of the release that built its active package. Upgrade after that.
+`manifest.compiler.release` in the `package.json` of that package names the release. A newer release
+can refuse the older package here and ask for a successor. `apply` then refuses that successor over
+the restored definitions with `apply.package.fingerprint-mismatch`, and sends you back to the adopt.
+
+{/* Evidence: crates/registry-breg/src/instance_claim.rs, InstanceClaimError::PackageRefused;
+    crates/registry-breg/src/package.rs, REBUILD_SUCCESSOR_PATH;
+    crates/registry-bregctl/src/lib.rs, apply.package.fingerprint-mismatch. */}
+
 Use a backup that was taken outside maintenance. A restored database pinned in maintenance needs
 [`migration reconcile`](../../breg-changes/#recover-a-failed-activation) first, and that refuses a
 copy whose definitions the restore changed. Then retire the

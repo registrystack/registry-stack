@@ -209,9 +209,16 @@ Run `plan` in a quiet window. It holds the registry's exclusive lock while it ch
 even when the package is already active. A request that waits longer than
 `operationalTimeouts.recordLockMilliseconds` (5 seconds by default) answers `503`.
 
+When a successor lists no change and nothing else needs a person, as after a change of release, `plan`
+also tries the installation in your database and rolls it back. The trial waits at most 3 seconds for
+each lock and ends after 15 seconds. `apply --unattended` does the same twice. Do not run them during a
+backup with `pg_dump` or a long report, which hold locks that the trial needs.
+
 {/* Evidence: crates/registry-breg/src/migration.rs, acquire_for_verified_package and rehearse_begin;
     crates/registry-breg/src/postgres/context.rs, ACQUIRE_REGISTRY_LOCK;
-    crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS. */}
+    crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS;
+    crates/registry-breg/src/unattended.rs, NeededTrial;
+    crates/registry-breg/src/postgres/interlock.rs, TRIAL_LOCK_TIMEOUT and TRIAL_DEADLINE. */}
 
 Keep `runtime.yaml` pointing at the active package through `plan` and `apply`.
 Replace `<package-digest>` with the digest printed by `bregctl package` for the successor in
@@ -345,12 +352,18 @@ Automated pipelines may run `apply` unattended only when `plan` reports `pending
 `appliesUnattended: true` (`unattendedReasons` empty), which holds only for a repair of row
 policies, an unchanged rebuild or purely additive plain optional fields / encrypted-field
 vocabulary or length widenings with no open submitted Proposal or import run
-that apply would block, no table-locking constraints, and no compiler schema drift.
+that apply would block, no open event of a `url` hook whose answer apply would refuse,
+no table-locking constraints, and no compiler schema drift.
 Runtime-file changes always need a person.
 
-**Across releases a person decides.** When the candidate comes from another release than the active
-package, the answer is yes only for a rebuild of the same source whose packaged files are all the
-same. `database/migration-plan.json` may differ, because it names the package it migrates from, and
+**Across releases a person decides, with one exception.** When the candidate comes from another
+release than the active package, the answer is yes only for a rebuild of the same source with the
+same packaged files and the same schema, after a trial installation in your database changed nothing
+else. From v0.62.0 to v0.63.0 it is always no, because v0.63.0 writes other files and adds a table.
+Read [what a yes does not say](../advanced/upgrade-and-retire/#activate-a-rebuilt-package-without-a-person)
+before you let a deploy job use it.
+
+`database/migration-plan.json` may differ, because it names the package it migrates from, and
 so may the files of an earlier reviewed migration. Every other file that differs is one
 `package-file-changed` reason that names it: a source file, an inventory, a schema or the OpenAPI
 document. When you move to a new release, apply a rebuild with no source change first. Then change
@@ -367,18 +380,37 @@ command before it sends it: a Coordinator run then stops with `prepared-command-
 held for a person when an earlier attempt has an unknown result. Settle such commands before you
 apply, also when the answer is yes.
 
-| `breg.unattended.*` code | Why a person decides |
-| --- | --- |
-| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or a database that is not in the state of the active package: a lost runtime grant, a changed catalog, or an instance claim that names another database. The plan of a successor names these too, because its activation would start over such a database. After a lost grant, find out who took it away. Then run `bregctl apply` with the active package, which gives the grant back, before you apply the successor. How much is compared depends on the releases that built the two packages, as described below |
-| `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
-| `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
-| `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would or may block as `package-changed`, withdrawing its Review |
-| `open-import-runs-affected` | `openImportRuns` counts at least one open import run that apply would block |
-| `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint, index, or added or changed `requiredWhen`/`allowedWhen` rule, non-trivial DDL, or engine schema change |
-| `package-file-changed` | Another release sealed the active package, and the named packaged file differs, is added or is removed |
-| `built-by-another-release` | Another release built the candidate than the `bregctl` that applies it. Build it with this release |
-| `system-grant-changed` | The system apply grant of an Action changed and the Action did not, so the Proposals submitted under its current revision would not apply automatically after the activation. Before you apply, run `bregctl proposal-retention list` with the `bregctl` of the release that serves now, and have each Proposal submitted under that revision applied or cancelled |
-| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change, such as a removed `requiredWhen`/`allowedWhen` rule |
+| `breg.unattended.*` code | Why a person decides | What to do |
+| --- | --- | --- |
+| `initial-activation` | The database has no active package. | A person applies the first package with `--initial`. |
+| `role-mode-change` | `apply` would activate the active package again, to change its database roles or to give back a lost runtime grant. | After a lost grant, find out who took it away. Then run `bregctl apply` with the active package. |
+| `interrupted-activation` | An earlier activation stopped part way, and `apply` would finish it. | Find out why it stopped. Then run `apply` with the same package and without `--unattended`. |
+| `package-not-servable` | The database is not in the state of the active package: a lost runtime grant, a changed catalog, or an instance claim that names another database. The plan of a successor names these too, because its activation would start over such a database. | Repair the database first. To give a lost grant back, run `bregctl apply` with the active package before you apply the successor. How much is compared depends on the releases that built the two packages, as described below. |
+| `reviewed-migration` | The package carries a reviewed migration, or `apply` needs a backup file. | Run the migration yourself, with each `--backup` that `plan` asks for. |
+| `data-backfill-required` | Existing Records need a value for the change. | Fill them with a reviewed migration that you run yourself. |
+| `destructive-or-irreversible` | The change removes or rewrites data that BReg keeps. | Check a fresh backup by restoring it. Then run the change yourself. |
+| `unsupported-change` | This release cannot apply the change to a database in use. | Change the project in another way and build again. |
+| `access-or-disclosure-change` | The change decides who may read, write or receive data, or who may review a Proposal. | Compare the access before and after. |
+| `derived-sql-changed` | The SQL of a derived relation is new or changed. It decides what the derived fields disclose. | Review the SQL. |
+| `record-type-added` | A new Record type brings its own rules on who may read and write it. | Review its access profiles. |
+| `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that `apply` would or may block as `package-changed`, withdrawing its Review. | [Read what happens to open work](#read-what-a-plan-does-to-open-work) before you accept it. |
+| `open-import-runs-affected` | `openImportRuns` counts at least one open import run that `apply` would block. | Finish the run first, or accept that the rest goes into a new run. |
+| `open-hook-answers-refused` | `openHookAnswers` counts pending or leased events of `url` hooks that can answer with a change. BReg refuses an answer that arrives after the activation. | While BReg serves, wait until `bregctl hook list` shows no pending or leased event of these hooks. Then run `plan` again. If BReg is stopped, waiting does not help: start the release that served before, and let the events end. Or accept that somebody makes these changes again. |
+| `lock-or-rewrite-risk` | A new constraint or index, a new field with a check of its own, a wider plain field, or an added or changed `requiredWhen` or `allowedWhen` rule locks a table against writes while PostgreSQL checks or rewrites every row. | Choose a quiet time and apply it yourself. |
+| `unrecognised-statement` | The package generates a statement that this release does not know as safe. It may scan, rewrite or lock a table. | Read the statement that the reason names, and decide. |
+| `engine-schema-change` | The tables that BReg owns would change: the package adds the store for Record timers, or the schema differs in a way that neither the listed changes nor a trial installation explains. | If the reason says that the trial was refused, do not apply. Correct the cause and run `plan` again. If you changed the release and the project together, apply a rebuild of the unchanged project first. |
+| `engine-grants-changed` | The trial installation changed who may use an object, for example because of default privileges in your database. | Find the cause in the database and correct it, or decide to apply. |
+| `text-sorting-changed` | The server now sorts text in another way than when this database recorded it, for example after an update of the operating system. An older index can then miss Records. | An administrator rebuilds the named indexes with `REINDEX`, then runs `ALTER DATABASE ... REFRESH COLLATION VERSION` or `ALTER COLLATION ... REFRESH VERSION`. Then run `plan` again. |
+| `trial-not-finished` | The trial installation was rolled back before its last check, for example because a running backup held a lock. It says nothing about the change. | This is no reason to decide. Run the same command again when the backup has ended, or at a quiet time. If it says this again, do what the reason names. |
+| `package-file-changed` | Another release sealed the active package, and the named packaged file differs, is added or is removed. For `registryRevision`, all files are the same and only the register revision differs. | Compare that file in both packages. For `registryRevision`, run `bregctl generate actions` with each of the two releases, and compare the results. |
+| `release-not-proven` | Another release sealed the active package, the files or the schema differ, and this release has no rehearsed upgrade from there for your PostgreSQL version and role mode. | Compare both packages, and read the release notes. |
+| `feature-not-proven` | The files or the schema differ, and the upgrade rehearsal of this release has no request for a feature that your package uses. | Compare what the named features do before and after, for example on a copy. |
+| `built-by-another-release` | Another release built the candidate than the `bregctl` that applies it. | Build it with this release. |
+| `system-grant-changed` | The system apply grant of an Action changed and the Action did not, so the Proposals submitted under its current revision would not apply automatically after the activation. | Before you apply, run `bregctl proposal-retention list` with the `bregctl` of the release that serves now, and have each Proposal submitted under that revision applied or cancelled. |
+| `timezone-changed` | The registry timezone moves the dates that timers, Actions, statistics and derived relations use. | Check what falls on another day. |
+| `timer-change` | The package changes Record timers, which act on Records you already have. | Read `timerPreviews` in the report. |
+| `statistical-release-hidden` | A changed statistical dataset starts a new series of releases. The earlier ones stay readable by `definitionDigest` until a publisher withdraws them. | Tell the people who use these statistics. |
+| `unclassified-change` | The project changes in a way that this release does not know as safe, such as a removed `requiredWhen` or `allowedWhen` rule, or the two packages could not be compared. | Read the change that the reason names, and decide. |
 
 A pipeline passes `--unattended` to `apply`:
 
@@ -402,8 +434,13 @@ exits with `1`, reports every reason under the same codes and changes nothing. A
 reasons, does what they ask for, and runs `apply` without `--unattended`. When the database changes
 after the answer and before the activation, for example because somebody took a grant away, `apply`
 refuses with `apply.plan.outdated` and starts no activation. An index that it built before then can
-stay in the database. Run `plan` again then. A run that is refused in one of these two ways writes
-no audit entry, so keep the report of the job.
+stay in the database. Run `plan` again then.
+
+Where the answer needs a trial installation, `apply` tries it once more just before the activation.
+If that trial does not finish, for example because a backup started, `apply` refuses with
+`apply.trial.not-finished` and starts no activation. Run the same command again when the backup has
+ended. A run that is refused in one of these three ways writes no audit entry, so keep the report of
+the job.
 
 For a successor, what `plan` compares with the active package depends on the releases that built the
 two packages:
@@ -443,8 +480,10 @@ any of it.
 
 {/* Evidence: crates/registry-bregctl/tests/cli.rs,
     an_unattended_apply_requires_its_operator_reference_and_expected_digest;
-    crates/registry-breg/src/unattended.rs, package_file_reasons, may_differ_across_releases,
-    system_grant_reasons; crates/registry-breg/src/migration.rs, predecessor_state_finding;
+    crates/registry-breg/src/unattended.rs, unattended_reasons, package_file_reasons,
+    may_differ_across_releases, system_grant_reasons, trial_failure_reason, trial_not_run_reason;
+    crates/registry-breg/src/release_steps.rs, RELEASE_STEPS;
+    crates/registry-breg/src/migration.rs, predecessor_state_finding, MigrationError::TrialNotFinished;
     crates/registry-breg/src/postgres/interlock.rs, reconcile_package_runtime_acl_in,
     holds_table_left_out_of;
     crates/registry-breg/src/proposal_retention/activation.rs, submission_admission;
@@ -514,6 +553,15 @@ The count you accept includes them, so it is an upper bound: BReg blocks only th
 Every activation blocks an open run that patches Records, because each `ETag` in its file belongs to the activation that returned it.
 To finish a blocked import, open a new authority and
 [import the remaining lines in a new run](../breg-data/#resume-and-recover-ingestion-runs).
+
+`openHookAnswers` names each `url` hook that can answer with a change and still has events.
+`unfinished` counts its pending and leased events. `deadLettered` counts dead letters that a replay can still send.
+BReg refuses an answer that arrives after the activation, also after a replay, and somebody must then make that change again.
+`--accept-blocked` does not count these events, and an `apply` without `--unattended` does not stop for them.
+So let the pending and leased events end, and replay the dead letters that matter, before you apply.
+
+{/* Evidence: crates/registry-breg/src/open_work_report.rs, OpenHookAnswers, read_open_hook_answers;
+    crates/registry-breg/src/mutation/action.rs, hook.proposal.package-unavailable. */}
 
 The Proposal counts are preliminary. BReg checks the targets of submitted Patches in stages.
 `--accept-blocked` never counts an edit of the target since Submit, because `plan` cannot see it. BReg
