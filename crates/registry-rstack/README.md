@@ -36,6 +36,23 @@ installer or component manager. The installer checks every staged asset against
 the release manifest and `SHA256SUMS`; that checksum comparison alone does not
 authenticate the publisher.
 
+Before it adds or updates a component, `rstack` checks offline that the release
+workflow of this repository signed `SHA256SUMS`. The signature is the file
+`registry-stack-vX.Y.Z-SHA256SUMS.sigstore.json` of the release. Put it into the
+directory you pass to `--asset-dir`. `rstack` stops without any change if the
+file is missing or does not fit. No option turns the check off. The first
+installation from `--asset-dir` goes on without the file and prints
+`Publisher: NOT CHECKED`. JSON reports state `publisher` (`checked` or
+`not-checked`), `signed_at` and `warnings`. `rstack doctor` checks the saved
+signature again. When it is absent or does not fit, doctor names the command
+that saves the published one: `rstack install` of an installed component, or
+`rstack update` to the same release. Both check it first.
+
+The check cannot protect an `rstack` that the installer downloads, also when you
+run the installer again. Use `rstack update`. Before the first installation, do
+the steps in [Check a release](../../docs/site/src/content/docs/operate/advanced/check-a-release.mdx)
+once.
+
 ```sh
 rstack --format json components list
 rstack --format json doctor

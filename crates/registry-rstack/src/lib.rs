@@ -6,6 +6,7 @@ mod cli;
 mod identity;
 pub mod install;
 mod model;
+pub mod publisher;
 pub mod store;
 
 pub use cli::command;

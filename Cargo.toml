@@ -279,6 +279,8 @@ icu_normalizer = { version = "~2.2.0", default-features = false, features = ["co
 icu_properties = { version = "~2.2.0", default-features = false, features = ["compiled_data"] }
 inquire = { version = "0.9.4" }
 ipnet = { version = "2" }
+# The time type of `sigstore-verify`, which compiles it with its defaults.
+jiff = { version = "1", default-features = false, features = ["serde", "std"] }
 # Default features pull an HTTP client for remote $ref resolution and a command
 # line parser for the bundled CLI. Every consumer here compiles schemas it
 # already holds in memory, so neither belongs in the dependency graph.
@@ -360,6 +362,11 @@ serde_norway = { version = "0.9" }
 serde_path_to_error = { version = "0.1" }
 sha2 = { version = "0.11" }
 signal-hook = { version = "0.4" }
+# Checks who signed a release, offline (release/notes/dependency-vetting-sigstore-verify.md).
+# Default features stay off: they add an update client for trust roots and an
+# HTTP client. The exact pin holds, because the crate family changes its API in
+# every minor release.
+sigstore-verify = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"] }
 subtle = { version = "2" }
 tempfile = { version = "3" }
 thiserror = { version = "2" }

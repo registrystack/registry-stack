@@ -30,7 +30,7 @@ class RstackDependencies(unittest.TestCase):
             "registry-platform-oidc",
             "registry-platform-httputil",
             "aws-lc-fips-sys",
-            "aws-lc-rs",
+            "aws-lc-pq-sys",
             "jsonwebtoken",
             "p256",
             "reqwest",
@@ -39,6 +39,14 @@ class RstackDependencies(unittest.TestCase):
             with self.subTest(name=name):
                 tree = CLEAN + f"{name} v1.0.0\n"
                 self.assertEqual([name], MODULE.banned(MODULE.package_names(tree)))
+
+    def test_aws_lc_without_the_fips_module_is_accepted(self) -> None:
+        tree = CLEAN + "aws-lc-rs v1.0.0\naws-lc-sys v0.1.0\n"
+        self.assertEqual([], MODULE.banned(MODULE.package_names(tree)))
+
+    def test_the_fips_module_is_refused_beside_plain_aws_lc(self) -> None:
+        tree = CLEAN + "aws-lc-rs v1.0.0\naws-lc-sys v0.1.0\naws-lc-fips-sys v0.1.0\n"
+        self.assertEqual(["aws-lc-fips-sys"], MODULE.banned(MODULE.package_names(tree)))
 
     def test_similar_names_are_not_refused(self) -> None:
         self.assertEqual([], MODULE.banned(["aws-lcx", "tokio-util-not", "ring", "rustls-webpki"]))

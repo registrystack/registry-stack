@@ -19,6 +19,7 @@ workspace = true
 clap.workspace = true
 fs2.workspace = true
 hex.workspace = true
+jiff.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
@@ -30,11 +31,13 @@ serde_json.workspace = true
 serde_norway.workspace = true
 sha2.workspace = true
 signal-hook.workspace = true
+sigstore-verify.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
-# The launcher is built without the FIPS module and AWS-LC
-# (products/platform/scripts/check-rstack-dependencies.py), so it keeps
-# ureq's own rustls backend on `ring`.
+# The launcher is one plain file, so it must not need the FIPS module, which is
+# a separate library on macOS. It uses AWS-LC only to check release signatures.
+# `ureq` keeps `ring` for HTTPS.
+# products/platform/scripts/check-rstack-dependencies.py enforces this.
 ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
