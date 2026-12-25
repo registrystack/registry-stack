@@ -6855,7 +6855,7 @@ mod tests {
 
     #[cfg(feature = "postgres-test")]
     mod trial_installations {
-        use std::sync::Arc;
+        use std::{fs, path::Path, sync::Arc};
 
         use tokio::{
             io::{AsyncRead, AsyncWrite},
@@ -6865,10 +6865,14 @@ mod tests {
         use tokio_postgres::config::Host;
 
         use super::*;
-        use crate::postgres::{
-            initialize_compiled_registry_state_for_test, install_compiled_schema,
-            migration_ledger::RoleMode, posture_test_support::TestDatabase,
-            RegistryStateTestIdentity,
+        use crate::{
+            compiler::compile_project_with_assets,
+            contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource},
+            postgres::{
+                initialize_compiled_registry_state_for_test, install_compiled_schema,
+                migration_ledger::RoleMode, posture_test_support::TestDatabase,
+                RegistryStateTestIdentity,
+            },
         };
 
         /// An engine table that nothing else in the catalog depends on. A
@@ -6884,35 +6888,46 @@ mod tests {
             ledger: MigrationLedgerEntry,
             /// The digest of the engine table as this version installs it.
             definition: String,
-            /// The table of the first Record type, which holds one row.
+            /// The table of the first Record type.
             records: String,
         }
 
         impl Installed {
             async fn create() -> Self {
-                Self::create_from(&json!({
-                    "apiVersion": crate::compiler::AUTHORING_API_VERSION,
-                    "kind": "BRegProject",
-                    "project": {"id": "trial", "version": "1", "defaultLanguage": "en",
-                        "canonicalBaseIri": "https://authoring.example.test"},
-                    "datasets": {"entries": {}},
-                    "recordTypes": {"entry": {"primaryDataset": "entries", "route": "entries",
-                        "mutationMode": "mutable", "fields": [{"id": "label", "type": "string",
-                            "maximumLength": 64, "classification": "internal"}]}},
-                    "accessProfiles": {"operator": {"default": true, "principalClaim": "principal",
-                        "requiredScopes": "unrestricted", "permissions": {"records": [
-                            {"recordType": "entry", "operations": ["get"],
-                             "readableFields": ["label"], "rowBoundaries": "unrestricted"}]}}},
-                }))
-                .await
+                Self::create_from(&one_record_type()).await
             }
 
+            /// A registry whose first Record type has only text fields and
+            /// holds one row.
             async fn create_from(project: &Value) -> Self {
-                let project = parse_project_json(&serde_json::to_vec(project).unwrap())
-                    .expect("the project parses");
-                let registry = compile_project(&project, &[], CompileProfile::Authoring)
-                    .expect("the project compiles");
+                let installed = Self::install(compile(project)).await;
+                let entity = installed.registry.entities().values().next().unwrap();
+                installed
+                    .administer(&format!(
+                        "INSERT INTO {records} (record_id, active_package_revision{columns})
+                         SELECT pg_catalog.gen_random_uuid(), '{revision}'{values}",
+                        records = installed.records,
+                        columns = entity
+                            .fields
+                            .values()
+                            .map(|field| format!(", {}", field.physical_name))
+                            .collect::<String>(),
+                        revision = installed.current.activation_id,
+                        values = ", 'value'".repeat(entity.fields.len()),
+                    ))
+                    .await;
+                installed
+            }
+
+            async fn install(registry: CompiledRegistry) -> Self {
                 let database = TestDatabase::create(1).await;
+                if registry.ddl().requires_btree_gist {
+                    database
+                        .admin
+                        .batch_execute("CREATE EXTENSION btree_gist")
+                        .await
+                        .expect("the administrator installs the extension");
+                }
                 let (mut migration, migration_task) = database.connect_migration().await;
                 database.provision_policy_roles(&registry).await;
                 install_compiled_schema(&migration, &registry, &database.runtime_role)
@@ -6939,24 +6954,13 @@ mod tests {
                 transaction.rollback().await.unwrap();
                 migration_task.abort();
 
-                let entity = registry.entities().values().next().unwrap();
-                let records = format!("registry_data.{}", entity.physical_table);
                 database
                     .admin
-                    .batch_execute(&format!(
-                        "DROP TABLE {ENGINE_TABLE};
-                         INSERT INTO {records} (record_id, active_package_revision{columns})
-                         SELECT pg_catalog.gen_random_uuid(), '{revision}'{values}",
-                        columns = entity
-                            .fields
-                            .values()
-                            .map(|field| format!(", {}", field.physical_name))
-                            .collect::<String>(),
-                        revision = current.activation_id,
-                        values = ", 'value'".repeat(entity.fields.len()),
-                    ))
+                    .batch_execute(&format!("DROP TABLE {ENGINE_TABLE}"))
                     .await
                     .expect("the administrator prepares the older registry");
+                let entity = registry.entities().values().next().unwrap();
+                let records = format!("registry_data.{}", entity.physical_table);
 
                 // The full catalog was measured before the table was dropped,
                 // so its fingerprint is the one a successor package seals.
@@ -7086,6 +7090,35 @@ mod tests {
                 (catalog, rows.iter().map(|row| row.get(0)).collect())
             }
 
+            /// Begins the successor and installs the engine objects, as an
+            /// activation does.
+            async fn activate(&self) {
+                let mut apply = self.acquire(&self.database.migration_config).await;
+                apply
+                    .begin_successor_package(
+                        &self.registry,
+                        None,
+                        &self.current,
+                        &self.target,
+                        &self.ledger,
+                        None,
+                        None,
+                        &self.catalog,
+                    )
+                    .await
+                    .expect("the successor begins");
+                apply
+                    .reconcile_exact_target_catalog(
+                        &self.registry,
+                        &self.target,
+                        self.transition(),
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .expect("the successor installs the engine objects");
+                apply.release().await.unwrap();
+            }
+
             async fn trial(&self) -> (TrialInstallation, Duration) {
                 self.trial_of(&self.target, &[self.engine_table()]).await
             }
@@ -7145,6 +7178,144 @@ mod tests {
             }
         }
 
+        fn one_record_type() -> Value {
+            json!({
+                "apiVersion": crate::compiler::AUTHORING_API_VERSION,
+                "kind": "BRegProject",
+                "project": {"id": "trial", "version": "1", "defaultLanguage": "en",
+                    "canonicalBaseIri": "https://authoring.example.test"},
+                "datasets": {"entries": {}},
+                "recordTypes": {"entry": {"primaryDataset": "entries", "route": "entries",
+                    "mutationMode": "mutable", "fields": [{"id": "label", "type": "string",
+                        "maximumLength": 64, "classification": "internal"}]}},
+                "accessProfiles": {"operator": {"default": true, "principalClaim": "principal",
+                    "requiredScopes": "unrestricted", "permissions": {"records": [
+                        {"recordType": "entry", "operations": ["get"],
+                         "readableFields": ["label"], "rowBoundaries": "unrestricted"}]}}},
+            })
+        }
+
+        /// A project with `count` Record types. Each has ten fields and an
+        /// index, and two access profiles reach it.
+        fn record_types(count: usize) -> Value {
+            let fields = json!([
+                {"id": "tenant", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal"},
+                {"id": "label", "type": "string", "maximumLength": 64, "required": true,
+                    "classification": "internal"},
+                {"id": "notes", "type": "text", "maximumLength": 500, "classification": "internal"},
+                {"id": "amount", "type": "int64", "classification": "internal"},
+                {"id": "price", "type": "decimal", "precision": 8, "scale": 2,
+                    "minimum": "0.00", "maximum": "999999.99", "classification": "internal"},
+                {"id": "opened-on", "type": "date", "classification": "internal"},
+                {"id": "observed-at", "type": "timestamp", "classification": "internal"},
+                {"id": "enabled", "type": "boolean", "classification": "internal"},
+                {"id": "color", "type": "vocabulary-code", "vocabulary": "colors",
+                    "classification": "internal"},
+                {"id": "parent", "type": "reference", "target": "entry-0",
+                    "classification": "internal"},
+            ]);
+            let names: Vec<&str> = fields
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field["id"].as_str().unwrap())
+                .collect();
+            let entries = |operations: &[&str], writable: &[&str]| -> Vec<Value> {
+                (0..count)
+                    .map(|index| {
+                        json!({"recordType": format!("entry-{index}"), "operations": operations,
+                            "readableFields": names, "writableFields": writable,
+                            "filterableFields": ["label"], "sortableFields": ["label"],
+                            "rowBoundaries": [
+                                {"field": "tenant", "claim": "tenant", "operator": "equals"}]})
+                    })
+                    .collect()
+            };
+            let editor = entries(&["create", "get", "list", "patch"], &names);
+            let reader = entries(&["get", "list"], &[]);
+            let mut project = one_record_type();
+            project["vocabularies"] = json!({"colors": {"values": ["red", "blue"]}});
+            project["recordTypes"] = (0..count)
+                .map(|index| {
+                    let name = format!("entry-{index}");
+                    let entity = json!({"primaryDataset": "entries", "route": name,
+                        "mutationMode": "mutable", "fields": fields,
+                        "indexes": [{"id": "by-label", "fields": ["label"]}]});
+                    (name, entity)
+                })
+                .collect();
+            project["accessProfiles"] = json!({
+                "editor": {"default": true, "principalClaim": "principal",
+                    "requiredScopes": ["entries:write"], "permissions": {"records": editor}},
+                "reader": {"principalClaim": "principal",
+                    "requiredScopes": ["entries:read"], "permissions": {"records": reader}},
+            });
+            project
+        }
+
+        fn compile(project: &Value) -> CompiledRegistry {
+            let project = parse_project_json(&serde_json::to_vec(project).unwrap())
+                .expect("the project parses");
+            compile_project(&project, &[], CompileProfile::Authoring).expect("the project compiles")
+        }
+
+        /// Compiles the project at `path` in this repository, with its modules
+        /// and their plans. A project with a package identity compiles as the
+        /// package of an operator does.
+        fn compile_directory(path: &str) -> CompiledRegistry {
+            let project = parse_project_yaml(&read(&format!("{path}/registry.yaml"))).unwrap();
+            let mut assets = plans(path, None);
+            let mut modules = Vec::new();
+            for name in names_in(&format!("{path}/modules")) {
+                let path = format!("{path}/modules/{name}");
+                let module = parse_module_yaml(&read(&format!("{path}/module.yaml"))).unwrap();
+                assets.extend(plans(&path, Some(&module.id)));
+                modules.push(module);
+            }
+            let profile = match project.package {
+                Some(_) => CompileProfile::Production,
+                None => CompileProfile::Authoring,
+            };
+            compile_project_with_assets(&project, &modules, &assets, profile)
+                .unwrap_or_else(|error| panic!("{path}: {error}"))
+        }
+
+        fn plans(path: &str, module: Option<&str>) -> Vec<ModuleAssetSource> {
+            names_in(&format!("{path}/plans"))
+                .into_iter()
+                .map(|name| ModuleAssetSource {
+                    module: module.map(str::to_owned),
+                    path: format!("plans/{name}"),
+                    bytes: read(&format!("{path}/plans/{name}")),
+                })
+                .collect()
+        }
+
+        fn in_repository(path: &str) -> std::path::PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path)
+        }
+
+        fn read(path: &str) -> Vec<u8> {
+            fs::read(in_repository(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+        }
+
+        /// The sorted names in a directory, none if it does not exist.
+        fn names_in(path: &str) -> Vec<String> {
+            let directory = in_repository(path);
+            if !directory.exists() {
+                return Vec::new();
+            }
+            let mut names: Vec<String> = fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
         /// Each failure as one line, in the order the trial reports them.
         fn failures(outcome: &TrialInstallation) -> Vec<String> {
             let TrialInstallation::Failed(failures) = outcome else {
@@ -7187,34 +7358,110 @@ mod tests {
                 assert!(matches!(outcome, TrialInstallation::Passed), "{outcome:?}");
 
                 // The activation accepts the same target.
-                let mut apply = installed
-                    .acquire(&installed.database.migration_config)
-                    .await;
-                apply
-                    .begin_successor_package(
-                        &installed.registry,
-                        None,
-                        &installed.current,
-                        &installed.target,
-                        &installed.ledger,
-                        None,
-                        None,
-                        &installed.catalog,
-                    )
-                    .await
-                    .expect("the successor begins");
-                apply
-                    .reconcile_exact_target_catalog(
-                        &installed.registry,
-                        &installed.target,
-                        installed.transition(),
-                        Duration::from_secs(60),
-                    )
-                    .await
-                    .expect("the successor installs the engine objects");
-                apply.release().await.unwrap();
+                installed.activate().await;
                 installed.database.cleanup().await;
             }
+        }
+
+        /// Runs a trial and then the activation for each project, and names
+        /// every project whose trial does not pass.
+        async fn assert_trials_pass(projects: Vec<(String, CompiledRegistry)>) {
+            let mut others = Vec::new();
+            for (name, registry) in projects {
+                let installed = Installed::install(registry).await;
+                match installed.trial().await {
+                    (TrialInstallation::Passed, _) => installed.activate().await,
+                    (outcome, _) => others.push(format!("{name}: {outcome:#?}")),
+                }
+                installed.database.cleanup().await;
+            }
+            assert!(others.is_empty(), "{}", others.join("\n"));
+        }
+
+        #[tokio::test]
+        async fn a_trial_passes_for_every_project_with_rebuild_requests() {
+            let path = "products/breg/contracts/rebuild-requests.yaml";
+            let requests = registry_platform_yaml::Reader::new(path)
+                .scan(&read(path))
+                .expect("the file is YAML")
+                .expect("the file is not empty")
+                .to_json_value();
+            let projects = requests["projects"].as_array().unwrap();
+            assert!(!projects.is_empty());
+            assert_trials_pass(
+                projects
+                    .iter()
+                    .map(|project| project["path"].as_str().unwrap())
+                    .map(|path| (path.to_owned(), compile_directory(path)))
+                    .collect(),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_passes_for_imports_attachments_timers_and_generated_identifiers() {
+            let mut imports = one_record_type();
+            imports["recordTypes"]["entry"]["batch"] =
+                json!({"maximumItems": 3, "maximumBytes": 8192});
+            let entries = &mut imports["accessProfiles"]["operator"]["permissions"]["records"][0];
+            entries["operations"] = json!(["get", "import"]);
+            entries["writableFields"] = json!(["label"]);
+            let mut projects = vec![("imports".to_owned(), compile(&imports))];
+            projects.extend(
+                [
+                    "products/breg/examples/required-attachment",
+                    "products/breg/examples/future-activation",
+                    "products/breg/acceptance/generated-identifiers",
+                ]
+                .map(|path| (path.to_owned(), compile_directory(path))),
+            );
+            assert_trials_pass(projects).await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_passes_for_one_ten_and_fifty_record_types() {
+            assert_trials_pass(
+                [1, 10, 50]
+                    .map(|count| {
+                        (
+                            format!("{count} Record types"),
+                            compile(&record_types(count)),
+                        )
+                    })
+                    .into(),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_names_the_list_of_prepared_indexes_when_it_adopts_one() {
+            let installed = Installed::create().await;
+            let index = crate::mutation::INDEXES[0];
+            let recorded = installed
+                .database
+                .admin
+                .execute(
+                    "INSERT INTO registry_internal.registry_prepared_indexes
+                         (index_name, table_name, package_digest, statement_sha256, definition, state)
+                     SELECT i.indexrelid::regclass::text, i.indrelid::regclass::text, $2, $3,
+                            pg_catalog.pg_get_indexdef(i.indexrelid), 'prepared'
+                       FROM pg_catalog.pg_index i
+                      WHERE i.indexrelid = $1::text::regclass",
+                    &[
+                        &format!("{}.{}", index.schema, index.name),
+                        &installed.target.package_digest,
+                        &statement_checksum(index.statement),
+                    ],
+                )
+                .await
+                .unwrap();
+            assert_eq!(recorded, 1);
+            let (outcome, _) = installed.trial().await;
+            assert_eq!(
+                failures(&outcome),
+                ["rows registry_internal.registry_prepared_indexes"]
+            );
+            installed.database.cleanup().await;
         }
 
         #[tokio::test]
