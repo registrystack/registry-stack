@@ -630,8 +630,8 @@ async fn assert_reapply_preserves_schema_and_work(
         .get(0);
     assert!(!before["runs"].as_array().unwrap().is_empty());
     assert!(!before["jobs"].as_array().unwrap().is_empty());
-    assert_eq!(before["ledger"], json!([12]));
-    assert_eq!(before["schemaVersion"], 12);
+    assert_eq!(before["ledger"], json!([13]));
+    assert_eq!(before["schemaVersion"], 13);
     for _ in 0..2 {
         deployment::apply(migration, runtime, workflows, &[], None)
             .await
@@ -1072,7 +1072,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(checked["databaseId"], "router-test");
     assert_eq!(checked["workflowsDigest"], workflows_digest);
     assert_eq!(checked["workflows"], json!({"delayed-follow-up": digest}));
-    assert_eq!(checked["schemaVersion"], 12);
+    assert_eq!(checked["schemaVersion"], 13);
     assert_eq!(checked["runtimeRole"], role);
     assert_eq!(checked["active"]["roleMode"], "split");
     status_doc["deployment"]["runtimeRole"] = json!("wrong_runtime_role");
@@ -1290,13 +1290,13 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         (
             format!("ALTER TABLE {namespace}.control DROP CONSTRAINT control_schema_version_check;
                      UPDATE {namespace}.control SET schema_version=11"),
-            format!("UPDATE {namespace}.control SET schema_version=12;
-                     ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=12)"),
+            format!("UPDATE {namespace}.control SET schema_version=13;
+                     ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=13)"),
             "restore the complete backup",
         ),
         (
-            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(13)"),
-            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=13"),
+            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(14)"),
+            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=14"),
             "restore the complete backup",
         ),
         (
@@ -5485,7 +5485,13 @@ async fn prior_layouts_cannot_be_planned_or_activated_over_existing_work() {
             'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY step) FROM {ns}.jobs j))"
     );
     // An earlier layout with an empty work list is still not an empty installation.
-    for (version, ledger) in [(11, "(11)"), (10, "(10)"), (9, "(8),(9)"), (8, "(8)")] {
+    for (version, ledger) in [
+        (12, "(12)"),
+        (11, "(11)"),
+        (10, "(10)"),
+        (9, "(8),(9)"),
+        (8, "(8)"),
+    ] {
         f.admin
             .batch_execute(&format!(
                 "ALTER TABLE {ns}.control DROP CONSTRAINT control_schema_version_check;
@@ -7353,6 +7359,209 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
             "{caller_text} logged: {seen:#?}"
         );
     }
+    drop(migration);
+    f.stop().await;
+}
+
+/// The reference of a case is in the answers to the operators of its workflow
+/// and nowhere else: not with the requester, in another workflow, the counts,
+/// the diagnosis, the metrics, the service log, a refusal or the journal.
+#[tokio::test]
+async fn a_case_reference_reaches_only_the_operators_of_its_workflow() {
+    const HEADER: &str = "Registry-Case-Reference";
+    const REFERENCE: &str = "AP-2026-00017";
+    let mut f = TwoFlowFixture::start().await;
+    let source = f.delayed_project.join("workflow.yaml");
+    let project = fs::read_to_string(&source).unwrap();
+    let field = "      sendAfter:\n        type: string\n        format: date-time\n";
+    let start = "workflow:\n  input:\n    typeRef: workflow-input\n";
+    assert_eq!(
+        (
+            project.matches(field).count(),
+            project.matches(start).count()
+        ),
+        (1, 1)
+    );
+    let project = project
+        .replace(field, &format!("{field}      number:\n        type: string\n        pattern: '^[A-Z]{{2}}-'\n        maxLength: 20\n"))
+        .replace(start, &format!("{start}  caseReference:\n    path: /number\n    label: Application number\n"));
+    fs::write(&source, project).unwrap();
+
+    let [port, metrics_port] = [next_service_port(), next_service_port()];
+    let origin = format!("http://127.0.0.1:{port}");
+    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    f.doc["deployment"]["metricsListener"] = json!({"bind": format!("127.0.0.1:{metrics_port}")});
+    let delayed = f.pin(&f.delayed_project, "delayed");
+    let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
+    let audit = f.doc["deployment"]["auditFile"].clone();
+    let journal = f.root_path.join("service-audit.jsonl");
+    f.doc["deployment"]["auditFile"] = json!(journal);
+    let (service_path, _, _) =
+        f.runtime("service.yaml", json!([delayed.clone(), governed.clone()]));
+    f.doc["deployment"]["auditFile"] = audit;
+    let (_, runtime, workflows) = f.runtime("both.yaml", json!([delayed, governed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let http = registry_platform_httputil::reqwest_client();
+    let mut child = spawn_service(&service_path, false);
+    let mut lines = stderr_lines(&mut child);
+    let mut seen = Vec::new();
+    await_service_start(&mut lines, &mut seen).await;
+    probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
+        .await
+        .unwrap_or_else(|diagnostic| panic!("service was not ready: {diagnostic}"));
+
+    let requester = f.token("producer-a", "owner-a", "coordinator:start");
+    let operator = f.token("operator-a", "operator-a", "coordinator:operate");
+    let of_both = f.token("operator", "operator", "coordinator:operate");
+    let elsewhere = f.token(
+        "deployment-operator",
+        "deployment-operator",
+        "coordinator:operate",
+    );
+    let send_after = (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339();
+    let application = "00000000-0000-4000-8000-000000000001";
+    let mut runs = vec![];
+    for (key, number) in [("fits", REFERENCE), ("does-not-fit", "AP-Ada Lovelace")] {
+        let (status, run) = start_run(
+            &http,
+            &origin,
+            &requester,
+            key,
+            DELAYED,
+            json!({"applicationId": application, "sendAfter": send_after, "number": number}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "a start is never refused for its reference: {run}"
+        );
+        assert_eq!(run["caseReference"], Value::Null, "{run}");
+        runs.push(run["runId"].as_str().unwrap().to_owned());
+    }
+    let [run, unfit] = runs.try_into().unwrap();
+
+    let answer = async |credential: &str, path: &str, search: &[&[u8]]| {
+        let mut request = http.get(format!("{origin}{path}")).bearer_auth(credential);
+        for value in search {
+            request = request.header(HEADER, *value);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let label = "Application number";
+    for (credential, shown, unshown) in [
+        (
+            &operator,
+            json!({"label": label, "value": REFERENCE}),
+            json!({"label": label, "value": null}),
+        ),
+        (&requester, Value::Null, Value::Null),
+    ] {
+        for (run, expected) in [(&run, &shown), (&unfit, &unshown)] {
+            let (_, status) = answer(credential, &format!("/v1/runs/{run}"), &[]).await;
+            assert_eq!(&status["caseReference"], expected);
+        }
+        let (_, list) = answer(credential, "/v1/runs", &[]).await;
+        let listed: Vec<_> = list["runs"].as_array().unwrap().iter().collect();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|run| run["caseReference"] == shown));
+    }
+    let (_, inspection) = answer(&operator, &format!("/v1/runs/{run}/inspect"), &[]).await;
+    assert_eq!(inspection["run"]["caseReference"]["value"], REFERENCE);
+
+    for credential in [&operator, &of_both] {
+        let (status, found) = answer(credential, "/v1/runs", &[REFERENCE.as_bytes()]).await;
+        assert_eq!(status, 200, "{found}");
+        assert_eq!(found["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(found["runs"][0]["runId"], json!(run));
+    }
+    let nothing = json!({"runs": []});
+    for (credential, path, search) in [
+        (&elsewhere, "/v1/runs", REFERENCE),
+        (&operator, "/v1/runs", "AP-2026-0001"),
+        (
+            &of_both,
+            "/v1/runs?workflow=governed-action-follow-up",
+            REFERENCE,
+        ),
+    ] {
+        assert_eq!(
+            answer(credential, path, &[search.as_bytes()]).await,
+            (200, nothing.clone())
+        );
+    }
+    let (status, refusal) = answer(&requester, "/v1/runs", &[REFERENCE.as_bytes()]).await;
+    assert_eq!(
+        (status, &refusal["code"]),
+        (403, &json!("operation.not-authorized"))
+    );
+
+    let lists = || {
+        audit_entries_for_action(&journal, "list", false)
+            .unwrap()
+            .len()
+    };
+    let before = lists();
+    let too_long = "9".repeat(65);
+    for search in [
+        &[REFERENCE.as_bytes(), REFERENCE.as_bytes()][..],
+        &[REFERENCE.as_bytes(), b"AP-2"],
+        &[too_long.as_bytes()],
+        &[b""],
+        &[b"AP 17"],
+        &["Zoé".as_bytes()],
+    ] {
+        let (status, refusal) = answer(&operator, "/v1/runs", search).await;
+        assert_eq!((status, &refusal["code"]), (400, &json!("request.invalid")));
+        let text = refusal.to_string();
+        assert!(text.contains(HEADER) && text.contains("1 to 64"), "{text}");
+        for value in [REFERENCE, "AP-2", "AP 17", "Zo", "999"] {
+            assert!(!text.contains(value), "{text}");
+        }
+    }
+    let in_the_address = format!("/v1/runs?caseReference={REFERENCE}");
+    let (status, _) = answer(&operator, &in_the_address, &[]).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        lists(),
+        before,
+        "a malformed search is refused before it is one"
+    );
+
+    let mut elsewhere_read =
+        vec![scrape_metrics(&http, &format!("http://127.0.0.1:{metrics_port}")).await];
+    for path in ["/v1/run-counts", "/v1/doctor"] {
+        let (status, body) = answer(&of_both, path, &[]).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        elsewhere_read.push(body.to_string());
+    }
+    let (_, history) = answer(&operator, &format!("/v1/runs/{run}/history"), &[]).await;
+    elsewhere_read.push(history.to_string());
+
+    stop_service(&mut child).await;
+    while let Some(line) = lines.recv().await {
+        seen.push(line);
+    }
+    elsewhere_read.push(seen.concat());
+    elsewhere_read.push(fs::read_to_string(&journal).unwrap());
+    for text in &elsewhere_read {
+        for value in [REFERENCE, "AP-2026-0001", "Ada Lovelace"] {
+            assert!(!text.contains(value), "{text}");
+        }
+    }
+    let searches = audit_entries_for_action(&journal, "list", false).unwrap();
+    let searches = searches
+        .iter()
+        .filter(|entry| entry["record"].get("caseReferenceRef").is_some());
+    assert_eq!(
+        searches.count(),
+        6,
+        "five answered searches and one refused"
+    );
     drop(migration);
     f.stop().await;
 }

@@ -83,6 +83,9 @@ pub struct Workflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<ActingFor>,
     pub input: Value,
+    /// The field of the start that operators know a case by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_reference: Option<crate::case_reference::CaseReferenceField>,
     pub connections: BTreeMap<String, String>,
     pub functions: BTreeMap<String, FunctionDefinition>,
     pub operations: BTreeMap<String, ResolvedOperation>,
@@ -884,6 +887,8 @@ struct Snapshot {
 #[derive(Default)]
 pub(crate) struct SnapshotSummary {
     pub workflow_label: Option<String>,
+    /// The name of the field that operators know the case by.
+    pub case_reference_label: Option<String>,
     /// Step metadata by step, for `step_label`.
     pub steps: BTreeMap<String, Value>,
     /// The office that a stopped run belongs to: the one of the run limit, or
@@ -961,6 +966,8 @@ pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<S
     struct FrozenWorkflow {
         #[serde(default)]
         presentation: FrozenPresentation,
+        #[serde(default, rename = "caseReference")]
+        case_reference: Option<FrozenReference>,
         #[serde(default, rename = "deadlineFollowUp")]
         deadline_follow_up: Option<FrozenWork>,
         #[serde(default, rename = "followUp")]
@@ -980,6 +987,10 @@ pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<S
     #[derive(Deserialize)]
     struct FrozenCompletion {
         step: String,
+    }
+    #[derive(Deserialize)]
+    struct FrozenReference {
+        label: String,
     }
     #[derive(Deserialize)]
     struct FrozenWork {
@@ -1015,6 +1026,7 @@ pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<S
     Ok(SnapshotSummary {
         connections,
         workflow_label: frozen.workflow.presentation.label,
+        case_reference_label: frozen.workflow.case_reference.map(|field| field.label),
         steps: frozen.workflow.presentation.steps,
         office: work.map(|work| work.office),
         offices: frozen.workflow.presentation.offices,
@@ -1355,6 +1367,7 @@ impl Definition {
         // snapshot is not, so an admitted run never fails on a stricter check.
         let mut findings = check_mappings(&definition.workflow);
         findings.extend(crate::event_trigger::mapping_findings(&definition.workflow));
+        findings.extend(crate::case_reference::findings(&definition.workflow));
         findings.extend(crate::mapping_check::check_confirmations(
             &definition.workflow,
         ));
@@ -1814,6 +1827,9 @@ impl Definition {
         }
         if let Some(source) = &self.workflow.acting_for {
             report["actingFor"] = serde_json::json!(source);
+        }
+        if let Some(reference) = &self.workflow.case_reference {
+            report["caseReference"] = reference.describe();
         }
         if let Some(deadline) = &self.workflow.service_deadline {
             report["serviceDeadlineSeconds"] = serde_json::json!(deadline.seconds);
@@ -3616,6 +3632,9 @@ fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
     }
     if let Some(source) = &flow.acting_for {
         semantic["actingFor"] = serde_json::json!(source);
+    }
+    if let Some(reference) = &flow.case_reference {
+        semantic["caseReference"] = serde_json::json!(reference.path);
     }
     if !flow.correction_routes.is_empty() {
         semantic["correctionRoutes"] = serde_json::json!(flow.correction_routes);

@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-21`), numbered operator obligations (1 to 21), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-42`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-22`), numbered operator obligations (1 to 21), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-43`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -629,6 +629,27 @@ A hold that stands already is left alone, with its audit record, its times and t
     crates/registry-compact/src/packages.rs a_held_product_stays_held_when_it_is_started_again,
     every_product_that_can_be_named_for_a_hold_is_held. */}
 
+### `COORDINATOR-INV-22`: only the operators of a workflow see the reference of a case
+
+A workflow has no case reference unless its owner names one field of the start (`workflow.caseReference`). Coordinator reads that field once, in the transaction that admits the case, and never from a later answer. A value outside 1 to 64 ASCII letters, digits and `. _ : / # -` is left out, and the start goes on.
+
+- **Who sees it**: a caller with an operator profile of this workflow, in the run list, the status and the inspection. A requester reads `null`, whether or not the workflow names a field.
+- **Where it is stored**: sealed with the state key and bound to its case, like the input. Beside it stands a keyed value for the search, which depends on the database identity and the workflow. The same reference in two workflows has two different keyed values. Retention erases both in the same transaction as the payload.
+- **Search**: only the whole reference finds a case. A case of a workflow outside the caller's policy answers like a reference that does not exist, and the index starts with the workflow. Over HTTP the reference is in the `Registry-Case-Reference` header, not in the address.
+- **Audit**: the journal records every search of the right form before it runs, also one that is refused for the caller, with a keyed value and never the reference. A malformed search is refused before that, reads nothing and is not recorded. Without a journal there is no search.
+- **Nowhere else**: the reference is not in counts, `doctor`, the history, metrics, the service log, refusals or cursors.
+
+{/* Evidence: crates/registry-coordinator/src/case_reference.rs;
+    crates/registry-coordinator/src/store/case_reference.rs case_reference_of, case_reference_key, shown_case_reference;
+    crates/registry-coordinator/src/store/recovery.rs visible_to, list_owned_page, retain_terminal;
+    crates/registry-coordinator/src/http.rs searched_case_reference;
+    crates/registry-coordinator/tests/deployment_postgres.rs a_case_reference_reaches_only_the_operators_of_its_workflow;
+    crates/registry-coordinator/tests/run_find_postgres.rs a_reference_is_read_once_at_the_start_and_only_operators_see_it,
+    a_search_for_a_reference_tells_nothing_of_another_workflow, retention_erases_a_reference_with_the_payload;
+    crates/registry-coordinator/tests/recovery_audit.rs every_search_for_a_reference_is_in_the_journal_and_the_reference_is_not;
+    crates/registry-coordinator/src/event_trigger_tests.rs a_start_that_comes_again_after_a_restore_sends_the_same_command;
+    crates/registry-coordinator-client/tests/http.rs a_search_for_a_case_stays_out_of_the_address_and_must_be_answered. */}
+
 ### Corrections and decision times
 
 On a correction route, Coordinator checks the identity and revision of the Record before asking for another review.
@@ -961,6 +982,15 @@ A copy that is noticed holds the commands in doubt that it knows. A command whos
 {/* Evidence: crates/registry-coordinator/src/store/sent.rs a_command_repeats_itself_only_while_the_service_recognises_the_key;
     crates/registry-coordinator/src/worker.rs repeat_declared;
     crates/registry-coordinator/tests/support/declared_repeat.rs a_kill_after_the_send_leaves_only_a_declared_command_to_itself, a_doubt_ends_with_a_person_and_never_as_failed, another_caller_or_another_database_leaves_the_command_to_a_person, a_changed_word_never_makes_an_open_command_go_for_longer, a_clock_that_went_back_leaves_the_command_to_a_person, a_restore_hold_stops_a_repeat_that_is_due, a_cancelled_command_does_not_go_again_by_itself. */}
+
+### `COORDINATOR-RES-43`: a case reference can lead to a person
+
+- **Condition**: the owner of a procedure names a field with `workflow.caseReference`. An operator can look up an application number in another system. A pattern cannot tell an application number from a national ID of the same form, so the checker cannot stop a wrong choice.
+- **Consequence**: the operators of this workflow learn who a case is about, or read an ID that they do not need. An operator who already knows a number learns whether it has a case here. Somebody who reads the database sees which cases of one workflow share a reference, but not the reference. A list without a search shows the references of up to 100 cases on each page, and the journal does not say that it did. The keyed value of a search stays in the journal after retention erased the case, so somebody with the audit key can confirm a guessed number. Backups keep the sealed value until they are deleted, also after retention erased the case.
+- **Mitigation**: the reference is off by default. Read the line that `check` prints with the person who knows the form, and never name a field for a name, a birth date or a national ID. Keep `operatorProfiles` small. Watch `caseReferenceRef` in the journal for a caller who searches more than the work needs, and look at who pages through the whole list. After a restore, run `retain` again for the cases that were erased since the backup. If a wrong field was chosen, package a version without it: the cases that started before keep their reference until retention erases them.
+
+{/* Evidence: crates/registry-coordinator/src/case_reference.rs findings, render;
+    crates/registry-coordinator/tests/recovery_audit.rs every_search_for_a_reference_is_in_the_journal_and_the_reference_is_not. */}
 
 ## Report a vulnerability
 

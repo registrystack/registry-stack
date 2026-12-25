@@ -28,7 +28,7 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn status() -> Value {
-    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null,"stoppedAt":null,"workflowLabel":null,"officeLabel":null,"followUpRecordedAt":null})
+    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null,"stoppedAt":null,"workflowLabel":null,"officeLabel":null,"followUpRecordedAt":null,"caseReference":null})
 }
 fn inspection() -> Value {
     json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"retryAuthorized":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
@@ -157,6 +157,8 @@ struct Fixture {
     seen: Seen,
     reply: Arc<Mutex<Reply>>,
     script: Arc<Mutex<VecDeque<Reply>>>,
+    /// The header of each search for a case.
+    searched: Arc<Mutex<Vec<String>>>,
     wait: Duration,
 }
 async fn handle(
@@ -178,6 +180,10 @@ async fn handle(
             .map(|v| v.to_str().unwrap().to_string()),
         body,
     ));
+    for value in headers.get_all("registry-case-reference") {
+        let value = value.to_str().unwrap().to_owned();
+        f.searched.lock().unwrap().push(value);
+    }
     tokio::time::sleep(f.wait).await;
     let scripted = f.script.lock().unwrap().pop_front();
     let (status, media, body) = scripted.unwrap_or_else(|| f.reply.lock().unwrap().clone());
@@ -215,6 +221,7 @@ impl Server {
                 value.to_string(),
             ))),
             script: Arc::default(),
+            searched: Arc::default(),
             wait,
         };
         let app = Router::new().fallback(handle).with_state(fixture.clone());
@@ -2325,6 +2332,66 @@ async fn office_filters_only_request_visible_open_handovers() {
         ));
     }
     assert_eq!(server.count(), 1);
+}
+
+#[tokio::test]
+async fn a_search_for_a_case_stays_out_of_the_address_and_must_be_answered() {
+    let referring = |reference: Value| {
+        let mut run = status();
+        run["caseReference"] = reference;
+        run
+    };
+    let labelled = |value: Value| referring(json!({"label":"Application number","value":value}));
+    let found = labelled(json!("AP/2026-17#a"));
+    let server = Server::new(json!({"runs":[found.clone()]})).await;
+    let client = server.client();
+    let query = RunListQuery::new(1).with_case_reference("AP/2026-17#a");
+    assert!(!format!("{query:?}").contains("2026"), "{query:?}");
+
+    let page = client.list_page(&token(), &query).await.unwrap().value;
+    assert_eq!(serde_json::to_value(&page.runs[0]).unwrap(), found);
+    assert_eq!(
+        server.fixture.seen.lock().unwrap()[0].1,
+        "/deployment/v1/runs?limit=1"
+    );
+
+    // Without the header the list is not filtered. It is never shown as found.
+    for run in [
+        status(),
+        labelled(Value::Null),
+        labelled(json!("AP/2026-17")),
+    ] {
+        server.answer(200, "application/json", &json!({"runs":[run]}).to_string());
+        let refused = client.list_page(&token(), &query).await.err().unwrap();
+        assert!(matches!(
+            refused,
+            CoordinatorClientError::Protocol {
+                failure:
+                    registry_coordinator_client::CoordinatorProtocolFailure::CaseReferenceUnanswered,
+                ..
+            }
+        ));
+        let says = refused.to_string();
+        assert!(says.contains("does not show the reference"), "{says}");
+        assert!(!says.contains("AP/2026"), "{says}");
+        assert!(client
+            .list_page(&token(), &RunListQuery::new(1))
+            .await
+            .is_ok());
+    }
+    let searched = server.fixture.searched.lock().unwrap().clone();
+    assert_eq!(searched, ["AP/2026-17#a"; 4], "only a search sends it");
+
+    let before = server.count();
+    for value in ["", "AP 17", "AP-17\n", "é", "a,b", &"9".repeat(65)] {
+        let query = RunListQuery::new(1).with_case_reference(value);
+        let refused = client.list_page(&token(), &query).await.err().unwrap();
+        assert!(matches!(
+            refused,
+            CoordinatorClientError::InvalidRequest { .. }
+        ));
+    }
+    assert_eq!(server.count(), before);
 }
 
 #[tokio::test]

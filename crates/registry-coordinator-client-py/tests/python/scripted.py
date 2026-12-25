@@ -38,6 +38,7 @@ STATUS = {
     "workflowLabel": None,
     "officeLabel": None,
     "followUpRecordedAt": None,
+    "caseReference": None,
 }
 INSPECTION = {
     "run": STATUS,
@@ -113,6 +114,7 @@ class _Handler(BaseHTTPRequestHandler):
             "path": self.path,
             "authorization": self.headers.get("authorization", ""),
             "idempotency_key": self.headers.get("idempotency-key", ""),
+            "case_reference": self.headers.get("registry-case-reference", ""),
             "content_type": self.headers.get("content-type", ""),
             "body": self.rfile.read(length).decode("utf-8"),
         })

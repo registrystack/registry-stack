@@ -1612,6 +1612,23 @@ The pack binds the report to an earlier assignment and restricts which query fie
     crates/registry-coordinator/tests/activity_library.rs the_checker_explains_a_linked_activity_and_the_package_does_not_need_the_publisher,
     a_placement_cannot_query_a_report_other_than_the_one_in_the_release, the_host_checks_report_identity_even_if_the_local_interpreter_does_not. */}
 
+## Case reference
+
+`workflow.caseReference` names the one field of the start by which operators know a case. It is optional, and an inline workflow and a procedure write it the same way.
+
+| Key | Rule |
+|---|---|
+| `path` | A JSON Pointer to a text field that `workflow.input` declares, with a `pattern` and a `maxLength` of at most 64. Write both at the field itself, not only in its alternatives (`anyOf` or `oneOf`). Never a name, a birth date or a national ID |
+| `label` | The name that operators see beside the value, 1 to 64 characters |
+
+The value is read once at the start and needs 1 to 64 ASCII letters, digits and `.`, `_`, `:`, `/`, `#` or `-`. If it does not fit, the case starts without a reference.
+Another `path` makes another `workflowRevision`. Another `label` does not.
+[Let operators find a case by its number](../../configure/coordinator/#let-operators-find-a-case-by-its-number) shows how to choose the field.
+
+{/* Evidence: crates/registry-coordinator/src/case_reference.rs findings, misplaced, read;
+    crates/registry-coordinator/src/mapping_check.rs text_at;
+    crates/registry-coordinator/src/definition.rs semantic. */}
+
 ## Key paths
 
 `name` is a property, `name[]` an array item, and `name.*` a named map entry (for example `workflow.steps.*.next`).

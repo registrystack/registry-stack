@@ -680,6 +680,35 @@ fn draft_round_trip_keeps_routes_in_bpmn_and_reports_changed_prerequisites() {
 }
 
 #[test]
+fn a_draft_keeps_the_case_reference_that_its_owner_wrote() {
+    let temp = installation();
+    let root = temp.path();
+    // The type and each event that gives it declare the field alike.
+    replace_service(root, |service| {
+        service.replace(
+            "{type: string, minLength: 1, maxLength: 64}",
+            "{type: string, pattern: '^[A-Z0-9-]+$', minLength: 1, maxLength: 64}",
+        )
+    });
+    let mut choices = choices();
+    let without = workflow_file(&plan(root, &choices, true));
+    assert!(without["workflow"].get("caseReference").is_none());
+    let reference = json!({"path": "/application", "label": "Application number"});
+    choices["caseReference"] = reference.clone();
+    let preview = plan(root, &choices, true);
+    assert_eq!(preview["choices"], choices);
+    assert_eq!(
+        workflow_file(&preview)["workflow"]["caseReference"],
+        reference
+    );
+    save(root, &preview);
+    fs::remove_file(root.join("choices.json")).unwrap();
+    let reopened = run(root, "author", &["--draft"], true);
+    assert_eq!(reopened["choices"], choices);
+    assert_eq!(reopened["files"], preview["files"]);
+}
+
+#[test]
 fn two_results_use_a_real_exclusive_gateway_and_every_shape_has_a_position() {
     let temp = installation();
     let root = temp.path();

@@ -10,7 +10,9 @@ use base64::{
 };
 use chrono::{DateTime, Duration, Utc};
 use registry_coordinator::{
+    case_reference::CaseReferenceValue,
     definition::Definition,
+    reason::{CoordinatorReason, CoordinatorReasonCode},
     store::{
         Actor, RanOut, RunCountQuery, RunCounts, RunGroup, RunListFilter, RunListOrder,
         RunListState, Store,
@@ -1489,6 +1491,271 @@ async fn a_requester_finds_own_runs_and_no_operator_facts() {
     }
 }
 
+/// The workflow, whose owner named the version of the application as the
+/// reference of a case.
+fn with_reference(workflow: &str) -> Definition {
+    let plain = definition(workflow, "Confirm any earlier effects");
+    let mut frozen: Value = serde_json::from_str(&plain.snapshot().unwrap()).unwrap();
+    frozen["workflow"]["caseReference"] =
+        json!({"path": "/applicationVersion", "label": "Application number"});
+    let named = Definition::from_snapshot(&frozen.to_string()).unwrap();
+    assert_ne!(named.digest, plain.digest);
+    named
+}
+
+fn referring(reference: &str) -> RunListFilter {
+    RunListFilter {
+        case_reference: Some(CaseReferenceValue::parse(reference).unwrap()),
+        ..RunListFilter::default()
+    }
+}
+
+impl World {
+    async fn start(&self, definition: &Definition, key: &str, number: &str) -> Uuid {
+        let input = json!({
+            "applicationId": Uuid::nil(),
+            "applicationVersion": number,
+            "applicationDigest": format!("sha256:{}", "a".repeat(64)),
+            "email": "applicant@example.invalid",
+        });
+        self.store
+            .admit_owned(definition, input, &actor(false), key, "binding-a")
+            .await
+            .unwrap()
+    }
+
+    /// The reference as an operator and as the requester of the run read it.
+    async fn references(&self, run: Uuid) -> [Value; 2] {
+        let mut read = vec![];
+        for operator in [true, false] {
+            let status = self
+                .store
+                .status_owned(run, &actor(operator))
+                .await
+                .unwrap();
+            read.push(serde_json::to_value(status).unwrap()["caseReference"].take());
+        }
+        read.try_into().unwrap()
+    }
+
+    /// What the database holds of the reference: the sealed value and the key.
+    async fn stored(&self, run: Uuid) -> (Option<Value>, Option<String>) {
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT case_reference,case_reference_key FROM {}.runs WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    }
+}
+
+#[tokio::test]
+async fn a_reference_is_read_once_at_the_start_and_only_operators_see_it() {
+    let world = World::empty().await;
+    let named = with_reference(ALPHA);
+    let shown = |value: Option<&str>| json!({"label": "Application number", "value": value});
+    let run = world.start(&named, "first", "AP-2026-00017").await;
+    assert_eq!(
+        world.references(run).await,
+        [shown(Some("AP-2026-00017")), Value::Null]
+    );
+    for (operator, expected) in [(true, json!("AP-2026-00017")), (false, Value::Null)] {
+        let inspection = world
+            .store
+            .inspect_owned(run, "binding-a", &actor(operator))
+            .await
+            .unwrap();
+        let inspection = serde_json::to_value(inspection).unwrap();
+        assert_eq!(inspection["run"]["caseReference"]["value"], expected);
+    }
+
+    let (sealed, key) = world.stored(run).await;
+    let in_clear = format!("{} {}", sealed.as_ref().unwrap(), key.as_ref().unwrap());
+    assert!(!in_clear.contains("00017"), "{in_clear}");
+
+    // The same start again is the same case, with the reference it has.
+    assert_eq!(world.start(&named, "first", "AP-2026-00017").await, run);
+    assert_eq!(world.stored(run).await, (sealed, key));
+
+    let reason = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::RequestWithdrawn,
+        operator_reference: None,
+    };
+    let stopped = world.start(&named, "stopped", "AP-2026-00018").await;
+    for operator in [false, true] {
+        let status = world
+            .store
+            .cancel_owned(stopped, &actor(operator), &reason)
+            .await
+            .unwrap();
+        assert_eq!(status.case_reference.is_some(), operator);
+    }
+
+    // A start is never refused for its reference.
+    let unfit = world.start(&named, "second", "Ada Lovelace").await;
+    assert_eq!(world.references(unfit).await, [shown(None), Value::Null]);
+    assert_eq!(world.stored(unfit).await, (None, None));
+
+    // A procedure without the choice goes on as before, and its requester
+    // reads the same as the one of a procedure with it.
+    let plain = definition(BETA, "Confirm any earlier effects");
+    let plain = world.start(&plain, "third", "AP-2026-00017").await;
+    assert_eq!(world.references(plain).await, [Value::Null, Value::Null]);
+    assert_eq!(world.stored(plain).await, (None, None));
+
+    // A value that cannot be opened is not shown as a start without one.
+    world
+        .client
+        .execute(
+            &format!(
+                "UPDATE {}.runs SET case_reference=input WHERE run_id=$1",
+                world.namespace
+            ),
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(world.references(run).await, [Value::Null, Value::Null]);
+    // The search still finds it, and the run in the page shows no reference.
+    let search = referring("AP-2026-00017");
+    let page = world
+        .store
+        .list_owned_page(10, None, search, &actor(true), &flows(&[ALPHA]))
+        .await
+        .unwrap();
+    assert_eq!(page.runs.len(), 1);
+    assert_eq!(page.runs[0].run_id, run);
+    assert!(page.runs[0].case_reference.is_none());
+}
+
+#[tokio::test]
+async fn a_search_for_a_reference_tells_nothing_of_another_workflow() {
+    let world = World::empty().await;
+    let mut placed = vec![];
+    for name in [ALPHA, BETA, HIDDEN] {
+        let named = with_reference(name);
+        for (key, number) in [("one", "AP-17"), ("two", "AP-17"), ("three", "AP-170")] {
+            let run = world.start(&named, &format!("{name}-{key}"), number).await;
+            placed.push((name, number, run));
+        }
+    }
+    let runs = |names: &[&str], number: &str| -> BTreeSet<Uuid> {
+        let found = placed
+            .iter()
+            .filter(|(name, of, _)| names.contains(name) && *of == number);
+        found.map(|(_, _, run)| *run).collect()
+    };
+    for names in [&[ALPHA, BETA][..], &[BETA]] {
+        for limit in [1, 100] {
+            let found = world
+                .listed(limit, &referring("AP-17"), &actor(true), names)
+                .await;
+            assert_eq!(found.len(), 2 * names.len());
+            assert_eq!(BTreeSet::from_iter(found), runs(names, "AP-17"));
+        }
+    }
+    let of_beta = RunListFilter {
+        workflow: Some(BETA.into()),
+        ..referring("AP-170")
+    };
+    let found = world
+        .listed(10, &of_beta, &actor(true), &[ALPHA, BETA])
+        .await;
+    assert_eq!(BTreeSet::from_iter(found), runs(&[BETA], "AP-170"));
+
+    // A part of a reference, another case and a case of a workflow outside the
+    // policy all look like a reference that does not exist.
+    let of_hidden = RunListFilter {
+        workflow: Some(HIDDEN.into()),
+        ..referring("AP-17")
+    };
+    for filter in [
+        referring("AP-1"),
+        referring("AP-1700"),
+        referring("ap-17"),
+        referring("AP-404"),
+        of_hidden,
+    ] {
+        let page = world
+            .store
+            .list_owned_page(1, None, filter, &actor(true), &flows(&[ALPHA, BETA]))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(page).unwrap(), json!({"runs": []}));
+    }
+    // The stored keys do not relate the workflows either.
+    let mut keys = BTreeSet::new();
+    for (_, _, run) in &placed {
+        keys.insert(world.stored(*run).await.1.unwrap());
+    }
+    assert_eq!(keys.len(), 6, "one for each reference in each workflow");
+
+    let refused = world
+        .store
+        .list_owned_page(
+            10,
+            None,
+            referring("AP-17"),
+            &actor(false),
+            &flows(&[ALPHA]),
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, "access.denied");
+
+    // A page continues only its own search, and shows no reference.
+    let first = world
+        .store
+        .list_owned_page(1, None, referring("AP-17"), &actor(true), &flows(&[ALPHA]))
+        .await
+        .unwrap();
+    let cursor = first.next_cursor.unwrap();
+    let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(&cursor).unwrap()).unwrap();
+    assert!(!decoded.contains("AP-17"), "{decoded}");
+    let other = world
+        .store
+        .list_owned_page(
+            1,
+            Some(&cursor),
+            referring("AP-170"),
+            &actor(true),
+            &flows(&[ALPHA]),
+        )
+        .await;
+    assert_eq!(other.unwrap_err().code, "request.invalid");
+}
+
+#[tokio::test]
+async fn retention_erases_a_reference_with_the_payload() {
+    let mut world = World::empty().await;
+    let named = with_reference(ALPHA);
+    let run = world.place(&named, Shape::Finished, 30 * 24).await;
+    let kept = world.place(&named, Shape::Running, 30 * 24).await;
+    let search = referring("1");
+    let found = world.listed(10, &search, &actor(true), &[ALPHA]).await;
+    assert_eq!(BTreeSet::from_iter(found), BTreeSet::from([run, kept]));
+    let ended = format!(
+        "UPDATE {}.runs SET completed_at=clock_timestamp()-interval '2 days' WHERE run_id=$1",
+        world.namespace
+    );
+    world.client.execute(&ended, &[&run]).await.unwrap();
+    let erased = world
+        .store
+        .retain_terminal(Utc::now() - Duration::days(1), 100, &actor(true))
+        .await
+        .unwrap();
+    assert_eq!(erased, 1);
+    assert_eq!(world.stored(run).await, (None, None));
+    assert_eq!(world.references(run).await, [Value::Null, Value::Null]);
+    let found = world.listed(10, &search, &actor(true), &[ALPHA]).await;
+    assert_eq!(found, [kept]);
+}
+
 #[tokio::test]
 async fn a_cursor_continues_only_the_list_that_gave_it() {
     let world = World::populated().await;
@@ -1636,7 +1903,19 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
     // One applicant with three cases among those of all others.
     let applicant = world.place(&busy, Shape::Waiting(240), 30 * 24).await;
     world.copy(applicant, 2, spread).await;
+    // Every case of the busy workflow has a reference of its own.
+    let referred = world
+        .place(&with_reference(ALPHA), Shape::Waiting(240), 30 * 24)
+        .await;
     let ns = &world.namespace;
+    world
+        .client
+        .batch_execute(&format!(
+            "UPDATE {ns}.runs SET case_reference='{{}}',case_reference_key=md5(run_id::text)
+             WHERE run_id<>'{referred}' AND workflow_id='{ALPHA}'"
+        ))
+        .await
+        .unwrap();
     let own = format!(
         "UPDATE {ns}.runs SET owner_hash='somebody else' WHERE owner_hash=(SELECT owner_hash FROM {ns}.runs WHERE run_id='{applicant}')
            AND run_id<>ALL(ARRAY['{applicant}'::uuid,md5('{applicant}'||1)::uuid,md5('{applicant}'||2)::uuid])"
@@ -1714,6 +1993,13 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
                 failure_code: Some("no-such-code".into()),
                 ..RunListFilter::default()
             },
+            &everything,
+            500.0,
+        ),
+        (
+            "the cases with one reference",
+            &operator,
+            referring("1"),
             &everything,
             500.0,
         ),

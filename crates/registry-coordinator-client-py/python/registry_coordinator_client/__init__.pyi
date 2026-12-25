@@ -74,12 +74,24 @@ class WorkflowContract(TypedDict):
     input: JsonValue
     outcomes: dict[str, JsonValue]
 
+class CaseReference(TypedDict):
+    """The reference of a case, for the operators of its workflow only."""
+
+    # The name that the owner of the procedure gave the field.
+    label: str
+    # None when the start had no value there, or one of another form.
+    value: str | None
+
 class RunStatus(TypedDict):
     runId: RunId
     workflow: str
     # The authored title of the workflow the run was admitted on; None when it
     # has none.
     workflowLabel: str | None
+    # The reference that the operators of this workflow know the case by. None
+    # for a requester, for a workflow whose owner named no field for it, and
+    # after erasure.
+    caseReference: CaseReference | None
     workflowRevision: str
 
     bindingDigest: str
@@ -435,7 +447,8 @@ CoordinatorErrorKind: TypeAlias = Literal[
     "configuration", "invalid-request", "transport", "problem", "protocol",
 ]
 CoordinatorProtocolFailure: TypeAlias = Literal[
-    "header-bounds", "media-type", "body", "problem", "status", "protocol",
+    "header-bounds", "media-type", "body", "problem", "status",
+    "case-reference-unanswered", "protocol",
 ]
 
 class CoordinatorClientError(Exception):
@@ -551,10 +564,13 @@ class CoordinatorClient:
     # and "case" runs that reached the limit of the case, from ran_out_after
     # until ran_out_before, at most 31 days. ran_out_step is the step where the
     # run was then, and needs workflow. ran_out requires inspection access.
+    # case_reference selects the cases with exactly this reference: 1 to 64
+    # ASCII letters, digits and . _ : / # -. It is for the operators of a
+    # workflow, and is sent as a header and not in the address.
     # order "deadline" gives the nearest time limit first, and only runs that
     # have not ended.
     # Declared last: mypy reads `list` in any later annotation in this class
     # as this method.
-    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None, ran_out: Literal["wait", "case"] | None = None, ran_out_step: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None, rejected_reminders: bool | None = None, retry_reminders: bool | None = None) -> Complete[RunList]: ...
+    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None, ran_out: Literal["wait", "case"] | None = None, ran_out_step: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None, rejected_reminders: bool | None = None, retry_reminders: bool | None = None, case_reference: str | None = None) -> Complete[RunList]: ...
 
 __version__: str

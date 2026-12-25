@@ -1146,9 +1146,10 @@ mod own_database;
 mod postgres {
     use super::{own_database::OwnDatabase, *};
     use crate::{
+        case_reference::CaseReferenceValue,
         protocol::{AdapterSet, CallOutcome, CallRequest},
         runtime::RuntimeConfig,
-        store::{CalendarCheck, Job, Store},
+        store::{Actor, CalendarCheck, Job, RunListFilter, Store},
         worker::Worker,
     };
     use registry_platform_dispatch::postgres::LeasedJob;
@@ -1373,10 +1374,11 @@ mod postgres {
         workflow["input"] = json!({
             "type":"object","additionalProperties":false,
             "properties":{
-                "recordId":{"type":"string","format":"uuid"},
+                "recordId":{"type":"string","format":"uuid","pattern":"^[0-9a-f-]{36}$","maxLength":36},
                 "scheduledAt":{"type":"string","format":"date-time"}
             }
         });
+        workflow["caseReference"] = json!({"path":"/recordId","label":"Record number"});
         workflow["steps"]["create"]["input"] = json!({"type":"input"});
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
@@ -1475,6 +1477,39 @@ mod postgres {
             for run in runs.into_iter().chain([saved]) {
                 assert_eq!(store.status(run).await.unwrap().state, "finished");
             }
+            // The start of the calendar has no field that an operator knows a
+            // case by. Every other start has one, also after the restore.
+            let of_person = person["recordId"].as_str();
+            let of_event = event()["data"]["recordId"].as_str().map(str::to_owned);
+            for (run, reference) in [
+                (saved, of_person),
+                (started, of_person),
+                (by_event, of_event.as_deref()),
+                (planned.run_id, None),
+            ] {
+                let status = store.status(run).await.unwrap();
+                assert_eq!(
+                    json!(status.case_reference),
+                    json!({"label":"Record number","value":reference})
+                );
+            }
+            let operator = Actor {
+                issuer: "https://issuer.example.invalid".into(),
+                subject: "operator".into(),
+                client_id: "operator".into(),
+                operator: true,
+            };
+            let filter = RunListFilter {
+                case_reference: CaseReferenceValue::parse(of_person.unwrap()),
+                ..RunListFilter::default()
+            };
+            let workflows = [definition.workflow.id.clone()];
+            let page = store
+                .list_owned_page(10, None, filter, &operator, &workflows)
+                .await
+                .unwrap();
+            let found: BTreeSet<_> = page.runs.iter().map(|run| run.run_id).collect();
+            assert_eq!(found, BTreeSet::from([saved, started]));
             let mut commands = std::mem::take(&mut *service.commands.lock().unwrap());
             commands.sort_by(|one, other| one.0.cmp(&other.0));
             before_and_after.push((runs, commands));

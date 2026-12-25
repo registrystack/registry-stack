@@ -91,11 +91,21 @@ export interface WorkflowContract {
   outcomes: { readonly [name: string]: JsonValue }
 }
 
+/** The reference of a case, for the operators of its workflow only. */
+export interface CaseReference {
+  /** The name that the owner of the procedure gave the field. */
+  label: string
+  /** Null when the start had no value there, or one of another form. */
+  value: string | null
+}
+
 export interface RunStatus {
   runId: RunId
   workflow: string
   /** The authored title of the workflow the run was admitted on; null when it has none. */
   workflowLabel?: string | null
+  /** The reference that the operators of this workflow know the case by. Null for a requester, for a workflow whose owner named no field for it, and after erasure. */
+  caseReference?: CaseReference | null
   workflowRevision: string
 
   bindingDigest: string
@@ -325,6 +335,8 @@ export interface RunListFilters {
   /** Runs with a reminder or correction notice that was not sent. Use at most one of the three. Requires inspection access. */
   rejectedReminders?: boolean | null
   workflow?: string | null
+  /** The whole reference of a case: 1 to 64 ASCII letters, digits and `. _ : / # -`. It is sent as a header and not in the address. For the operators of a workflow. */
+  caseReference?: string | null
   /** A computed revision. Requires `workflow`. */
   workflowRevision?: string | null
   /** The step where the run is now. Requires `workflow`. */
@@ -466,7 +478,7 @@ export interface RunHistory {
 export interface RetryScheduled { runId: RunId; status: 'retry-scheduled' }
 
 export interface CoordinatorOutcome<T> { kind: 'complete'; value: T }
-export type CoordinatorProtocolFailure = 'header-bounds' | 'media-type' | 'body' | 'problem' | 'status' | 'protocol'
+export type CoordinatorProtocolFailure = 'header-bounds' | 'media-type' | 'body' | 'problem' | 'status' | 'case-reference-unanswered' | 'protocol'
 
 export class CoordinatorClientError extends Error {
   readonly kind: 'configuration' | 'invalid-request' | 'transport' | 'problem' | 'protocol'

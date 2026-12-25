@@ -89,6 +89,10 @@ handovers for that office, including those on closed runs. Set `unknownReminders
 to `true` to find unconfirmed reminders and correction notices even without a
 handover, `retryReminders` to find notices that have not gone out yet, or
 `rejectedReminders` to find those that were not sent. Use one of the three. This also requires inspection access. When you supply both filters, a run must match both.
+`caseReference` finds the cases with exactly that reference, for the operators
+of a workflow. The client sends it as a header, because proxies write addresses
+to their logs, and refuses a page with a run that does not show it
+(`protocolFailure` is `case-reference-unanswered`).
 False, null or omission leaves the reminder filter off. Invalid cursors and
 filters fail before I/O.
 

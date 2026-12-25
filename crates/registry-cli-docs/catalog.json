@@ -16171,6 +16171,15 @@
               "environment": null
             },
             {
+              "display": "--case-reference <VALUE>",
+              "description": "Return only runs with exactly this case reference: 1 to 64 letters, digits or . _ : / # -. The audit journal records the search. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--workflow-revision <WORKFLOW_REVISION>",
               "description": "Return only runs of this workflow revision",
               "always_required": false,

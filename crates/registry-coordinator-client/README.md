@@ -47,7 +47,11 @@ With `RunListOrder::Deadline` the order is strictly ascending
 `(deadlineAt, runId)`, and the page holds only runs that have not ended.
 `with_workflow_revision`, `with_step` and `with_ran_out_step` need
 `with_workflow`. `with_ran_out` takes a period of at most 31 days, and
-`with_ran_out_step` is the step where the run was then.
+`with_ran_out_step` is the step where the run was then. `with_case_reference`
+finds the cases with exactly that reference, for the operators of a workflow.
+The client sends it as a header, because proxies write addresses to their logs,
+and refuses a page with a run that does not show it
+(`CoordinatorProtocolFailure::CaseReferenceUnanswered`).
 
 The computed Workflow revision identifies execution semantics, including the typed input,
 graph, declared outcomes, used Operation and Function revisions, and host execution contracts.

@@ -308,6 +308,10 @@ impl CoordinatorClient {
             .flatten()
             .any(|name| !valid_name(name))
             || query
+                .case_reference
+                .as_ref()
+                .is_some_and(|value| !valid_case_reference(value.as_str()))
+            || query
                 .workflow_revision
                 .as_deref()
                 .is_some_and(|revision| !valid_revision(revision))
@@ -400,10 +404,25 @@ impl CoordinatorClient {
         if query.order == RunListOrder::Deadline {
             parameters.push(("order", "deadline".to_owned()));
         }
-        let request = self
+        let mut request = self
             .prepare(token, Method::GET, "v1/runs", None, None)?
             .query(&parameters);
+        // Proxies write addresses to their logs, and a reference can lead to a
+        // person.
+        if let Some(reference) = &query.case_reference {
+            request = request.header("registry-case-reference", reference.as_str());
+        }
         let value: RunList = self.answer(self.send(request).await?).await?;
+        // Without the header, for example after a proxy, the list is not filtered.
+        if let Some(searched) = &query.case_reference {
+            let shows = |run: &RunStatus| {
+                let shown = run.case_reference.as_ref().and_then(|r| r.value.as_deref());
+                shown == Some(searched.as_str())
+            };
+            if !value.runs.iter().all(shows) {
+                return Err(protocol(200, Failure::CaseReferenceUnanswered));
+            }
+        }
         if value.runs.len() > query.limit as usize
             || !value.runs.iter().all(|run| selected(query, run))
             || value.runs.windows(2).any(|pair| {
@@ -1065,6 +1084,13 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_case_reference(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/#-".contains(&byte))
 }
 
 fn valid_cursor(cursor: &str) -> bool {

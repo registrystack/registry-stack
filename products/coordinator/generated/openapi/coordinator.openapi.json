@@ -2228,6 +2228,32 @@
             "description": "Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider.",
             "type": "boolean"
           },
+          "caseReference": {
+            "additionalProperties": false,
+            "description": "For operators only: the field of the start by which the workflow owner lets operators know a case. It was read once at the start and never changes. Null for every other caller, when the workflow names no field, and after retention erased the run payload.",
+            "properties": {
+              "label": {
+                "description": "The name of the field, as packaged in the definition this run was admitted on.",
+                "type": "string"
+              },
+              "value": {
+                "description": "Null when the start had no value in this field, or one that is not a reference: 1 to 64 ASCII letters, digits, and . _ : / # -.",
+                "pattern": "^[A-Za-z0-9._:/#-]{1,64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "deadlineAt": {
             "format": "date-time",
             "type": "string"
@@ -4995,6 +5021,15 @@
                 "admitted",
                 "deadline"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs whose caseReference has exactly this value. It is a header and not a query parameter, because proxies write addresses to their logs. The value is compared whole: nothing says that a similar one exists. Each search of the right form is recorded in the audit journal, without the value. Requires inspection access.",
+            "in": "header",
+            "name": "Registry-Case-Reference",
+            "schema": {
+              "pattern": "^[A-Za-z0-9._:/#-]{1,64}$",
               "type": "string"
             }
           },

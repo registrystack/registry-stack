@@ -2,6 +2,7 @@
 //! Authenticated, bounded Coordinator service surface.
 use crate::{
     access::{Action, Authenticator, Caller, REQUEST_CALL_CONTEXT},
+    case_reference::CaseReferenceValue,
     definition::DEFINITION_REFUSED,
     deployment::{self, Workflows},
     metrics::AuthenticationRefusal,
@@ -293,6 +294,7 @@ impl List {
     fn filter(self) -> RunListFilter {
         RunListFilter {
             workflow: self.workflow,
+            case_reference: None,
             workflow_revision: self.workflow_revision,
             step: self.step,
             failure_code: self.failure_code,
@@ -601,6 +603,11 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         "observation-unavailable" => problem_response_detail(
             problem,
             "The owning service's receipt lookup is unavailable. Check that service, then look up the original receipt again.",
+            None,
+        ),
+        "case-reference-invalid" => problem_response_detail(
+            problem,
+            "Send one Registry-Case-Reference header with the whole reference: 1 to 64 ASCII letters, digits, and . _ : / # -.",
             None,
         ),
         "reason-code-invalid" => problem_response_detail(
@@ -2025,6 +2032,10 @@ mod problem_tests {
             run_id: Uuid::nil(),
             workflow: "workflow".into(),
             workflow_label: Some("Permit application".into()),
+            case_reference: Some(crate::case_reference::CaseReference {
+                label: "Application number".into(),
+                value: CaseReferenceValue::parse("AP-17"),
+            }),
             workflow_revision: "sha256:revision".into(),
             binding_digest: "sha256:binding".into(),
             step: "review".into(),
@@ -2634,6 +2645,26 @@ async fn workflow_contract(
     }.await)
 }
 
+/// The request header that carries the reference of a run-list search. It is
+/// not a query parameter, because proxies write addresses to their logs.
+pub(crate) const CASE_REFERENCE_HEADER: &str = "registry-case-reference";
+
+/// The reference to search for. The refusal never repeats what was sent.
+fn searched_case_reference(headers: &HeaderMap) -> Result<Option<CaseReferenceValue>> {
+    if !headers.contains_key(CASE_REFERENCE_HEADER) {
+        return Ok(None);
+    }
+    single_header(headers, CASE_REFERENCE_HEADER)
+        .and_then(CaseReferenceValue::parse)
+        .map(Some)
+        .ok_or_else(|| {
+            CoordinatorError::new(
+                "case-reference-invalid",
+                "supply one bounded Registry-Case-Reference header",
+            )
+        })
+}
+
 pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?;
@@ -2764,7 +2795,19 @@ async fn list(
                 CoordinatorError::new("request.invalid", "supply the declared bounded list query")
             })?;
             let (limit, cursor) = (q.limit, q.cursor.clone());
-            let filter = q.filter();
+            let filter = RunListFilter {
+                case_reference: searched_case_reference(&headers)?,
+                ..q.filter()
+            };
+            if filter.case_reference.is_some() {
+                // The store repeats every check below inside the journal, so a
+                // refused search for a reference is recorded too.
+                let page = s
+                    .store
+                    .list_owned_page(limit, cursor.as_deref(), filter, &c.actor, workflows)
+                    .await?;
+                return encode(page);
+            }
             filter.check()?;
             let workflows = if filter.reads_operator_facts() {
                 c.authorized_workflows(Action::Inspect)?
@@ -3954,6 +3997,7 @@ pub fn openapi() -> Value {
                 {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},
                 {"name":"cursor","in":"query","description":"Opaque nextCursor from the previous page. Keep every filter and the order unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.","schema":{"type":"string","minLength":1,"maxLength":4096}},
                 {"name":"order","in":"query","description":"admitted returns the newest admission first. deadline returns the nearest time limit first, with limits that have passed before the others, and only runs that have not ended.","schema":{"type":"string","enum":["admitted","deadline"],"default":"admitted"}},
+                {"name":"Registry-Case-Reference","in":"header","description":"Selects runs whose caseReference has exactly this value. It is a header and not a query parameter, because proxies write addresses to their logs. The value is compared whole: nothing says that a similar one exists. Each search of the right form is recorded in the audit journal, without the value. Requires inspection access.","schema":{"type":"string","pattern":"^[A-Za-z0-9._:/#-]{1,64}$"}},
                 {"name":"workflow","in":"query","description":"Selects runs of this workflow. A workflow that the caller may not read gives an empty page, like one that does not exist.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
                 {"name":"workflowRevision","in":"query","description":"Selects runs of this revision. Requires workflow.","schema":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}},
                 {"name":"step","in":"query","description":"Selects runs that are at this step now. Requires workflow.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
@@ -4067,7 +4111,7 @@ pub fn openapi() -> Value {
     .map(|reason| serde_json::to_value(reason).expect("recovery reason serializes"))
     .collect::<Vec<_>>();
     recovery_block_reasons.push(Value::Null);
-    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"The authored title of the workflow, as packaged in the definition this run was admitted on. Null when the workflow has no title or retention erased the run payload."},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details."},"restoreReviewRequired":{"type":"boolean"},"office":{"type":["string","null"],"description":"For operators only: the office that must act on this run now. An open handover names it, or the run deadline's follow-up while the run is stopped in attention or failed. It does not settle an uncertain call or make one safe to repeat."},"officeLabel":{"type":["string","null"],"description":"For operators only: the name of the office in the definition this run was admitted on. Null when there is no office, and for a package built before v0.62.0. Show the office identifier then."},"revisionFinding":{"type":["string","null"],"enum":["revision-unrecognized","revision-before-request",null],"description":"Why the newer revision that a correction last read does not answer the request for changes: its status or submission time cannot be read, or it was submitted before the request. The run keeps waiting, and the code remains after the correction is overdue."},"followUpResolvedBy":{"type":["string","null"],"enum":["service","person",null],"description":"For operators only: who closed this run's follow-up work. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it. Null while the work is open, when there is none, and after erasure."},"followUpRecordedAt":{"type":["string","null"],"format":"date-time","description":"For operators only: when this run's follow-up work was handed to its office. Null when there is none. A stopped run that no office has taken over yet has only stoppedAt."},"stoppedAt":{"type":["string","null"],"format":"date-time","description":"When the run entered the stop that state shows: attention, failed or an end state. A run that stops again after a retry has the time of the last stop. A restore hold keeps the time of a run that had already stopped. Null while the run is running or cancel-requested."}},"allOf":[
+    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"The authored title of the workflow, as packaged in the definition this run was admitted on. Null when the workflow has no title or retention erased the run payload."},"caseReference":{"type":["object","null"],"additionalProperties":false,"required":["label","value"],"properties":{"label":{"type":"string","description":"The name of the field, as packaged in the definition this run was admitted on."},"value":{"type":["string","null"],"pattern":"^[A-Za-z0-9._:/#-]{1,64}$","description":"Null when the start had no value in this field, or one that is not a reference: 1 to 64 ASCII letters, digits, and . _ : / # -."}},"description":"For operators only: the field of the start by which the workflow owner lets operators know a case. It was read once at the start and never changes. Null for every other caller, when the workflow names no field, and after retention erased the run payload."},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details."},"restoreReviewRequired":{"type":"boolean"},"office":{"type":["string","null"],"description":"For operators only: the office that must act on this run now. An open handover names it, or the run deadline's follow-up while the run is stopped in attention or failed. It does not settle an uncertain call or make one safe to repeat."},"officeLabel":{"type":["string","null"],"description":"For operators only: the name of the office in the definition this run was admitted on. Null when there is no office, and for a package built before v0.62.0. Show the office identifier then."},"revisionFinding":{"type":["string","null"],"enum":["revision-unrecognized","revision-before-request",null],"description":"Why the newer revision that a correction last read does not answer the request for changes: its status or submission time cannot be read, or it was submitted before the request. The run keeps waiting, and the code remains after the correction is overdue."},"followUpResolvedBy":{"type":["string","null"],"enum":["service","person",null],"description":"For operators only: who closed this run's follow-up work. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it. Null while the work is open, when there is none, and after erasure."},"followUpRecordedAt":{"type":["string","null"],"format":"date-time","description":"For operators only: when this run's follow-up work was handed to its office. Null when there is none. A stopped run that no office has taken over yet has only stoppedAt."},"stoppedAt":{"type":["string","null"],"format":"date-time","description":"When the run entered the stop that state shows: attention, failed or an end state. A run that stops again after a retry has the time of the last stop. A restore hold keeps the time of a run that had already stopped. Null while the run is running or cancel-requested."}},"allOf":[
         {"if":{"required":["state"],"properties":{"state":{"const":"finished"}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["output"],"properties":{"output":{"not":{"type":"null"}}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}},"then":{"anyOf":[

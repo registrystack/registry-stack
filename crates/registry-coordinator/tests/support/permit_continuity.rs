@@ -646,6 +646,19 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
         let codes = state.map_or_else(String::new, |(field, code)| {
             format!(", statusField: {field}, submittedStatus: {code}")
         });
+        // The operators know this case by its application, before the late
+        // decision and in the case that continues it.
+        let field = "      applicationId:\n        type: string\n        format: uuid\n";
+        assert_eq!(changed.matches(field).count(), 1);
+        changed = changed
+            .replace(
+                field,
+                &format!("{field}        pattern: '^[0-9a-f-]{{36}}$'\n        maxLength: 36\n"),
+            )
+            .replace(
+                "workflow:\n",
+                "workflow:\n  caseReference: {path: /applicationId, label: Application}\n",
+            );
         changed = changed.replace("work: Check whether the officer task is still open.", &format!("work: Check whether the officer task is still open.\n        lateDecision: {{from: await-review, policy: accept-late, limit: P2D{codes}}}"));
     }
     fs::write(&timer, xml).unwrap();
@@ -1139,6 +1152,10 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
         assert_eq!(follow.resolved_at.is_some(), !(is_mismatch || is_changed));
         let completed = reopened.status(child).await.unwrap();
         assert_eq!(completed.workflow_revision, short.digest);
+        assert_eq!(
+            json!(completed.case_reference),
+            json!({"label": "Application", "value": applications[1]})
+        );
         // A linked run that stopped belongs to the office that authorised it.
         let held = is_changed || is_mismatch;
         assert_eq!(completed.office.as_deref(), held.then_some(office));

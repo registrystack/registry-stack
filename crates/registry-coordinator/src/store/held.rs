@@ -769,6 +769,7 @@ impl Store {
                 .await?;
         }
         let mut inspection = self.inspect(run, &binding).await?;
+        inspection.run = Self::visible_to(actor, inspection.run);
         inspection.receipt_check = Some(check);
         Ok(inspection)
     }

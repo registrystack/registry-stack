@@ -18,10 +18,10 @@
   says what it must be, as it does for `outcomeReference`.
   - What to change: treat this `400` as a request to correct. A `409` from these
     routes now always speaks about the state of the case.
-- BREAKING: protected state schema version 12 records the connection of each
-  step, whether the step can wait while its service is down, and when and as which
-  caller a command first went out. There is no upgrade in place from v0.62.0 or
-  any earlier version.
+- BREAKING: protected state schema version 13 records the connection of each
+  step, whether the step can wait while its service is down, when and as which
+  caller a command first went out, and the reference of a case. There is no
+  upgrade in place from v0.62.0 or any earlier version.
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
 - BREAKING: `check` refuses a new version of a package that has a word whose
@@ -62,6 +62,17 @@
   - Migration: after such a change run `plan` and `apply` with the changed
     runtime file, then start the service with it. A new signing key or an unused
     connection needs no `apply`.
+- Added: the owner of a procedure can name one text field of the start as the
+  reference of a case (`workflow.caseReference` with `path` and `label`), so that
+  an operator sees which application a run is for. The operators of the workflow
+  see it in `list`, `status` and `inspect`, and `coordinatorctl list
+  --case-reference VALUE` or the header `Registry-Case-Reference` on
+  `GET /v1/runs` finds the cases with exactly that value. Requesters always read
+  `null`. The value is stored sealed, erased with the payload, and never written
+  to the journal, which records each search of the right form. It is off unless it
+  is written. The Rust, Node.js and Python clients have the member and the filter.
+  In the Rust client, `RunStatus` has the new public member `case_reference`. Code
+  that builds a `RunStatus` with a literal has to set it.
 - A process that runs with settings that are no longer the applied ones stops
   before its next step and ends no case. Before, a second process with a wrong
   address could start while no case was open, and then ended the cases of the
