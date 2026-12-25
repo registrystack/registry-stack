@@ -22,7 +22,7 @@ for your installation. [Chart release target](helm/registry-stack/README.md#whic
   `messagingctl status` to check the active package and inspect the journal
   for dispatch failures. If you configure a private metrics listener, watch
   Coordinator's oldest due work and holds, and Messaging's unknown dispatches. The chart's
-  Services expose the application listeners only. [Coordinator health and doctor](../docs/site/src/content/docs/operate/coordinator.mdx#check-health-and-run-doctor) · [Coordinator metrics](../docs/site/src/content/docs/operate/coordinator.mdx#watch-metrics) · [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics)
+  Services expose the application listeners only. [Coordinator health and doctor](../docs/site/src/content/docs/operate/coordinator.mdx#apply-and-start) · [Coordinator metrics](../docs/site/src/content/docs/operate/coordinator.mdx#watch-metrics) · [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics)
 - Probe the Document Store on its private service listener (default port
   8116). The chart probes `/health` and `/ready`. Use the chart's `status`
   operation Job to check the active package. Its dead-letter commands are not
@@ -67,7 +67,7 @@ For an approved PostgreSQL or other TCP destination, record its certificate
 DNS name, pinned IP address and port. The named relay carries traffic to
 that destination. The client still verifies the certificate and authenticates
 to the upstream service. A compromised function can send what it reads over
-any relay it can use. [Compose named TCP destinations](examples/business-registration/README.md#named-tcp-destinations)
+any relay it can use. [Compose named TCP destinations](examples/business-registration/README.md#connection-relays-and-tls)
 
 ## Check an unknown function outcome
 
@@ -106,7 +106,7 @@ Restarting the host cannot tell you what the provider did.
 
 ## Back up a consistent installation
 
-Choose a recovery point and backup cadence with the service owner. The reference uses a brief maintenance window and encrypted Restic storage on a separate host or account. Restic runs on the server that holds the bundle, not on the backup host. Install it on the server and initialise the repository once with `restic init`. Set `RESTIC_REPOSITORY` to the repository location and `RESTIC_PASSWORD_FILE` to an owner-only file holding the repository password. Export both in the environment of every `snapshot`, `check-snapshot` and `restic restore` command. For a larger or continuously written database, use an institution-operated PostgreSQL point-in-time recovery service. Rehearse a consistent restore of all participating state.
+Choose a recovery point and backup cadence with the service owner. The reference uses a brief maintenance window and encrypted Restic storage on a separate host or account. Restic runs on the server that holds the bundle, not on the backup host. Install it on the server and initialise the repository once with `restic init`. Set `RESTIC_REPOSITORY` to the repository location and `RESTIC_PASSWORD_FILE` to an owner-only file holding the repository password. Export both in the environment of every `snapshot`, `check-snapshot` and `restic restore` command. For a larger or continuously written database, use an institution-operated PostgreSQL point-in-time recovery service and [restore it as a physical copy](#restore-a-physical-copy). Rehearse a consistent restore of all participating state.
 
 For a release with Coordinator, Messaging, the Document Store or Session,
 close caller traffic and pause event producers and provider callbacks as
@@ -118,7 +118,7 @@ for the maintenance window. The
 operator's `stop` stops Session and the page and function host itself.
 Confirm those Pods and any other release workloads outside the BReg stop
 procedure are stopped before capture. Keep the approved serving values
-with the recovery set. [Coordinator shutdown](../docs/site/src/content/docs/operate/coordinator.mdx#logs-outages-and-shutdown) · [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package) · [Document Store backup](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store)
+with the recovery set. [Coordinator shutdown](../docs/site/src/content/docs/operate/coordinator.mdx#apply-and-start) · [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package) · [Document Store backup](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store)
 
 Include these inputs for every enabled component. Copy the retained audit
 claims and keep the shipped audit archives with the recovery set. Record
@@ -227,7 +227,7 @@ For K3s control-plane recovery, take and export an embedded-etcd snapshot and pr
 
 ## Upgrade a release
 
-Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild the other product packages against the exact active baseline and rebuild App Kit with the matching client. Rebuild the BReg package against the exact active baseline only when the target release's `bregctl plan` with the active package does not report `pending: false` with `appliesUnattended: true`, which happens when the release changes the tables BReg's engine owns or no longer rebuilds the active package to the same bytes; otherwise the new image is the whole BReg step. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Scheduling versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
+Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild the other product packages against the exact active baseline and rebuild App Kit with the matching client. Rebuild the BReg package against the exact active baseline only when the target release's `bregctl plan` with the active package does not report `pending: false` with `appliesUnattended: true`, which happens when the release changes the tables BReg's engine owns, computes other row policies, or no longer rebuilds the active package to the same bytes; otherwise the new image is the whole BReg step. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Scheduling versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
 
 For a composed release, stage the other products as described under
 [Upgrade participating products](#upgrade-participating-products). Keep
@@ -305,6 +305,8 @@ Before a BReg successor can change the database, the operator saves an immutable
 If the upgrade stops with a record still present, inspect the Job, the BReg ledger and Helm's status. If an earlier Helm command stopped before it finished, every operator command refuses to run and names the last deployed revision. Once no Helm command or operator is running, roll Helm back to that revision with traffic closed, then run the same `upgrade` again. Run `upgrade` again with the original chart, values, predecessor backup receipt and `--operator-reference`, even if Helm already recorded the successor. The operator checks the recorded inputs. It does not recheck the receipt's age, because the record binds the retry to that receipt.
 
 The operator holds a Lease, `<release>-operator-lock`, while it runs and renews it every 20 seconds. It renews the Lease once as soon as it holds it and again before each change, and stops if either of those renewals fails, so a Role that cannot update Leases is refused before any change. A background renewal that finds the Lease gone or held by another operation also stops the run before its next change. A renewal failure that begins during a long step is not caught until that step ends: another operation can take the Lease over after its duration while that step's Helm apply still runs. Treat the stopped run as an interrupted upgrade and resolve it as this section describes. When the API server refuses a Lease request as Forbidden, the `Cannot acquire Lease` refusal names the Lease verbs the Role needs and quotes the kubectl error. It deletes the Lease when it finishes, so the Role also needs `delete` on Leases. The operator does not check `delete` before the first change. Without it the command runs to the end, then reports that the Lease was not released, and the next command waits about a minute for it to expire. When another command holds the Lease and still renews it, or takes it first, the command stops with `Cannot acquire Lease <release>-operator-lock` before any change. Let the other command finish, check that none of the release's operation Jobs is still running, and run the command again. If the operator process is killed or loses the API server, the Lease expires about a minute after its last renewal. The next command waits that minute, takes the Lease over, waits for any `breg-operation` or `coordinator-operation` Job of the release that is still running, and continues, so run `upgrade` again. When a Job's outcome is uncertain, for example a failed Job whose report cannot be read, the operator keeps the Lease without an expiry and names the Job in it. It does the same when a Job left by an earlier command is still running at the end of the `--timeout`. The Lease then stays held after that Job completes, so a person must release it as described next. The retry then reports that the Lease is held for that Job. The read-only `status` command takes the same Lease (and releases it on exit), so read the Job's report with `kubectl logs job/<name> --container bregctl` instead. Confirm that no operator process or operation Job is running, delete only that Lease with `kubectl delete lease <release>-operator-lock`, and run `upgrade` again. If the upgrade had already finished, the operator says so without changing deployment or database state (it still runs its read-only verification Jobs). After a completed BReg activation, it verifies the direct successor in the ledger and resumes Helm without repeating the migration. If the record is already gone and Helm reports the successor deployed, verify the completed release and ledger. Use a backup of the current activation for a separate configuration or image upgrade.
+
+After a restore, use this section only to settle the activation. Then run `adopt-restored`, not `upgrade`: [Restore to a clean target](#restore-to-a-clean-target) · [Restore a physical copy](#restore-a-physical-copy).
 
 If BReg already committed before this operator recorded its inputs, keep traffic closed. Use your reviewed recovery procedure with the original verified chart and values, or the paired backup. Finish any interrupted upgrades before switching to this operator.
 
@@ -386,7 +388,7 @@ reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/regi
   changes before activation. With serving off, use the Messaging chart Jobs
   for `plan`, `apply` and `status`, then start with the package the ledger
   names active. Verify readiness and the dispatch journal before resuming
-  senders. [Messaging changelog](../products/messaging/CHANGELOG.md) · [Change the active Messaging package](../docs/site/src/content/docs/operate/messaging.mdx#change-the-active-package)
+  senders. [Messaging changelog](../products/messaging/CHANGELOG.md) · [Change the active Messaging package](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package)
 - **Document Store.** Let owning systems finish their uploads, then set
   `documents.serve: false` and wait until the Pod has gone: `apply` fails
   without activating while an old Pod holds a verification, erasure or
@@ -409,10 +411,20 @@ reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/regi
 
 ## Restore to a clean target
 
+These steps restore a bundle that `state_bundle.py` captured. For a base
+backup, a point-in-time recovery, a storage snapshot or a promoted standby,
+follow [Restore a physical copy](#restore-a-physical-copy).
+
+After any restore, the first start is always `adopt-restored`, never
+`install` or `upgrade`. Only `adopt-restored` claims the restored database
+before BReg serves it.
+
 For a composed release, follow [Restore participating products](#restore-participating-products)
 alongside the BReg steps. Keep Coordinator, Messaging, the Document Store
 and Session off in the values used for BReg adoption. Adoption applies the supplied serving
-values when its BReg checks pass.
+values when its BReg checks pass. It refuses values that serve Messaging unless
+`--confirm-messages-settled` states that the messages that waited in the backup
+are settled.
 
 1. Fence the original installation and all writers. Keep its data available for reconciliation and remove its ability to serve or reconnect to the protected database. Record who confirmed fencing and how.
 2. Restore the chosen snapshot into a private directory with `restic restore <snapshot-id> --target /srv/registry-directory/restored`, with `RESTIC_REPOSITORY` and `RESTIC_PASSWORD_FILE` set. Restic keeps the bundle's original absolute path under the target. A bundle captured at `/srv/registry-directory/backup-01` therefore restores to `/srv/registry-directory/restored/srv/registry-directory/backup-01`. Verify it against the receipt you kept off-host. The bundle and receipt are readable only by root, so run `verify` with `sudo`. The check refuses a bundle whose manifest differs from the receipt.
@@ -473,7 +485,216 @@ values when its BReg checks pass.
 
    Before it adopts anything, the operator reads the restored database's status. It refuses unless the status is ready and the database ID matches `--database-id` and the receipt. The activation must match the receipt. The package must match the receipt and the package in `values.json`. Two backups of the same activation look the same to this check, so pass the receipt you used in step 3.
 
+   If adoption stops, run the same command again. If Helm had already started BReg, the command refuses. Run `stop`, then the same command. The operator claims the copy again before BReg serves it. If the claim already names the database and is not newer than the backup, the operator refuses: the database is a physical copy, the database URLs still name the original, or the clock of the database server is behind the backup host.
+
 6. Verify HTTPS, an authorised record and a denied request, previous audit entries, and one post-restore write and readback. Verify sign-in before reopening ingress and callers. If Session provides sign-in, verify it during the gateway recovery below. Open traffic after the applicable checks pass. Record measured recovery time and the recovered point in time.
+
+### Restore a physical copy
+
+**Not run on a cluster yet.** The project has tested these steps and the
+one-time Job in them with stand-ins for Kubernetes and the database, and with
+the rendered chart. It has not run them on a Kubernetes cluster or with a real
+physical restore. Rehearse them on a spare cluster with your own backup before
+you depend on them.
+
+A physical copy is a base backup, a point-in-time recovery, a storage snapshot
+or a promoted standby. It brings back the whole PostgreSQL server, so every
+product database on it returns to the same moment. PostgreSQL describes the
+restore itself: [base backup](https://www.postgresql.org/docs/17/app-pgbasebackup.html) ·
+[point-in-time recovery](https://www.postgresql.org/docs/17/continuous-archiving.html) ·
+[standby servers](https://www.postgresql.org/docs/17/warm-standby.html).
+`state_bundle.py` takes no part in it, so there is no backup receipt.
+
+A physical copy keeps the identity of its original, and BReg cannot tell them
+apart. Import authorities that you closed after the recovery point are open
+again in the copy. `adopt-restored --physical-copy` ends them before BReg
+serves. The first start is always this command, never `install` or `upgrade`.
+
+#### Run a one-time Job
+
+The chart has no operation Job for some commands in these steps, for example
+`bregctl history erase` and `messagingctl messages park-restored`. Run each one
+as a one-time Job. The function below renders the chart's `status` Job from your
+values and replaces its command. The Job therefore has the product's image,
+runtime file, Secrets, audit volume and network policy, and the label that
+[PostgreSQL admits](README.md#enable-other-components). For BReg it also mounts
+the Secret `directory-one-time`, if you created it, for a file that a command
+reads.
+
+Use a root shell in the directory where you run the operator, and set `VALUES`
+to the values file from step 3:
+
+```bash
+NS=directory
+VALUES=/srv/registry-directory/inputs/values.json
+
+# one_time_job breg|messaging NAME COMMAND [OPTION...]
+one_time_job() {
+  local product=$1 name=$2 job="directory-registry-stack-$1-$2" state
+  shift 2
+  /usr/local/lib/registry-stack/helm template directory deploy/helm/registry-stack \
+    --namespace "$NS" --values "$VALUES" \
+    --set breg.serve=false,appKit.serve=false,casework.serve=false \
+    --set session.serve=false,application.serve=false \
+    --set "$product.operation.enabled=true,$product.operation.kind=status" \
+    --set-string "$product.operation.name=$name" \
+    --show-only "templates/$product-operation-job.yaml" |
+    k3s kubectl create --dry-run=client -f - -o json |
+    jq 'if .kind == "List" then .items[] else . end
+      | if .kind != "Job" then . else .spec.template.spec |= (
+          (.containers[0].args |= map(if . == "status" then $ARGS.positional[] else . end))
+          | (.volumes[] | select(.name == "migration-secret-source")) |= {
+              name, projected: {defaultMode: .secret.defaultMode, sources: [
+                {secret: {name: .secret.secretName}},
+                {secret: {name: "directory-one-time", optional: true}}]}}
+        ) end' --args -- "$@" |
+    k3s kubectl create -f - || return
+  until state=$(k3s kubectl -n "$NS" get job "$job" -o jsonpath='{.status.conditions[*].type}') &&
+    [[ "$state" == *Complete* || "$state" == *Failed* ]]; do
+    sleep 2
+  done
+  k3s kubectl -n "$NS" logs "job/$job" --all-containers
+  k3s kubectl -n "$NS" delete networkpolicy "$job" --ignore-not-found
+  [[ "$state" == *Complete* ]]
+}
+```
+
+The function prints the command's JSON report and returns an error when the Job
+fails. Give each Job a new name of at most 30 lowercase letters, digits and
+hyphens. Leave out `--runtime-config` and `--format`, because the Job already
+has them.
+
+#### Restore and adopt the copy
+
+1. Fence the original first. Stop it and all writers, and make sure that none
+   of them can reach the copy. Record who confirmed this and how.
+
+   If you restore the database under the existing release, first set
+   `coordinator.serve`, `messaging.serve` and `documents.serve` to `false` in
+   the applied Helm values. `stop` does not stop these products, and fails
+   while one of their Pods runs. Then run the operator's `stop`, and replace
+   the database only after it succeeds. From then on, keep `breg.serve: false`
+   in every Helm apply that you run by hand.
+
+   A Pod on a lost server never ends. Confirm that the server is off, then
+   remove the node or the Pod from Kubernetes.
+2. Restore the server on the same PostgreSQL major version. `pg_upgrade` gives
+   it another system identifier, and `--physical-copy` then refuses the copy.
+   Finish the recovery or promote the standby, so that the copy accepts writes.
+   The copy holds no files outside PostgreSQL: restore authority, TLS, identity
+   and application state, and keep the surviving audit stream, as step 4 of
+   [Restore to a clean target](#restore-to-a-clean-target) describes.
+3. Prepare the values and check the copy. Use the values file that stages the
+   package active at the recovery point. This can be an older package than the
+   one Helm records, for example the one in `inputs-v1/values.json`. Use that
+   file in every command below. Keep Coordinator, Messaging, the Document Store
+   and Session off.
+
+   A copy and its original show the same activation, so check the database URLs
+   too. The host in both URLs, runtime and migration, must be the copy. Then
+   run the operator's `status` while the original is off, and compare
+   `activationId` with your backup record.
+
+   If the ConfigMap `<release>-operator-upgrade` exists, an upgrade was
+   interrupted before the restore. Its `previousActivationId` is the activation
+   that the upgrade started from. Delete the ConfigMap when `status` shows that
+   activation. Another activation means that the recovery point is older, or
+   that the upgrade had already changed the database. Check it against your
+   backup record before you delete the ConfigMap.
+4. While BReg is stopped, [repeat what the backup undid](../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#repeat-what-the-backup-undid).
+   Step 5 starts BReg at once, so this is your only chance before it serves and
+   sends.
+
+   - **Erasures.** Do them first. The copy uses revision numbers again, so after
+     anyone saves new data an old request can also erase that data. An erasure
+     also stops the waiting BReg hook deliveries of the revisions it erases. Put
+     the request files in the one-time Secret, with one `--from-file` for each.
+     Preview each erasure, compare it with your ticket, and then apply it:
+
+     ```bash
+     k3s kubectl -n "$NS" create secret generic directory-one-time --from-file=/root/erase-001.json
+     one_time_job breg erase-001-preview history erase --request-file /etc/breg-secrets/erase-001.json
+     one_time_job breg erase-001-apply history erase --request-file /etc/breg-secrets/erase-001.json --apply
+     k3s kubectl -n "$NS" delete secret directory-one-time
+     ```
+
+   - **Waiting hooks.** BReg sends every waiting delivery as soon as it serves,
+     also when the receiver got it after the recovery point. List them with
+     `one_time_job breg hooks-001 hook list --limit 100`. The `eventId` is the
+     `webhook-id` that the receiver got. If the receiver already has it and
+     `discardEligible` is `true`, discard the delivery. It is then never sent:
+
+     `one_time_job breg discard-001 hook discard --event-id '<eventId>' --delivery-id '<deliveryId>' --expected-generation '<generation>'`
+
+     The list shows at most 100 deliveries. List again after you discard some.
+     If it stays full, you cannot see the others before BReg sends them.
+   - **External projections.** If BReg uses them, check whether you must
+     [purge them](../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#after-a-physical-restore).
+     Preview it with
+     `one_time_job breg purge-001 external-projection purge --projection '<id>'`,
+     then run it with a new name and `--apply`.
+   - **Messaging.** Mark the waiting messages. The Messaging image in your values
+     must be v0.63.0 or later for this command:
+
+     `one_time_job messaging park-001 messages park-restored --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
+
+     `acceptedLater` must be `0`. Then run it with a new name and `--apply`, and
+     [settle the messages](../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#mark-messages-that-may-have-left).
+     Messaging stays off in step 5, so you can also do this later, but before
+     Messaging starts.
+5. Decide whether you accept what goes out again. The chart cannot hold a
+   restored BReg or Casework back. As soon as they serve:
+
+   - BReg sends every waiting delivery that you did not discard.
+   - Casework sends every waiting result. No command lists or discards them
+     first.
+
+   Each delivery keeps its `webhook-id`. A receiver that does not drop a
+   `webhook-id` it already has acts on the delivery twice. Ask the owner of each
+   receiver, and do not continue until you can accept this.
+
+   Keep traffic closed at DNS or the firewall, then adopt the copy:
+
+   ```bash
+   sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
+     --helm-bin /usr/local/lib/registry-stack/helm --kube-context default --namespace directory \
+     --release directory --database-id directory-db \
+     --values /srv/registry-directory/inputs/values.json \
+     adopt-restored --confirm-original-fenced --physical-copy
+   ```
+
+   The operator checks the database ID, that the active package is the staged
+   one, and that the activation is ready. Without a receipt it cannot check
+   which backup the copy came from, whether the recovery reached the point you
+   wanted, or whether the Secrets name the original by mistake. It prints this
+   with the activation it found, and does not wait for an answer.
+
+   The operator then always claims the copy again before BReg serves it. This
+   supersedes every open import authority and holds the Record timers.
+
+   If the command stops, run it again. If Helm had already started BReg, the
+   command refuses. Run `stop`, then the same command. The command waits for
+   the Pods of the release to end, and refuses when one still runs after
+   `--timeout` seconds, 300 by default.
+6. Do what needs a serving or adopted BReg. First reconcile what other systems
+   received after the recovery point, and recover the reviews that BReg or
+   Casework lost, as [Repeat what the backup undid](../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#repeat-what-the-backup-undid)
+   describes. Then open again the import authorities you still need, with
+   `bregctl import-authority open` as a one-time Job. You cannot do this before
+   step 5, because adoption ends every open authority. Last, look at the Record
+   timers with `one_time_job breg timers-001 timer status` and
+   [resume them](../docs/site/src/content/docs/configure/breg-record-timers.mdx#inspect-and-control-timer-work).
+   They stay on hold until you do.
+
+   When the Messaging messages are settled,
+   [turn Messaging on](#turn-messaging-on-after-a-restore). Keep
+   `messaging.serve: false` until then.
+7. Start Coordinator only with `--recovery-only`, place the restore hold, which
+   also closes new runs, and keep it until you can account for every request.
+   [Coordinator restore order and holds](../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore)
+
+Continue with step 6 of [Restore to a clean target](#restore-to-a-clean-target)
+and with [Restore participating products](#restore-participating-products).
 
 ### Restore participating products
 
@@ -492,6 +713,7 @@ values when its BReg checks pass.
    Use the product's inspection and settlement procedures for recorded
    `unknown` outcomes. Keep delivery fenced if you cannot account for work
    that could be sent again. [Operate messages](../docs/site/src/content/docs/operate/messaging.mdx#operate-messages) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome)
+   When the messages are settled, [turn Messaging on](#turn-messaging-on-after-a-restore).
 3. Before you serve the Document Store, set `cleanup.erasure: paused` in its
    runtime file and keep its callers closed. Keep the audit stream written
    since the backup: it records the grant revocations and document removals
@@ -509,6 +731,44 @@ values when its BReg checks pass.
    the single Session Pod with the recovered, matching runtime and gateway
    inputs. Check the Pod probe, sign in again and verify public routing and
    audit continuity before reopening access. [Session chart inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out)
+
+### Turn Messaging on after a restore
+
+Do this only when the messages that waited in the backup are marked and settled.
+The `upgrade` command below does not ask for it.
+
+An adopted installation needs a new backup, because the earlier ones hold the
+state before the adoption. Use that backup to turn Messaging on:
+
+1. Follow steps 1 to 4 of [Back up a consistent installation](#back-up-a-consistent-installation)
+   with Messaging still off. Use new names for the bundle and its receipt.
+   Skip step 5 and leave the release stopped.
+2. Set `messaging.serve` to `true` in the values file. Change nothing else.
+3. Run `upgrade` with the new receipt. It keeps the active package, so it needs
+   no `--operator-reference`. It starts BReg and Messaging.
+
+   ```bash
+   sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
+     --helm-bin /usr/local/lib/registry-stack/helm --kube-context default --namespace directory \
+     --release directory --database-id directory-db \
+     --values /srv/registry-directory/inputs/values.json \
+     upgrade --backup-receipt /srv/registry-directory/backup-02-receipt.json
+   ```
+
+`state_bundle.py capture` reads the databases from the PostgreSQL Pod in the
+release namespace, so these steps need PostgreSQL in the cluster. For a
+physical copy on PostgreSQL outside the cluster, adopt the copy a second time.
+Do this before step 6 of [Restore a physical copy](#restore-a-physical-copy),
+because the second adoption also ends every open import authority and holds the
+Record timers:
+
+1. Run the operator's `stop`.
+2. Set `messaging.serve` to `true` in the values file. Change nothing else.
+3. Run the command in step 5 of [Restore a physical copy](#restore-a-physical-copy)
+   again, with `--confirm-messages-settled` added at the end. It starts BReg and
+   Messaging. If it stops after Messaging started, set `messaging.serve` to
+   `false` in the applied Helm values before you run `stop` and the command
+   again. `stop` does not stop Messaging itself.
 
 ## Renew certificates
 
