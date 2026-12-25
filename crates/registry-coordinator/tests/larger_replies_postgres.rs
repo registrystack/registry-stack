@@ -3,7 +3,7 @@
 //! table, and a wait that learned nothing does not write the case again.
 #![cfg(feature = "postgres-test")]
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use registry_coordinator::{
     adapters::HttpAdapters,
@@ -15,11 +15,18 @@ use registry_coordinator::{
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
-use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+use wiremock::{
+    matchers::{any, body_partial_json, query_param},
+    Match, Mock, MockServer, ResponseTemplate,
+};
 
 const JOB: &str = "synthetic-job";
 /// Stands in every part of a reply that nobody declared.
 const CANARY: &str = "undeclared-canary";
+/// The library tries a million ways for this pattern with the text [`SLOW`], and
+/// then goes on to the next branch.
+const SLOW_BRANCH: &str = r"{type: string, pattern: '^((a|aa)\2?)+$'}";
+const SLOW: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
 
 struct Harness {
     _project: tempfile::TempDir,
@@ -32,9 +39,10 @@ struct Harness {
 }
 
 impl Harness {
-    /// The project in `folder` with `keep: declared` on its operation, and a
-    /// connection that takes 1 MB of any JSON object.
-    async fn new(folder: &Path, connection: &str, operation: &str) -> Self {
+    /// The project in `folder` with `keep: declared` on its operation, a `note`
+    /// before the line `field` of its reply, and a connection that takes 1 MB of
+    /// any JSON object.
+    async fn new(folder: &Path, connection: &str, operation: &str, field: &str) -> Self {
         let project = tempfile::tempdir().unwrap();
         for file in std::fs::read_dir(folder).unwrap() {
             let file = file.unwrap();
@@ -46,9 +54,16 @@ impl Harness {
         let workflow = std::fs::read_to_string(&path).unwrap();
         let uses = format!("    uses: {operation}\n");
         assert_eq!(workflow.matches(&uses).count(), 1);
+        assert_eq!(workflow.matches(field).count(), 1);
+        let slow = [SLOW_BRANCH; 12].join(", ");
+        let note = format!(
+            "          note: {{type: string, maxLength: 64, anyOf: [{slow}, {{type: string}}]}}\n"
+        );
         std::fs::write(
             &path,
-            workflow.replace(&uses, &format!("{uses}    keep: declared\n")),
+            workflow
+                .replace(&uses, &format!("{uses}    keep: declared\n"))
+                .replace(field, &format!("{note}{field}")),
         )
         .unwrap();
         let definition = Definition::load(project.path()).unwrap();
@@ -95,17 +110,23 @@ impl Harness {
     async fn poll() -> Self {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/examples/external-job");
-        Self::new(&folder, "jobs", "external.get/v1").await
+        let state = "          state:\n            type: string\n            enum: [queued";
+        Self::new(&folder, "jobs", "external.get/v1", state).await
     }
 
     async fn command() -> Self {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external-command");
-        Self::new(&folder, "payments", "external.command/v1").await
+        let reason = "          reason: {type: string";
+        Self::new(&folder, "payments", "external.command/v1", reason).await
     }
 
     async fn reply(&self, status: u16, body: Value) {
         self.server.reset().await;
-        Mock::given(any())
+        self.reply_to(any(), status, body).await;
+    }
+
+    async fn reply_to(&self, request: impl Match + 'static, status: u16, body: Value) {
+        Mock::given(request)
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(&self.server)
             .await;
@@ -154,6 +175,35 @@ impl Harness {
             ))
             .await
             .unwrap();
+    }
+
+    /// Whether the step of `quick` ends while two lanes are still busy with the
+    /// steps of `slow`.
+    async fn a_third_lane_moves(&self, slow: [Uuid; 2], quick: Uuid) -> bool {
+        // The step that is due for the longest time goes first.
+        for (run, minutes) in [(slow[0], 3), (slow[1], 2), (quick, 1)] {
+            self.client
+                .batch_execute(&format!(
+                    "UPDATE {0}.completion_waits SET not_before=clock_timestamp()-interval '{minutes} minutes' WHERE run_id='{run}';
+                     UPDATE {0}.jobs SET next_attempt_at=clock_timestamp()-interval '{minutes} minutes' WHERE run_id='{run}' AND state='pending'",
+                    self.namespace
+                ))
+                .await
+                .unwrap();
+        }
+        let lane = || {
+            let worker = Worker::new(self.store.clone(), self.adapters.clone());
+            tokio::spawn(async move { worker.tick().await.unwrap() })
+        };
+        let busy = [lane(), lane()];
+        // They are at their check by then, which takes at least a second.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(lane().await.unwrap());
+        let moved = busy.iter().all(|lane| !lane.is_finished());
+        for lane in busy {
+            assert!(lane.await.unwrap());
+        }
+        moved
     }
 
     async fn sealed_outputs(&self, run: Uuid) -> String {
@@ -311,4 +361,51 @@ async fn a_read_that_lacks_a_declared_field_ends_as_before() {
         status.failure_code.as_deref(),
         Some("completion-invalid-response")
     );
+}
+
+/// `registry-compact` gives Coordinator two threads. The author of a workflow may
+/// write a pattern that gets slow with a text that is made for it, and two such
+/// replies may not stop the other lanes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_slow_checks_of_a_read_stop_no_other_lane() {
+    let h = Harness::poll().await;
+    let mut runs = Vec::new();
+    for (job, note) in [("slow-1", SLOW), ("slow-2", SLOW), ("quick", "ready")] {
+        let reply = json!({"jobId": job, "state": "running", "note": note});
+        h.reply_to(query_param("id", job), 200, reply).await;
+        runs.push(h.start(json!({"jobId": job})).await);
+    }
+    let mut stopped = Vec::new();
+    for check in ["the read", "the opening of the wait", "a later check"] {
+        if !h.a_third_lane_moves([runs[0], runs[1]], runs[2]).await {
+            stopped.push(check);
+        }
+    }
+    assert!(stopped.is_empty(), "stopped the others: {stopped:?}");
+    for run in runs {
+        let status = h.status(run).await;
+        assert_eq!(status.state, "running", "{:?}", status.failure_code);
+        assert_eq!(status.step, "await-terminal");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_slow_checks_of_a_command_stop_no_other_lane() {
+    let h = Harness::command().await;
+    let mut runs = Vec::new();
+    for (application, note) in [("slow-1", SLOW), ("slow-2", SLOW), ("quick", "ready")] {
+        let sent = body_partial_json(json!({"reference": application}));
+        h.reply_to(sent, 201, json!({"billId": application, "note": note}))
+            .await;
+        runs.push(
+            h.start(json!({"applicationId": application, "amount": 2500}))
+                .await,
+        );
+    }
+    assert!(h.a_third_lane_moves([runs[0], runs[1]], runs[2]).await);
+    h.drain().await;
+    for run in runs {
+        let status = h.status(run).await;
+        assert_eq!(status.state, "finished", "{:?}", status.failure_code);
+    }
 }
