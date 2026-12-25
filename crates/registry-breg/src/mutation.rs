@@ -3867,7 +3867,7 @@ pub(super) async fn write_plan_row(
     let PlanWriteDisclosure::RecordVisible { update } =
         plan_write_disclosure(&disclosure, before, &fields)
     else {
-        return Err(MutationError::WriteOutsideBoundary);
+        return Err(MutationError::PreconditionFailed);
     };
     let record_id = record_uuid.to_string();
     let mut current = match expected_revision {
@@ -3888,13 +3888,14 @@ pub(super) async fn write_plan_row(
                 field_encryption,
                 origin.constraint_disclosure(),
             )
-            .await?
+            .await
+            .map_err(post_guard_plan_error)?
         }
         Some(revision) => {
             if before.is_none() || revision < 1 {
                 return Err(MutationError::InvalidRequest);
             }
-            update?;
+            update.map_err(post_guard_plan_error)?;
             update_current_row(
                 transaction,
                 entity,
@@ -3904,12 +3905,55 @@ pub(super) async fn write_plan_row(
                 field_encryption,
                 origin.constraint_disclosure(),
             )
-            .await?
+            .await
+            .map_err(post_guard_plan_error)?
         }
     };
     current.predecessor_revision = expected_revision;
     current.before_data = before.cloned();
     Ok(current)
+}
+
+/// The answer for a boundary or disclosure refusal once the guards were
+/// evaluated.
+pub(super) fn post_guard_plan_error(error: MutationError) -> MutationError {
+    match error {
+        MutationError::WriteOutsideBoundary => MutationError::PreconditionFailed,
+        MutationError::MembershipWriteOutsideBoundary => {
+            MutationError::MembershipPreconditionFailed
+        }
+        other => other,
+    }
+}
+
+/// The disclosure check of an Action or Proposal write before its guards. It
+/// answers `403 write.outside-boundary`. [`write_plan_row`] runs after the
+/// guards and answers `412 precondition.failed` for the same refusal.
+pub(super) fn precheck_plan_write_disclosure(
+    entity: &CompiledEntity,
+    writer: &str,
+    before: Option<&Map<String, Value>>,
+    fields: &Map<String, Value>,
+    before_allocation: bool,
+) -> Result<(), MutationError> {
+    let disclosure = crate::disclosure::plan(entity, writer);
+    if disclosure.is_empty() {
+        return Ok(());
+    }
+    if before_allocation {
+        return if disclosure
+            .withholds_record_before_allocation(fields)
+            .unwrap_or(true)
+        {
+            Err(MutationError::WriteOutsideBoundary)
+        } else {
+            Ok(())
+        };
+    }
+    match plan_write_disclosure(&disclosure, before, fields) {
+        PlanWriteDisclosure::RecordVisible { update } => update,
+        PlanWriteDisclosure::RecordWithheld => Err(MutationError::WriteOutsideBoundary),
+    }
 }
 
 enum PlanWriteDisclosure {

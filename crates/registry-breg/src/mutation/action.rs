@@ -1582,7 +1582,12 @@ impl MutationTransaction {
                     "The proposed mutation found its target in an unexpected state.",
                 );
             }
-            Err(MutationError::InvalidRequest | MutationError::InvalidRequestAt(_)) => {
+            Err(
+                MutationError::InvalidRequest
+                | MutationError::InvalidRequestAt(_)
+                | MutationError::WriteOutsideBoundary
+                | MutationError::MembershipWriteOutsideBoundary,
+            ) => {
                 return refused_proposal(
                     "hook.proposal.mutation-refused",
                     "The proposed mutation was refused by the mutation contract.",
@@ -2125,16 +2130,38 @@ impl MutationTransaction {
             Some(timer) => Some(timer.start_attempt(transaction.transaction()).await?),
             None => None,
         };
+        // The boundary, membership and disclosure refusals of the proposed rows
+        // come before the guard result. An Evidence Action had its guards evaluated
+        // before the Evidence request, so here they answer
+        // `412 precondition.failed`.
+        if let Err(error) = precheck_action_writes(
+            registry,
+            action,
+            effects,
+            claims,
+            target_authority,
+            input_values,
+            &patch_bases,
+            reserved_creates,
+            membership.as_mut(),
+        ) {
+            check_current_action_grant(claims)?;
+            return Err(if frozen.is_some() {
+                post_guard_plan_error(error)
+            } else {
+                error
+            });
+        }
         // Before surfacing a failed guard, finish every current-target and
         // admission precheck above and recheck the grant. Effect application and
-        // proposed-value authorization below run only after guards pass.
+        // claim-boundary authorization below run only after guards pass.
         if let Some(input) = locked_targets.guard_failure {
             check_current_action_grant(claims)?;
             return Err(MutationError::FieldGuardFailed { input });
         }
         let ordered = ordered_action_effects(effects)?;
         let groups = ordered_action_effect_groups(&ordered, &patch_bases, reserved_creates)?;
-        if let Some(membership) = &mut membership {
+        if membership.is_some() {
             for group in &groups {
                 let effect = group[0];
                 let entity = registry
@@ -2164,12 +2191,6 @@ impl MutationTransaction {
                     input_values,
                     reserved_creates,
                 )?);
-                membership.authorize_effect(
-                    claims.access_profile(),
-                    target.membership_boundaries(),
-                    base.map(|row| &row.data),
-                    &preview,
-                )?;
                 match effect.operation {
                     Operation::Create => {
                         target.authorize_create_before_allocation(entity, &preview, id)
@@ -4072,6 +4093,80 @@ fn action_plan_refusal(
     MutationError::ActionRefusal(refusal)
 }
 
+/// Refuse an Action whose proposed rows leave the caller's memberships, its row
+/// boundary or its disclosure, before any guard result is returned.
+/// `membership` is absent for a caller without membership boundaries and for a
+/// check that holds no locks. The row boundary of a create is checked in
+/// [`refuse_create_outside_boundary`].
+/// A row the request does not decide, because a value comes from another
+/// effect's Record, is left to the write, which answers
+/// `412 precondition.failed`.
+#[allow(clippy::too_many_arguments)]
+fn precheck_action_writes(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    effects: &[CompiledPlanEffect],
+    claims: &ActionClaimContext,
+    target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
+    input_values: &ActionInputs,
+    patch_bases: &BTreeMap<String, CurrentRow>,
+    reserved_creates: &BTreeMap<String, Uuid>,
+    mut membership: Option<&mut membership::ActionMembership>,
+) -> Result<(), MutationError> {
+    let ordered = ordered_action_effects(effects)?;
+    let groups = ordered_action_effect_groups(&ordered, patch_bases, reserved_creates)?;
+    for group in groups {
+        let Some(effect) = group.first() else {
+            continue;
+        };
+        let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
+            continue;
+        };
+        let Ok(fields) =
+            action_effect_group_document(action, entity, &group, input_values, reserved_creates)
+        else {
+            continue;
+        };
+        let base = patch_bases.get(&effect.id);
+        let before = base.map(|row| &row.data);
+        let mut proposed = before.cloned().unwrap_or_default();
+        proposed.extend(fields.clone());
+        if let Some(membership) = membership.as_deref_mut() {
+            membership.authorize_effect(
+                claims.access_profile(),
+                claims.target_membership(&effect.target.entity_id),
+                before,
+                &proposed,
+            )?;
+        }
+        // A timer firing has no caller, so its targets have no row boundaries.
+        if let (Some(base), Some(boundaries)) =
+            (base, target_authority.get(&effect.target.entity_id))
+        {
+            if matches!(
+                crate::postgres::snapshot_matches_boundaries(
+                    entity,
+                    &proposed,
+                    base.record_uuid,
+                    boundaries,
+                ),
+                Ok(false)
+            ) {
+                return Err(MutationError::WriteOutsideBoundary);
+            }
+        }
+        let before_allocation = effect.operation == Operation::Create;
+        precheck_plan_write_disclosure(
+            entity,
+            claims.access_profile(),
+            before,
+            &fields,
+            before_allocation,
+        )?;
+    }
+    Ok(())
+}
+
 /// Refuse an Action whose create would write a row outside the caller's
 /// target row boundary, deciding from the request alone: the caller's inputs,
 /// the Action's literals and the identifiers reserved for its creates. It runs
@@ -5030,12 +5125,15 @@ impl MutationTransaction {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         check_current_action_grant(claims)?;
-        // Initial Evidence preflight validates current target state and forms
-        // commit-Evidence requests, but stops before external acquisition when
-        // a guard is already false. Finalization revalidates acquired Evidence.
-        if let Some(input) = guard_failure {
-            return Err(MutationError::FieldGuardFailed { input });
-        }
+        // The boundary, membership and disclosure refusals of the proposed rows
+        // come before the guard result. A plan that needs Evidence has no rows yet,
+        // so only a write it could make is looked for. A refusal of its actual
+        // rows answers `412 precondition.failed` in the finalization.
+        let planned = match &request_plan {
+            Some(Ok(ActionHandlerOutcome::Effects(effects))) => Some(effects.as_slice()),
+            _ => None,
+        };
+        let mut writes = Ok(());
         if claims.locks_membership() {
             transaction
                 .switch_policy_role(
@@ -5044,10 +5142,11 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            let preflight = membership::preflight_evidence(
+            writes = membership::preflight_evidence(
                 transaction.transaction(),
                 registry,
                 action,
+                planned,
                 claims,
                 target_authority,
                 &normalized,
@@ -5059,7 +5158,30 @@ impl MutationTransaction {
                 .reset_policy_role()
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            preflight?;
+        }
+        if let (Ok(()), Some(effects)) = (&writes, planned) {
+            writes = precheck_action_writes(
+                registry,
+                action,
+                effects,
+                claims,
+                target_authority,
+                &normalized,
+                &patch_bases,
+                &reserved_creates,
+                None,
+            );
+        }
+        check_current_action_grant(claims)?;
+        // Initial Evidence preflight validates current target state and forms
+        // commit-Evidence requests, but stops before external acquisition when
+        // a guard is already false. Finalization revalidates acquired Evidence.
+        match (writes, guard_failure) {
+            // A row the request does not form is reported after the guards.
+            (Ok(()) | Err(MutationError::InvalidRequest), Some(input)) => {
+                return Err(MutationError::FieldGuardFailed { input });
+            }
+            (writes, _) => writes?,
         }
         transaction
             .commit()

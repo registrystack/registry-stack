@@ -544,8 +544,12 @@ async fn an_evidence_action_answers_its_retry_when_a_today_rule_has_turned() {
 }
 
 /// Add areas, the registrar's assignments to them, and visits that name two
-/// areas. `redirect-visit` sets both areas of a visit under a boundary over
-/// both, once the farmer is confirmed active by commit Evidence.
+/// areas. Three Actions set both areas of a visit under a boundary over both.
+/// `move-visit` needs no Evidence, `redirect-visit` has the farmer confirmed
+/// active by commit Evidence, and the plan of `register-landholding` becomes
+/// one that asks for Evidence itself ([`VISIT_PLAN`]). Each has a guard on
+/// `cleared`, a field no caller reads, and a visit that becomes `sealed` is
+/// withheld from the registrar.
 fn add_visits(document: &mut Value) {
     document["recordTypes"]["area"] = json!({
         "route":"areas", "primaryDataset":"farmer-landholding-evidence", "mutationMode":"mutable",
@@ -567,11 +571,17 @@ fn add_visits(document: &mut Value) {
     });
     document["recordTypes"]["visit"] = json!({
         "route":"visits", "primaryDataset":"farmer-landholding-evidence", "mutationMode":"mutable",
-        "classification":"internal",
+        "classification":"restricted",
         "fields":[
-            {"id":"home-area", "type":"reference", "target":"area", "required":true,"classification":"internal"},
-            {"id":"host-area", "type":"reference", "target":"area", "required":true,"classification":"internal"}
-        ]
+            {"id":"home-area", "type":"reference", "target":"area", "required":true,"classification":"restricted"},
+            {"id":"host-area", "type":"reference", "target":"area", "required":true,"classification":"restricted"},
+            {"id":"sealed", "type":"boolean", "required":true,"classification":"restricted"},
+            {"id":"zone", "type":"string", "maximumLength":32,"required":true,"classification":"restricted"},
+            {"id":"cleared", "type":"boolean", "required":true,"classification":"restricted"}
+        ],
+        "disclosureConditions":{
+            "hide-sealed":{"when":{"field":"sealed", "equals":true}, "withhold":"record", "exemptProfiles":["landholding-reader"]}
+        }
     });
     document["actions"]["redirect-visit"] = json!({
         "execution":{"mode":"immediate"},
@@ -579,38 +589,97 @@ fn add_visits(document: &mut Value) {
             {"id":"visit", "apiName":"visit", "type":"reference", "target":"visit", "required":true,"classification":"internal"},
             {"id":"home-area", "apiName":"homeArea", "type":"reference", "target":"area", "required":true,"classification":"internal"},
             {"id":"host-area", "apiName":"hostArea", "type":"reference", "target":"area", "required":true,"classification":"internal"},
+            {"id":"sealed", "apiName":"sealed", "type":"boolean", "required":true,"classification":"internal"},
+            {"id":"zone", "apiName":"zone", "type":"string", "maximumLength":32,"required":true,"classification":"internal"},
             {"id":"farmer-number", "apiName":"farmerNumber", "type":"string", "maximumLength":64,"required":true,"classification":"restricted"}
         ],
-        "commitGuards":{"evidence":[{
+        "commitGuards":{"targets":[{"input":"visit", "when":{"field":"cleared", "equals":true}}], "evidence":[{
             "id":"farmer-status", "provider":"farmer-registry", "requirement":"urn:example:farmer:status-v1",
             "subjects":{"farmer":{"profile":"farmer-number-v1", "selectors":{"farmer-number":{"type":"input", "input":"farmer-number"}}}},
             "when":{"output":"active", "equals":true}, "maximumObservationAgeSeconds":60
         }]},
         "plan":{"type":"fixed", "effects":[{
             "id":"patch-visit", "target":{"fromInput":"visit"}, "operation":"patch",
-            "set":{"home-area":{"fromInput":"home-area"}, "host-area":{"fromInput":"host-area"}}
+            "set":{"home-area":{"fromInput":"home-area"}, "host-area":{"fromInput":"host-area"}, "sealed":{"fromInput":"sealed"}, "zone":{"fromInput":"zone"}}
         }]}
     });
-    document["accessProfiles"]["landholding-registrar"]["permissions"]["actions"]
-        .as_array_mut()
+    let mut unverified = document["actions"]["redirect-visit"].clone();
+    unverified["inputs"].as_array_mut().unwrap().pop();
+    unverified["commitGuards"]
+        .as_object_mut()
         .unwrap()
-        .push(json!({
-            "action":"redirect-visit", "operations":["invoke"],
+        .remove("evidence");
+    document["actions"]["move-visit"] = unverified;
+    let mut planned = document["actions"]["redirect-visit"].clone();
+    planned["commitGuards"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence");
+    planned["evidence"] = json!([{
+        "id":"farmer-status", "provider":"farmer-registry", "requirement":"urn:example:farmer:status-v1",
+        "subjects":{"farmer":{"profile":"farmer-number-v1"}}, "outputs":["active"], "maximumObservationAgeSeconds":60
+    }]);
+    planned["plan"] = json!({
+        "type":"scripted", "actionPlan":"register-landholding-plan",
+        "inputs":["visit","home-area","host-area","sealed","zone","farmer-number"],
+        "writes":[{
+            "id":"patch-visit", "target":{"fromInput":"visit"}, "operation":"patch",
+            "fields":["home-area","host-area","sealed","zone"]
+        }],
+        "refusals":[{"code":"farmer-inactive", "label":"Farmer is not active."}]
+    });
+    document["actions"]["register-landholding"] = planned;
+    let grants = document["accessProfiles"]["landholding-registrar"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap();
+    grants.retain(|grant| grant["action"] != "register-landholding");
+    for action in ["redirect-visit", "move-visit", "register-landholding"] {
+        grants.push(json!({
+            "action":action, "operations":["invoke"],
             "targets":[
                 {"recordType":"visit", "rowBoundaries":[
-                    {"within":"area", "fields":["home-area","host-area"], "membership":"area-assignment"}
+                    {"within":"area", "fields":["home-area","host-area"], "membership":"area-assignment"},
+                    {"field":"zone", "claim":"zone", "operator":"equals"}
                 ]},
                 {"recordType":"area", "rowBoundaries":"unrestricted"}
             ],
             "results":["patch-visit"]
         }));
+    }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_second_field_that_would_leave_the_area_refuses_before_external_evidence() {
-    const VISIT_ACTION: &str = "/v1/actions/redirect-visit";
-    let provider = EvidenceProvider::start().await;
-    let (database, registry, identity) = setup_edited(None, 60, false, add_visits).await;
+/// Writes both areas of a visit once Evidence confirms the farmer active.
+const VISIT_PLAN: &str = r#"fn plan(ctx) {
+    let subjects = #{farmer: #{"farmer-number": ctx.inputs["farmer-number"]}};
+    let status = evidence::resolve("farmer-status", subjects);
+    if !status.active {
+        return #{refusal: #{code: "farmer-inactive"}};
+    }
+    #{effects: [#{id: "patch-visit", set: #{
+        "home-area": #{fromInput: "home-area"},
+        "host-area": #{fromInput: "host-area"},
+        "sealed": ctx.inputs["sealed"],
+        "zone": ctx.inputs["zone"]
+    }}]}
+}
+"#;
+
+/// The areas and the visit that [`add_visits`] made room for.
+struct Visits {
+    /// The area assigned to the registrar.
+    held: uuid::Uuid,
+    /// An area below it.
+    inner: uuid::Uuid,
+    /// An area out of the registrar's reach.
+    other: uuid::Uuid,
+    visit: uuid::Uuid,
+}
+
+async fn seed_visits(
+    database: &TestDatabase,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+) -> Visits {
     let [held, inner, other, assignment, visit] = std::array::from_fn(|_| uuid::Uuid::new_v4());
     let entity = |id: &str| &registry.entities()[id];
     let column = |id: &str, field: &str| q(&entity(id).fields[field].physical_name);
@@ -629,8 +698,8 @@ async fn a_second_field_that_would_leave_the_area_refuses_before_external_eviden
         ),
         (
             "visit",
-            vec!["home-area", "host-area"],
-            format!("('{visit}', $1, '{held}', '{held}')"),
+            vec!["home-area", "host-area", "sealed", "zone", "cleared"],
+            format!("('{visit}', $1, '{held}', '{held}', false, 'permitted', true)"),
         ),
     ] {
         let columns = fields
@@ -649,34 +718,193 @@ async fn a_second_field_that_would_leave_the_area_refuses_before_external_eviden
             .await
             .unwrap();
     }
+    Visits {
+        held,
+        inner,
+        other,
+        visit,
+    }
+}
+
+/// Decides the guard on the visit, which no answer discloses.
+async fn set_cleared(
+    database: &TestDatabase,
+    registry: &registry_breg::CompiledRegistry,
+    cleared: bool,
+) {
+    let visit = &registry.entities()["visit"];
+    database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.{} SET {} = $1",
+                q(&visit.physical_table),
+                q(&visit.fields["cleared"].physical_name)
+            ),
+            &[&cleared],
+        )
+        .await
+        .unwrap();
+}
+
+/// Requests one Action on the visit: its write leaves the area or the zone,
+/// becomes withheld, or stays permitted.
+struct VisitRequests {
+    app: axum::Router,
+    action: &'static str,
+    visits: Visits,
+    preconditions: Value,
+}
+
+impl VisitRequests {
+    async fn new(app: axum::Router, action: &'static str, visits: Visits) -> Self {
+        let condition = send(
+            app.clone(),
+            &format!("/v1/actions/{action}/target-conditions"),
+            "visit-condition",
+            json!({"input":{"visit":visits.visit}}),
+            true,
+        )
+        .await;
+        assert_eq!(condition.0, StatusCode::OK, "{}", condition.1);
+        Self {
+            app,
+            action,
+            visits,
+            preconditions: condition.1["preconditions"].clone(),
+        }
+    }
+
+    /// Sends the permitted write with the inputs in `changed` in place of its own.
+    async fn send(&self, key: &str, changed: Value) -> (StatusCode, Value) {
+        let mut input = json!({
+            "visit":self.visits.visit, "homeArea":self.visits.held, "hostArea":self.visits.inner,
+            "sealed":false, "zone":"permitted"
+        });
+        for (name, value) in changed.as_object().unwrap() {
+            input[name] = value.clone();
+        }
+        if self.action != "move-visit" {
+            input["farmerNumber"] = json!("12345");
+        }
+        let (status, mut body) = send(
+            self.app.clone(),
+            &format!("/v1/actions/{}", self.action),
+            key,
+            json!({"input":input, "preconditions":self.preconditions}),
+            true,
+        )
+        .await;
+        // Every answer has its own trace.
+        body.as_object_mut().unwrap().remove("traceId");
+        (status, body)
+    }
+
+    /// The refused writes, by name: one leaves the area through its second
+    /// field, one becomes withheld from the registrar, and one leaves the zone
+    /// that the row boundary compares with a claim.
+    fn refused(&self) -> [(&'static str, Value); 3] {
+        [
+            ("leaves", json!({"hostArea":self.visits.other})),
+            ("sealed", json!({"sealed":true})),
+            ("elsewhere", json!({"zone":"elsewhere"})),
+        ]
+    }
+}
+
+/// A write outside the caller's row boundary, memberships or disclosure answers
+/// `403 write.outside-boundary` before the guards of an immediate Action, and
+/// before the request for its commit Evidence.
+#[tokio::test(flavor = "current_thread")]
+async fn write_refusals_the_request_decides_precede_the_guards() {
+    for (action, calls) in [("move-visit", 0), ("redirect-visit", 1)] {
+        let provider = EvidenceProvider::start().await;
+        let (database, registry, identity) =
+            setup_edited(Some(VISIT_PLAN), 60, false, add_visits).await;
+        let visits = seed_visits(&database, &registry, &identity).await;
+        let (app, _pool) = app(&database, registry.clone(), identity, &provider, None);
+        let requests = VisitRequests::new(app, action, visits).await;
+        for (name, changed) in requests.refused() {
+            let mut answers = Vec::new();
+            for cleared in [true, false] {
+                set_cleared(&database, &registry, cleared).await;
+                let key = format!("{name}-{cleared}");
+                let answer = requests.send(&key, changed.clone()).await;
+                assert_eq!(
+                    answer.0,
+                    StatusCode::FORBIDDEN,
+                    "{action} {key}: {}",
+                    answer.1
+                );
+                assert_eq!(answer.1["code"], "write.outside-boundary");
+                answers.push(answer);
+            }
+            assert_eq!(answers[0], answers[1], "{action} {name}");
+        }
+        let guarded = requests.send("guarded", json!({})).await;
+        assert_eq!(guarded.0, StatusCode::PRECONDITION_FAILED, "{}", guarded.1);
+        assert_eq!(provider.calls(), 0, "{action}");
+
+        set_cleared(&database, &registry, true).await;
+        let applied = requests.send("applied", json!({})).await;
+        assert_eq!(applied.0, StatusCode::OK, "{action}: {}", applied.1);
+        assert_eq!(provider.calls(), calls, "{action}");
+        database.assert_every_audit_request_answered_once();
+        database.cleanup().await;
+    }
+}
+
+/// The rows of a plan that needs Evidence are known only after the guards
+/// passed, so the same refusals answer `412 precondition.failed`, like a guard.
+#[tokio::test(flavor = "current_thread")]
+async fn write_refusals_that_wait_for_evidence_answer_like_a_guard() {
+    let provider = EvidenceProvider::start().await;
+    let (database, registry, identity) =
+        setup_edited(Some(VISIT_PLAN), 60, false, add_visits).await;
+    let visits = seed_visits(&database, &registry, &identity).await;
     let (app, _pool) = app(&database, registry.clone(), identity, &provider, None);
-    let condition = send(
-        app.clone(),
-        &format!("{VISIT_ACTION}/target-conditions"),
-        "visit-condition",
-        json!({"input":{"visit":visit}}),
-        true,
-    )
-    .await;
-    assert_eq!(condition.0, StatusCode::OK, "{}", condition.1);
-    let request = |host: uuid::Uuid| {
-        json!({
-            "input":{"visit":visit, "homeArea":held, "hostArea":host, "farmerNumber":"12345"},
-            "preconditions":condition.1["preconditions"]
-        })
-    };
+    let requests = VisitRequests::new(app, "register-landholding", visits).await;
+    let mut calls = 0;
+    for (name, changed) in requests.refused() {
+        let mut answers = Vec::new();
+        for cleared in [true, false] {
+            set_cleared(&database, &registry, cleared).await;
+            let key = format!("{name}-{cleared}");
+            let answer = requests.send(&key, changed.clone()).await;
+            assert_eq!(
+                answer.0,
+                StatusCode::PRECONDITION_FAILED,
+                "{key}: {}",
+                answer.1
+            );
+            calls += usize::from(cleared);
+            assert_eq!(provider.calls(), calls, "{key}");
+            answers.push(answer);
+        }
+        assert_eq!(answers[0], answers[1], "{name}");
+    }
+    set_cleared(&database, &registry, true).await;
+    let applied = requests.send("applied", json!({})).await;
+    assert_eq!(applied.0, StatusCode::OK, "{}", applied.1);
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_field_that_would_leave_the_area_refuses_before_external_evidence() {
+    let provider = EvidenceProvider::start().await;
+    let (database, registry, identity) =
+        setup_edited(Some(VISIT_PLAN), 60, false, add_visits).await;
+    let visits = seed_visits(&database, &registry, &identity).await;
+    let (app, _pool) = app(&database, registry.clone(), identity, &provider, None);
+    let requests = VisitRequests::new(app, "redirect-visit", visits).await;
 
     // The home area stays in reach and admits the visit. The host area is the
     // one that leaves.
     let before = counts(&database, &registry).await;
-    let refused = send(
-        app.clone(),
-        VISIT_ACTION,
-        "visit-leaves",
-        request(other),
-        true,
-    )
-    .await;
+    let refused = requests
+        .send("visit-leaves", json!({"hostArea":requests.visits.other}))
+        .await;
     assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
     assert_eq!(refused.1["code"], "write.outside-boundary");
     assert_eq!(
@@ -686,7 +914,7 @@ async fn a_second_field_that_would_leave_the_area_refuses_before_external_eviden
     );
     assert_eq!(counts(&database, &registry).await, before);
 
-    let applied = send(app, VISIT_ACTION, "visit-stays", request(inner), true).await;
+    let applied = requests.send("visit-stays", json!({})).await;
     assert_eq!(applied.0, StatusCode::OK, "{}", applied.1);
     assert_eq!(provider.calls(), 1);
     database.assert_every_audit_request_answered_once();

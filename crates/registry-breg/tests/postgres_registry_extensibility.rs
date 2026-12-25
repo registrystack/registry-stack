@@ -298,10 +298,11 @@ async fn facility_registration_transfer_and_events_use_governed_actions() {
     .await;
     assert_eq!(
         refused_transfer.0,
-        StatusCode::PRECONDITION_FAILED,
+        StatusCode::FORBIDDEN,
         "{}",
         refused_transfer.1
     );
+    assert_eq!(refused_transfer.1["code"], "write.outside-boundary");
     assert_eq!(counts(&database, &registry).await, after_registration);
     let transferred = send(
         &app,

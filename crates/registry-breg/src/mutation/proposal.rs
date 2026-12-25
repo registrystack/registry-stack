@@ -2958,6 +2958,22 @@ impl MutationTransaction {
                                     .await
                                     .map_err(map_database_error)?;
                                 let application = async {
+                                    // The boundary and disclosure refusals that the frozen
+                                    // rows decide answer `403 write.outside-boundary` before
+                                    // the guards are evaluated.
+                                    let early_refusal = membership
+                                        .as_ref()
+                                        .and_then(|locks| locks.candidate_refusal.clone())
+                                        .or_else(|| {
+                                            precheck_frozen_proposal_boundaries_and_disclosure(
+                                                registry,
+                                                action,
+                                                input.authority,
+                                                frozen,
+                                                &targets,
+                                            )
+                                            .err()
+                                        });
                                     let current = self
                                         .lock_frozen_scope(
                                             &mut guarded,
@@ -2967,9 +2983,13 @@ impl MutationTransaction {
                                             input.authority,
                                             frozen,
                                             membership.as_ref(),
+                                            early_refusal.is_some(),
                                             &targets,
                                         )
                                         .await?;
+                                    if let Some(error) = early_refusal {
+                                        return Err(error);
+                                    }
                                     self.verify_frozen_guards(
                                         &mut guarded,
                                         registry,
@@ -2981,12 +3001,6 @@ impl MutationTransaction {
                                         input.correlation.request_instant(),
                                     )
                                     .await?;
-                                    if let Some(error) = membership
-                                        .as_ref()
-                                        .and_then(|locks| locks.candidate_refusal.as_ref())
-                                    {
-                                        return Err(error.clone());
-                                    }
                                     check_party_scope(
                                         registry,
                                         document.header.acting_for_party,
@@ -4182,6 +4196,7 @@ impl MutationTransaction {
         authority: &ProposalAuthority,
         frozen: &crate::proposal_workflow::ProposalSnapshot,
         membership: Option<&ProposalMembershipLocks>,
+        refused_before_guards: bool,
         snapshots: &[ProposalTargetSnapshot],
     ) -> Result<proposal_prepare::ProposalPatchBases, MutationError> {
         let (policy_kind, policy_profile) = authority.policy_role();
@@ -4228,10 +4243,11 @@ impl MutationTransaction {
             {
                 return Err(MutationError::PreconditionFailed);
             }
-            // A stale Patch base takes precedence over a candidate or party
-            // refusal, either of which can prevent reaching the effect loop.
-            if (document.header.acting_for_party.is_some()
-                || membership.is_some_and(|locks| locks.candidate_refusal.is_some()))
+            // A stale Patch base takes precedence over a pre-guard candidate,
+            // boundary or disclosure refusal, and over a party refusal, which
+            // can prevent reaching the effect loop. Without one of them the
+            // guards answer first, so a failed guard keeps its name.
+            if (document.header.acting_for_party.is_some() || refused_before_guards)
                 && snapshots.iter().any(|snapshot| {
                     snapshot.entity_id == entity_id
                         && snapshot.record_id == id
@@ -4471,24 +4487,7 @@ impl MutationTransaction {
                 .entities()
                 .get(&target.entity_id)
                 .ok_or(MutationError::PreconditionFailed)?;
-            let fields = frozen
-                .effects()
-                .iter()
-                .filter(|effect| {
-                    effect.target().entity_id().as_str() == target.entity_id
-                        && effect
-                            .target()
-                            .existing_record_id()
-                            .or_else(|| effect.target().reserved_record_id())
-                            .is_some_and(|id| id.as_str() == target.record_id.to_string())
-                })
-                .flat_map(|effect| {
-                    effect
-                        .field_changes()
-                        .iter()
-                        .map(|change| change.field().as_str().to_owned())
-                })
-                .collect();
+            let fields = frozen_target_field_names(frozen, target);
             if let Some(revision) = target.expected_revision {
                 authority
                     .install_target(
@@ -4541,7 +4540,7 @@ impl MutationTransaction {
                 .authorizes_snapshot(entity, target.record_id, &target.after)
                 .map_err(|_| MutationError::PreconditionFailed)?
             {
-                return Err(MutationError::WriteOutsideBoundary);
+                return Err(MutationError::PreconditionFailed);
             }
             authority
                 .install_target(
@@ -4561,17 +4560,7 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let tx = guarded.transaction();
             let write_fields = if target.operation == Operation::Patch {
-                fields
-                    .iter()
-                    .map(|field| {
-                        target
-                            .after
-                            .get(field)
-                            .cloned()
-                            .map(|value| (field.clone(), value))
-                            .ok_or(MutationError::PreconditionFailed)
-                    })
-                    .collect::<Result<Map<_, _>, _>>()?
+                frozen_target_patch_fields(&fields, &target.after)?
             } else {
                 let mut completed = target.after.clone();
                 if policy.allocate_identifiers == crate::contract::IdentifierAllocation::Apply {
@@ -4600,7 +4589,10 @@ impl MutationTransaction {
                         .authorizes_snapshot(entity, target.record_id, &completed)
                         .map_err(|_| MutationError::PreconditionFailed)?
                     {
-                        return Err(MutationError::WriteOutsideBoundary);
+                        // Generated identifiers are allocated only after guards
+                        // pass, so a boundary refusal on the completed row
+                        // answers `412` rather than `403`.
+                        return Err(MutationError::PreconditionFailed);
                     }
                 }
                 completed
@@ -6964,6 +6956,91 @@ async fn bind_input_targets(
     proposal_store::save_input_targets(tx, &action.id, proposal_id, &targets).await?;
     proposal_store::load_document(tx, proposal_id, proposal_store::DocumentLock::None).await
 }
+/// The fields the frozen effects change on `target`.
+fn frozen_target_field_names(
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    target: &ProposalTargetSnapshot,
+) -> BTreeSet<String> {
+    frozen
+        .effects()
+        .iter()
+        .filter(|effect| {
+            effect.target().entity_id().as_str() == target.entity_id
+                && effect
+                    .target()
+                    .existing_record_id()
+                    .or_else(|| effect.target().reserved_record_id())
+                    .is_some_and(|id| id.as_str() == target.record_id.to_string())
+        })
+        .flat_map(|effect| {
+            effect
+                .field_changes()
+                .iter()
+                .map(|change| change.field().as_str().to_owned())
+        })
+        .collect()
+}
+
+/// The values that `after` holds for the changed `fields` of a Patch.
+fn frozen_target_patch_fields(
+    fields: &BTreeSet<String>,
+    after: &Map<String, Value>,
+) -> Result<Map<String, Value>, MutationError> {
+    fields
+        .iter()
+        .map(|field| {
+            after
+                .get(field)
+                .cloned()
+                .map(|value| (field.clone(), value))
+                .ok_or(MutationError::PreconditionFailed)
+        })
+        .collect()
+}
+
+/// Refuse an application whose frozen rows leave the applier's target
+/// boundaries or its disclosure, before any guard is evaluated.
+fn precheck_frozen_proposal_boundaries_and_disclosure(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    authority: &ProposalAuthority,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    targets: &[ProposalTargetSnapshot],
+) -> Result<(), MutationError> {
+    let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
+        return Err(MutationError::PreconditionFailed);
+    };
+    let writer = disclosure_writer(authority, frozen);
+    for target in targets {
+        let entity = registry
+            .entities()
+            .get(&target.entity_id)
+            .ok_or(MutationError::PreconditionFailed)?;
+        if !authority
+            .authorizes_snapshot(entity, target.record_id, &target.after)
+            .map_err(|_| MutationError::PreconditionFailed)?
+        {
+            return Err(MutationError::WriteOutsideBoundary);
+        }
+        let before_allocation = target.operation == Operation::Create
+            && policy.allocate_identifiers == crate::contract::IdentifierAllocation::Apply;
+        let write_fields = if target.operation == Operation::Patch {
+            let fields = frozen_target_field_names(frozen, target);
+            frozen_target_patch_fields(&fields, &target.after)?
+        } else {
+            target.after.clone()
+        };
+        precheck_plan_write_disclosure(
+            entity,
+            writer,
+            target.before.as_ref(),
+            &write_fields,
+            before_allocation,
+        )?;
+    }
+    Ok(())
+}
+
 /// The profile whose disclosure conditions the write rule checks on a Proposal
 /// write. A manual application is checked as the applier. An automatic
 /// application is checked as the profile that submitted the version, or as the

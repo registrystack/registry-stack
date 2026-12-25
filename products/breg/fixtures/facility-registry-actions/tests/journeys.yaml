@@ -160,8 +160,8 @@ journeys:
               conditionCapture: transfer-condition
         expect:
           outcome: refusal
-          status: 412
-          problemCode: precondition.failed
+          status: 403
+          problemCode: write.outside-boundary
       - id: transfer-facility-owner
         action: transfer-facility
         accessProfile: facility-transfer

@@ -3646,7 +3646,7 @@ async fn availability_answers_an_action_boundary_the_record_read_lacks() {
         let expected = if available {
             StatusCode::OK
         } else {
-            StatusCode::PRECONDITION_FAILED
+            StatusCode::FORBIDDEN
         };
         assert_eq!(invoke_visit(&app, action, &north).await.0, expected);
     }

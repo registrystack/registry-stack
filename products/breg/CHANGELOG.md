@@ -174,6 +174,20 @@
   the activation begins. Both took the missing table for a lost runtime grant.
   With separate database roles, startup and `bregctl doctor` did so too, and now
   report a changed catalog.
+- BREAKING: an immediate Action and the Apply of a Proposal check the row
+  boundary, the memberships and the disclosure conditions of the rows they
+  write before the guards, and answer `403 write.outside-boundary`. When both
+  such a check and a guard refused, some of these answered for the guard before,
+  with `412 action.guard-failed` or `412 precondition.failed`. A row that needs
+  Evidence, the Record of another effect, or a value allocated at Apply, or that
+  a concurrent change moves out of reach after this check, is checked after the
+  guards and answers `412 precondition.failed`. A repeat after such a move
+  answers `403`.
+  - What to change: callers that treat a `412` as a reason to read again and
+    repeat must treat this `403` as final for the values they sent.
+- Fixed: a change that a hook proposes and that is outside what its principal may
+  write is refused once with `hook.proposal.mutation-refused`. BReg delivered it
+  again before.
 
 ## 0.62.0
 
