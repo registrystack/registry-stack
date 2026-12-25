@@ -1,6 +1,10 @@
 [extend]
 useDefault = true
 
+# An allowlist that combines paths and regexes needs targetRules and
+# condition = "AND". Without them, gitleaks excuses more than the named value.
+# .github/scripts/test_gitleaks_allowlists.py checks this.
+
 [[allowlists]]
 description = "Ignore generated Rust build output."
 paths = ["(^|/)target/"]
@@ -31,6 +35,7 @@ regexes = [
 
 [[allowlists]]
 description = "Allow the throwaway ECDSA client key generated for the Adapter mTLS unit tests; it exists only under #[cfg(test)] and no deployment has trusted its self-signed certificate."
+targetRules = ["private-key"]
 condition = "AND"
 paths = ["^crates/registry-adapter-engine/src/auth/tls\\.rs$"]
 regexTarget = "line"
@@ -38,6 +43,7 @@ regexes = ['''const CLIENT_PRIVATE_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\
 
 [[allowlists]]
 description = "Allow the throwaway OpenSSH host and client keys in the Adapter job SFTP tests; they exist only in the #[cfg(test)] module and the test-support server, and each is pinned by its embedded public key."
+targetRules = ["private-key"]
 condition = "AND"
 paths = [
   "^crates/registry-adapter-job/src/sftp_source\\.rs$",
@@ -51,6 +57,7 @@ regexes = [
 
 [[allowlists]]
 description = "Allow the ODK Central repeat instance ids in the odk-central repeats fixture; they are 40-character hex row ids the source route uses as item keys, not credentials."
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ["^products/adapter/packs/odk-central/fixtures/odk-central-repeats-page\\.yaml$"]
 regexTarget = "line"
@@ -58,6 +65,7 @@ regexes = ['''^\s*(- )?(key|__id): [0-9a-f]{40}$''']
 
 [[allowlists]]
 description = "Allow the reconstructed GraphQL page-state token in the Adapter GraphQL cursor source-shape fixture; it is a documented synthetic value, not a credential."
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ["^products/adapter/fixtures/source-shapes/graphql-cursor-source/fixtures/find-first-page\\.yaml$"]
 regexTarget = "line"
@@ -65,6 +73,7 @@ regexes = ['''^\s*pageStateToken: AQGTVIRecXOAHQpErfOzhEknm-j2T4eSa5osZDxhcPxbjL
 
 [[allowlists]]
 description = "Allow the derived native idempotency key in the adapterctl GovStack Create replay test; it is the SHA-256 hex the Adapter derives from a synthetic request, not a credential."
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ["^crates/registry-adapterctl/tests/fixtures_replay\\.rs$"]
 regexTarget = "line"
@@ -72,6 +81,7 @@ regexes = ['''^\s*idempotency-key: [0-9a-f]{64}$''']
 
 [[allowlists]]
 description = "Allow the OpenID4VP refusal codes in the client identifier module; they are diagnostic code strings that name a secret or key, not credentials."
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ["^crates/registry-evidence-oid4vp/src/client_identifier\\.rs$"]
 regexTarget = "line"
@@ -79,6 +89,7 @@ regexes = ['''=> "evidence\.oid4vp\.[a-z0-9-]+",$''']
 
 [[allowlists]]
 description = "Allow the SD-JWT VC presentations in the SD-JWT test vectors: the RFC 9901 section 5.2 example, and a vector generated with the OpenWallet Foundation library from a throwaway issuer key whose public half the vector pins; neither is a credential any deployment trusts."
+targetRules = ["jwt"]
 condition = "AND"
 paths = [
   "^crates/registry-platform-sdjwt/tests/data/rfc-9901-section-5-2-presentation\\.txt$",
@@ -89,6 +100,7 @@ regexes = ['''^(\s*"presentation": ")?eyJhbGciOiAiRVMyNTYiLCAidHlwIjogI(mV4YW1wb
 
 [[allowlists]]
 description = "Allow the synthetic HMAC keys in the Standard Webhooks test vectors. They are random test bytes and the official library's published example key, not credentials."
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^crates/registry-platform-crypto/tests/fixtures/standard-webhooks\.json$''']
 regexTarget = "line"
