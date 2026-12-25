@@ -1620,6 +1620,10 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    | `NEW_COMPACT_IMAGE` | The ID of the new image |
    | `NEW_WORK` | A folder that does not exist yet. It takes the place of `WORK` |
 
+   Set `OPERATOR_REFERENCE` to the number of your change or ticket, without
+   spaces, for example `OPS-1042`. BReg writes a keyed hash of it into its audit
+   journal.
+
    Install the YAML module in the new checkout too:
 
    ```bash
@@ -1639,7 +1643,11 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    The schema test needs an empty test database, and it still holds the last
    run. With it, `bregctl test` answers `schema-test database is not clean`.
    Drop it. The next block creates it again. This is not the live database,
-   which is `applications`:
+   which is `applications`. It is on the same PostgreSQL server, and the next
+   block uses the administrator credential of that server. That is fine for a
+   person who follows this page. A pipeline builds the package on a separate
+   PostgreSQL server of the same major version, which it deletes afterwards,
+   because a role belongs to the whole server:
 
    <!-- upgrade: schema-test -->
    ```bash
@@ -1747,12 +1755,41 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
 
       It leaves out the cases that you could not close. Set a date on which you
       delete the old namespace.
-2. Create the PostgreSQL roles that the new BReg package needs, while the old
-   release still serves. BReg runs each access profile under its own roles, and
-   `plan`, `apply` and BReg itself refuse a database that lacks them. This is
-   the command of step 9 with the new `bregctl` and the new package mounted for
-   this one run. It uses the administrator credential, which only the
-   administration container reads.
+2. Ask the new `bregctl` if a person has to decide about the BReg package, while
+   the old release still serves. The other three products have no such question:
+   you read their plans in step 6. The block changes nothing, and it does not use
+   the administrator credential. BReg can try the package in the live database
+   and take it back. Requests to BReg wait during that time, for 15 seconds at
+   most, and some can get `503`. So choose a quiet time, and not the time of a
+   backup:
+
+   <!-- upgrade: breg-check -->
+   ```bash
+   "${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro" \
+     --volume "$NEW_WORK/rehearsal/build/package:/run/successor:ro" \
+     breg-admin plan --posture production --runtime-config /run/breg/runtime.yaml --package /run/successor
+   ```
+
+   Look for `applies unattended` in the answer:
+
+   - **`yes`:** Nobody has to decide. Your service is unchanged, and so is the
+     rest, apart from what the new release adds to BReg itself. Go on with step 3.
+   - **`no`:** A person has to decide. Under `needs a person because` is every
+     reason with its code, and
+     [the guide explains the codes](https://docs.registrystack.org/operate/breg-changes/#decide-whether-a-plan-applies-unattended).
+     The old release still serves, so take the time now. If the reasons are what
+     you expect, for example from the release notes, go on. Step 6 has the command
+     for this case. If not, stop here and find out what changed.
+     The code `breg.unattended.trial-not-finished` is no reason to decide: BReg
+     could not finish its look, for example because a backup runs. Ask again at a
+     quiet time.
+   - **An error instead of a plan:** Do what the message says, and ask again. With
+     the code `apply.database.prerequisite-missing`, a PostgreSQL role is missing.
+     BReg runs each access profile under its own roles, and an unchanged service
+     has them already. So first find out why one is missing. Then a person who may
+     use the administrator credential creates it with the next block.
+
+   Only for a missing role, and only after that decision:
 
    <!-- upgrade: roles -->
    ```bash
@@ -1762,7 +1799,7 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
      --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
    ```
 
-   If it prints `DROP ROLE` statements, keep them for the last step.
+   If it prints `DROP ROLE` statements, keep them for step 8.
 3. Stop the gateway and the products. PostgreSQL keeps running. The host may
    need up to 90 seconds to finish work in progress.
 
@@ -1882,7 +1919,11 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    BReg answers `Planned a successor activation`, also when it counts no
    changes. If it says that the database already runs this package, you copied
    the old one. In a new namespace, Coordinator lists one schema version as
-   pending.
+   pending. BReg answers the question of step 2 again. If the answer is another
+   one now, find out what changed in the database.
+
+   The last command below is the one of BReg. With `--unattended`, BReg looks once
+   more and applies the package only if nobody has to decide:
 
    <!-- upgrade: apply -->
    ```bash
@@ -1890,8 +1931,32 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
    "${run[@]}" messaging-admin apply --posture production --runtime-config /run/messaging/runtime.yaml
    "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
+   "${run[@]}" breg-admin apply --unattended --posture production --runtime-config /run/breg/runtime.yaml \
+     --package /run/breg/successor --expected-digest "$BREG_PACKAGE_DIGEST" \
+     --operator-reference "${OPERATOR_REFERENCE:?Set it to the number of your ticket}"
+   ```
+
+   - **Done:** BReg answers `Activated the package over its predecessor`. Leave out
+     the next block, which is only for a refusal.
+   - **Refused:** BReg answers `this package does not apply unattended, and nothing
+     was changed`, with every reason. The other three products are done. BReg still
+     has the old package, and nothing serves yet. Read the reasons. If they are the
+     ones that you accepted in step 2, run the next block. If not, find out what
+     changed first, or [go back](#go-back-after-a-failed-upgrade).
+   - **No answer yet:** BReg says `No activation was started`, or its only reason is
+     `breg.unattended.trial-not-finished`. The database changed in between, or BReg
+     could not finish its look. Run the BReg command of the plan again, and then the
+     BReg command of this block.
+
+   This block applies the package although BReg says `no`. Run it only after a
+   person has read the reasons and accepted them, because BReg does not ask again:
+
+   <!-- upgrade: apply-as-a-person -->
+   ```bash
+   BREG_PACKAGE_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/breg-package.json")
    "${run[@]}" breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml \
-     --package /run/breg/successor --expected-digest "$BREG_PACKAGE_DIGEST"
+     --package /run/breg/successor --expected-digest "$BREG_PACKAGE_DIGEST" \
+     --operator-reference "${OPERATOR_REFERENCE:?Set it to the number of your ticket}"
    ```
 
    When BReg has activated the package, make it the active one on disk too:
@@ -2082,7 +2147,10 @@ The receipt records the image ID and the four products in `compact`.
 
 `tests/rehearse-upgrade.sh` installs a published release with the recipe of that
 release, upgrades it to this checkout with the command blocks of
-[Upgrade](#upgrade), goes back once, and upgrades again. The `workflow-upgrade`
+[Upgrade](#upgrade), goes back once, and upgrades again. For the first upgrade
+it changes one line in the BReg project. BReg then refuses to apply the package
+without a person, and the block for a person applies it. For the second upgrade
+the service is unchanged, and no person decides. The `workflow-upgrade`
 profile of the reference host job in CI runs it from the release in
 `tests/upgrade-from.txt`. It needs a Linux amd64 host and the ten executables and the image of this
 source. Fetch the published release first. `--fetch-only` checks its signature

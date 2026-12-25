@@ -117,8 +117,11 @@ esac
         text = README.read_text() + (RECIPE / "README.md").read_text()
         script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
         used = set(re.findall(r"run_page ([a-z-]+)", script))
-        self.assertTrue({"build", "coordinator-check", "roles", "stop", "switch", "packages", "plan", "apply",
-                         "activate", "stage", "serve", "retire", "stopped-restore", "put-back"} <= used)
+        self.assertTrue({"build", "coordinator-check", "breg-check", "stop", "switch", "packages", "plan", "apply",
+                         "apply-as-a-person", "activate", "stage", "serve", "retire", "stopped-restore",
+                         "put-back"} <= used)
+        # An unchanged service needs no new PostgreSQL role.
+        self.assertNotIn("roles", used)
         for name in used:
             self.assertRegex(text, rf"<!-- (?:upgrade|online-backup): {name} -->")
 
@@ -139,7 +142,82 @@ esac
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 written = json.loads(Path(scratch, "report.json").read_text())
             self.assertEqual(written["coordinator"], coordinator)
-            self.assertEqual(len(written["doesNotShow"]), 6 + more)
+            self.assertEqual(len(written["doesNotShow"]), 7 + more)
+
+
+class RehearsalChecks(unittest.TestCase):
+    """What the rehearsal reads from bregctl, with its own functions and no container."""
+
+    def check(self, commands, prelude=""):
+        script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
+        functions = "\n".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}$", script, re.M | re.S).group(0)
+                              for name in ("breg_answers", "apply_page", "reference_recorded"))
+        with tempfile.TemporaryDirectory() as scratch:
+            return shell(scratch, f"{functions}\nREFERENCE_CONFIG={scratch} NEW_WORK={scratch} WORK={scratch}\n{prelude}\n{commands}")
+
+    def test_the_answer_of_the_plan_is_read(self):
+        plan = "  role mode           split\\n  applies unattended  {}\\n{}"
+        reason = "  breg.unattended.{} (packageDigest): changed\\n"
+        for expected, answer, code, passes in (("yes", "yes", "", True), ("yes", "no", "package-file-changed", False),
+                                               ("no", "no", "package-file-changed", True), ("no", "yes", "", False),
+                                               ("no", "no", "engine-schema-change", False)):
+            with self.subTest(expected=expected, answer=answer, code=code):
+                text = plan.format(answer, reason.format(code) if code else "")
+                result = self.check(f'breg_answers {expected} "$WORK/plan"', f"printf '{text}' >\"$WORK/plan\"")
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_the_journal_holds_the_hash_of_the_reference(self):
+        entry = {"operationId": "breg.activation", "outcome": "applied", "packageDigest": DIGEST, "operatorReference": "hash:1"}
+        for change, phase, passes in (({}, "response", True), ({"operatorReference": None}, "response", False),
+                                      ({"packageDigest": "sha256:0"}, "response", False), ({"outcome": "refused"}, "response", False),
+                                      ({}, "request", False), ({"operatorReference": "OPS-1042"}, "response", False)):
+            with self.subTest(change=change, phase=phase):
+                journal = json.dumps({"phase": phase, "record": {**entry, **change}})
+                result = self.check("OPERATOR_REFERENCE=OPS-1042; reference_recorded", f"""mkdir -p "$WORK/breg/audit"
+printf '%s\\n' '{journal}' >"$WORK/breg/audit/audit.bregctl.jsonl"
+printf '%s' '{json.dumps({"packageDigest": DIGEST})}' >"$WORK/breg-package.json\"""")
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_the_refusal_of_another_product_is_no_refusal_of_breg(self):
+        refusal = "this package does not apply unattended, and nothing was changed"
+        prelude = """evidence=$WORK OPERATOR_REFERENCE=OPS-1042
+printf '%s' '{"packageDigest": "PACKAGE"}' >"$WORK/breg-package.json"
+run=(product)
+product() { [[ "$1" != "$refuses" ]] || { printf '%s\\n' "$1: MESSAGE" >&2; return 1; }; }""".replace("PACKAGE", DIGEST).replace("MESSAGE", refusal)
+        for refuses, others in (("breg-admin", ""), ("casework-admin", "The page stopped for another reason"), ("none", "The page went on")):
+            with self.subTest(refuses=refuses):
+                result = self.check(f"refuses={refuses}; must_fail 'breg-admin: {refusal}' \"$WORK/log\" apply_page", prelude)
+                self.assertEqual(result.returncode == 0, not others, result.stderr)
+                self.assertIn(others, result.stderr)
+
+
+class ApplyStep(unittest.TestCase):
+    """The two blocks that apply the BReg package, with a `run` that logs its arguments."""
+
+    def apply(self, block, **environment):
+        with tempfile.TemporaryDirectory() as scratch:
+            Path(scratch, "breg-package.json").write_text(json.dumps({"packageDigest": DIGEST}))
+            prelude = f"run=(log_call); log_call() {{ printf '%s\\n' \"$*\" >>{scratch}/calls; }}"
+            result = run_blocks(scratch, [block], prelude, WORK=scratch, **environment)
+            calls = Path(scratch, "calls")
+            return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_both_blocks_name_the_package_and_the_ticket(self):
+        for block, option, others in (("apply", " --unattended", 3), ("apply-as-a-person", "", 0)):
+            with self.subTest(block=block):
+                result, calls = self.apply(block, OPERATOR_REFERENCE="OPS-1042")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(calls), others + 1)
+                self.assertEqual(calls[-1], f"breg-admin apply{option} --posture production --runtime-config /run/breg/runtime.yaml "
+                                 f"--package /run/breg/successor --expected-digest {DIGEST} --operator-reference OPS-1042")
+
+    def test_without_a_ticket_breg_is_not_called(self):
+        for block in ("apply", "apply-as-a-person"):
+            with self.subTest(block=block):
+                result, calls = self.apply(block)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("OPERATOR_REFERENCE: Set it to the number of your ticket", result.stderr)
+                self.assertFalse([call for call in calls if call.startswith("breg-admin")])
 
 
 @unittest.skipUnless(YAML, "REFERENCE_YAML_MODULE names the yaml package")

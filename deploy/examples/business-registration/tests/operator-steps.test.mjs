@@ -738,7 +738,7 @@ test('the reviewed-notice upgrade gives BReg a package beside the active one', (
   const active = /^ {2}root: (\/run\/breg\/\S+)$/mu.exec(runtime)?.[1]
   assert.ok(active, 'The runtime file names the active package.')
   const blocks = upgradeBlocks()
-  for (const [name, command] of [['plan', 'plan'], ['apply', 'apply']]) {
+  for (const [name, command] of [['plan', 'plan'], ['apply', 'apply'], ['apply-as-a-person', 'apply']]) {
     const call = new RegExp('breg-admin ' + command + ' [\\s\\S]*?--package (\\S+)', 'u').exec(blocks.get(name) ?? '')
     assert.ok(call, 'The page has a block that runs breg-admin ' + command + '.')
     // With the new package in the place of the active one, bregctl answers apply.package.active-mismatch.
@@ -753,8 +753,8 @@ test('the reviewed-notice upgrade gives BReg a package beside the active one', (
 
 test('the reviewed-notice upgrade asks the new Coordinator before anything stops', () => {
   const names = [...upgradeBlocks().keys()]
-  assert.deepEqual(names, ['env-lines', 'open-cases', 'schema-test', 'build', 'coordinator-check', 'retain-check', 'retain', 'roles', 'stop', 'dump', 'switch', 'packages',
-    'plan', 'apply', 'activate', 'stage', 'serve'])
+  assert.deepEqual(names, ['env-lines', 'open-cases', 'schema-test', 'build', 'coordinator-check', 'retain-check', 'retain', 'breg-check', 'roles', 'stop', 'dump', 'switch', 'packages',
+    'plan', 'apply', 'apply-as-a-person', 'activate', 'stage', 'serve'])
   const blocks = upgradeBlocks()
   assert.match(blocks.get('coordinator-check'), /\$NEW_ARTIFACTS\/coordinatorctl:[\s\S]* plan$/u)
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
@@ -764,10 +764,48 @@ test('the reviewed-notice upgrade asks the new Coordinator before anything stops
 
 test('the reviewed-notice upgrade builds without a change to the running instance', () => {
   const blocks = upgradeBlocks()
-  for (const name of ['build', 'coordinator-check', 'roles']) {
+  for (const name of ['build', 'coordinator-check', 'breg-check', 'roles']) {
     assert.doesNotMatch(blocks.get(name), /(?:--output|>|cp -R [^\n]*) *"\$REFERENCE_CONFIG/u, name)
     assert.doesNotMatch(blocks.get(name), /\b(?:mv|rm|sed -i)\b/u, name)
   }
+})
+
+test('the reviewed-notice upgrade applies the BReg package without a person only when bregctl allows it', () => {
+  const blocks = upgradeBlocks()
+  // One command for each line of a block, with its continuation lines.
+  const commands = name => blocks.get(name).replace(/\\\n\s*/gu, '').split('\n').map(line => line.trim())
+  const bregApply = name => commands(name).filter(line => line.includes(' breg-admin apply '))
+  const [unattended, person] = [bregApply('apply'), bregApply('apply-as-a-person')]
+  assert.equal(unattended.length, 1)
+  assert.equal(commands('apply').at(-1), unattended[0], 'BReg comes last, so its refusal stops no other product.')
+  assert.match(unattended[0], / --unattended /u)
+  assert.match(unattended[0], / --expected-digest "\$BREG_PACKAGE_DIGEST" --operator-reference "\$\{OPERATOR_REFERENCE:\?/u)
+  // The person applies the same package under the same reference. Only the question is gone.
+  assert.deepEqual(person, [unattended[0].replace(' --unattended', '')])
+  // The other products have no such answer and keep their own command.
+  const others = commands('apply').filter(line => / (?:casework|messaging|coordinator)-admin /u.test(line))
+  assert.equal(others.length, 3)
+  assert.ok(others.every(line => !/unattended|operator-reference/u.test(line)))
+  // Only a missing role needs the administrator.
+  for (const name of ['breg-check', 'plan', 'apply', 'apply-as-a-person']) assert.doesNotMatch(blocks.get(name), /admin-(?:url|database)/u, name)
+  assert.match(blocks.get('roles'), /--admin-url-file/u)
+})
+
+test('the reviewed-notice upgrade explains each answer of bregctl before the command that follows it', () => {
+  const upgrade = noticeSection('Upgrade', 'Go back after a failed upgrade').replace(/\s+/gu, ' ')
+  const inOrder = texts => {
+    const places = texts.map(text => upgrade.indexOf(text))
+    texts.forEach((text, index) => assert.ok(places[index] >= 0, 'The page says: ' + text))
+    assert.deepEqual(places, places.toSorted((one, other) => one - other), texts[0])
+  }
+  inOrder(['<!-- upgrade: breg-check -->', 'Look for `applies unattended` in the answer', '**`yes`:**', '**`no`:**', '`needs a person because`',
+    '`breg.unattended.trial-not-finished` is no reason to decide', '`apply.database.prerequisite-missing`', 'Only for a missing role', '<!-- upgrade: roles -->', '<!-- upgrade: stop -->'])
+  inOrder(['<!-- upgrade: apply -->', '`Activated the package over its predecessor`', '`this package does not apply unattended, and nothing was changed`',
+    '`No activation was started`', 'after a person has read the reasons and accepted them', '<!-- upgrade: apply-as-a-person -->', '<!-- upgrade: activate -->'])
+  // The words of the page are the words of bregctl.
+  const bregctl = readFileSync(join(recipe, '../../../crates/registry-bregctl/src/lib.rs'), 'utf8')
+  for (const words of ['"applies unattended"', '"needs a person because"', '"Activated the package over its predecessor."',
+    '"this package does not apply unattended, and nothing was changed: {}"']) assert.ok(bregctl.includes(words), words)
 })
 
 // The section of the reviewed-notice page from one heading to the next one.
