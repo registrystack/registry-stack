@@ -3135,7 +3135,7 @@ fn validate_manifest_projection(
                     &format!(
                         "identifier field `{}` is not a portable field readable by access profile `{access_profile}` at classification ceiling `{}`",
                         identifier.field,
-                        classification_name(classification_ceiling)
+                        classification_ceiling.as_str()
                     ),
                 ));
             }
@@ -3173,8 +3173,8 @@ fn validate_manifest_projection(
                     }
                     Some(field) if field.classification > classification_ceiling => format!(
                         "is classified `{}`, above classification ceiling `{}`",
-                        classification_name(field.classification),
-                        classification_name(classification_ceiling)
+                        field.classification.as_str(),
+                        classification_ceiling.as_str()
                     ),
                     Some(_) => format!("is not visible through access profile `{access_profile}`"),
                 };
@@ -3275,14 +3275,6 @@ fn validate_manifest_projection(
                 validate_projection_text(label, &format!("{path}.concepts[].label"), errors);
             }
         }
-    }
-}
-
-fn classification_name(classification: Classification) -> &'static str {
-    match classification {
-        Classification::Public => "public",
-        Classification::Internal => "internal",
-        Classification::Restricted => "restricted",
     }
 }
 

@@ -1598,7 +1598,7 @@ fn validate_exact_release_is_public(
             &source.id,
             &format!(
                 "exact-public-values releases every value, but {kind} `{item}` is classified `{}`: reclassify it as public, or use minimum-count-and-rounding",
-                classification_name(classification)
+                classification.as_str()
             ),
         ));
     };
@@ -1624,14 +1624,6 @@ fn validate_exact_release_is_public(
         if classification != Classification::Public {
             refuse("record type", entity_id, classification);
         }
-    }
-}
-
-fn classification_name(classification: Classification) -> &'static str {
-    match classification {
-        Classification::Public => "public",
-        Classification::Internal => "internal",
-        Classification::Restricted => "restricted",
     }
 }
 
