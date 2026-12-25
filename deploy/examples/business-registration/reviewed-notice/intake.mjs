@@ -71,7 +71,9 @@ function canonical(value) {
   return '{' + Object.keys(value).sort().map(name => JSON.stringify(name) + ':' + JSON.stringify(value[name])).join(',') + '}'
 }
 
-async function start(name, email, amount) {
+// `given` can fix the two idempotency keys and the workflow revision, so that a
+// caller repeats an earlier start exactly.
+export async function start(name, email, amount, given = {}) {
   const requestedAmount = Number(amount)
   if (!name || !email || !Number.isSafeInteger(requestedAmount) || requestedAmount < 0) {
     stage = 'read the application arguments'
@@ -79,7 +81,7 @@ async function start(name, email, amount) {
   }
   const filing = await token('urn:example:applications', 'registry:applications:file')
   const created = await call('file the application', breg + '/v1/records/applications?accessProfile=intake', filing, {
-    method: 'POST', key: randomUUID(),
+    method: 'POST', key: given.applicationKey ?? randomUUID(),
     body: { data: { applicantName: name, benefitProgram: 'housing-support', requestedAmount, email, noticeAllowed: true } },
   })
   const applicationId = created.data?.recordId
@@ -100,8 +102,8 @@ async function start(name, email, amount) {
   const starting = await token('urn:example:coordinator', 'coordinator:start')
   const contract = await call('read the workflow contract', `${coordinator}/v1/workflows/${workflow}`, starting)
   if (contract.workflow !== workflow) throw new Refusal()
-  const request = { workflow, workflowRevision: contract.workflowRevision, input }
-  const key = randomUUID()
+  const request = { workflow, workflowRevision: given.workflowRevision ?? contract.workflowRevision, input }
+  const key = given.runKey ?? randomUUID()
   const first = await call('start the run', coordinator + '/v1/runs', starting, { method: 'POST', key, body: request })
   const repeat = await call('repeat the start', coordinator + '/v1/runs', starting, { method: 'POST', key, body: request })
   if (!uuid.test(first.runId ?? '') || repeat.runId !== first.runId) {

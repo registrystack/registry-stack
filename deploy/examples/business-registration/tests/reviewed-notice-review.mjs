@@ -1,9 +1,24 @@
-// One reviewer's steps on a review of the reviewed-notice host, through the
-// published gateway, for a Browser that has signed in as that reviewer.
+// The steps of people on a review of the reviewed-notice host, through the
+// published gateway, each for a Browser that has signed in as that person.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { json } from './reference-browser.mjs'
+
+// The queue administrator gives the review queue its one reviewer. `receipt` is
+// the identity receipt. Returns the status of the answer.
+export async function staffQueue(administrator, receipt) {
+  const user = receipt.users['reference-reviewer']
+  assert.equal(user?.kind, 'user')
+  const directory = await administrator.app('/casework/v1/directory?accessProfile=administrator')
+  assert.equal(directory.status, 200, 'The administrator could not read the directory.')
+  const staffed = await administrator.app('/casework/v1/directory/bootstrap?accessProfile=administrator', {
+    method: 'POST', headers: { 'If-Match': `"${json(directory).revision}"`, 'Idempotency-Key': randomUUID() },
+    body: { teamId: 'reviewers', queueId: 'applications', supervisors: [], staff: [{ issuer: receipt.issuer, subject: user.sub }] },
+  })
+  assert.ok(staffed.status >= 200 && staffed.status < 300, 'Directory bootstrap answered HTTP ' + staffed.status)
+  return staffed.status
+}
 
 // The open review task of one application, once it reaches the queue.
 export async function openTask(reviewer, applicationId) {

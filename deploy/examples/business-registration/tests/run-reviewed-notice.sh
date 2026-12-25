@@ -518,7 +518,7 @@ if [[ ${REFERENCE_COMPACT_IMAGE+x} && "$(uname -s)" == Linux ]]; then
     tail -c 4000 "$scratch/online-backup-restore.log" >&2
     exit 1
   fi
-  grep -E '^(Backup: |KNOWN GAP: |Online backup )' "$scratch/online-backup-restore.log" >&2
+  grep -E '^(Backup: |Not covered: |Online backup )' "$scratch/online-backup-restore.log" >&2
 fi
 
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \

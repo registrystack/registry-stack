@@ -7,14 +7,13 @@
 //
 //   reviewed-notice-journey.mjs REFERENCE_CONFIG APP_PORT ISSUER_PORT compose ARGS...
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { json, referenceHost } from './reference-browser.mjs'
-import { approve, openTask } from './reviewed-notice-review.mjs'
+import { approve, openTask, staffQueue } from './reviewed-notice-review.mjs'
 import { retainedReview } from './reviewed-notice-rollback.mjs'
 
 const [config, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
@@ -37,11 +36,6 @@ async function status(runId, until, seconds) {
 
 const proof = { checks: [] }
 const check = (name, detail = {}) => proof.checks.push({ name, ...detail })
-const bootstrapUser = id => {
-  const user = receipt.users[id]
-  assert.equal(user?.kind, 'user')
-  return { issuer: receipt.issuer, subject: user.sub }
-}
 
 // Strictness first: the published app port speaks only TLS.
 const plain = await new Promise(resolve => {
@@ -66,14 +60,7 @@ check('anonymous-module-call-refused', { status: 401 })
 // The administrator staffs the queue through the gateway.
 const administrator = new Browser()
 await administrator.signIn('/admin/', 'reference-review-admin', password('REVIEW_ADMIN_PASSWORD'))
-const directory = await administrator.app('/casework/v1/directory?accessProfile=administrator')
-assert.equal(directory.status, 200, 'The administrator could not read the directory.')
-const staffed = await administrator.app('/casework/v1/directory/bootstrap?accessProfile=administrator', {
-  method: 'POST', headers: { 'If-Match': `"${json(directory).revision}"`, 'Idempotency-Key': randomUUID() },
-  body: { teamId: 'reviewers', queueId: 'applications', supervisors: [], staff: [bootstrapUser('reference-reviewer')] },
-})
-assert.ok(staffed.status >= 200 && staffed.status < 300, 'Directory bootstrap answered HTTP ' + staffed.status)
-check('administrator-staffed-queue', { status: staffed.status })
+check('administrator-staffed-queue', { status: await staffQueue(administrator, receipt) })
 
 // The intake backend files the application and starts its run.
 const started = intake('start', applicant.name, applicant.email, String(applicant.amount))

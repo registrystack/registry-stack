@@ -722,3 +722,85 @@ test('the BReg runner mounts a bounded journal and runs the live host-failure pr
   assert.match(proof, /await proveHostFailure\(/u)
   assert.match(proof, /await proveJournalRecovery\(/u)
 })
+
+// The commands of the reviewed-notice upgrade by the marker before each block,
+// in the order of the page. tests/rehearse-upgrade.sh runs the same blocks.
+function upgradeBlocks() {
+  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+  const section = readme.slice(readme.indexOf('\n### Upgrade\n'), readme.indexOf('\n### Go back after a failed upgrade\n'))
+  return new Map([...section.matchAll(/^ *<!-- (?:upgrade|online-backup): (\S+) -->\n *```bash\n([\s\S]*?)\n *```$/gmu)]
+    .map(match => [match[1], match[2]]))
+}
+
+test('the reviewed-notice upgrade gives BReg a package beside the active one', () => {
+  const runtime = readFileSync(join(recipe, 'reviewed-notice/breg-runtime.yaml'), 'utf8')
+  const active = /^ {2}root: (\/run\/breg\/\S+)$/mu.exec(runtime)?.[1]
+  assert.ok(active, 'The runtime file names the active package.')
+  const blocks = upgradeBlocks()
+  for (const [name, command] of [['plan', 'plan'], ['apply', 'apply']]) {
+    const call = new RegExp('breg-admin ' + command + ' [\\s\\S]*?--package (\\S+)', 'u').exec(blocks.get(name) ?? '')
+    assert.ok(call, 'The page has a block that runs breg-admin ' + command + '.')
+    // With the new package in the place of the active one, bregctl answers apply.package.active-mismatch.
+    assert.notEqual(call[1], active)
+    assert.equal(call[1], '/run/breg/successor')
+  }
+  assert.match(blocks.get('packages'), /breg\/admin\/successor"/u)
+  assert.doesNotMatch(blocks.get('packages'), /breg\/admin\/package/u)
+  const names = [...blocks.keys()]
+  assert.ok(names.indexOf('apply') < names.indexOf('activate'), 'The folders change after the activation.')
+})
+
+test('the reviewed-notice upgrade asks the new Coordinator before anything stops', () => {
+  const names = [...upgradeBlocks().keys()]
+  assert.deepEqual(names, ['schema-test', 'build', 'coordinator-check', 'roles', 'stop', 'dump', 'switch', 'packages',
+    'plan', 'apply', 'activate', 'stage', 'serve'])
+  const blocks = upgradeBlocks()
+  assert.match(blocks.get('coordinator-check'), /\$NEW_ARTIFACTS\/coordinatorctl:[\s\S]* plan$/u)
+  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+  assert.ok(readme.indexOf('`Another version created this namespace`') < readme.indexOf('<!-- upgrade: stop -->'),
+    'The page explains the refusal before the stop.')
+})
+
+test('the reviewed-notice upgrade builds without a change to the running instance', () => {
+  const blocks = upgradeBlocks()
+  for (const name of ['build', 'coordinator-check', 'roles']) {
+    assert.doesNotMatch(blocks.get(name), /(?:--output|>|cp -R [^\n]*) *"\$REFERENCE_CONFIG/u, name)
+    assert.doesNotMatch(blocks.get(name), /\b(?:mv|rm|sed -i)\b/u, name)
+  }
+})
+
+// The section of the reviewed-notice page from one heading to the next one.
+function noticeSection(heading, next) {
+  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+  const [start, end] = [readme.indexOf('\n### ' + heading + '\n'), readme.indexOf('\n### ' + next + '\n')]
+  assert.ok(start >= 0 && end > start, 'The page has the section ' + heading + '.')
+  return readme.slice(start, end)
+}
+
+test('the reviewed-notice restore marks and settles the waiting notices before anything starts', () => {
+  const drill = noticeSection('Restore drill', 'What the backup holds')
+  const names = [...drill.matchAll(/^<!-- online-backup: (\S+) -->$/gmu)].map(match => match[1])
+  assert.deepEqual(names, ['sink', 'check', 'put-back', 'adopt', 'sign-out', 'park-check', 'park', 'unknown',
+    'settle-sent', 'settle-not-sent', 'start', 'open'])
+  const block = name => drill.split('<!-- online-backup: ' + name + ' -->\n```bash\n')[1].split('\n```')[0]
+  assert.match(block('park-check'), /park-restored [\s\S]*--accepted-before "\$\(date -u \+%Y-%m-%dT%H:%M:%SZ\)"$/u)
+  assert.equal(block('park'), block('park-check') + ' --apply')
+  assert.match(block('settle-sent'), / --outcome sent --apply "\$message"$/u)
+  assert.match(block('settle-not-sent'), / --outcome not-sent --apply "\$message"$/u)
+  assert.match(drill, /Nothing keeps back Coordinator and the hooks of BReg and Casework/u)
+})
+
+test('going back after the new release was started marks the notices first', () => {
+  const back = noticeSection('Go back after a failed upgrade', 'Return to separate containers').replace(/\s+/gu, ' ')
+  assert.match(back, /Did you run step 8 of the upgrade\?\*\* If not, nothing left the server after the backup/u)
+  assert.match(back, /If you did, notices may have left, also when the start failed/u)
+  assert.match(back, /mark and settle the notices as in step 6 of the \[restore drill\]\(#restore-drill\) before anything starts/u)
+  // The restore block of a stopped backup ends with a start of everything.
+  assert.match(back, /If you ran step 8 of the upgrade, leave out the last line of that block/u)
+  assert.match(back, /messagingctl:\/opt\/native\/messagingctl:ro/u)
+  const stopped = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+    .split('<!-- upgrade: stopped-restore -->\n```bash\n')[1].split('\n```')[0]
+  assert.match(stopped.split('\n').at(-1), /^"\$\{compose\[@\]\}" up /u)
+  assert.match(upgradeBlocks().get('serve'), /^ *"\$\{compose\[@\]\}" up /mu)
+  assert.match(noticeSection('Upgrade', 'Go back after a failed upgrade'), /\n8\. Start the instance:/u)
+})
