@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- BREAKING: `bregctl plan` reports `appliesUnattended: false` when the active
+  package and the candidate come from different releases and a packaged file
+  differs. Each such file is one `breg.unattended.package-file-changed` reason
+  that names it. A rebuild of the same source with the same files still
+  applies unattended. A pipeline that changes the source and the release in
+  one step now needs a person: apply the rebuild first, then the change. A
+  candidate that another release than the running `bregctl` built needs a
+  person too, as `breg.unattended.built-by-another-release`.
+- `bregctl apply --unattended` is for a pipeline. It computes the answer of
+  `plan` again, and refuses with every reason and changes nothing when the
+  package needs a person. Without the option, `apply` works as before. Add the
+  option to a pipeline that runs `apply` after it reads `appliesUnattended`.
+- `bregctl plan` reports a system apply grant that changed while its Action
+  did not, as `breg.unattended.system-grant-changed`, and names what a person
+  does before the apply.
+- When it starts, `breg` compares every installed Record table policy that the
+  compiler generates with the one this release computes for the active package.
+  If one differs, it does not start and names the policy. The check covers the
+  Record table policies that the compiler generates, and no others.
+  `bregctl plan` reports the same, and `bregctl doctor` reports it as
+  `startup.database.row-policies-outdated`. The check writes nothing, so the
+  previous release still serves the database. To serve with this release, build
+  a successor package and activate it. An untouched database that v0.62.0
+  activated starts as before.
+- `bregctl` operator commands that cannot open the active package, such as
+  `proposal-retention` and `instance-claim`, now direct to `bregctl doctor`.
+
 ## 0.62.0
 
 - When Casework refuses a review request because it does not know or cannot

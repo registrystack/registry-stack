@@ -800,6 +800,11 @@ impl VerifiedPredecessorPackage {
         self.manifest.compiler.release.as_deref()
     }
 
+    /// Every packaged file, as the sealed manifest lists it.
+    pub(crate) fn files(&self) -> &[PackageFile] {
+        &self.manifest.files
+    }
+
     pub fn migration_baseline(&self) -> &CompiledRegistryMigrationBaseline {
         &self.migration_baseline
     }

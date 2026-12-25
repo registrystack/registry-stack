@@ -2,6 +2,8 @@
 
 //! Installation of the compiler-owned PostgreSQL data surface.
 
+use std::collections::BTreeMap;
+
 #[cfg(not(all(feature = "runtime", feature = "tooling")))]
 use tokio_postgres::GenericClient;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
@@ -120,6 +122,106 @@ pub async fn install_compiled_schema(
     super::timer::install_record_timer_schema(migration, registry, runtime_role).await?;
 
     reconcile_compiled_runtime_acl(migration, registry, runtime_role).await
+}
+
+/// One compiled Record table policy the database does not hold as this
+/// release computes it, with the statements that install it.
+pub(crate) struct OutdatedPolicy {
+    table: String,
+    name: String,
+    sql: String,
+}
+
+impl OutdatedPolicy {
+    /// The policy as an operator finds it in the database.
+    pub(crate) fn qualified_name(&self) -> String {
+        format!("registry_data.{}.{}", self.table, self.name)
+    }
+}
+
+/// The compiled Record table policies that are missing, apply to other roles,
+/// or carry another definition marker than the one this release computes.
+/// Only catalog relations every role may read are used, so the runtime role
+/// compares what the migration role installed.
+pub(crate) async fn outdated_policies(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    owner_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<Vec<OutdatedPolicy>> {
+    let policy_roles = super::roles::required_policy_roles(registry, runtime_role);
+    let bbox_role = spatial_bbox_role(runtime_role);
+    let requires_spatial_bbox = registry.ddl().requires_spatial_bbox();
+    let installed = client
+        .query(
+            "SELECT c.relname::text, p.polname::text,
+                    pg_catalog.obj_description(p.oid, 'pg_policy'),
+                    CASE
+                        WHEN p.polroles = ARRAY[0::oid] THEN ARRAY[]::text[]
+                        ELSE ARRAY(
+                            SELECT r.rolname::text
+                              FROM pg_catalog.unnest(p.polroles) AS role_oid
+                              JOIN pg_catalog.pg_roles r ON r.oid = role_oid
+                             ORDER BY r.rolname
+                        )
+                    END
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            let marker: Option<String> = row.get(2);
+            let roles: Vec<String> = row.get(3);
+            ((row.get(0), row.get(1)), (marker, roles))
+        })
+        .collect::<BTreeMap<(String, String), _>>();
+    let mut outdated = Vec::new();
+    for table in &registry.ddl().tables {
+        let table_name = quote_compiled_identifier(&table.physical_name);
+        for policy in &table.policies {
+            let role_names: Vec<&str> = match &policy.applies_to {
+                DdlPolicyRole::Public => Vec::new(),
+                DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
+                DdlPolicyRole::Owner => vec![owner_role.as_str()],
+                DdlPolicyRole::SpatialBbox if requires_spatial_bbox => vec![bbox_role.as_str()],
+                DdlPolicyRole::SpatialBbox => {
+                    return Err(PostgresKernelError::Configuration(
+                        "spatial bbox role membership is incomplete or invalid",
+                    ));
+                }
+                DdlPolicyRole::PolicyRoles(keys) => {
+                    let mut names: Vec<&str> =
+                        keys.iter().map(|key| policy_roles[key].as_str()).collect();
+                    names.sort_unstable();
+                    names.dedup();
+                    names
+                }
+            };
+            let definition = policy_definition_sql_for_roles(&table_name, policy, &role_names);
+            let expected_marker = policy_marker(&definition);
+            let current = installed
+                .get(&(table.physical_name.clone(), policy.name.clone()))
+                .is_some_and(|(marker, roles)| {
+                    marker.as_deref() == Some(expected_marker.as_str())
+                        && roles
+                            .iter()
+                            .map(String::as_str)
+                            .eq(role_names.iter().copied())
+                });
+            if !current {
+                outdated.push(OutdatedPolicy {
+                    table: table.physical_name.clone(),
+                    name: policy.name.clone(),
+                    sql: policy_sql_for_roles(&table_name, policy, &role_names),
+                });
+            }
+        }
+    }
+    Ok(outdated)
 }
 
 pub(crate) async fn reconcile_compiled_runtime_acl(
@@ -263,73 +365,17 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                 }
             }
         }
-        for policy in &table.policies {
-            let role_names: Vec<&str> = match &policy.applies_to {
-                DdlPolicyRole::Public => Vec::new(),
-                DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
-                DdlPolicyRole::Owner => vec![owner_role.as_str()],
-                DdlPolicyRole::SpatialBbox => match bbox_role.as_ref() {
-                    Some(role) => vec![role.as_str()],
-                    None => {
-                        return Err(PostgresKernelError::Configuration(
-                            "spatial bbox role membership is incomplete or invalid",
-                        ));
-                    }
-                },
-                DdlPolicyRole::PolicyRoles(keys) => {
-                    let mut names: Vec<&str> = keys
-                        .iter()
-                        .map(|key| required_policy_roles[key].as_str())
-                        .collect();
-                    names.sort_unstable();
-                    names.dedup();
-                    names
-                }
-            };
-            let sql = policy_sql_for_roles(&table_name, policy, &role_names);
-            let definition = policy_definition_sql_for_roles(&table_name, policy, &role_names);
-            let expected_marker = policy_marker(&definition);
-            let current = client
-                .query_opt(
-                    "SELECT pg_catalog.obj_description(p.oid, 'pg_policy'),
-                            CASE
-                                WHEN p.polroles = ARRAY[0::oid] THEN ARRAY[]::text[]
-                                ELSE ARRAY(
-                                    SELECT r.rolname::text
-                                      FROM pg_catalog.unnest(p.polroles) AS role_oid
-                                      JOIN pg_catalog.pg_roles r ON r.oid = role_oid
-                                     ORDER BY r.rolname
-                                )
-                            END
-                       FROM pg_catalog.pg_policy p
-                       JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                      WHERE n.nspname = 'registry_data'
-                        AND c.relname = $1
-                        AND p.polname = $2",
-                    &[&table.physical_name, &policy.name],
-                )
-                .await?;
-            if let Some(row) = current {
-                let current_marker: Option<String> = row.get(0);
-                let current_roles: Vec<String> = row.get(1);
-                if current_marker.as_deref() == Some(expected_marker.as_str())
-                    && current_roles
-                        .iter()
-                        .map(String::as_str)
-                        .eq(role_names.iter().copied())
-                {
-                    continue;
-                }
-            }
-            client
-                .batch_execute(&format!(
-                    "DROP POLICY IF EXISTS {} ON registry_data.{table_name};
-{sql};",
-                    crate::generated_ddl::quote_identifier(&policy.name),
-                ))
-                .await?;
-        }
+    }
+    for policy in outdated_policies(client, registry, &owner_role, runtime_role).await? {
+        client
+            .batch_execute(&format!(
+                "DROP POLICY IF EXISTS {} ON registry_data.{};
+{};",
+                crate::generated_ddl::quote_identifier(&policy.name),
+                quote_compiled_identifier(&policy.table),
+                policy.sql,
+            ))
+            .await?;
     }
     // Closure tables carry no row policy, so the grants alone decide who
     // reads them. Revoke before the policy-role grants below.

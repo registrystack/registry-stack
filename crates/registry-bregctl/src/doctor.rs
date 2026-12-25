@@ -234,6 +234,17 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             &registry_breg::migration::index_repair_message(&index, &repair),
         );
     }
+    if let StartupError::RowPoliciesOutdated {
+        policies,
+        catalog_verified,
+    } = error
+    {
+        return diagnostic(
+            "startup.database.row-policies-outdated",
+            "database.rowPolicies",
+            &registry_breg::migration::outdated_row_policies_message(&policies, catalog_verified),
+        );
+    }
     if let StartupError::DatabaseCatalogDrift { objects } = error {
         return diagnostic(
             "startup.database.catalog-drift",
@@ -324,7 +335,9 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             "timerTestControl",
             "the record-timer native test control was refused",
         ),
-        StartupError::DatabaseCatalogDrift { .. } | StartupError::DatabaseIndexInvalid { .. } => {
+        StartupError::DatabaseCatalogDrift { .. }
+        | StartupError::RowPoliciesOutdated { .. }
+        | StartupError::DatabaseIndexInvalid { .. } => {
             unreachable!("handled above")
         }
         StartupError::DatabaseUninitialized => (
@@ -527,6 +540,10 @@ mod tests {
             StartupError::DatabaseUnready,
             StartupError::DatabaseCatalogDrift {
                 objects: vec!["registry_data.example_idx".to_owned()],
+            },
+            StartupError::RowPoliciesOutdated {
+                policies: vec!["registry_data.example.example_policy".to_owned()],
+                catalog_verified: true,
             },
             StartupError::DatabaseIndexInvalid {
                 index: "registry_data.example_idx".to_owned(),
@@ -747,6 +764,22 @@ mod tests {
                 },
                 "startup.database.catalog-drift",
                 "database.catalog",
+            ),
+            (
+                StartupError::RowPoliciesOutdated {
+                    policies: vec!["registry_data.example.example_policy".to_owned()],
+                    catalog_verified: true,
+                },
+                "startup.database.row-policies-outdated",
+                "database.rowPolicies",
+            ),
+            (
+                StartupError::RowPoliciesOutdated {
+                    policies: vec!["registry_data.example.example_policy".to_owned()],
+                    catalog_verified: false,
+                },
+                "startup.database.row-policies-outdated",
+                "database.rowPolicies",
             ),
             (
                 StartupError::DatabaseIndexInvalid {

@@ -415,3 +415,7 @@ traceability:
   - {id: BREG-SEC-339, state: enforced, negativeId: BREG-NEG-339, negativeTest: {path: crates/registry-breg/tests/postgres_list_page_plans.rs, name: pool_recycle_rejects_connection_with_mismatched_current_user}}
   - {id: BREG-SEC-340, state: enforced, negativeId: BREG-NEG-340, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: startup_and_check_refuse_unknown_policy_layout}}
   - {id: BREG-SEC-341, state: enforced, negativeId: BREG-NEG-341, negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: each_policy_role_reaches_only_what_its_own_grant_admits}}
+  # Unattended apply proof: crates/registry-bregctl/tests/provision_postgres.rs::a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own
+  - {id: BREG-SEC-342, state: enforced, negativeId: BREG-NEG-342, negativeTest: {path: crates/registry-breg/src/unattended/tests.rs, name: a_document_that_differs_across_releases_needs_a_person}}
+  # Row policy comparison proof under one role: crates/registry-breg/tests/postgres_startup.rs::one_role_starts_only_over_the_policies_this_release_computes
+  - {id: BREG-SEC-343, state: enforced, negativeId: BREG-NEG-343, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: a_separate_runtime_role_starts_only_over_the_policies_this_release_computes}}

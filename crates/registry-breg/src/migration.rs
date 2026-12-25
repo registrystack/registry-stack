@@ -1033,6 +1033,28 @@ pub fn index_repair_message(index: &str, repair: &str) -> String {
     )
 }
 
+/// The one text for installed row policies this release computes differently,
+/// for every command that finds some. `catalog_verified` says whether the
+/// rest of the managed catalog is the active package's: only then does a
+/// successor package repair the policies.
+#[must_use]
+pub fn outdated_row_policies_message(policies: &[String], catalog_verified: bool) -> String {
+    let named = policies
+        .iter()
+        .map(|policy| format!("`{policy}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if catalog_verified {
+        format!(
+            "The check wrote nothing. The previous release still serves this database: start it again. The installed row policies differ from the ones this release computes for the active package: {named}. To serve with this release, build a successor package with its `bregctl test` and `bregctl package`, and activate it with `bregctl apply`, which installs them. If this same release built the active package, also edit a label in the source, because a package with no change is refused"
+        )
+    } else {
+        format!(
+            "The check wrote nothing. The database catalog differs from the active package, and so do the installed row policies: {named}. Do not build a successor package. Find out who changed the database first, or restore a backup taken under the active package"
+        )
+    }
+}
+
 /// The named refusal of a kernel invariant raised before maintenance began,
 /// or inside a begin transaction that rolled back: nothing was changed, so
 /// the refusal names its fixed reason instead of a failed migration.
@@ -1457,10 +1479,48 @@ pub async fn plan_verified_package(
 const MAINTENANCE_NOT_READY_FINDING: &str =
     "the database is in maintenance after an apply that did not finish";
 
+/// What keeps this release from serving the active package from the live
+/// catalog, as startup checks it: the managed catalog first, then the
+/// installed row policies.
+async fn active_package_finding(
+    connection: &mut VerifiedPackageApplyConnection,
+    current: &ExpectedRegistryIdentity,
+    registry: &crate::CompiledRegistry,
+    roles: ApplyRoles<'_>,
+) -> crate::postgres::Result<Option<String>> {
+    if let Some(finding) = connection
+        .managed_catalog_finding(
+            current,
+            &ExpectedManagedCatalog::compiled(registry),
+            roles.migration,
+            roles.runtime,
+        )
+        .await?
+    {
+        return Ok(Some(finding.to_owned()));
+    }
+    let outdated = crate::postgres::outdated_policies(
+        connection.client_for_activation_inspection(),
+        registry,
+        roles.migration,
+        roles.runtime,
+    )
+    .await?;
+    Ok((!outdated.is_empty()).then(|| {
+        outdated_row_policies_message(
+            &outdated
+                .iter()
+                .map(crate::postgres::OutdatedPolicy::qualified_name)
+                .collect::<Vec<_>>(),
+            true,
+        )
+    }))
+}
+
 fn already_active_plan(
     role_mode: RoleMode,
     resumes_activation_id: Option<String>,
-    active_catalog_finding: Option<&'static str>,
+    active_catalog_finding: Option<String>,
 ) -> ActivationPlan {
     ActivationPlan {
         activation: PlannedActivation::AlreadyActive,
@@ -1545,8 +1605,9 @@ pub struct ActivationPlan {
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
-    /// lacks. Other activations install and verify the exact target catalog.
-    pub active_catalog_finding: Option<&'static str>,
+    /// lacks, or a row policy this release computes differently. Other
+    /// activations install and verify the exact target catalog.
+    pub active_catalog_finding: Option<String>,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
 }
@@ -2082,18 +2143,15 @@ async fn activate_inner(
                                 });
                             let finding = match (current, maintenance) {
                                 (_, Err(error)) => Err(error),
-                                (_, Ok(true)) => Ok(Some(MAINTENANCE_NOT_READY_FINDING)),
+                                (_, Ok(true)) => Ok(Some(MAINTENANCE_NOT_READY_FINDING.to_owned())),
                                 (Some(current), Ok(false)) => {
-                                    connection
-                                        .managed_catalog_finding(
-                                            current,
-                                            &ExpectedManagedCatalog::compiled(
-                                                request.package.registry(),
-                                            ),
-                                            request.roles.migration,
-                                            request.roles.runtime,
-                                        )
-                                        .await
+                                    active_package_finding(
+                                        &mut connection,
+                                        current,
+                                        request.package.registry(),
+                                        request.roles,
+                                    )
+                                    .await
                                 }
                                 (None, Ok(false)) => {
                                     Err(crate::postgres::PostgresKernelError::Configuration(

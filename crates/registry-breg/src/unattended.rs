@@ -12,16 +12,24 @@
 //! this module recognises as safe and every governed model difference is one
 //! an unattended change makes. Anything else is not recognised and needs a
 //! person.
+//!
+//! When the two packages come from different compiler releases, the listed
+//! changes only cover what this release compares, so every packaged file has
+//! to be the same too, apart from the few roles
+//! [`may_differ_across_releases`] lists.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::generated_ddl::{DdlStatement, DdlStatementKind};
 use crate::migration::{ActivationPlan, PlannedActivation};
+use crate::model::{CompiledActionExecution, CompiledActionInventory};
 use crate::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
 use crate::package::{
-    CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode,
-    VerifiedPackage, VerifiedPredecessorPackage,
+    CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode, PackageFile,
+    PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
 };
 use crate::tooling::locks_or_rewrites_a_table;
 
@@ -65,6 +73,9 @@ const TIMEZONE_CHANGED: &str = "breg.unattended.timezone-changed";
 const FROZEN_PROPOSALS_AFFECTED: &str = "breg.unattended.frozen-proposals-affected";
 const OPEN_IMPORT_RUNS_AFFECTED: &str = "breg.unattended.open-import-runs-affected";
 const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
+const PACKAGE_FILE_CHANGED: &str = "breg.unattended.package-file-changed";
+const SYSTEM_GRANT_CHANGED: &str = "breg.unattended.system-grant-changed";
+const BUILT_BY_ANOTHER_RELEASE: &str = "breg.unattended.built-by-another-release";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
 /// order without duplicates. An empty list means it applies unattended.
@@ -97,7 +108,7 @@ pub fn unattended_reasons(
             "apply would activate the active package again to change its database roles or restore its runtime grants",
         )),
         PlannedActivation::AlreadyActive => {
-            if let Some(finding) = plan.active_catalog_finding {
+            if let Some(finding) = &plan.active_catalog_finding {
                 reasons.push(UnattendedReason::new(
                     PACKAGE_NOT_SERVABLE,
                     "activePackageDigest",
@@ -146,17 +157,34 @@ fn successor_reasons(
             "the package generates statements that no listed change explains",
         ));
     }
+    // This release installs its own engine schema, grants and policies, so its
+    // answer holds only for a package it built itself.
+    let candidate_release = candidate.manifest().compiler.release.as_deref();
+    if candidate_release != Some(env!("CARGO_PKG_VERSION")) {
+        reasons.push(UnattendedReason::new(
+            BUILT_BY_ANOTHER_RELEASE,
+            "packageDigest",
+            "another release built the candidate than the one that applies it; build it with this release",
+        ));
+    }
     let candidate_fingerprint = &candidate.manifest().schema_fingerprint;
     match active {
         Some(active) => {
             registry_setting_reasons(active.governed_model(), candidate.governed_model(), reasons);
+            system_grant_reasons(
+                &active.migration_baseline().actions,
+                candidate.registry().actions(),
+                reasons,
+            );
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
             // releases, it can only be the engine's own schema, or cannot be
             // told apart from it.
-            let crosses_release =
-                active.compiler_release() != candidate.manifest().compiler.release.as_deref();
+            let crosses_release = active.compiler_release() != candidate_release;
+            if crosses_release {
+                package_file_reasons(active.files(), &candidate.manifest().files, reasons);
+            }
             if active.schema_fingerprint() != candidate_fingerprint
                 && (migration_plan.changes.is_empty() || crosses_release)
             {
@@ -239,6 +267,133 @@ fn registry_setting_reasons(
             "timezone",
             "the package changes the registry timezone, which moves the dates timers, actions, statistics and derived relations evaluate",
         ));
+    }
+}
+
+/// One reason for every packaged file two compiler releases do not write the
+/// same, added and removed files included. A file whose role may differ is
+/// left out.
+fn package_file_reasons(
+    active: &[PackageFile],
+    candidate: &[PackageFile],
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    let active = files_by_path(active);
+    let candidate = files_by_path(candidate);
+    let paths: BTreeSet<&str> = active.keys().chain(candidate.keys()).copied().collect();
+    for path in paths {
+        let (before, after) = (active.get(path), candidate.get(path));
+        let verb = match (before, after) {
+            (Some(before), Some(after)) if before == after => continue,
+            (Some(_), Some(_)) => "changes",
+            (None, _) => "adds",
+            (_, None) => "removes",
+        };
+        if [before, after]
+            .into_iter()
+            .flatten()
+            .all(|file| may_differ_across_releases(file.role))
+        {
+            continue;
+        }
+        reasons.push(UnattendedReason::new(
+            PACKAGE_FILE_CHANGED,
+            "packageDigest",
+            format!(
+                "another compiler release sealed the active package, and the candidate {verb} `{path}`; a person compares that file in both packages first"
+            ),
+        ));
+    }
+}
+
+fn files_by_path(files: &[PackageFile]) -> BTreeMap<&str, &PackageFile> {
+    files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect()
+}
+
+/// Whether a packaged file of this role may differ between two compiler
+/// releases without a person. The list is closed, and a new role has to be
+/// decided here.
+fn may_differ_across_releases(role: PackageFileRole) -> bool {
+    use PackageFileRole as Role;
+    match role {
+        // The migration plan names the package it migrates from, so it
+        // differs in every successor, and every condition of this module
+        // reads what it holds.
+        Role::MigrationPlan => true,
+        // The reviewed files belong to one activation. A candidate that
+        // carries any needs a person already, and a candidate without them
+        // leaves behind only what the active package ran.
+        Role::ReviewedMigrationDescriptor
+        | Role::ReviewedMigrationStepSql
+        | Role::ReviewedMigrationAssertionSql
+        | Role::MigrationRehearsalReceipt
+        | Role::MigrationRehearsalFixture => true,
+        Role::SourceProject
+        | Role::SourceProjectPlannerScript
+        | Role::SourceProjectEvidenceContract
+        | Role::SourceModule
+        | Role::SourceModuleAsset
+        | Role::SourceModulePlannerScript
+        | Role::FixtureJourneys
+        | Role::GovernedModel
+        | Role::PhysicalNameInventory
+        | Role::RouteInventory
+        | Role::AccessInventory
+        | Role::QueryInventory
+        | Role::EventInventory
+        | Role::ActionInventory
+        | Role::CallerSafeMetadata
+        | Role::GeneratedDdl
+        | Role::GeneratedOpenapi
+        | Role::EntityJsonSchema
+        | Role::ActionJsonSchema
+        | Role::ReviewContextSchemaIndex
+        | Role::ReviewContextJsonSchema
+        | Role::LossyManifestProjection
+        | Role::DcatCatalogProjection => false,
+    }
+}
+
+/// A submitted Proposal of an Action that applies automatically froze the
+/// revision of the system apply grant beside the Action's own. When only the
+/// grant's revision moves, the plan's counts do not show it, and the
+/// automatic executor refuses the frozen one of a Proposal submitted under the
+/// Action's current revision. Activation carries a Proposal submitted under an
+/// earlier revision to the candidate's grant, so that one goes on.
+fn system_grant_reasons(
+    active: &CompiledActionInventory,
+    candidate: &CompiledActionInventory,
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    for action in &candidate.actions {
+        let Some(before) = active.actions.iter().find(|before| before.id == action.id) else {
+            continue;
+        };
+        if before.definition_revision == action.definition_revision
+            && system_grant_revision(&before.execution) != system_grant_revision(&action.execution)
+        {
+            reasons.push(UnattendedReason::new(
+                SYSTEM_GRANT_CHANGED,
+                "openProposals",
+                format!(
+                    "the package changes only the system apply grant of the Action `{}`, and the Proposals submitted under its current revision froze the earlier grant, so they would not apply automatically after this activation; before apply, a person runs `bregctl proposal-retention list` with the bregctl of the release that serves now and has each Proposal submitted under that revision applied or cancelled",
+                    action.id
+                ),
+            ));
+        }
+    }
+}
+
+fn system_grant_revision(execution: &CompiledActionExecution) -> Option<&str> {
+    match execution {
+        CompiledActionExecution::Proposal { proposal } => proposal
+            .system_apply_grant
+            .as_ref()
+            .map(|grant| grant.revision.as_str()),
+        CompiledActionExecution::Immediate => None,
     }
 }
 
@@ -406,8 +561,7 @@ fn unexplained_model_reasons(
         ));
         return;
     };
-    let members: std::collections::BTreeSet<&String> =
-        active.keys().chain(candidate.keys()).collect();
+    let members: BTreeSet<&String> = active.keys().chain(candidate.keys()).collect();
     for member in members {
         if active.get(member) != candidate.get(member) {
             reasons.push(UnattendedReason::new(
@@ -512,7 +666,8 @@ fn restore_field(active: &Value, candidate: &mut Value, record_type: &str, field
 /// Content digests are derived from the definitions they name, so they move
 /// with any accounted difference and prove nothing on their own: a
 /// definition's `definitionRevision`, and the action and grant revisions a
-/// Proposal's system apply grant pins.
+/// Proposal's system apply grant pins. [`system_grant_reasons`] decides a
+/// grant revision that moves without its Action's.
 fn strip_content_digests(value: &mut Value) {
     match value {
         Value::Object(members) => {

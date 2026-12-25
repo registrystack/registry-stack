@@ -805,10 +805,208 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(rebuild["schemaFingerprint"], fingerprint);
     assert_eq!(rebuild["activeSchemaFingerprint"], fingerprint);
 
+    // A source edit across the two releases changes packaged files, so it
+    // needs a person. `apply --unattended` computes that answer itself,
+    // refuses with every reason `plan` gives and changes nothing.
+    let edited = deployment.path("edited");
+    let project_bytes = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let edited_project = project_bytes.replace(
+        "    mutationMode: mutable\n",
+        "    mutationMode: mutable\n    label: Notes\n",
+    );
+    assert_ne!(edited_project, project_bytes);
+    prepare_package(PackageBuildRequest {
+        from_package_digest: Some(active.package_digest().into()),
+        compiler_source_revision: "provision-proof".into(),
+        schema_fingerprint: fingerprint.into(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: edited_project.into_bytes(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    })
+    .unwrap()
+    .publish_to_directory(&edited)
+    .unwrap();
+    let edited_args = |command: &'static str| -> Vec<&std::ffi::OsStr> {
+        vec![
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            edited.as_os_str(),
+        ]
+    };
+    let planned = ctl_ok(&edited_args("plan"));
+    assert_eq!(planned["appliesUnattended"], false, "{planned:#}");
+    let status_args: [&std::ffi::OsStr; 3] = [
+        "status".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ];
+    let before = ctl_ok(&status_args);
+    let mut unattended = edited_args("apply");
+    unattended.push("--unattended".as_ref());
+    let (code, refused) = ctl(&unattended);
+    assert_eq!(code, 1, "{refused:#}");
+    let codes = |entries: &Value| -> Vec<String> {
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        codes(&planned["unattendedReasons"]),
+        "{refused:#}"
+    );
+    assert!(
+        codes(&refused["diagnostics"]).contains(&"breg.unattended.package-file-changed".to_owned()),
+        "{refused:#}"
+    );
+    assert!(
+        refused.to_string().contains("`source/registry.yaml`"),
+        "{refused:#}"
+    );
+    assert_eq!(
+        ctl_ok(&status_args),
+        before,
+        "a refused apply records nothing"
+    );
+
+    // Another package put in the same place while the answer is computed is
+    // not the one the answer holds for, so `apply` refuses it by its digest.
+    let place = deployment.path("candidate");
+    std::fs::rename(&rebuilt, &place).unwrap();
+    let holder = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    holder
+        .batch_execute(
+            "BEGIN; LOCK TABLE registry_internal.registry_state IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .unwrap();
+    let replaced = {
+        let (runtime, place) = (runtime.clone(), place.clone());
+        tokio::task::spawn_blocking(move || {
+            ctl(&[
+                "apply".as_ref(),
+                "--unattended".as_ref(),
+                "--runtime-config".as_ref(),
+                runtime.as_ref(),
+                "--package".as_ref(),
+                place.as_os_str(),
+            ])
+        })
+    };
+    let mut waits = false;
+    for _ in 0..200 {
+        waits = holder
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT FROM pg_catalog.pg_locks
+                      WHERE relation = 'registry_internal.registry_state'::regclass
+                        AND NOT granted)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waits {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(waits, "the answer is computed against the database");
+    std::fs::rename(&place, &rebuilt).unwrap();
+    std::fs::rename(&edited, &place).unwrap();
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    let (code, refused) = replaced.await.unwrap();
+    std::fs::rename(&place, &edited).unwrap();
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["apply.package.digest-mismatch"],
+        "{refused:#}"
+    );
+    assert_eq!(
+        ctl_ok(&status_args),
+        before,
+        "a refused apply records nothing"
+    );
+
+    // Another marker on an installed row policy refuses the start. `plan`
+    // and `doctor` name the policy and the next step. The rebuild below
+    // installs the computed policy.
+    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    let policy = admin
+        .query_one(
+            "SELECT pg_catalog.format('%I ON registry_data.%I', p.polname, c.relname),
+                    'registry_data.' || c.relname || '.' || p.polname,
+                    pg_catalog.obj_description(p.oid, 'pg_policy')
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'
+              ORDER BY p.polname COLLATE \"C\" LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (on, policy_name, marker): (String, String, String) =
+        (policy.get(0), policy.get(1), policy.get(2));
+    admin
+        .batch_execute(&format!("COMMENT ON POLICY {on} IS 'breg/policy/v1/other'"))
+        .await
+        .unwrap();
+    let outdated = ctl_ok(&activation_args("plan"));
+    assert_eq!(outdated["pending"], false, "{outdated:#}");
+    assert_eq!(outdated["appliesUnattended"], false, "{outdated:#}");
+    let (code, doctor) = ctl(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
+    assert_eq!(code, 1, "{doctor:#}");
+    assert_eq!(
+        codes(&outdated["unattendedReasons"]),
+        ["breg.unattended.package-not-servable"]
+    );
+    assert!(
+        doctor
+            .to_string()
+            .contains("startup.database.row-policies-outdated"),
+        "{doctor:#}"
+    );
+    for report in [&outdated, &doctor] {
+        let report = report.to_string();
+        assert!(report.contains(&policy_name), "{report}");
+        assert!(
+            report.contains("The previous release still serves this database: start it again."),
+            "{report}"
+        );
+        assert!(report.contains("build a successor package"), "{report}");
+    }
+
     // The database lacks an index this release's engine owns, as it would
     // after an image swap to a release that adds one. Serving refuses it;
     // `plan` and `doctor` both say so while the old release still serves.
-    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    let dropped_index: String = admin
+        .query_one(
+            "SELECT pg_catalog.pg_get_indexdef('registry_internal.registry_record_timer_generations_due_idx'::regclass)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     admin
         .batch_execute("DROP INDEX registry_internal.registry_record_timer_generations_due_idx")
         .await
@@ -843,6 +1041,51 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
             .contains("registry_record_timer_generations_due_idx"),
         "{doctor:#}"
     );
+    admin.batch_execute(&dropped_index).await.unwrap();
+
+    // The rebuild with no change applies with no person present.
+    let applied = ctl_ok(&[
+        "apply".as_ref(),
+        "--unattended".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--package".as_ref(),
+        rebuilt.as_os_str(),
+    ]);
+    assert_eq!(applied["activation"], "successor", "{applied:#}");
+    assert_eq!(applied["packageDigest"], rebuild["packageDigest"]);
+
+    // It installs the computed policy, so `doctor` is clean and `breg`
+    // starts.
+    let installed: String = admin
+        .query_one(
+            "SELECT pg_catalog.obj_description(p.oid, 'pg_policy')
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+              WHERE 'registry_data.' || c.relname || '.' || p.polname = $1",
+            &[&policy_name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(installed, marker);
+    let successor = deployment.write_runtime("successor", &database, &rebuilt, &free_address());
+    ctl_ok(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        successor.as_ref(),
+    ]);
+    let config = registry_breg::runtime_config::load_runtime_config(
+        Path::new(&successor),
+        registry_platform_config::DeclaredPosture {
+            posture: Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    )
+    .expect("the successor's runtime file loads");
+    registry_breg::startup::prepare_loaded(config)
+        .await
+        .expect("breg starts over the policies the rebuild installed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

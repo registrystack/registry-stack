@@ -88,6 +88,14 @@ pub enum StartupError {
     /// connection details are included.
     #[error("the Registry database catalog differs from the runtime package")]
     DatabaseCatalogDrift { objects: Vec<String> },
+    /// Installed row policies this release computes differently for the
+    /// runtime package, as schema, table and policy name, and whether the
+    /// rest of the managed catalog is the package's.
+    #[error("the Registry database row policies differ from the runtime package")]
+    RowPoliciesOutdated {
+        policies: Vec<String>,
+        catalog_verified: bool,
+    },
     /// One managed index cannot be used. Its rows are intact, so `repair`, a
     /// SQL statement, restores the catalog without a backup.
     #[error("the Registry database index `{index}` cannot be used; run `{repair}`")]
@@ -926,6 +934,18 @@ impl StartupError {
             Self::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
             Self::DatabaseCatalogDrift { .. } => {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
+            }
+            Self::RowPoliciesOutdated {
+                catalog_verified: true,
+                ..
+            } => {
+                "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing and the previous release still serves this database, so start it again, then run `bregctl doctor` to name the policies and the next step"
+            }
+            Self::RowPoliciesOutdated {
+                catalog_verified: false,
+                ..
+            } => {
+                "the Registry database catalog and the installed row policies differ from the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step"
             }
             Self::DatabaseIndexInvalid { .. } => {
                 "a Registry database index cannot be used; run `bregctl doctor` to name the index and the statement that repairs it"
@@ -3231,7 +3251,7 @@ async fn verify_opened_startup(
             _ => StartupError::DatabaseUnready,
         })?;
     }
-    if let Err(error) = verify_catalog_identity_for_catalog(
+    let catalog_verified = match verify_catalog_identity_for_catalog(
         &transaction,
         &expected,
         &expected_catalog,
@@ -3240,26 +3260,48 @@ async fn verify_opened_startup(
     )
     .await
     {
-        use crate::postgres::PostgresKernelError;
-        match error {
-            PostgresKernelError::IndexInvalid { index, repair } => {
-                return Err(StartupError::DatabaseIndexInvalid { index, repair });
-            }
-            PostgresKernelError::PreparedIndexMismatch { index } => {
-                return Err(StartupError::DatabaseIndexInvalid {
-                    repair: crate::postgres::drop_index_statement(&index),
-                    index,
-                });
-            }
-            _ => {}
+        Ok(_) => true,
+        Err(crate::postgres::PostgresKernelError::IndexInvalid { index, repair }) => {
+            return Err(StartupError::DatabaseIndexInvalid { index, repair });
         }
-        let objects = catalog_drift_objects(&transaction, package.registry(), &expected_catalog)
-            .await
-            .map_err(|_| StartupError::DatabaseUnready)?;
-        if objects.is_empty() {
-            return Err(StartupError::DatabaseUnready);
+        Err(crate::postgres::PostgresKernelError::PreparedIndexMismatch { index }) => {
+            return Err(StartupError::DatabaseIndexInvalid {
+                repair: crate::postgres::drop_index_statement(&index),
+                index,
+            });
         }
-        return Err(StartupError::DatabaseCatalogDrift { objects });
+        Err(_) => {
+            let objects =
+                catalog_drift_objects(&transaction, package.registry(), &expected_catalog)
+                    .await
+                    .map_err(|_| StartupError::DatabaseUnready)?;
+            if !objects.is_empty() {
+                return Err(StartupError::DatabaseCatalogDrift { objects });
+            }
+            false
+        }
+    };
+    // Compare the installed row policies with the ones this release computes
+    // for the package.
+    let outdated = crate::postgres::outdated_policies(
+        &transaction,
+        package.registry(),
+        migration_role,
+        runtime_role,
+    )
+    .await
+    .map_err(|_| StartupError::DatabaseUnready)?;
+    if !outdated.is_empty() {
+        return Err(StartupError::RowPoliciesOutdated {
+            policies: outdated
+                .iter()
+                .map(crate::postgres::OutdatedPolicy::qualified_name)
+                .collect(),
+            catalog_verified,
+        });
+    }
+    if !catalog_verified {
+        return Err(StartupError::DatabaseUnready);
     }
     let unactivated_unique_indexes =
         crate::postgres::unactivated_unique_indexes(&transaction, &expected.package_digest)

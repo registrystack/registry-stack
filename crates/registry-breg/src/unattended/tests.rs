@@ -106,6 +106,22 @@ fn active_and_candidate_from(
     fingerprint: &str,
     active_release: Option<&str>,
 ) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    active_and_candidate_after(parent, active_source, successor, fingerprint, |root| {
+        if let Some(release) = active_release {
+            seal_as(root, release);
+        }
+    })
+}
+
+/// As [`active_and_candidate_from`], with `prepare_active` run on the
+/// published active package before it is read.
+fn active_and_candidate_after(
+    parent: &Path,
+    active_source: &str,
+    successor: &str,
+    fingerprint: &str,
+    prepare_active: impl FnOnce(&Path),
+) -> (VerifiedPredecessorPackage, VerifiedPackage) {
     let active_root = parent.join("active");
     prepare_package(request(
         active_source,
@@ -116,9 +132,7 @@ fn active_and_candidate_from(
     .unwrap()
     .publish_to_directory(&active_root)
     .unwrap();
-    if let Some(release) = active_release {
-        seal_as(&active_root, release);
-    }
+    prepare_active(&active_root);
     let active = load_predecessor_package(&active_root, &context()).unwrap();
     let candidate_root = parent.join("candidate");
     prepare_package(request(
@@ -139,10 +153,56 @@ fn active_and_candidate_from(
 /// Records another compiler release in a published package, as that release
 /// would have sealed the same bytes, and closes the package again.
 fn seal_as(root: &Path, release: &str) {
+    reseal(root, |envelope| {
+        envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+    });
+}
+
+/// Edits the one packaged JSON document of `role`, as a release whose
+/// compiler writes it differently would have sealed it, and closes the
+/// package again. Returns the packaged path of the document.
+fn edit_document(root: &Path, role: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut path = String::new();
+    reseal(root, |envelope| {
+        let entry = envelope["manifest"]["files"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["role"] == role)
+            .unwrap();
+        path = entry["path"].as_str().unwrap().to_owned();
+        let mut document: Value =
+            serde_json::from_slice(&std::fs::read(root.join(&path)).unwrap()).unwrap();
+        edit(&mut document);
+        let bytes = registry_platform_canonical_json::canonicalize_json(&document).unwrap();
+        entry["size"] = serde_json::json!(bytes.len());
+        entry["sha256"] = serde_json::json!(sha256(&bytes));
+        std::fs::write(root.join(&path), bytes).unwrap();
+    });
+    path
+}
+
+fn previous_minor() -> String {
+    format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
+    )
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!(
+        "sha256:{}",
+        crate::immediate_actions::hex_lower(&sha2::Sha256::digest(bytes))
+    )
+}
+
+fn reseal(root: &Path, edit: impl FnOnce(&mut Value)) {
     let manifest_path = root.join("package.json");
-    let mut envelope: serde_json::Value =
+    let mut envelope: Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+    edit(&mut envelope);
     std::fs::write(
         &manifest_path,
         registry_platform_canonical_json::canonicalize_json(&envelope).unwrap(),
@@ -442,11 +502,7 @@ fn an_access_change_needs_a_person() {
 #[test]
 fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() {
     let current = env!("CARGO_PKG_VERSION");
-    let previous_minor = format!(
-        "{}.{}.0",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
-    );
+    let previous_minor = previous_minor();
     for (release, fingerprint, expected) in [
         (None, FINGERPRINT, Vec::new()),
         (Some(previous_minor.as_str()), FINGERPRINT, Vec::new()),
@@ -483,11 +539,7 @@ fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() 
 #[test]
 fn a_change_across_compiler_releases_with_another_fingerprint_needs_a_person() {
     let parent = tempfile::tempdir().unwrap();
-    let previous_minor = format!(
-        "{}.{}.0",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
-    );
+    let previous_minor = previous_minor();
     let minimal = without_proposal_action(MINIMAL);
     let (active, candidate) = active_and_candidate_from(
         parent.path(),
@@ -501,7 +553,295 @@ fn a_change_across_compiler_releases_with_another_fingerprint_needs_a_person() {
         &candidate,
         Some(&active),
     );
-    assert_eq!(codes(&reasons), [ENGINE_SCHEMA_CHANGE]);
+    assert_eq!(
+        codes(&reasons)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [ENGINE_SCHEMA_CHANGE, PACKAGE_FILE_CHANGED].into()
+    );
+}
+
+/// A rebuild of an unchanged source by another release needs a person as soon
+/// as one packaged document differs, and the reason names that document. The
+/// same difference within one release keeps its answer.
+#[test]
+fn a_document_that_differs_across_releases_needs_a_person() {
+    for role in [
+        "generated_openapi",
+        "entity_json_schema",
+        "action_json_schema",
+        "caller_safe_metadata",
+    ] {
+        for (release, needs_a_person) in [(Some(previous_minor()), true), (None, false)] {
+            let parent = tempfile::tempdir().unwrap();
+            let mut path = String::new();
+            let (active, candidate) =
+                active_and_candidate_after(parent.path(), MINIMAL, MINIMAL, FINGERPRINT, |root| {
+                    path = edit_document(root, role, |document| {
+                        document["x-earlier-member"] = serde_json::json!(true);
+                    });
+                    if let Some(release) = &release {
+                        seal_as(root, release);
+                    }
+                });
+            let reasons = unattended_reasons(
+                &plan(PlannedActivation::Successor),
+                &candidate,
+                Some(&active),
+            );
+            if !needs_a_person {
+                assert_eq!(reasons, Vec::new(), "{role}");
+                continue;
+            }
+            assert_eq!(
+                codes(&reasons),
+                [PACKAGE_FILE_CHANGED],
+                "{role}: {reasons:?}"
+            );
+            assert_eq!(reasons[0].path, "packageDigest");
+            assert!(
+                reasons[0].message.contains(&format!("changes `{path}`")),
+                "{role}: {reasons:?}"
+            );
+        }
+    }
+}
+
+/// Every differing file is named, whether the candidate changes, adds or
+/// removes it, except the files of one activation.
+#[test]
+fn every_file_that_differs_across_releases_is_named() {
+    let file = |path: &str, role, content: &str| PackageFile {
+        path: path.to_owned(),
+        role,
+        size: 0,
+        sha256: sha256(content.as_bytes()),
+    };
+    let active = [
+        file("database/ddl.sql", PackageFileRole::GeneratedDdl, "a"),
+        file(
+            "database/migration-plan.json",
+            PackageFileRole::MigrationPlan,
+            "a",
+        ),
+        file(
+            "inventories/routes.json",
+            PackageFileRole::RouteInventory,
+            "a",
+        ),
+        file(
+            "migrations/one/step.sql",
+            PackageFileRole::ReviewedMigrationStepSql,
+            "a",
+        ),
+        file(
+            "schemas/old.schema.json",
+            PackageFileRole::EntityJsonSchema,
+            "a",
+        ),
+    ];
+    let candidate = [
+        file("database/ddl.sql", PackageFileRole::GeneratedDdl, "b"),
+        file(
+            "database/migration-plan.json",
+            PackageFileRole::MigrationPlan,
+            "b",
+        ),
+        file(
+            "inventories/routes.json",
+            PackageFileRole::RouteInventory,
+            "a",
+        ),
+        file(
+            "schemas/contact.schema.json",
+            PackageFileRole::EntityJsonSchema,
+            "a",
+        ),
+    ];
+    let mut reasons = Vec::new();
+    package_file_reasons(&active, &candidate, &mut reasons);
+    let messages: Vec<&str> = reasons
+        .iter()
+        .map(|reason| reason.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    for (message, named) in messages.iter().zip([
+        "changes `database/ddl.sql`",
+        "adds `schemas/contact.schema.json`",
+        "removes `schemas/old.schema.json`",
+    ]) {
+        assert!(message.contains(named), "{message}");
+    }
+    assert!(reasons
+        .iter()
+        .all(|reason| reason.code == PACKAGE_FILE_CHANGED));
+}
+
+/// The whole closed list: only the files of one activation may differ.
+#[test]
+fn only_the_files_of_one_activation_may_differ_across_releases() {
+    use PackageFileRole as Role;
+    for (role, may_differ) in [
+        (Role::SourceProject, false),
+        (Role::SourceProjectPlannerScript, false),
+        (Role::SourceProjectEvidenceContract, false),
+        (Role::SourceModule, false),
+        (Role::SourceModuleAsset, false),
+        (Role::SourceModulePlannerScript, false),
+        (Role::FixtureJourneys, false),
+        (Role::GovernedModel, false),
+        (Role::PhysicalNameInventory, false),
+        (Role::RouteInventory, false),
+        (Role::AccessInventory, false),
+        (Role::QueryInventory, false),
+        (Role::EventInventory, false),
+        (Role::ActionInventory, false),
+        (Role::CallerSafeMetadata, false),
+        (Role::GeneratedDdl, false),
+        (Role::MigrationPlan, true),
+        (Role::GeneratedOpenapi, false),
+        (Role::EntityJsonSchema, false),
+        (Role::ActionJsonSchema, false),
+        (Role::ReviewContextSchemaIndex, false),
+        (Role::ReviewContextJsonSchema, false),
+        (Role::LossyManifestProjection, false),
+        (Role::DcatCatalogProjection, false),
+        (Role::ReviewedMigrationDescriptor, true),
+        (Role::ReviewedMigrationStepSql, true),
+        (Role::ReviewedMigrationAssertionSql, true),
+        (Role::MigrationRehearsalReceipt, true),
+        (Role::MigrationRehearsalFixture, true),
+    ] {
+        assert_eq!(may_differ_across_releases(role), may_differ, "{role:?}");
+    }
+}
+
+/// This release applies a package another release built only with a person,
+/// also when that release built the active package too.
+#[test]
+fn a_candidate_another_release_built_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, _) =
+        active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, Some(&previous_minor()));
+    let candidate_root = parent.path().join("candidate");
+    seal_as(&candidate_root, &previous_minor());
+    let candidate = load_package(&candidate_root, &context()).unwrap();
+    assert_eq!(
+        active.compiler_release(),
+        candidate.manifest().compiler.release.as_deref()
+    );
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(codes(&reasons), [BUILT_BY_ANOTHER_RELEASE], "{reasons:?}");
+    assert_eq!(reasons[0].path, "packageDigest");
+    assert!(
+        reasons[0].message.contains("build it with this release"),
+        "{reasons:?}"
+    );
+}
+
+/// An added optional field that nothing reads, with an open Proposal the
+/// plan carries on. Two releases that differ need a person whatever the open
+/// Proposals are; within one release the answer stays "yes".
+#[test]
+fn an_unread_optional_field_across_releases_needs_a_person_whatever_is_open() {
+    for (release, expected) in [(Some(previous_minor()), false), (None, true)] {
+        let parent = tempfile::tempdir().unwrap();
+        let (active, candidate) = active_and_candidate_from(
+            parent.path(),
+            MINIMAL,
+            &with_optional_field(MINIMAL),
+            FINGERPRINT,
+            release.as_deref(),
+        );
+        for open in [0, 3] {
+            let mut plan = plan(PlannedActivation::Successor);
+            plan.open_proposals = vec![continuing_proposals(open)];
+            let reasons = unattended_reasons(&plan, &candidate, Some(&active));
+            assert_eq!(
+                reasons.is_empty(),
+                expected,
+                "{release:?} {open}: {reasons:?}"
+            );
+            assert!(
+                reasons
+                    .iter()
+                    .all(|reason| reason.code == PACKAGE_FILE_CHANGED),
+                "{reasons:?}"
+            );
+        }
+    }
+}
+
+fn continuing_proposals(continues: u64) -> OpenProposalImpact {
+    OpenProposalImpact {
+        action_id: "register-contact".to_owned(),
+        closed_to_new_work: false,
+        continues,
+        blocked: 0,
+        oldest_blocked_at: None,
+        blocked_by_detail: Default::default(),
+        review_requests_unsettled: 0,
+        may_be_blocked: 0,
+        additional_forms_changed: 0,
+        dropped_recovery_targets: Vec::new(),
+    }
+}
+
+/// The revision of a system apply grant that moves while its Action's own
+/// revision stays has its own reason, within one release too, and never says
+/// that open Proposals continue.
+#[test]
+fn a_system_grant_that_moves_alone_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) =
+        active_and_candidate_after(parent.path(), MINIMAL, MINIMAL, FINGERPRINT, |root| {
+            // Both sealed copies of the compiled Actions carry the grant.
+            for (role, actions) in [
+                ("governed_model", "/actionInventory/actions"),
+                ("action_inventory", "/actions"),
+            ] {
+                edit_document(root, role, |document| {
+                    let action = document
+                        .pointer_mut(actions)
+                        .and_then(Value::as_array_mut)
+                        .unwrap()
+                        .iter_mut()
+                        .find(|action| action["id"] == "register-contact")
+                        .unwrap();
+                    *action
+                        .pointer_mut("/execution/proposal/systemApplyGrant/revision")
+                        .unwrap() = serde_json::json!(OTHER_FINGERPRINT);
+                });
+            }
+        });
+    let mut plan = plan(PlannedActivation::Successor);
+    plan.open_proposals = vec![continuing_proposals(2)];
+    let reasons = unattended_reasons(&plan, &candidate, Some(&active));
+    // The row policies of the grant name its revision too, and no listed
+    // change explains the statement that replaces them.
+    assert_eq!(
+        codes(&reasons),
+        [SYSTEM_GRANT_CHANGED, UNCLASSIFIED_CHANGE],
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[0].path, "openProposals");
+    let message = &reasons[0].message;
+    assert!(message.contains("`register-contact`"), "{message}");
+    assert!(
+        message.contains("the Proposals submitted under its current revision"),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "`bregctl proposal-retention list` with the bregctl of the release that serves now"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("continue"), "{message}");
 }
 
 #[test]
@@ -533,7 +873,7 @@ fn activations_other_than_a_plain_successor_name_their_reason() {
         Vec::new()
     );
     let mut drifted = plan(PlannedActivation::AlreadyActive);
-    drifted.active_catalog_finding = Some("catalog-index-mismatch");
+    drifted.active_catalog_finding = Some("catalog-index-mismatch".to_owned());
     let reasons = unattended_reasons(&drifted, &candidate, Some(&active));
     assert_eq!(codes(&reasons), [PACKAGE_NOT_SERVABLE]);
     assert_eq!(reasons[0].path, "activePackageDigest");

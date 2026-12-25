@@ -26,17 +26,18 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 use registry_breg::migration::{
-    apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest,
+    apply_verified_package, outdated_row_policies_message, ActivationDeployment, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
 };
 use registry_breg::package::{
     load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
     PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile, VerifiedPackage,
 };
 use registry_breg::postgres::{
-    initialize_registry_state_for_catalog_test, install_compiled_schema,
-    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity,
-    RegistryStateTestIdentity, RoleMode,
+    initialize_compiled_registry_state_for_test, initialize_registry_state_for_catalog_test,
+    install_compiled_schema, managed_schema_fingerprint, provision_policy_roles,
+    required_policy_roles, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    RegistryStateTestIdentity, RoleMode, SqlIdentifier,
 };
 use registry_breg::startup::{
     check_with_connection_config_for_test, prepare_with_connection_and_key_source_for_test,
@@ -2286,6 +2287,407 @@ async fn split_activated_startup_package(
     (package, verified, active)
 }
 
+/// How an installed row policy differs from the one this release computes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InstalledPolicy {
+    /// Installed exactly as this release computes it.
+    Computed,
+    /// Another expression under another marker.
+    OtherExpression,
+    /// The computed expression under another marker.
+    OtherMarker,
+    /// The computed expression with no marker.
+    NoMarker,
+    /// The computed expression and marker for another role.
+    OtherRole,
+    /// Not installed.
+    Missing,
+}
+
+impl InstalledPolicy {
+    /// Whether the rest of the start's catalog check still passes, so that a
+    /// successor package repairs the policy.
+    fn leaves_the_catalog_verified(self) -> bool {
+        !matches!(self, Self::OtherRole | Self::Missing)
+    }
+}
+
+/// Installs and activates one package whose first policy with a row filter
+/// is installed as `installed` says. Returns the policy's qualified name.
+async fn install_with_policy(
+    database: &TestDatabase,
+    runtime_role: &SqlIdentifier,
+    installed: InstalledPolicy,
+    build: impl Fn(String) -> PackageFixture,
+) -> (PackageFixture, ExpectedRegistryIdentity, String) {
+    let provisional = build(fingerprint(1));
+    let provisional =
+        load_package(&provisional.root, &provisional.context()).expect("provisional package loads");
+    let registry = provisional.registry();
+    provision_policy_roles(
+        &database.admin,
+        runtime_role,
+        &required_policy_roles(registry, runtime_role),
+    )
+    .await
+    .expect("test administrator provisions the policy roles");
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, registry, runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let catalog = ExpectedManagedCatalog::compiled(registry);
+    let computed = managed_schema_fingerprint(&migration, runtime_role, &catalog)
+        .await
+        .expect("the computed policies fingerprint");
+
+    let row = migration
+        .query_one(
+            "SELECT c.relname::text, p.polname::text,
+                    pg_catalog.pg_get_expr(p.polqual, p.polrelid)
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data' AND p.polqual IS NOT NULL
+                AND pg_catalog.obj_description(p.oid, 'pg_policy') LIKE 'breg/policy/v1/%'
+              ORDER BY p.polname COLLATE \"C\"
+              LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("the package installs a marked row policy");
+    let (table, policy, expression): (String, String, String) =
+        (row.get(0), row.get(1), row.get(2));
+    let on = format!(
+        "POLICY {} ON registry_data.{}",
+        quote(&policy),
+        quote(&table)
+    );
+    let other_marker = format!("breg/policy/v1/{}", "0".repeat(32));
+    let change = match installed {
+        InstalledPolicy::Computed => String::new(),
+        InstalledPolicy::OtherExpression => format!(
+            "ALTER {on} USING (({expression}) AND true);
+             COMMENT ON {on} IS '{other_marker}'"
+        ),
+        InstalledPolicy::OtherMarker => format!("COMMENT ON {on} IS '{other_marker}'"),
+        InstalledPolicy::NoMarker => format!("COMMENT ON {on} IS NULL"),
+        InstalledPolicy::OtherRole => format!("ALTER {on} TO {}", quote(runtime_role.as_str())),
+        InstalledPolicy::Missing => format!("DROP {on}"),
+    };
+    // Activation checks the roles and the presence of every policy, so those
+    // two change under the active package and the others before it is sealed.
+    let sealed = if installed.leaves_the_catalog_verified() {
+        migration
+            .batch_execute(&change)
+            .await
+            .expect("the owner alters the installed policy");
+        let sealed = managed_schema_fingerprint(&migration, runtime_role, &catalog)
+            .await
+            .expect("the installed policies fingerprint");
+        assert_eq!(
+            sealed == computed,
+            installed != InstalledPolicy::OtherExpression,
+            "the fingerprint covers the expression and not the marker"
+        );
+        sealed
+    } else {
+        computed
+    };
+
+    let package = build(sealed);
+    let verified = load_package(&package.root, &package.context()).expect("package verifies");
+    let active = initialize_compiled_registry_state_for_test(
+        &migration,
+        runtime_role,
+        verified.registry(),
+        RegistryStateTestIdentity {
+            package_id: &verified.manifest().package_id,
+            database_id: DATABASE,
+            label: verified.package_digest(),
+        },
+    )
+    .await
+    .expect("Registry state initializes");
+    if !installed.leaves_the_catalog_verified() {
+        migration
+            .batch_execute(&change)
+            .await
+            .expect("the owner changes the policy under the active package");
+    }
+    drop(migration);
+    migration_task.abort();
+    (package, active, format!("registry_data.{table}.{policy}"))
+}
+
+/// The fingerprint a fresh install of the successor module measures.
+async fn fresh_successor_fingerprint(fixture: &StartupFixture, prior: &str) -> String {
+    let database = TestDatabase::create(4).await;
+    let provisional = PackageFixture::build_successor(&fixture.root, fingerprint(2), prior);
+    let provisional =
+        load_package(&provisional.root, &provisional.context()).expect("successor loads");
+    database
+        .provision_policy_roles(provisional.registry())
+        .await;
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, provisional.registry(), &database.runtime_role)
+        .await
+        .expect("successor schema installs");
+    let measured = managed_schema_fingerprint(
+        &migration,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(provisional.registry()),
+    )
+    .await
+    .expect("successor schema fingerprints");
+    drop(migration);
+    migration_task.abort();
+    database.cleanup().await;
+    measured
+}
+
+/// The start compares the installed row policies with the ones this release
+/// computes for the package, under the role the runtime connects with. An
+/// untouched installation starts. A policy that differs refuses the start by
+/// name, writing nothing, and activating a successor installs the computed
+/// policy.
+async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
+    for installed in [
+        InstalledPolicy::Computed,
+        InstalledPolicy::OtherExpression,
+        InstalledPolicy::OtherMarker,
+        InstalledPolicy::NoMarker,
+        InstalledPolicy::OtherRole,
+        InstalledPolicy::Missing,
+    ] {
+        let database = TestDatabase::create(4).await;
+        let fixture = StartupFixture::new();
+        let idp = MockIdp::start().await;
+        let (runtime_role, connection) = match role_mode {
+            RoleMode::Split => (&database.runtime_role, &database.runtime_config),
+            RoleMode::Single => (&database.migration_role, &database.migration_config),
+        };
+        let write_config = |package: &PackageFixture| match role_mode {
+            RoleMode::Split => fixture.write_static_jwks_config(
+                package,
+                &database.migration_role,
+                &database.runtime_role,
+                &idp,
+                Some("0123456789abcdef0123456789abcdef"),
+            ),
+            RoleMode::Single => write_single_role_config(&fixture, package, &database, &idp),
+        };
+        let (package, active, policy) =
+            install_with_policy(&database, runtime_role, installed, |fingerprint| {
+                PackageFixture::build(&fixture.root, fingerprint)
+            })
+            .await;
+        let config = write_config(&package);
+        let before = managed_database_snapshot(&database.admin).await;
+        let started = prepare_with_connection_config_for_test(
+            &config,
+            connection.clone(),
+            PRODUCTION_POSTURE,
+        )
+        .await;
+        if installed == InstalledPolicy::Computed {
+            let prepared = started.expect("an untouched installation starts");
+            assert_eq!(prepared.role_mode(), role_mode);
+            drop(prepared);
+            idp.stop().await;
+            database.cleanup().await;
+            continue;
+        }
+        assert_eq!(
+            started.err(),
+            Some(StartupError::RowPoliciesOutdated {
+                policies: vec![policy.clone()],
+                catalog_verified: installed.leaves_the_catalog_verified(),
+            }),
+            "{installed:?}"
+        );
+        assert_eq!(
+            managed_database_snapshot(&database.admin).await,
+            before,
+            "a refused startup writes nothing"
+        );
+        if !installed.leaves_the_catalog_verified() {
+            idp.stop().await;
+            database.cleanup().await;
+            continue;
+        }
+
+        let measured = fresh_successor_fingerprint(&fixture, &active.package_digest).await;
+        let successor =
+            PackageFixture::build_successor(&fixture.root, measured, &active.package_digest);
+        let verified =
+            load_package(&successor.root, &successor.context()).expect("successor verifies");
+        provision_policy_roles(
+            &database.admin,
+            runtime_role,
+            &required_policy_roles(verified.registry(), runtime_role),
+        )
+        .await
+        .expect("test administrator provisions the successor's policy roles");
+        apply_verified_package(ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            &verified,
+            ActivationDeployment::new("production", INSTANCE, DATABASE),
+            ApplyPrecondition::Successor { current: &active },
+            ApplyRoles::new(&database.migration_role, runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                .expect("test apply timeouts are bounded"),
+            database.activation_audit(),
+        ))
+        .await
+        .expect("the successor activates over the installed policies");
+        drop(
+            prepare_with_connection_config_for_test(
+                &write_config(&successor),
+                connection.clone(),
+                PRODUCTION_POSTURE,
+            )
+            .await
+            .expect("the activated successor starts"),
+        );
+        idp.stop().await;
+        database.cleanup().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_separate_runtime_role_starts_only_over_the_policies_this_release_computes() {
+    assert_start_compares_installed_policies(RoleMode::Split).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_role_starts_only_over_the_policies_this_release_computes() {
+    assert_start_compares_installed_policies(RoleMode::Single).await;
+}
+
+/// The message starts with the fastest exit. It sends a person to a successor
+/// package only when the rest of the catalog is the active package's.
+#[test]
+fn the_outdated_policies_message_names_the_policies_and_the_next_step() {
+    let policies = [
+        "registry_data.one.first".to_owned(),
+        "registry_data.two.second".to_owned(),
+    ];
+    let verified = outdated_row_policies_message(&policies, true);
+    assert!(
+        verified.starts_with(
+            "The check wrote nothing. The previous release still serves this database: start it again."
+        ),
+        "{verified}"
+    );
+    assert!(verified.contains("build a successor package"), "{verified}");
+    assert!(
+        verified.contains("edit a label in the source"),
+        "{verified}"
+    );
+    let differs = outdated_row_policies_message(&policies, false);
+    assert!(
+        differs.starts_with("The check wrote nothing. "),
+        "{differs}"
+    );
+    assert!(
+        differs.contains("The database catalog differs from the active package"),
+        "{differs}"
+    );
+    assert!(
+        differs.contains("Do not build a successor package. Find out who changed the database"),
+        "{differs}"
+    );
+    for message in [verified, differs] {
+        assert!(
+            message.contains("`registry_data.one.first`, `registry_data.two.second`"),
+            "{message}"
+        );
+    }
+}
+
+/// A policy for the schema owner names the migration role, so the start
+/// refuses it by name after that role was renamed, and starts again under the
+/// earlier name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_migration_role_outdates_the_policies_that_name_it() {
+    let database = TestDatabase::create(4).await;
+    let fixture = StartupFixture::new();
+    let idp = MockIdp::start().await;
+    let (package, _, _) = install_with_policy(
+        &database,
+        &database.runtime_role,
+        InstalledPolicy::Computed,
+        |fingerprint| {
+            PackageFixture::build_version_with_module(
+                &fixture.root,
+                fingerprint,
+                None,
+                false,
+                module_bytes_with_hierarchy(),
+            )
+        },
+    )
+    .await;
+    let owner_policy: String = database
+        .admin
+        .query_one(
+            "SELECT 'registry_data.' || c.relname || '.' || p.polname
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+              WHERE $1::text::regrole = ANY (p.polroles)",
+            &[&quote(database.migration_role.as_str())],
+        )
+        .await
+        .expect("the hierarchy installs one policy for the schema owner")
+        .get(0);
+    let renamed = SqlIdentifier::parse(&format!("{}_renamed", database.migration_role.as_str()))
+        .expect("renamed role is an identifier");
+    let start = |migration_role: &SqlIdentifier| {
+        let config = fixture.write_static_jwks_config(
+            &package,
+            migration_role,
+            &database.runtime_role,
+            &idp,
+            Some("0123456789abcdef0123456789abcdef"),
+        );
+        let connection = database.runtime_config.clone();
+        async move {
+            prepare_with_connection_config_for_test(&config, connection, PRODUCTION_POSTURE).await
+        }
+    };
+    let rename = |from: &SqlIdentifier, to: &SqlIdentifier| {
+        format!(
+            "ALTER ROLE {} RENAME TO {}",
+            quote(from.as_str()),
+            quote(to.as_str())
+        )
+    };
+    database
+        .admin
+        .batch_execute(&rename(&database.migration_role, &renamed))
+        .await
+        .expect("test administrator renames the migration role");
+    assert_eq!(
+        start(&renamed).await.err(),
+        Some(StartupError::RowPoliciesOutdated {
+            policies: vec![owner_policy],
+            catalog_verified: true,
+        })
+    );
+    database
+        .admin
+        .batch_execute(&rename(&renamed, &database.migration_role))
+        .await
+        .expect("test administrator restores the migration role's name");
+    drop(
+        start(&database.migration_role)
+            .await
+            .expect("the installation starts under the earlier name"),
+    );
+    idp.stop().await;
+    database.cleanup().await;
+}
+
 /// A runtime file that serves and migrates with the migration role.
 fn write_single_role_config(
     fixture: &StartupFixture,
@@ -3851,6 +4253,14 @@ fn module_bytes(successor: bool) -> Vec<u8> {
 /// a production package built from it requires field-encryption key state.
 fn module_bytes_with_encrypted_field() -> Vec<u8> {
     r#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"holder": {"primaryDataset":"neutral-registry","route":"holders","mutationMode":"mutable","fields":[{"id":"jurisdiction","type":"string","maximumLength":32,"required":true,"classification":"public"},{"id":"label","type":"string","maximumLength":128,"required":true,"classification":"public"},{"id":"secret","type":"string","maximumLength":256,"required":true,"classification":"restricted","encrypted":true,"lookup":{"normalization":["trim","uppercase"],"unique":true}}],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get","list"],"readableFields":["jurisdiction","label","secret"],"requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
+        .to_owned()
+        .into_bytes()
+}
+
+/// One module whose `item` Record type refers to a hierarchy, so the package
+/// installs a row policy for the schema owner.
+fn module_bytes_with_hierarchy() -> Vec<u8> {
+    r#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"unit":{"primaryDataset":"neutral-registry","route":"units","mutationMode":"mutable","hierarchy":{"parent":"parent-unit"},"fields":[{"id":"parent-unit","type":"reference","target":"unit","required":false,"classification":"internal"}],"accessProfiles":{"reader":{"principalClaim":"principal","operations":["get"],"readableFields":["parent-unit"],"requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}},"item":{"primaryDataset":"neutral-registry","route":"items","mutationMode":"mutable","fields":[{"id":"unit","type":"reference","target":"unit","required":false,"classification":"internal"}],"accessProfiles":{"reader":{"principalClaim":"principal","operations":["get"],"readableFields":["unit"],"requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
         .to_owned()
         .into_bytes()
 }

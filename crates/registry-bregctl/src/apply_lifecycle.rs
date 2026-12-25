@@ -47,6 +47,9 @@ pub(crate) enum ApplyLifecycleError {
     BackupArgument,
     Runtime,
     Audit,
+    /// The package needs a person and the apply runs unattended. Never
+    /// empty: every reason `plan` reports for the same package.
+    NeedsAPerson(Vec<UnattendedReason>),
     Apply(MigrationError),
 }
 
@@ -68,6 +71,9 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     pub expected_database_id: Option<&'a str>,
     /// How many items of open work the activation may block.
     pub accepted_blocks: u64,
+    /// No person is present, so the apply first computes what `plan` reports
+    /// and refuses a package that needs one.
+    pub unattended: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,9 +132,47 @@ pub(crate) fn run(
     posture: registry_platform_config::DeclaredPosture,
     request: ApplyLifecycleRequest<'_>,
 ) -> Result<ApplyLifecycleOutcome, ApplyLifecycleError> {
+    let planned_digest;
+    let mut request = request;
+    if request.unattended {
+        planned_digest = planned_unattended(posture, &request)?;
+        request.expected_digest = Some(&planned_digest);
+    }
     match execute(posture, request, LifecycleMode::Apply)? {
         Executed::Applied(outcome) => Ok(outcome),
         Executed::Planned(_) => Err(ApplyLifecycleError::Apply(MigrationError::ApplyFailed)),
+    }
+}
+
+/// Computes the answer `plan` gives for this package against this database,
+/// and returns the digest of the package it holds for.
+///
+/// Threat: a deploy job runs `apply` on an answer an earlier `plan` gave for
+/// another package, another active package or other open work. Enforcement:
+/// the answer is computed again here, before the apply opens its audit
+/// destination or writes anything, and the apply is pinned to the package it
+/// was computed for. The activation binds the active package again under its
+/// lock, and refuses to block any open work.
+fn planned_unattended(
+    posture: registry_platform_config::DeclaredPosture,
+    request: &ApplyLifecycleRequest<'_>,
+) -> Result<String, ApplyLifecycleError> {
+    let planned = plan(
+        posture,
+        PlanLifecycleRequest {
+            runtime_config: request.runtime_config,
+            package: request.package,
+            backups: request.backups,
+            expected_digest: request.expected_digest,
+            expected_database_id: request.expected_database_id,
+        },
+    )?;
+    if planned.unattended_reasons.is_empty() {
+        Ok(planned.package_digest)
+    } else {
+        Err(ApplyLifecycleError::NeedsAPerson(
+            planned.unattended_reasons,
+        ))
     }
 }
 
@@ -151,6 +195,7 @@ pub(crate) fn plan(
             expected_digest: request.expected_digest,
             expected_database_id: request.expected_database_id,
             accepted_blocks: 0,
+            unattended: false,
         },
         LifecycleMode::Plan,
     )? {
