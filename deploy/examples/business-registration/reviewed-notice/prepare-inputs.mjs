@@ -3,11 +3,12 @@
 // directories, machine client keys, the BReg schema-test credential, the
 // identity deployment beside the service's own service.yaml, and the Session
 // and relay configuration. It writes no value to stdout.
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeSessionStoreInputs } from '../tests/session-store-inputs.mjs'
+import { writeSchemaTestCredentials } from '../schema-test-credentials.mjs'
 
 const [root, yamlPath, service] = process.argv.slice(2)
 if (![root, yamlPath, service].every(path => path && isAbsolute(path)) || process.argv.length !== 5) {
@@ -115,30 +116,7 @@ await write(rehearsalSecrets + '/admin-database-url', databaseUrl('postgres', bo
 await write(rehearsalSecrets + '/audit-key', random())
 await write(rehearsalSecrets + '/cursor-key', random())
 await write(rehearsalSecrets + '/database-ca', await readFile(join(root, 'trust/postgres-ca.pem')))
-const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-await write(rehearsalSecrets + '/oidc-jwks', JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid: 'schema-test' }] }))
-const journeys = await read(join(service, 'breg/tests/journeys.yaml'))
-const bindings = []
-for (const journey of journeys.journeys) {
-  for (const step of journey.steps) {
-    const now = Math.floor(Date.now() / 1000)
-    const claims = {
-      iss: issuer, aud: breg.authentication.oidc.issuers.thunderid.audience, sub: step.claims.principal,
-      iat: now, exp: now + 1800, jti: randomUUID(), client_id: step.claims.requesterClient,
-      azp: step.claims.requesterClient, registry_actor_kind: step.claims.actorKind, scope: step.claims.scopes.join(' '),
-    }
-    const unsigned = jwtPart({ alg: 'RS256', kid: 'schema-test', typ: 'at+jwt' }) + '.' + jwtPart(claims)
-    const name = `token-${journey.id}-${step.id}`
-    await write(rehearsalSecrets + '/' + name, unsigned + '.' + sign('sha256', Buffer.from(unsigned), privateKey).toString('base64url'))
-    bindings.push({ journeyId: journey.id, stepId: step.id, credential: { type: 'bearer', tokenRef: 'secret:file/' + name } })
-  }
-}
-await yaml('breg/rehearsal/credentials.yaml', {
-  apiVersion: 'id.registrystack.org/formats/breg/schema-test-credentials/v1',
-  kind: 'BRegSchemaTestCredentials',
-  bindings,
-})
+await writeSchemaTestCredentials(join(root, 'breg/rehearsal'), { parse, stringify }, join(service, 'breg'))
 
 // Identity generation reads service.yaml beside the deployment file, so the
 // deployment sits next to a link to the service's own file, never a copy.

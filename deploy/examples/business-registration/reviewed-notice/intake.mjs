@@ -23,13 +23,14 @@ class Refusal extends Error {}
 let stage = 'read the machine client key'
 let status
 
-export async function token(resource, scope) {
+// `as` names another machine client. Its key then stands at the same path.
+export async function token(resource, scope, as = client) {
   stage = 'request a token for ' + resource
   status = undefined
   const jwk = JSON.parse(await readFile('/run/intake/key.json', 'utf8'))
   const now = Math.floor(Date.now() / 1000)
   const input = base64urlJson({ alg: 'ES256', kid: jwk.kid, typ: 'JWT' }) + '.' +
-    base64urlJson({ iss: client, sub: client, aud: issuer, iat: now, exp: now + 60, jti: randomUUID() })
+    base64urlJson({ iss: as, sub: as, aud: issuer, iat: now, exp: now + 60, jti: randomUUID() })
   const signature = sign('sha256', Buffer.from(input), {
     key: createPrivateKey({ key: jwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363',
   }).toString('base64url')
@@ -37,7 +38,7 @@ export async function token(resource, scope) {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      grant_type: 'client_credentials', client_id: client,
+      grant_type: 'client_credentials', client_id: as,
       client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
       client_assertion: input + '.' + signature, resource, scope,
     }),

@@ -12,13 +12,13 @@ step() {
   printf '[%4ss] %s\n' "$SECONDS" "$1" >&2
 }
 
-# page_block NAME: the commands of the page behind its marker for the backup or
-# the upgrade. Each name exists once.
+# page_block NAME: the commands of the page behind its marker for the backup, the
+# upgrade or the operation. Each name exists once.
 page_block() {
   local block
-  block=$(awk -v backup="<!-- online-backup: $1 -->" -v upgrade="<!-- upgrade: $1 -->" '
+  block=$(awk -v backup="<!-- online-backup: $1 -->" -v upgrade="<!-- upgrade: $1 -->" -v operations="<!-- operations: $1 -->" '
     { line = $0; sub(/^ */, "", line) }
-    line == backup || line == upgrade { found = 1; indent = length($0) - length(line); next }
+    line == backup || line == upgrade || line == operations { found = 1; indent = length($0) - length(line); next }
     found && line == "```bash" { inside = 1; next }
     inside && line == "```" { exit }
     inside { print substr($0, indent + 1) }' "$recipe/reviewed-notice/README.md" "$recipe/README.md")
@@ -32,6 +32,8 @@ run_page() {
   page_commands=$(page_block "$1") || exit 1
   eval "$page_commands"
 }
+# operate ARGS...: coordinatorctl as the operations client, as the page defines it.
+run_page coordinatorctl
 # must_fail MESSAGE LOG COMMAND...: the command fails and its output has MESSAGE.
 # It runs outside a condition, because a condition would switch off the block's own set -e,
 # and without the options of this script, which an operator's shell does not have.
@@ -87,16 +89,18 @@ notice_state() {
   sql notice_messaging "SELECT state FROM messaging_dispatch_jobs JOIN messaging_message_payloads USING (message_id) WHERE recipient = '$1@example.invalid' ORDER BY updated_at DESC LIMIT 1"
 }
 notice_waits() { [[ "$(notice_state "$1")" == pending ]]; }
-# ready: every product answers. Compose shows the shared container as running
-# also when one product in it is refused, so ask each of them.
+# ready [PORT...]: every product answers, or those on the given ports. Compose
+# shows the shared container as running also when one product in it is refused,
+# so ask each of them.
 ready() {
   local -a namespace
   local image
+  (($# > 0)) || set -- 8100 8500 8108 8107
   mapfile -t namespace < <("${compose[@]}" ps --quiet upstreams)
   [[ "${#namespace[@]}" == 1 ]] || return 1
   image=$("${compose[@]}" --profile setup config --format json | jq -er .services.intake.image) || return 1
   docker run --rm --pull never --network "container:${namespace[0]}" --read-only --cap-drop ALL "$image" node -e '
-    Promise.all([8100, 8500, 8108, 8107].map(port =>
+    Promise.all(process.argv.slice(1).map(port =>
       fetch("http://127.0.0.1:" + port + "/ready", { signal: AbortSignal.timeout(2000) }).then(answer => answer.ok, () => false)))
-      .then(answers => process.exit(answers.every(Boolean) ? 0 : 1))' </dev/null >/dev/null 2>&1
+      .then(answers => process.exit(answers.every(Boolean) ? 0 : 1))' "$@" </dev/null >/dev/null 2>&1
 }

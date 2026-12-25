@@ -878,6 +878,15 @@ class FunctionHostNetwork(unittest.TestCase):
         checked = {path for composition in COMPOSITIONS.values() for path in composition.files}
         self.assertEqual(files - checked, set())
 
+    def test_the_hold_after_a_restore_adds_only_to_the_command(self):
+        name = "reviewed-notice compact"
+        for hold in ("all", ""):
+            with self.subTest(hold=hold):
+                restored = self.render(COMPOSITIONS[name].files, settings={"REFERENCE_RESTORE_HOLD": hold})
+                expected = copy.deepcopy(self.rendered[name])
+                expected["compact"]["command"] += ["--restore-hold", *hold.split()]
+                self.assertEqual(restored, expected)
+
     def test_each_runner_merges_the_checked_files_in_order(self):
         for name, composition in COMPOSITIONS.items():
             with self.subTest(composition=name):

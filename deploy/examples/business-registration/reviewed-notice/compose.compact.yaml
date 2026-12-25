@@ -19,24 +19,19 @@ services:
     # The operator UID owns the runtime inputs, while the image's default
     # workdir is private to UID 65532.
     working_dir: /run/compact
-    command:
-      - --posture
-      - production
-      - /run/compact/reviewed-notice-service/service.yaml
-      - --workspace-root
-      - /run/compact
-      - --runtime
-      - breg
-      - /run/breg/runtime.yaml
-      - --runtime
-      - casework
-      - /run/casework/runtime.yaml
-      - --runtime
-      - coordinator
-      - /run/coordinator/runtime.yaml
-      - --runtime
-      - messaging
-      - /run/messaging/runtime.yaml
+    # After a restore, the environment file holds the line
+    # REFERENCE_RESTORE_HOLD=all, and later =messaging. Each start then holds
+    # back what these products send. Without the line nothing is held. An empty
+    # or unknown value ends the start with an error.
+    command: >-
+      --posture production
+      /run/compact/reviewed-notice-service/service.yaml
+      --workspace-root /run/compact
+      --runtime breg /run/breg/runtime.yaml
+      --runtime casework /run/casework/runtime.yaml
+      --runtime coordinator /run/coordinator/runtime.yaml
+      --runtime messaging /run/messaging/runtime.yaml
+      ${REFERENCE_RESTORE_HOLD+--restore-hold ${REFERENCE_RESTORE_HOLD-}}
     environment:
       SSL_CERT_FILE: /run/trust/https-ca.pem
     # The host restarts one failed product itself and never gives up. It exits
