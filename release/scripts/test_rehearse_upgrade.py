@@ -717,6 +717,97 @@ class ForwardPathFloorTest(unittest.TestCase):
             for binary, asset in zip(("breg", "bregctl"), assets, strict=True):
                 self.assertEqual((installed / binary).read_bytes(), asset.encode())
 
+    def fetch_compact_set(self, *, change=None, images=None, signature=True):
+        """Run --fetch-only --compact-set against a stand-in release."""
+        tag, digest = "v0.61.0", "sha256:" + "a" * 64
+        assets = {f"{name}-{tag}-linux-amd64": f"#!/bin/sh\necho '{name} 0.61.0'\n"
+                  for name in MODULE.COMPACT_BINARIES}
+        assets[f"registry-stack-{tag}-release-manifest.json"] = json.dumps(
+            {"images": [{"name": "registry-compact", "digest": digest}] if images is None else images})
+        sums = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in assets.items()}
+        if change:
+            change(assets, sums)
+
+        real_run = MODULE.run
+
+        def command(args, **options):
+            if args[-1] == "--version":
+                return real_run(args, **options)
+            if args[:3] == ["gh", "release", "view"]:
+                return unittest.mock.Mock(stdout=json.dumps(
+                    {"isDraft": False, "isPrerelease": False, "tagName": tag}))
+            if args[:3] == ["gh", "release", "download"]:
+                download = Path(args[args.index("--dir") + 1])
+                for name, text in assets.items():
+                    if name in args:
+                        (download / name).write_text(text, encoding="utf-8")
+                (download / "SHA256SUMS").write_text(
+                    "".join(f"{value}  {name}\n" for name, value in sums.items()), encoding="utf-8")
+            elif args[0] == "cosign" and not signature:
+                raise Error("cosign refused the signature")
+            return unittest.mock.Mock()
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr, \
+                unittest.mock.patch.object(MODULE, "run", side_effect=command), \
+                unittest.mock.patch.object(MODULE, "FORWARD_PATH_FLOOR", (0, 61, 0)), \
+                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.62.0"):
+            work, report = Path(temporary) / "work", Path(temporary) / "report.json"
+            status = MODULE.main(["--fetch-only", "--compact-set", "--from-tag", tag, "--platform",
+                                  "linux-amd64", "--work-dir", str(work), "--report", str(report)])
+            document = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
+            installed = {path.name for path in (work / "from-bin").glob("*")}
+        return status, document, installed, stderr.getvalue()
+
+    def test_the_compact_set_names_its_programs_and_the_image_by_digest(self) -> None:
+        status, document, installed, stderr = self.fetch_compact_set()
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(document["compactImage"],
+                         "ghcr.io/registrystack/registry-compact@sha256:" + "a" * 64)
+        self.assertEqual(installed, set(MODULE.COMPACT_BINARIES))
+        self.assertEqual(set(document["fromVersions"]), set(MODULE.COMPACT_BINARIES))
+
+    def test_the_compact_set_refuses_what_the_signature_does_not_cover(self) -> None:
+        manifest = "registry-stack-v0.61.0-release-manifest.json"
+
+        def changed(assets, _sums):
+            assets["breg-v0.61.0-linux-amd64"] += "changed"
+
+        def changed_manifest(assets, _sums):
+            assets[manifest] += " "
+
+        def unlisted(_assets, sums):
+            del sums[manifest]
+
+        for case, reason in (
+            ({"signature": False}, "cosign refused"),
+            ({"change": changed}, "does not match"),
+            ({"change": changed_manifest}, "does not match"),
+            ({"change": unlisted}, "does not cover"),
+            ({"images": []}, "no single registry-compact image"),
+            ({"images": [{"name": "registry-compact", "digest": "latest"}]},
+             "no single registry-compact image"),
+        ):
+            with self.subTest(reason=reason, case=str(case)):
+                status, document, _, stderr = self.fetch_compact_set(**case)
+                self.assertEqual((status, document), (1, None))
+                self.assertIn(reason, stderr)
+
+    def test_the_compact_set_is_only_fetched(self) -> None:
+        for extra in (["--to-bin-dir", "/bin"], ["--fetch-only", "--product", "breg"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                MODULE.parse_args(["--compact-set", "--platform", "linux-amd64",
+                                   "--work-dir", "/work", *extra])
+
+    def test_the_reviewed_notice_rehearsal_starts_from_a_supported_older_release(self) -> None:
+        # CI reads this file. Move it with FORWARD_PATH_FLOOR.
+        recorded = (MODULE.ROOT / "deploy/examples/business-registration/tests/upgrade-from.txt").read_text()
+        start = MODULE.parse_tag(recorded.removesuffix("\n"))
+        self.assertGreaterEqual(start, MODULE.FORWARD_PATH_FLOOR)
+        self.assertLess(start, MODULE.parse_version(MODULE.workspace_version(MODULE.ROOT)))
+
     def test_names_one_asset_per_rehearsed_binary(self) -> None:
         linux = MODULE.asset_names("v0.33.0", "linux-amd64")
         self.assertEqual(sorted(linux), sorted(MODULE.BINARIES))
@@ -1535,7 +1626,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
     def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
         versions = {"from_version": "0.61.0", "candidate_version": "0.61.0-dev", "workspace_version": "0.61.0"}
         # Five predecessor records plus two audit entries for each of 15 requests.
-        with self.mocked_breg_rehearsal(**versions, audit_after=35) as run:
+        with self.mocked_breg_rehearsal(**versions, audit_after=37) as run:
             self.assertEqual(run["status"], 0, run["stderr"])
             breg = run["document"]["breg"]
             self.assertFalse(breg["releaseOnly"])
@@ -1549,9 +1640,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertNotIn("proposalsAppliedAfterUpgrade", breg)
             self.assertEqual([path for method, path in run["proposal_calls"] if method == "POST"],
                              ["submitted/cancel", "draft/edit", "draft/submit"])
-        with self.mocked_breg_rehearsal(**versions, audit_after=34) as run:
+        with self.mocked_breg_rehearsal(**versions, audit_after=36) as run:
             self.assertEqual(run["status"], 1)
-            self.assertIn("upgraded binaries write at least 30", run["stderr"])
+            self.assertIn("upgraded binaries write at least 32", run["stderr"])
             self.assertNotIn("breg", run["document"])
 
     def test_incompatible_submission_must_stay_blocked(self) -> None:
@@ -1733,6 +1824,29 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 schema_test, live = provisions
                 self.assertEqual(str(work / "predecessor-project") in schema_test, role_scoped)
                 self.assertEqual(live[-2:] == ("--package", str(work / "baseline" / "package")), role_scoped)
+
+    def test_candidate_serves_the_untouched_predecessor_package_before_a_successor_exists(self) -> None:
+        for from_version, serves in (("0.60.0", False), ("0.61.0", True)):
+            with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
+                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
+                    from_version=from_version) as run:
+                self.assertEqual(run["status"], 0, run["stderr"])
+                breg = run["document"]["breg"]
+                events = run["events"]
+                doctor = ("cli", "to", "doctor")
+                self.assertEqual(breg.get("untouchedPackageServed", False), serves)
+                self.assertEqual("untouchedPackageSeconds" in breg, serves)
+                self.assertEqual(doctor in events, serves)
+                if serves:
+                    start = events.index(("service_start", "to", "breg", True))
+                    self.assertEqual(events[start + 1:start + 4],
+                                     [("http", "GET", "contact-1"), ("service_stop", "to", "breg"), doctor])
+                    self.assertLess(start, events.index(("cli_json", "to", "package")))
+                    checked = [call.args for call in run["cli"].call_args_list
+                               if call.args[2] == "doctor"]
+                    self.assertEqual(
+                        [args[3:] for args in checked],
+                        [("--runtime-config", str(run["work"] / "breg" / "runtime-from.yaml"))])
 
     def test_v061_role_scoped_rehearsal_provisions_before_apply_and_covers_all_proposal_modes(self) -> None:
         contact_table = "breg_e_contact_67133dce65a54144"

@@ -396,6 +396,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      break_reason: ${{ steps.announcement.outputs.break_reason }}
     steps:
       - name: Checkout protected promotion workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -607,6 +609,31 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 2
+
+      # A release that the previous rstack refuses needs a public reason. Ask for
+      # it before this run signs or publishes anything. The publication compares
+      # the notes again.
+      - name: Check that the draft notes give the announced reason
+        id: announcement
+        if: needs.verify.outputs.unit == 'stack'
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="release/manifests/registry-stack-${{ needs.verify.outputs.release_id }}.yaml"
+          # One line, so that it fits an output and compares with wrapped notes.
+          reason="$(yq -r '.publisher_check_break.reason // ""' "${manifest}" | tr -s '[:space:]' ' ')"
+          reason="${reason# }"
+          reason="${reason% }"
+          if ! jq -e --arg reason "${reason}" \
+            '(.body // "") | gsub("<!--[\\s\\S]*?-->"; " ") | gsub("\\s+"; " ")
+             | contains($reason)' \
+            "${RUNNER_TEMP}/staged-draft.json" >/dev/null; then
+            echo "::error title=The draft notes lack the announced reason::${reason}"
+            echo "${manifest} announces that the previous rstack refuses ${{ needs.verify.outputs.tag }}."
+            echo "Add the reason to the draft notes, where people can read it. Then re-run the failed jobs."
+            exit 1
+          fi
+          echo "break_reason=${reason}" >> "${GITHUB_OUTPUT}"
 
   promote-images:
     name: Reconcile staged draft, then promote exact image manifests
@@ -1003,6 +1030,71 @@ jobs:
           overwrite: true
           retention-days: 2
 
+      # The next job has a token that only reads, and such a token does not see
+      # the files of a draft.
+      - name: Hand over the signed files
+        if: needs.verify.outputs.unit == 'stack'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed-files-${{ github.run_id }}
+          path: |
+            release-assets/SHA256SUMS
+            release-assets/${{ needs.verify.outputs.asset_prefix }}-SHA256SUMS.sigstore.json
+            release-assets/${{ needs.verify.outputs.asset_prefix }}-release-manifest.json
+            release-assets/rstack-${{ needs.verify.outputs.tag }}-install.sh
+            release-assets/rstack-${{ needs.verify.outputs.tag }}-linux-amd64
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
+  # The jobs that publish need this one, and a skipped job would skip them. So it
+  # runs for every unit, and only its steps depend on the unit.
+  check-previous-rstack:
+    name: Check that the new and the previous rstack accept the release
+    needs:
+      - verify
+      - stage-draft
+      - finalize-assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      answer: ${{ steps.rstack.outputs.answer }}
+    steps:
+      - name: Say that there is nothing to ask
+        if: needs.verify.outputs.unit != 'stack'
+        run: echo "rstack does not install this unit, so there is nothing to ask."
+
+      - name: Checkout protected promotion workflow
+        if: needs.verify.outputs.unit == 'stack'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.promotion_revision }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Download the signed files
+        if: needs.verify.outputs.unit == 'stack'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed-files-${{ github.run_id }}
+          path: signed-files
+
+      - name: Ask the new and the previous rstack
+        id: rstack
+        if: needs.verify.outputs.unit == 'stack'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BREAK_REASON: ${{ needs.stage-draft.outputs.break_reason }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release/scripts/check-previous-rstack.sh \
+            "${{ needs.verify.outputs.tag }}" \
+            signed-files
+
   publish:
     name: Publish the reconciled Beta draft
     if: >-
@@ -1011,6 +1103,7 @@ jobs:
       needs.stage-draft.result == 'success' &&
       needs.promote-images.result == 'success' &&
       needs.finalize-assets.result == 'success' &&
+      needs.check-previous-rstack.result == 'success' &&
       (needs.verify.outputs.client_registries != 'true' ||
        (needs.publish_client_npm.result == 'success' &&
         needs.publish_client_pypi.result == 'success'))
@@ -1019,6 +1112,7 @@ jobs:
       - stage-draft
       - promote-images
       - finalize-assets
+      - check-previous-rstack
       - publish_client_npm
       - publish_client_pypi
     runs-on: ubuntu-24.04
@@ -1191,6 +1285,8 @@ jobs:
       - name: Publish immutable release
         env:
           GH_TOKEN: ${{ github.token }}
+          BREAK_REASON: ${{ needs.stage-draft.outputs.break_reason }}
+          RSTACK_ANSWER: ${{ needs.check-previous-rstack.outputs.answer }}
           EXPECTED_RELEASE_ID: ${{ steps.release_state.outputs.release_id }}
           EXPECTED_RELEASE_STATE: ${{ steps.release_state.outputs.release_state }}
         shell: bash
@@ -1220,6 +1316,26 @@ jobs:
              ((.body // "") | contains($marker))' \
             publish-state.json >/dev/null
           if [[ "${EXPECTED_RELEASE_STATE}" == draft ]]; then
+            # An output can get lost, so do not read an empty one as consent.
+            if [[ "${{ needs.verify.outputs.unit }}" == stack &&
+                  "${RSTACK_ANSWER}" != accepted &&
+                  ("${RSTACK_ANSWER}" != refused || -z "${BREAK_REASON}") ]]; then
+              echo "The answer of the previous rstack or the announced reason is missing." >&2
+              exit 1
+            fi
+            # The reason is one line, and the notes can wrap it. A hidden comment
+            # does not count.
+            if ! jq -e --arg reason "${BREAK_REASON}" \
+              '(.body // "") | gsub("<!--[\\s\\S]*?-->"; " ") | gsub("\\s+"; " ")
+               | contains($reason)' \
+              publish-state.json >/dev/null; then
+              {
+                echo "The release manifest announces that the previous rstack refuses ${tag}."
+                echo "Add its reason to the draft notes, then re-run the failed jobs:"
+                echo "${BREAK_REASON}"
+              } >&2
+              exit 1
+            fi
             latest_args=()
             if [[ "${{ needs.verify.outputs.unit }}" != stack ]]; then latest_args+=(-f make_latest=false); fi
             gh api --method PATCH \
@@ -1298,6 +1414,7 @@ jobs:
     needs:
       - verify
       - finalize-assets
+      - check-previous-rstack
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: npm
@@ -1478,6 +1595,7 @@ jobs:
     needs:
       - verify
       - finalize-assets
+      - check-previous-rstack
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ matrix.environment }}

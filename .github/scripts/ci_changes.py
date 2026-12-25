@@ -2176,6 +2176,8 @@ def classify(
             "clients/typescript/tsconfig*.json",
             # The service function tests compile their bundle against this contract.
             "clients/typescript/tests/fixtures/breg-list.openapi.json",
+            # The upgrade profile fetches the published release with this script.
+            "release/scripts/rehearse-upgrade.py",
             "products/casework/examples/standalone-decision/**",
             ".github/workflows/ci.yml",
             # The function host network test renders these release overlays.

@@ -106,8 +106,16 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Shared process journey",
-        'REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \\\n'
-        '            bash "$recipe/tests/run-reviewed-notice.sh"',
+        "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
+        '          REFERENCE_COMPACT_ROLLBACK: "1"\n'
+        "        run: |\n"
+        "          set -euo pipefail\n"
+        '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'
+        '          bash "$recipe/tests/run-reviewed-notice.sh"',
+    ),
+    (
+        "Shared process upgrade rehearsal",
+        'bash "$recipe/tests/rehearse-upgrade.sh" "$tag" "$source/from-bin" "$old_image"',
     ),
     (
         "Advisory exposure policy tests",
@@ -749,6 +757,10 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "run: python3 -m unittest release/scripts/test_zig_glibc_compiler.py",
     ),
     (
+        "Candidate rstack check tests",
+        "run: python3 -m unittest release/scripts/test_check_candidate_rstack.py",
+    ),
+    (
         "Canonical release binary shard merge tests",
         "run: python3 -m unittest release/scripts/test_merge_release_binary_shards.py",
     ),
@@ -759,6 +771,10 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     (
         "Release workflow structure tests",
         "run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_release_workflow_structure.py",
+    ),
+    (
+        "Previous rstack check tests",
+        "run: python3 -m unittest release/scripts/test_check_previous_rstack.py",
     ),
     (
         "Release image OCI label checker tests",
@@ -1072,6 +1088,29 @@ REQUIRED_RELEASE_SECURITY_GATES = (
         ),
     ),
     (
+        "Nightly comparison of the Sigstore trust root of rstack",
+        ".github/workflows/release-canary.yml",
+        (
+            "schedule:",
+            "sigstore-trust-root:\n    name: Compare the Sigstore trust root of rstack",
+            "name: Refuse a trust root that Sigstore has changed",
+            "python3 release/scripts/check_sigstore_trust_root.py",
+        ),
+    ),
+    (
+        "New and previous rstack accept the signed release",
+        ".github/workflows/release.yml",
+        (
+            "name: Check that the draft notes give the announced reason",
+            "name: Hand over the signed files",
+            "check-previous-rstack:\n    name: Check that the new and the previous rstack accept the release",
+            "release/scripts/check-previous-rstack.sh",
+            "needs.check-previous-rstack.result == 'success' &&",
+            "BREAK_REASON: ${{ needs.stage-draft.outputs.break_reason }}",
+            "RSTACK_ANSWER: ${{ needs.check-previous-rstack.outputs.answer }}",
+        ),
+    ),
+    (
         "Exact Beta release publication",
         ".github/workflows/release.yml",
         (
@@ -1348,6 +1387,24 @@ ORDERED_RELEASE_SECURITY_GATES = (
         "Exact image promotion before release publication",
         ".github/workflows/release.yml",
         "name: Reconcile exact image digests",
+        "name: Publish immutable release",
+    ),
+    (
+        "Announced reason before checksum signing",
+        ".github/workflows/release.yml",
+        "name: Check that the draft notes give the announced reason",
+        "name: Sign the checksum closure",
+    ),
+    (
+        "Checksum signing before the rstack check",
+        ".github/workflows/release.yml",
+        "name: Sign the checksum closure",
+        "name: Ask the new and the previous rstack",
+    ),
+    (
+        "Rstack check before release publication",
+        ".github/workflows/release.yml",
+        "name: Ask the new and the previous rstack",
         "name: Publish immutable release",
     ),
     (

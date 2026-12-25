@@ -3291,8 +3291,14 @@ jobs:
       - name: Test release candidate manifest and promotion verifier
         run: python3 -m unittest release/scripts/test_release_candidate.py
 
+      - name: Test the candidate rstack check
+        run: python3 -m unittest release/scripts/test_check_candidate_rstack.py
+
       - name: Test rstack release component inventory
         run: python3 -m unittest release/scripts/test_rstack_components.py
+
+      - name: Test the Sigstore trust root comparison
+        run: python3 -m unittest release/scripts/test_check_sigstore_trust_root.py
 
       - name: Test advisory baseline source binding
         run: python3 -m unittest release/scripts/test_check_advisory_baseline_sources.py
@@ -3395,6 +3401,9 @@ jobs:
 
       - name: Test release workflow structure
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_release_workflow_structure.py
+
+      - name: Test the previous rstack check
+        run: python3 -m unittest release/scripts/test_check_previous_rstack.py
 
       - name: Test release workflow guard
         run: python3 -m unittest release/scripts/test_release_workflow_guard.py
@@ -5377,15 +5386,16 @@ jobs:
     # workflows. The workflow profile runs the reviewed-notice service
     # (BReg, Casework, Coordinator and Messaging) and drives no browser. The
     # workflow-image and workflow-process profiles repeat it in the common
-    # service image and in one shared process. The breg-ledger profile repeats
-    # the breg run without a claim.
+    # service image and in one shared process. The workflow-upgrade profile
+    # installs a published release and upgrades it to this source. The
+    # breg-ledger profile repeats the breg run without a claim.
     # The source profile runs Casework reading BReg live through Session's
     # review door, and drives no browser either.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, breg-ledger, casework, coordinator, workflow, workflow-image, workflow-process, source]
+        profile: [breg, breg-ledger, casework, coordinator, workflow, workflow-image, workflow-process, workflow-upgrade, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -5550,10 +5560,9 @@ jobs:
           path: ${{ runner.temp }}/reference-host-service-runtime-receipt.json
           if-no-files-found: error
 
-      # One run proves the overlay, and the change to native containers and back.
-      - name: Repeat the journey with one shared process
-        if: matrix.profile == 'workflow-process'
-        timeout-minutes: 15
+      - name: Build the shared process image
+        id: compact-image
+        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-upgrade'
         run: |
           set -euo pipefail
           context=$(mktemp -d "$RUNNER_TEMP/compact-image.XXXXXX")
@@ -5568,9 +5577,19 @@ jobs:
             select(length == 1) | .[0] | select(.Config.User == "65532" and
             .Config.Entrypoint == ["/usr/local/bin/registry-compact"]) |
             .Id | select(test("^sha256:[0-9a-f]{64}$"))')
+          printf 'image=%s\n' "$image" >>"$GITHUB_OUTPUT"
+
+      # One run proves the overlay, and the change to native containers and back.
+      - name: Repeat the journey with one shared process
+        if: matrix.profile == 'workflow-process'
+        timeout-minutes: 15
+        env:
+          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
+          REFERENCE_COMPACT_ROLLBACK: "1"
+        run: |
+          set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
-          REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \
-            bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
+          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
             "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-compact-receipt.json"
 
@@ -5580,6 +5599,44 @@ jobs:
         with:
           name: reference-host-workflow-compact-receipt
           path: ${{ runner.temp }}/reference-host-compact-receipt.json
+          if-no-files-found: error
+
+      - name: Install cosign for the upgrade rehearsal
+        if: matrix.profile == 'workflow-upgrade'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.6
+
+      # upgrade-from.txt names the old release, so a publication alone cannot
+      # change the result of this job.
+      - name: Rehearse the upgrade from a published release
+        if: matrix.profile == 'workflow-upgrade'
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_IMAGE: ${{ steps.compact-image.outputs.image }}
+          NEW_PROGRAMS_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          tag=$(<"$recipe/tests/upgrade-from.txt")
+          source="$RUNNER_TEMP/upgrade-source"
+          git fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          python3 release/scripts/rehearse-upgrade.py --fetch-only --compact-set --from-tag "$tag" \
+            --platform linux-amd64 --work-dir "$source" --report "$source.json"
+          old_image=$(jq -er .compactImage "$source.json")
+          docker pull --quiet "$old_image"
+          bash "$recipe/tests/rehearse-upgrade.sh" "$tag" "$source/from-bin" "$old_image" \
+            "$RUNNER_TEMP/ci-binaries" "$NEW_IMAGE" \
+            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-upgrade-report.json"
+
+      - name: Upload the upgrade report
+        if: matrix.profile == 'workflow-upgrade'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-host-workflow-upgrade-report
+          path: ${{ runner.temp }}/reference-host-upgrade-report.json
           if-no-files-found: error
 
       - name: Run the reviewed-source journey
@@ -5595,7 +5652,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt
-        if: matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'
+        if: matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process' && matrix.profile != 'workflow-upgrade'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-receipt

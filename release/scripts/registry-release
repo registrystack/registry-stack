@@ -1028,6 +1028,27 @@ def warnings_errors(
     return errors
 
 
+def publisher_check_break_errors(manifest: Any) -> list[str]:
+    """Check the announcement of a release that the previous rstack refuses."""
+    if not isinstance(manifest, dict) or "publisher_check_break" not in manifest:
+        return []
+    prefix = "publisher_check_break"
+    value = manifest[prefix]
+    if not isinstance(value, dict):
+        return [f"{prefix} must be a mapping with the field reason"]
+    errors: list[str] = []
+    _check_mapping_keys(prefix, value, frozenset({"reason"}), errors)
+    _require_nonempty_text(
+        prefix,
+        value,
+        "reason",
+        "one paragraph that says why the previous rstack refuses this release",
+        errors,
+        single_paragraph=True,
+    )
+    return errors
+
+
 def validate(
     manifest_path: Path,
     inherited_source_ref: str | None = None,
@@ -1112,6 +1133,7 @@ def validate(
             manifest_path=manifest_path,
         )
     )
+    errors.extend(publisher_check_break_errors(manifest))
     crosswalk = external.get("crosswalk") if isinstance(external, dict) else None
     if crosswalk is not None:
         if not isinstance(crosswalk, dict):

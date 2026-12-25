@@ -1620,8 +1620,9 @@ class GateInventoryTest(unittest.TestCase):
 
     def test_missing_shared_process_host_gates_are_reported(self) -> None:
         for command, gate in (
-            ("REFERENCE_COMPACT_IMAGE=", "Shared process journey"),
-            ("REFERENCE_COMPACT_ROLLBACK=1", "Shared process journey"),
+            ("REFERENCE_COMPACT_IMAGE: ", "Shared process journey"),
+            ('REFERENCE_COMPACT_ROLLBACK: "1"', "Shared process journey"),
+            ('bash "$recipe/tests/rehearse-upgrade.sh"', "Shared process upgrade rehearsal"),
         ):
             with self.subTest(command=command):
                 self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "")))
