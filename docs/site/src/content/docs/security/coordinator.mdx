@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-35`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-36`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -114,9 +114,15 @@ An existing deployment continues to use its admitted definitions.
 
 ## Guarantees
 
-### `COORDINATOR-INV-01`: lapsed leases retry only reads
+### `COORDINATOR-INV-01`: a lapsed lease repeats no command in doubt
 
-Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`. The one exception is `casework.cancel-review-request/v1` (`COORDINATOR-INV-11`).
+After a worker lease lapses, a step goes on by itself only while no command of this step is in doubt. That holds for reads, waits, timers, choices and endings, and for a mutation or an evaluation whose worker stopped before the command was marked as sent. Coordinator commits this mark just before the network call, so a marked command counts as sent. A marked mutation or evaluation holds as `unknown`, whatever its operation is. The one exception is `casework.cancel-review-request/v1` (`COORDINATOR-INV-11`).
+
+"No command in doubt" does not say that nothing went out. A read can have reached its product, and a wait can have sent a reminder or the message about a correction. A Proposal draft can have been accepted while its submission was told to try later. The next attempt then uses the same two keys, so nothing doubles. A reminder in doubt is never sent again: the wait goes on and the service log names the run (`reminder-unconfirmed`).
+
+The step keeps its budget of 10 attempts, and `lease-lapsed` is in the audit journal before it is due again. A lapse in the tenth attempt holds the run for a person, also after the run limit. A wait is not due again before its own next read is allowed, so that a pause cannot give the attempts back. When the wait ends before that time, one last read comes before the timeout route, so an answer that was already given counts. Only a poll of an outside service is due at the end of its wait and takes the route without another read. When the run limit passed meanwhile, a call or a wait ends `expired` and its office gets the work. A choice or an ending has no limit of its own and still goes on. The generation, the attempt and the lease token fence the old worker out.
+
+Four things keep a lapsed step from going on by itself: a cancel, a restore hold or restore review (only reads stay due), a retained definition that this version does not restore, and a cancel that commits while the lapse is being decided. In the last case the lapse is decided again with the cancel.
 
 A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it, with one exception.
 
@@ -251,9 +257,18 @@ Coordinator records the references supplied by the office. It cannot establish t
 
 Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` of `completion.step` (`definition.wait`), enforced at check, package, and restore. Cancelling before dispatch ends `cancelled` without sending. After dispatch intent, durable deferred intent (`authoredCancelRequested: true`) routes correlated acceptance directly to `onCancel` without waiting, converts definite no-effect refusals to `cancelled`, converts uncorrelatable dispatch-risk settlements to `cancelled-after-effect`, and preserves recovery for unknown outcomes ([Waits](../../operate/coordinator/#waits)).
 
-{/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed, admission_lock, adjacent_cancellable_wait, StepCancelIntent, apply_success;
+{/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed, lapsed_policy, no_sooner_than, write_transition, admission_lock, adjacent_cancellable_wait, StepCancelIntent, apply_success;
     crates/registry-coordinator/tests/read_lease_recovery.rs lapsed_read_retries_and_fences_the_old_attempt,
-    lapsed_mutation_holds_unknown_for_operator_review, lapsed_read_holds_when_attempts_are_spent, lapsed_read_holds_after_its_deadline;
+    lapsed_mutation_holds_unknown_for_operator_review, lapsed_read_holds_when_attempts_are_spent, a_step_without_a_command_in_doubt_goes_on_after_a_lapse, the_tenth_lapse_of_a_step_needs_a_person,
+    a_lapse_after_the_run_limit_ends_the_run_as_expired, a_lapse_under_a_restore_hold_waits_for_a_person, a_lapse_that_did_not_see_a_cancel_is_decided_again, a_cancel_during_a_pass_over_two_lapses_leaves_both_right_after_the_next,
+    a_lapse_after_any_command_was_marked_as_sent_holds_and_calls_nothing;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_wait_whose_worker_dies_at_every_read_needs_a_person_after_ten, a_read_that_answers_gives_a_wait_its_attempts_back,
+    a_wait_that_lapsed_past_the_limit_of_the_case_hands_over_to_the_office, a_lapse_that_did_not_see_the_cancel_of_a_wait_is_decided_again, a_lapse_on_the_cancel_route_goes_on, unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redispatch,
+    a_reminder_in_doubt_is_named_when_its_wait_stops_too, a_lapsed_wait_reads_once_more_before_its_timeout_route, a_wait_held_after_its_tenth_lapse_is_read_again_or_cancelled;
+    crates/registry-coordinator/tests/external_wait_postgres.rs a_lapsed_poll_ends_with_its_wait_and_reads_nothing_more;
+    crates/registry-coordinator/tests/correction_postgres.rs a_correction_read_that_stops_every_worker_needs_a_person_after_ten;
+    crates/registry-coordinator/tests/worker_kill.rs a_wait_whose_worker_is_killed_in_a_read_ends_right_without_a_command, a_case_whose_limit_passes_while_the_service_is_down_goes_to_its_office,
+    an_action_whose_worker_is_killed_before_it_is_sent_goes_out_once, an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person, a_case_that_ends_its_worker_ten_times_needs_a_person_and_stops_no_other;
     crates/registry-coordinator/src/worker.rs keep_uncertain, nothing_open, only_an_accepted_answer_clears_an_earlier_uncertain_attempt,
     only_a_changed_question_proves_that_no_request_is_open;
     crates/registry-coordinator/tests/review_wait_postgres.rs a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled;
@@ -658,7 +673,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 
 - **`COORDINATOR-RES-01` (newer state on lapsed read)**: retried `read-again` calls observe current state, not historical state. Do not model reads that must freeze an earlier value.
 - **`COORDINATOR-RES-02` (misconfigured read side effects)**: a read endpoint with side effects will retry after lease lapse. Review providers before binding as reads.
-- **`COORDINATOR-RES-03` (exhausted read retries)**: repeated worker failures exhaust attempts/deadline and hold at `attention`. Investigate worker faults.
+- **`COORDINATOR-RES-03` (exhausted attempts)**: when the worker stops during the tenth attempt of a step, the run holds in `attention`, although no command is in doubt. Find the cause of the restarts before `retry-same`. A call or a wait whose run limit passes before that ends `expired`.
 - **`COORDINATOR-RES-04` (Scheduling mutations without receipts)**: hold creation, reschedule, and cancel stay held after idempotency expiry (no receipt lookup). Check Scheduling and resolve or cancel.
 - **`COORDINATOR-RES-05` (unkeyed hold release)**: ambiguous hold releases stay uncertain and never replay. Check Scheduling and resolve or cancel.
 
@@ -758,6 +773,15 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 {/* Evidence: crates/registry-coordinator/src/store/continuity.rs record_reminder, stop_repeating, reconcile_reminder_owned, settle_reminder_owned;
     crates/registry-coordinator/src/store/recovery.rs terminal_retention_predicate;
     crates/registry-coordinator/tests/support/correction_notices.rs a_refusal_after_a_lost_reply_leaves_the_message_unconfirmed, a_restore_leaves_an_unsent_message_unconfirmed, a_person_closes_a_message_only_after_messaging_has_no_receipt. */}
+
+### `COORDINATOR-RES-36`: a database that lost commits can repeat a command
+
+- **Condition**: PostgreSQL switches to a standby that does not have the last commits of the primary, and an ordinary worker starts or continues on it.
+- **Consequence**: Coordinator decides from its database whether a command was sent. If that record is lost, a command that went out can go out again. BReg, Casework, Scheduling and Messaging recognise the key of a repeated command. The release of a hold and an evaluation have no such key, and another provider must recognise the key itself (`COORDINATOR-RES-06`).
+- **Mitigation**: use a standby that confirms each commit before the primary reports it (synchronous replication). A running service continues by itself after a switch, so with automatic switching only this protects you. Otherwise stop Coordinator before you switch, and treat the switch as a restore: start only `coordinator --recovery-only` and [place the holds first](../../operate/coordinator/#back-up-and-restore).
+
+{/* Evidence: crates/registry-coordinator/src/store.rs lapsed_policy, before_io;
+    crates/registry-coordinator/src/store/recovery.rs restore_hold. */}
 
 ## Report a vulnerability
 

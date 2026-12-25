@@ -140,10 +140,36 @@ macro_rules! claimable_run {
     };
 }
 
-const JOIN: &str = "JOIN {schema}.runs AS run ON run.run_id = state.run_id JOIN {schema}.control AS control ON control.id";
+/// The columns that [`decode`] reads, in its order.
+macro_rules! job_columns {
+    () => {
+        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code"
+    };
+}
+macro_rules! job_joins {
+    () => {
+        "JOIN {schema}.runs AS run ON run.run_id = state.run_id JOIN {schema}.control AS control ON control.id"
+    };
+}
+/// The same columns for tests that build a job record themselves.
+#[doc(hidden)]
+pub const JOB_COLUMNS: &str = job_columns!();
 const SELECT: SelectSql = SelectSql {
-    columns: "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code",
-    joins: JOIN, predicate: "true",
+    columns: JOB_COLUMNS,
+    joins: job_joins!(),
+    predicate: "true",
+};
+/// A lapsed step, with the times of its wait where it has one.
+const SELECT_LAPSED: SelectSql = SelectSql {
+    columns: concat!(
+        job_columns!(),
+        ", wait.not_before AS wait_not_before, wait.timeout_at AS wait_timeout_at, transaction_timestamp() AS lapsed_now"
+    ),
+    joins: concat!(
+        job_joins!(),
+        " LEFT JOIN {schema}.completion_waits AS wait ON wait.run_id = state.run_id AND wait.step = state.step"
+    ),
+    predicate: "true",
 };
 
 #[derive(Clone)]
@@ -669,6 +695,16 @@ pub(crate) fn requires_final_read(definition: &Definition, step: &str) -> bool {
         || workflow.correction_windows.contains_key(step)
         || matches!(workflow.steps.get(step), Some(Step::WaitFor { wait_for, .. })
             if workflow.observation_checks.contains_key(&wait_for.step))
+}
+
+/// Whether a wait whose end passed while no worker ran still reads once. A poll
+/// of an outside service does so only where its last read is required.
+fn reads_after_its_end(definition: &Definition, step: &str) -> bool {
+    let steps = &definition.workflow.steps;
+    let polls = matches!(steps.get(step), Some(Step::WaitFor { wait_for, .. })
+        if matches!(steps.get(&wait_for.step), Some(Step::Call { call, .. })
+            if call.operation == crate::protocol::Operation::ExternalGet));
+    !polls || requires_final_read(definition, step)
 }
 
 #[derive(Clone)]
@@ -3291,7 +3327,7 @@ impl Store {
                     // restore is never claimed and never expires: it stays
                     // as it is until an operator acts.
                     claim: SelectSql {predicate:concat!("NOT control.restore_hold AND ", claimable_run!()),..SELECT},
-                    lapsed: SELECT,
+                    lapsed: SELECT_LAPSED,
                     expiry: Some(ExpirySql {
                         states: &[JobState::Pending],
                         select: SelectSql {
@@ -4313,9 +4349,11 @@ impl Store {
         )
         .await
         .map_err(unavailable)?;
+        // A lapsed step keeps its pause until a read is allowed, also past the
+        // end of the wait. See `decode_lapsed`.
         tx.execute(
             &format!(
-                "UPDATE {0}.jobs j SET next_attempt_at=LEAST(j.next_attempt_at,LEAST(w.timeout_at,GREATEST(transaction_timestamp(),w.not_before))) FROM {0}.completion_waits w WHERE {filter} AND j.run_id=w.run_id AND j.step=w.step AND j.state='pending'",
+                "UPDATE {0}.jobs j SET next_attempt_at=LEAST(j.next_attempt_at,LEAST(CASE WHEN j.failure_code IS DISTINCT FROM 'lease-lapsed' THEN w.timeout_at END,GREATEST(transaction_timestamp(),w.not_before))) FROM {0}.completion_waits w WHERE {filter} AND j.run_id=w.run_id AND j.step=w.step AND j.state='pending'",
                 self.namespace
             ),
             params,
@@ -4536,6 +4574,56 @@ fn withdrawal_policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
     }
 }
 
+/// The policy for a step whose lease lapsed. While no command of it is in
+/// doubt the step goes on by itself, up to the ordinary number of attempts, and
+/// holds after the last one. A passed run limit does not hold it: the step is
+/// due again, and the expiry sweep then ends the run and hands its work over.
+///
+/// A command that may have reached its product holds, and so does a step whose
+/// definition does not restore, so one such run cannot stop every other lapse
+/// from settling. After a restore only a read goes on.
+fn lapsed_policy(job: &Job, definition: Option<&Definition>, step: &str) -> JobPolicy {
+    let step = definition.and_then(|definition| definition.workflow.steps.get(step));
+    let restoring = job.restore_hold || job.restore_review_required;
+    let reads_again = matches!(step, Some(Step::Call { call, .. })
+        if call.operation.recovery() == crate::protocol::RecoverySemantics::ReadAgain);
+    let undoubted = step.is_some() && !job.uncertain && !restoring;
+    let mut policy = policy(
+        job,
+        if undoubted || reads_again {
+            UncertainOutcome::RetryThenHold
+        } else {
+            UncertainOutcome::Hold
+        },
+    );
+    if undoubted {
+        policy.expires_at = None;
+    }
+    policy
+}
+
+/// The retry schedule after `attempt`, but no sooner than `least` from now.
+fn no_sooner_than(
+    retry: RetrySchedule,
+    attempt: i16,
+    least: chrono::Duration,
+) -> std::result::Result<RetrySchedule, DispatchError> {
+    // Dispatch keeps whole milliseconds, so round up.
+    let least = least.to_std().unwrap_or_default() + Duration::from_millis(1);
+    // The sample zero gives the shortest delay that the jitter allows.
+    let shortest = u64::try_from(retry.delay_after(attempt, None, 0)?)
+        .map_err(|_| DispatchError::Unavailable)?;
+    if least <= Duration::from_millis(shortest) {
+        return Ok(retry);
+    }
+    Ok(RetrySchedule::Backoff(Backoff {
+        initial: least,
+        maximum: least,
+        multiplier: 1,
+        jitter: Jitter::None,
+    }))
+}
+
 /// A definite retryable answer waits 1, 2, 4, 8, 16, 32, 64, 128 and then 256
 /// seconds, each with equal jitter (between half and all of that delay), before
 /// the next attempt.
@@ -4653,26 +4741,30 @@ impl DispatchStore for Store {
         let snapshot: RunSnapshot = self
             .open_value(run, "snapshot", "", &job.snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
-        // A lapsed lease of a run whose retained definition does not restore
-        // holds, so one such run cannot stop every other lapse from settling.
-        let on_uncertain = match self
-            .definition(&snapshot)
-            .ok()
-            .as_ref()
-            .and_then(|definition| definition.workflow.steps.get(&step))
-        {
-            Some(Step::Call { call, .. })
-                if call.operation.recovery() == crate::protocol::RecoverySemantics::ReadAgain =>
-            {
-                UncertainOutcome::RetryThenHold
-            }
-            _ => UncertainOutcome::Hold,
-        };
+        let definition = self.definition(&snapshot).ok();
         let mut policy = if self.is_withdrawal(run, &step, &job) {
             withdrawal_policy(&job, UncertainOutcome::Retry)
         } else {
-            policy(&job, on_uncertain)
+            lapsed_policy(&job, definition.as_deref(), &step)
         };
+        // A wait reserves its next read before the read goes out. A claim
+        // before that time only pauses, and a pause gives the attempts back, so
+        // the retry waits at least that long. It also waits that long when the
+        // wait ends before: the lapsed read may have missed an answer, and a
+        // claim that is too early takes the timeout route without a last read.
+        let not_before: Option<DateTime<Utc>> = row.try_get("wait_not_before")?;
+        let timeout_at: Option<DateTime<Utc>> = row.try_get("wait_timeout_at")?;
+        let now: DateTime<Utc> = row.try_get("lapsed_now")?;
+        if let (Some(definition), Some(not_before), Some(timeout_at)) =
+            (&definition, not_before, timeout_at)
+        {
+            let next = if reads_after_its_end(definition, &step) {
+                not_before
+            } else {
+                not_before.min(timeout_at)
+            };
+            policy.retry = no_sooner_than(policy.retry, row.try_get(3)?, next - now)?;
+        }
         // No dispatch intent was recorded, so nothing was sent, and a cancelled
         // step sends nothing later. End the step instead of holding or
         // repeating it, or it would keep the run's work open for good.
@@ -5199,6 +5291,15 @@ impl DispatchStore for Store {
             .await?;
         let cancel_requested: bool = cancellation.get(0);
         let authored_cancel_step: Option<String> = cancellation.get(1);
+        // A lapse locks the job and reads the run without a lock. A cancel that
+        // committed in between is not in its decision, which could then leave a
+        // due step on a run that has ended. The next pass decides with it.
+        if matches!(audit.transition, Transition::LeaseLapsed(_))
+            && (cancel_requested != audit.record.cancel_requested
+                || authored_cancel_step != audit.record.authored_cancel_pending_step)
+        {
+            return Err(DispatchError::Unavailable);
+        }
         // Without its definition a cancelled run stays held here, because
         // Dispatch has yet to move the job. The sweep of held runs ends it.
         let unreadable = self.job_definition(audit.key.id(), &audit.record).is_err();
@@ -5284,9 +5385,15 @@ impl DispatchStore for Store {
             self.deadline_handover(tx, audit.key.id(), audit.key.part(), &audit.record.snapshot)
                 .await?;
         }
-        let untold = self
+        let mut untold = self
             .end_waits(tx, audit.key.id(), audit.key.part(), None)
             .await?;
+        if matches!(state, "running" | "attention") {
+            untold.extend(
+                self.reminders_in_doubt(tx, audit.key.id(), audit.key.part(), state)
+                    .await?,
+            );
+        }
         if state != "running" {
             if audit.record.uncertain {
                 self.note_lost(tx, audit.key.id(), audit.key.part(), code)

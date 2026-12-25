@@ -127,6 +127,31 @@ impl Harness {
         Worker::new(self.store.clone(), self.adapters.clone())
     }
 
+    async fn cancel(&self, run: Uuid) {
+        self.store
+            .cancel_owned(
+                run,
+                &Actor {
+                    issuer: "https://issuer.example.invalid".into(),
+                    subject: "operator".into(),
+                    client_id: "operator-client".into(),
+                    operator: true,
+                },
+                &registry_coordinator::reason::CoordinatorReason {
+                    reason_code:
+                        registry_coordinator::reason::CoordinatorReasonCode::RequestWithdrawn,
+                    operator_reference: Some(
+                        registry_coordinator::reason::OperatorReference::parse(
+                            "synthetic-withdrawal",
+                        )
+                        .unwrap(),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     async fn begin_wait(&self) -> Uuid {
         self.state("running").await;
         let run = self.start().await;
@@ -561,13 +586,11 @@ async fn losing_the_wait_lease_cannot_lose_an_accepted_terminal_reply() {
     h.state("failed").await;
     let worker = h.worker();
     worker.tick().await.unwrap();
-    let held = h.store.status(run).await.unwrap();
-    assert_eq!(held.failure_code.as_deref(), Some("lease-lapsed"));
-    assert_eq!(held.state, "attention");
-    h.store
-        .retry_same(run, h.adapters.binding_digest())
-        .await
-        .unwrap();
+    let waiting = h.store.status(run).await.unwrap();
+    assert_eq!(waiting.failure_code.as_deref(), Some("lease-lapsed"));
+    assert_eq!(waiting.state, "running");
+    h.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'")
+        .await;
     h.drain(&worker).await;
     assert_eq!(
         h.store.status(run).await.unwrap().output,
@@ -593,38 +616,24 @@ async fn an_ordinary_timeout_does_not_start_an_overdue_provider_read() {
 
 #[tokio::test]
 async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_failure() {
-    for stop in ["cancel", "deadline"] {
+    for (stop, lapsed) in [
+        ("cancel", false),
+        ("cancel", true),
+        ("deadline", false),
+        ("deadline", true),
+    ] {
         let h = Harness::new().await;
         let run = h.begin_wait().await;
         h.state("succeeded").await;
+        if lapsed {
+            h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE state='pending'").await;
+        }
         match stop {
             "deadline" => {
                 h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
                     .await
             }
-            _ => {
-                h.store
-                    .cancel_owned(
-                        run,
-                        &Actor {
-                            issuer: "https://issuer.example.invalid".into(),
-                            subject: "operator".into(),
-                            client_id: "operator-client".into(),
-                            operator: true,
-                        },
-                        &registry_coordinator::reason::CoordinatorReason {
-                            reason_code: registry_coordinator::reason::CoordinatorReasonCode::RequestWithdrawn,
-                            operator_reference: Some(
-                                registry_coordinator::reason::OperatorReference::parse(
-                                    "synthetic-withdrawal",
-                                )
-                                .unwrap(),
-                            ),
-                        },
-                    )
-                    .await
-                    .unwrap();
-            }
+            _ => h.cancel(run).await,
         }
         h.drain(&h.worker()).await;
         let status = h
@@ -634,14 +643,56 @@ async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_fai
             .unwrap();
         assert!(status.waits.is_empty());
         match stop {
-            "deadline" => assert_eq!(status.run.state, "expired"),
-            _ => assert_eq!(status.run.state, "cancelled"),
+            "deadline" => assert_eq!(status.run.state, "expired", "lapsed: {lapsed}"),
+            _ => assert_eq!(status.run.state, "cancelled", "lapsed: {lapsed}"),
         }
         assert!(
             h.server.received_requests().await.unwrap().is_empty(),
             "stopping a wait is not a final job read"
         );
     }
+}
+
+/// An outside service is not read after the end of its wait, so a lapsed poll
+/// takes its route at that end and does not wait for its next read.
+#[tokio::test]
+async fn a_lapsed_poll_ends_with_its_wait_and_reads_nothing_more() {
+    let h = Harness::new().await;
+    let run = h.begin_wait().await;
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE state='pending'; UPDATE {schema}.completion_waits SET not_before=clock_timestamp()+interval '1 hour',timeout_at=clock_timestamp()+interval '20 seconds'").await;
+    h.state("succeeded").await;
+    h.drain(&h.worker()).await;
+    let waiting = h.store.status(run).await.unwrap();
+    assert_eq!(waiting.state, "running");
+    let pause = waiting.next_due_at.unwrap() - chrono::Utc::now();
+    assert!(
+        (10..=21).contains(&pause.num_seconds()),
+        "the end of the wait: {pause}"
+    );
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+    h.drain(&h.worker()).await;
+    let ended = h.store.status(run).await.unwrap();
+    assert_eq!(ended.outcome.as_deref(), Some("job-wait-expired"));
+    assert!(h.server.received_requests().await.unwrap().is_empty());
+}
+
+/// A person cancels a wait that ten lapses in a row left to them.
+#[tokio::test]
+async fn a_poll_held_after_its_tenth_lapse_can_be_cancelled() {
+    let h = Harness::new().await;
+    let run = h.begin_wait().await;
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=10,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE state='pending'").await;
+    h.drain(&h.worker()).await;
+    assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+    h.cancel(run).await;
+    h.drain(&h.worker()).await;
+    let status = h
+        .store
+        .inspect(run, h.adapters.binding_digest())
+        .await
+        .unwrap();
+    assert_eq!(status.run.state, "cancelled");
+    assert!(status.waits.is_empty());
 }
 
 // The connection admits a status without `state` and the operation does not.

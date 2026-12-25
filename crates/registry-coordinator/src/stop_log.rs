@@ -20,7 +20,8 @@ const WINDOW: Duration = Duration::from_secs(60);
 const LINES_PER_WINDOW: u32 = 5;
 
 /// A run that a committed transaction left in `attention` or `failed`, or one
-/// that goes on without telling its applicant that a correction is asked.
+/// that goes on without telling its applicant that a correction is asked, or
+/// without knowing whether a reminder went out.
 #[derive(Clone, Debug)]
 pub(crate) struct StoppedRun {
     pub run: Uuid,

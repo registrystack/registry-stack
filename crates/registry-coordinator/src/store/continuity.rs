@@ -53,6 +53,9 @@ struct Attempt {
     /// Why a person must act, if one must.
     code: Option<&'static str>,
 }
+/// The log code of a reminder whose worker stopped before it knew the answer.
+const REMINDER_UNCONFIRMED: &str = "reminder-unconfirmed";
+
 /// The log code of a notice whose wait ended before it went out.
 pub(super) const NOTICE_NOT_SENT: &str = "notice-not-sent";
 
@@ -466,6 +469,39 @@ impl Store {
             settlement,
         )
         .await
+    }
+
+    /// The reminders that the lapsed attempt of a wait reserved without
+    /// saving an answer. A reminder is never sent again, so the service log
+    /// names the run, whether its wait goes on or needs a person.
+    pub(super) async fn reminders_in_doubt(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        state: &'static str,
+    ) -> std::result::Result<Vec<StoppedRun>, DispatchError> {
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT work.workflow_id FROM {0}.run_work work JOIN {0}.jobs job USING (run_id,step)
+                     WHERE work.run_id=$1 AND work.step=$2 AND work.visit>0 AND work.state='unknown'
+                       AND work.recorded_at>=job.attempt_started_at",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| StoppedRun {
+                run,
+                workflow: row.get(0),
+                step: step.to_owned(),
+                state,
+                code: REMINDER_UNCONFIRMED.to_owned(),
+            })
+            .collect())
     }
 
     /// Commit the exact command as uncertain before any I/O. Wait reads and
