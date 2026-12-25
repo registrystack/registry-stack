@@ -291,7 +291,9 @@
 - The starter `event-permission` contains one Casework project with the policies
   of its three offices, and `service.yaml` pins the digest of its decision policy.
   It also has an activity that issues the permit after the approval, and its
-  decision shows the answer of the fire safety office. (#3664)
+  decision shows the answer of the fire safety office. Its README leads to a
+  decision in a running Casework on one computer, with a local sign-in service, a
+  person in the team of each office and the runtime files. (#3664)
 - `author --office-policies --casework DIR` also compares the approval policy of
   each installed decision: its purpose, version, digest, outcomes and display schema.
   The report has them under `decisions`. The terminal says what was compared, also

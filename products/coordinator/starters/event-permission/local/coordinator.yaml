@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
+# Coordinator for a trial on one computer. The README replaces the path, the
+# issuer and the package digest.
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+secretProviders:
+  file:
+    root: /srv/event-permission/run/secrets
+database:
+  runtimeUrlRef: secret:file/coordinator-runtime-url
+  migrationUrlRef: secret:file/coordinator-migration-url
+  transport: loopback-plaintext
+namespace: coordinator_event_permission
+connections:
+  casework:
+    type: casework-review-producer
+    baseUrl: http://127.0.0.1:8100
+    profile: procedures
+    producer: procedures
+    # How often Coordinator looks for an answer.
+    resultCheckSeconds: 60
+    authorization:
+      tokenEndpoint: https://identity.example.test/oauth2/token
+      clientAssertionAudience: https://identity.example.test
+      clientId: procedures
+      signingKeyRef: secret:file/procedures-client-key
+      resource: urn:example:casework
+      scopes: [casework:request]
+eventSources:
+  events:
+    source: urn:example:event-applications
+    triggers:
+      event-permission:
+        start:
+          hmacSha256KeyRef: secret:file/event-key
+deployment:
+  databaseId: event-permission
+  runtimeRole: coordinator_runtime
+  operatorProfiles: [operations]
+  recoveryProfiles: [operations]
+  workflows:
+    event-permission:
+      package:
+        root: /srv/event-permission/run/coordinator-package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: []
+      operatorProfiles: [operations]
+      recoveryProfiles: [operations]
+  listener:
+    bind: 127.0.0.1:8108
+    tlsTermination: development-loopback
+  authentication:
+    issuers:
+      main:
+        issuer: https://identity.example.test
+        audience: urn:example:coordinator
+        jwksSource:
+          type: uri
+          uri: https://identity.example.test/oauth2/jwks
+        allowedClients: from-access-profiles
+    accessProfiles:
+      # Coordinator needs somebody who can look after its cases. The local
+      # sign-in of this trial gives this person no token.
+      operations:
+        actsAs: operator
+        requesterClients: [operations-console]
+        subjects: [operator]
+        requiredScopes: [coordinator:operate]
+  auditFile: /srv/event-permission/run/audit/coordinator.jsonl
+  auditKeyRef: secret:file/coordinator-audit-key
+  activeStateKey: 1
+  stateKeys:
+    "1":
+      keyRef: secret:file/coordinator-state-key
+  admissionKeyRef: secret:file/coordinator-admission-key
