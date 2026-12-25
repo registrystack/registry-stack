@@ -3994,5 +3994,12 @@ def main(argv: list[str]) -> int:
     return status
 
 
+def end_on_sigterm(_signal: int, _frame: Any) -> None:
+    """Leave through every `finally`, which ends the servers and removes the database container."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    sys.exit(128 + signal.SIGTERM)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, end_on_sigterm)
     sys.exit(main(sys.argv[1:]))

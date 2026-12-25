@@ -10,8 +10,10 @@ import io
 import itertools
 import json
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -42,6 +44,30 @@ def write_tar(path: Path, members: dict[str, bytes]) -> None:
             info.size = len(data)
             info.mode = 0o755
             archive.addfile(info, io.BytesIO(data))
+
+
+class StopTest(unittest.TestCase):
+    def test_a_stopped_rehearsal_still_ends_what_it_started(self) -> None:
+        program = """
+import runpy, signal, sys, time
+module = runpy.run_path(sys.argv[1])
+signal.signal(signal.SIGTERM, module["end_on_sigterm"])
+try:
+    print("started", flush=True)
+    time.sleep(60)
+finally:
+    print("ending", flush=True)
+    time.sleep(0.5)
+    print("ended", flush=True)
+"""
+        with subprocess.Popen([sys.executable, "-c", program, str(SCRIPT)],
+                              stdout=subprocess.PIPE, text=True) as process:
+            for line in ("started\n", "ending\n"):
+                # The second signal arrives while the program ends its servers.
+                self.assertEqual(process.stdout.readline(), line)
+                process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.stdout.read(), "ended\n")
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
 
 
 class ReleaseSelectionTest(unittest.TestCase):
