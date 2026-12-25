@@ -9486,7 +9486,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "apply.package.fingerprint-mismatch",
                         "package",
                         &format!(
-                            "the package declares schema fingerprint {declared}, but its DDL installs {measured} on this database, as when the package was built by another release. Nothing was changed. If the database was restored from pg_dump, first run `bregctl instance-claim adopt`, which writes again the definitions whose text a restore changes. Otherwise rebuild the package with this release: run `bregctl test`, then `bregctl package`"
+                            "the package declares schema fingerprint {declared}, but its DDL installs {measured} on this database, as when the package was built by another release. Nothing was changed. If the database was restored from pg_dump, first run `bregctl instance-claim adopt` with the release that built the active package: it writes again the definitions whose text a restore changes. Otherwise rebuild the package with this release: run `bregctl test`, then `bregctl package`"
                         ),
                     ),
                     DiagnosticArtifact::PackageActivation,
@@ -10260,7 +10260,7 @@ fn inspection_failure(
     }
 }
 
-const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. Verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`, each with `--baseline-package` naming the active package if the registry has one; keep the exact pinned package for any activation already in maintenance";
+const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. Verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`, each with `--baseline-package` naming the active package if the registry has one; keep the exact pinned package for any activation already in maintenance and finish it with the release that built it";
 
 fn package_refusal_message(
     error: &PackageError,
@@ -17143,7 +17143,7 @@ fn write_status(
             .and_then(|()| writeln!(stdout))
     } else {
         let lead = if !report.instance_claim.matches {
-            "The instance claim names another database. This is a restored copy, and `breg` refuses to serve it until `bregctl instance-claim adopt` moves the claim.".to_owned()
+            "The instance claim names another database. This is a restored copy, and `breg` refuses to serve it until `bregctl instance-claim adopt` of the release that built the active package moves the claim.".to_owned()
         } else if report.maintenance_status == "ready" {
             if report.diagnostics.is_empty() {
                 "The database runs its active package and is ready.".to_owned()
@@ -20568,7 +20568,8 @@ mod tests {
         assert!(
             human.starts_with(
                 "The instance claim names another database. This is a restored copy, and `breg` \
-                 refuses to serve it until `bregctl instance-claim adopt` moves the claim."
+                 refuses to serve it until `bregctl instance-claim adopt` of the release that built \
+                 the active package moves the claim."
             ),
             "{human}"
         );
@@ -23594,7 +23595,7 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
             "bregctl test",
             "bregctl package",
             "--baseline-package",
-            "exact pinned package",
+            "keep the exact pinned package for any activation already in maintenance and finish it with the release that built it",
         ] {
             assert!(
                 diagnostic.message.contains(fragment),
@@ -23858,7 +23859,7 @@ fn apply_names_each_refusal_before_maintenance() {
             "package",
             DiagnosticArtifact::PackageActivation,
             SuggestedAction::CorrectPackageBuild,
-            "built by another release",
+            "built by another release. Nothing was changed. If the database was restored from pg_dump, first run `bregctl instance-claim adopt` with the release that built the active package",
         ),
         (
             MigrationError::PackageDdlRefused(PostgresFailure {

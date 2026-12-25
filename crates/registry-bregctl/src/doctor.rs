@@ -384,7 +384,7 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
         StartupError::InstanceClaimMismatch => (
             "startup.instance-claim.mismatch",
             "database",
-            "the database is not the instance the Registry's claim names, as a restored copy is: once the original is retired, run bregctl instance-claim adopt",
+            "the database is not the instance the Registry's claim names, as a restored copy is: once the original is retired, run bregctl instance-claim adopt with the release that built the active package",
         ),
         StartupError::RuntimeWriteAuthority => (
             "startup.runtime-role.can-write",
@@ -622,6 +622,18 @@ mod tests {
                 "duplicate entry in CHECKED_DEPENDENCIES: {dependency}"
             );
         }
+    }
+
+    #[test]
+    fn a_copy_is_adopted_with_the_release_that_built_the_active_package() {
+        let diagnostic = startup_diagnostic(StartupError::InstanceClaimMismatch);
+        assert!(
+            diagnostic.message.contains(
+                "run bregctl instance-claim adopt with the release that built the active package"
+            ),
+            "{}",
+            diagnostic.message
+        );
     }
 
     #[test]

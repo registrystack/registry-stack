@@ -859,7 +859,7 @@ fn expected_startup_error(error: StartupError) -> &'static str {
             "the Registry database has not activated the package at package.root; run `bregctl plan --package DIR` then `bregctl apply --package DIR`"
         }
         StartupError::InstanceClaimMismatch => {
-            "the Registry database is not the instance its claim names; adopt a restored copy with bregctl instance-claim adopt"
+            "the Registry database is not the instance its claim names; in a restored copy whose original is retired, run bregctl instance-claim adopt with the release that built the active package"
         }
         StartupError::RuntimeWriteAuthority => {
             "the Registry runtime role can write the activation ledger or the registry state; run `bregctl apply --package DIR` to name the fix"
