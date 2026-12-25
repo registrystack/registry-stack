@@ -2,22 +2,35 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use registry_platform_canonical_json::canonicalize_json;
 use serde_json::json;
 
-use super::generate::{covered, effective_model, Rehearsal, REQUESTS};
+use super::generate::{
+    artifact, compile, covered, Rehearsal, ACCESS_INVENTORY, EFFECTIVE_MODEL, REQUESTS,
+};
 use super::*;
+use crate::artifacts::sanitized_effective_model;
 use crate::compiler::CompileProfile;
+use crate::model::CompiledRegistry;
 
 const REGISTRATION: &str =
     "products/platform/examples/service-previews/business-registration/project";
 const PROFILE: &str = "/recordTypes/business/accessProfiles/business-registrar";
 
-/// The effective model of every project in the repository.
+/// Every project in the repository.
+static PROJECTS: LazyLock<Vec<(String, CompiledRegistry)>> = LazyLock::new(|| {
+    let projects = repository_projects().into_iter().map(|project| {
+        let compiled = authoring(&repository().join(&project));
+        (project, compiled)
+    });
+    projects.collect()
+});
+
+/// Their effective models.
 static MODELS: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    let projects = repository_projects();
-    let models = projects.into_iter().map(|project| {
-        let model = model(&project);
-        (project, model)
+    let models = PROJECTS.iter().map(|(project, compiled)| {
+        let model = artifact(compiled, EFFECTIVE_MODEL).unwrap();
+        (project.clone(), model)
     });
     models.collect()
 });
@@ -30,8 +43,16 @@ fn committed() -> Coverage {
     serde_json::from_str(include_str!("coverage.json")).unwrap()
 }
 
-fn model(project: &str) -> Value {
-    effective_model(&repository().join(project), CompileProfile::Authoring).unwrap()
+fn authoring(directory: &Path) -> CompiledRegistry {
+    compile(directory, CompileProfile::Authoring).unwrap()
+}
+
+/// What the gate says about the package of `compiled`.
+fn unproven(compiled: &CompiledRegistry) -> Vec<String> {
+    unproven_members(
+        &artifact(compiled, EFFECTIVE_MODEL).unwrap(),
+        &artifact(compiled, ACCESS_INVENTORY).unwrap(),
+    )
 }
 
 fn registration() -> Value {
@@ -74,7 +95,9 @@ fn member<'a>(model: &'a mut Value, place: &str) -> &'a mut Map<String, Value> {
 
 #[test]
 fn a_project_with_statistics_is_not_proven_and_names_their_places() {
-    let unproven = unproven_members(&model("products/breg/acceptance/facility"));
+    let unproven = unproven(&authoring(
+        &repository().join("products/breg/acceptance/facility"),
+    ));
 
     assert!(
         unproven.contains(&"/statisticalDatasets/*/measures/[]/type: count".to_owned()),
@@ -85,15 +108,128 @@ fn a_project_with_statistics_is_not_proven_and_names_their_places() {
 #[test]
 fn each_listed_project_is_proven() {
     for project in Rehearsal::read(&repository()).unwrap().projects {
-        let model = project.effective_model(&repository()).unwrap();
+        let compiled = project.compile(&repository()).unwrap();
 
-        assert_eq!(
-            unproven_members(&model),
-            Vec::<String>::new(),
-            "{}",
-            project.id
+        assert_eq!(unproven(&compiled), Vec::<String>::new(), "{}", project.id);
+    }
+}
+
+/// The gate reads two files of a package. The registry says by name which of its
+/// parts stand in the first one.
+#[test]
+fn the_effective_model_holds_every_part_that_the_registry_names_for_it() {
+    for (project, compiled) in &*PROJECTS {
+        let named = sanitized_effective_model(&compiled.effective_model()).unwrap();
+        let file = compiled.artifacts().get(EFFECTIVE_MODEL).unwrap();
+
+        assert!(
+            canonicalize_json(&named).unwrap() == file.bytes,
+            "{project}: a part is missing in the effective model"
         );
     }
+}
+
+#[test]
+fn a_service_that_may_check_mandates_is_not_proven() {
+    let project = repository().join("products/breg/acceptance/release-rebuild-mandates");
+    let source = std::fs::read_to_string(project.join("registry.yaml")).unwrap();
+    let with_checker = source.replacen(
+        "\naccessProfiles:\n",
+        "\naccessProfiles:\n  mandate-checker:\n    label: Mandate checker\n    \
+         description: A service that asks whether a person holds a mandate.\n    \
+         actorKind: service\n    requesterClients: [mandate-desk]\n    \
+         principalClaim: sub\n    requiredScopes: [\"registry:mandates:check\"]\n    \
+         permissions:\n      mandateChecks: [mandate]\n",
+        1,
+    );
+    let changed = tempfile::tempdir().unwrap();
+    std::fs::write(changed.path().join("registry.yaml"), with_checker).unwrap();
+
+    assert_eq!(unproven(&authoring(&project)), Vec::<String>::new());
+    let unproven = unproven(&authoring(changed.path()));
+    assert_eq!(unproven, ["/accessInventory/mandateChecks"]);
+    assert_eq!(features(&unproven), ["right to check mandates"]);
+}
+
+#[test]
+fn an_unknown_part_of_the_access_inventory_is_not_proven() {
+    for (inventory, expected) in [
+        (json!({"entries": [{}]}), Vec::new()),
+        (json!({"entries": [], "mandateChecks": []}), Vec::new()),
+        (
+            json!({"entries": [], "canary": []}),
+            vec!["/accessInventory: (unknown members or values)"],
+        ),
+        (json!([]), vec!["/accessInventory: (unknown value)"]),
+    ] {
+        assert_eq!(
+            unproven_rights(&inventory).into_iter().collect::<Vec<_>>(),
+            expected,
+            "{inventory}"
+        );
+    }
+}
+
+/// Two routes may share one entry, as the list of revisions and one revision
+/// do, and a route that the server has by itself has none. The OpenAPI document
+/// lists every route.
+#[test]
+fn a_proven_project_has_no_route_that_no_request_asks() {
+    let mut routes = BTreeSet::new();
+    for (_, compiled) in &*PROJECTS {
+        if !unproven(compiled).is_empty() {
+            continue;
+        }
+        let document = artifact(compiled, "generated/openapi.json").unwrap();
+        for (path, methods) in document["paths"].as_object().unwrap() {
+            let steps = steps_without_name(path);
+            // HEAD gives the answer of GET without its body.
+            let methods = methods.as_object().unwrap().keys();
+            routes.extend(
+                methods
+                    .filter(|method| *method != "head")
+                    .map(|method| (method.to_uppercase(), steps.clone())),
+            );
+        }
+    }
+    assert!(!routes.is_empty(), "no project is proven");
+
+    for project in Rehearsal::read(&repository()).unwrap().projects {
+        for request in project.requests {
+            let asked = steps_without_name(request.send.path.split('?').next().unwrap());
+            routes.retain(|(method, steps)| {
+                *method != request.send.method
+                    || steps.len() != asked.len()
+                    || steps
+                        .iter()
+                        .zip(&asked)
+                        .any(|(step, asked)| step != asked && !step.starts_with('{'))
+            });
+        }
+    }
+    let routes = routes
+        .iter()
+        .map(|(method, steps)| format!("{method} {}", steps.join("/")))
+        .collect::<Vec<_>>();
+    assert!(
+        routes.is_empty(),
+        "The upgrade rehearsal compares no answer of these routes. Add a request for each \
+         of them to {REQUESTS}. `*` stands for any name: {routes:#?}"
+    );
+}
+
+/// The steps of a route, with `*` for the name that the package gives it.
+fn steps_without_name(path: &str) -> Vec<String> {
+    let mut steps = path.split('/').map(str::to_owned).collect::<Vec<_>>();
+    let holder = steps.get(2).map(String::as_str);
+    let named = ["actions", "external-views", "records", "statistics"];
+    if holder.is_some_and(|holder| named.contains(&holder)) {
+        if let Some(name) = steps.get_mut(3) {
+            let verb = name.find(':').unwrap_or(name.len());
+            name.replace_range(..verb, "*");
+        }
+    }
+    steps
 }
 
 #[test]
@@ -161,8 +297,8 @@ fn every_answer_is_made_of_words_of_the_model() {
         words_of(shape, &mut known);
     }
 
-    for (project, model) in &*MODELS {
-        for entry in unproven_members(model) {
+    for (project, compiled) in &*PROJECTS {
+        for entry in unproven(compiled) {
             let (path, value) = entry.split_once(": ").unwrap_or((&entry, ""));
             assert!(
                 path.split('/').all(|step| known.contains(step))
@@ -454,10 +590,12 @@ fn a_label_does_not_count_and_a_title_field_does() {
 
 #[test]
 fn a_label_in_several_languages_does_not_count() {
-    let mut model = model("products/breg/acceptance/facility");
+    let project = repository().join("products/breg/acceptance/facility");
+    let mut model = artifact(&authoring(&project), EFFECTIVE_MODEL).unwrap();
+    let committed = committed();
     let mut titles = |title: Value| {
         *at(&mut model, "/manifestProjection/catalog/title") = title;
-        let mut unproven = unproven_members(&model);
+        let mut unproven = committed.unproven_members(&model);
         unproven.retain(|entry| entry.starts_with("/manifestProjection/catalog/title"));
         unproven
     };
@@ -514,12 +652,15 @@ fn every_part_of_the_model_has_the_name_of_a_feature() {
     let mut seen = BTreeSet::new();
     for (member, _) in FEATURES {
         assert!(seen.insert(*member), "{member} is there twice");
+        // The access inventory has this one.
+        let elsewhere = *member == "mandateChecks";
         assert!(
-            types.values().any(|shape| {
-                let mut forms = Vec::new();
-                members_of(shape, &mut forms);
-                forms.iter().any(|members| members.contains_key(*member))
-            }),
+            elsewhere
+                || types.values().any(|shape| {
+                    let mut forms = Vec::new();
+                    members_of(shape, &mut forms);
+                    forms.iter().any(|members| members.contains_key(*member))
+                }),
             "the model has no member {member}"
         );
     }

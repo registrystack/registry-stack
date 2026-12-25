@@ -5,6 +5,10 @@
 # the part it names, and a wrong line covers the part for every project. So name
 # a part only at a request whose answer changes when BReg gets that part wrong.
 #
+# The model has no part for a route that the server has by itself, such as
+# /v1/registry, and one part for the list of revisions and for one revision. So
+# a test requires a request for each kind of route.
+#
 # Two programs read this file:
 # - The rehearsal (release/scripts/rehearse-upgrade.py) sends every request
 #   below. It fails if it cannot send one, if the answer does not match

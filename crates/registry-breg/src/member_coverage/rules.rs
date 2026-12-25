@@ -807,6 +807,7 @@ pub(super) const FEATURES: &[(&str, &str)] = &[
     ("encryption", "encrypted fields"),
     ("generate", "generated identifiers"),
     ("taskGrant", "task grants"),
+    ("mandateChecks", "right to check mandates"),
     // Settings of an access profile or an Action.
     ("accessRequirements", "access requirements"),
     ("actingFor", "acting for another person"),

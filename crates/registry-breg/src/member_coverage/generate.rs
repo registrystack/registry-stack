@@ -17,6 +17,7 @@ use super::Coverage;
 use super::{Filters, ModelShape, Uses};
 use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
+use crate::model::CompiledRegistry;
 
 #[cfg(feature = "schema")]
 mod shape;
@@ -25,6 +26,11 @@ pub use shape::NotDescribed;
 
 /// The projects of the upgrade rehearsal and the requests it sends to them.
 pub const REQUESTS: &str = "products/breg/contracts/rebuild-requests.yaml";
+
+/// The artifacts that the package holds as `effective-model.json` and
+/// `inventories/access.json`.
+pub(super) const EFFECTIVE_MODEL: &str = "compiled/effective-model.json";
+pub(super) const ACCESS_INVENTORY: &str = "compiled/access.json";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +53,7 @@ pub(super) struct Request {
     pub(super) outcome: Outcome,
     #[allow(
         dead_code,
-        reason = "the rehearsal sends it, and only its form matters here"
+        reason = "the rehearsal sends it, and here only a test reads it"
     )]
     pub(super) send: Send,
     pub(super) exercises: Vec<String>,
@@ -140,7 +146,11 @@ impl Project {
     /// The effective model of the package that an operator builds from this
     /// project.
     pub(super) fn effective_model(&self, repository: &Path) -> Result<Value, String> {
-        effective_model(&repository.join(&self.path), CompileProfile::Production)
+        artifact(&self.compile(repository)?, EFFECTIVE_MODEL)
+    }
+
+    pub(super) fn compile(&self, repository: &Path) -> Result<CompiledRegistry, String> {
+        compile(&repository.join(&self.path), CompileProfile::Production)
     }
 }
 
@@ -209,8 +219,11 @@ pub fn missing(repository: &Path, id: &str) -> Result<Vec<String>, String> {
 /// The project may still lack what a production package needs.
 #[cfg(feature = "schema")]
 pub fn beyond_the_requests(repository: &Path, project: &Path) -> Result<Vec<String>, String> {
-    let unproven = coverage(repository)?
-        .unproven_members(&effective_model(project, CompileProfile::Authoring)?);
+    let compiled = compile(project, CompileProfile::Authoring)?;
+    let unproven = coverage(repository)?.unproven_package(
+        &artifact(&compiled, EFFECTIVE_MODEL)?,
+        &artifact(&compiled, ACCESS_INVENTORY)?,
+    );
     Ok(unproven
         .iter()
         .map(|entry| format!("{entry} # {}", super::feature(entry)))
@@ -407,9 +420,11 @@ impl Uses {
     }
 }
 
-/// Compile the project in `directory` and return its raw
-/// `compiled/effective-model.json`.
-pub(super) fn effective_model(directory: &Path, profile: CompileProfile) -> Result<Value, String> {
+/// Compile the project in `directory`.
+pub(super) fn compile(
+    directory: &Path,
+    profile: CompileProfile,
+) -> Result<CompiledRegistry, String> {
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", directory.display());
     let source = read(&directory.join("registry.yaml"))?;
     let project = parse_project_yaml(&source).map_err(|error| at(&error))?;
@@ -433,13 +448,16 @@ pub(super) fn effective_model(directory: &Path, profile: CompileProfile) -> Resu
             modules.push(module);
         }
     }
-    let compiled = compile_project_with_assets(&project, &modules, &assets, profile)
-        .map_err(|error| at(&error))?;
+    compile_project_with_assets(&project, &modules, &assets, profile).map_err(|error| at(&error))
+}
+
+/// The raw JSON of one compiled artifact.
+pub(super) fn artifact(compiled: &CompiledRegistry, name: &str) -> Result<Value, String> {
     let artifact = compiled
         .artifacts()
-        .get("compiled/effective-model.json")
-        .ok_or_else(|| at(&"the compiler wrote no effective model"))?;
-    serde_json::from_slice(&artifact.bytes).map_err(|error| at(&error))
+        .get(name)
+        .ok_or_else(|| format!("the compiler wrote no {name}"))?;
+    serde_json::from_slice(&artifact.bytes).map_err(|error| format!("{name}: {error}"))
 }
 
 /// Add each file below `directory` whose path the source names.

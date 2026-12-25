@@ -324,15 +324,18 @@
     ],
     "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get": [
       "release-rebuild/editor-reads-the-applied-registration",
+      "release-rebuild/editor-reads-the-submission-of-the-correction",
       "release-rebuild/other-editor-reads-the-registration"
     ],
     "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context": [
       "release-rebuild/editor-reads-the-review-context",
-      "release-rebuild/reviewer-reads-the-review-context"
+      "release-rebuild/reviewer-reads-the-review-context",
+      "release-rebuild/reviewer-reads-two-review-contexts"
     ],
     "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list": [
       "release-rebuild/editor-lists-its-proposals",
-      "release-rebuild/reader-lists-proposals"
+      "release-rebuild/reader-lists-proposals",
+      "release-rebuild/reviewer-lists-the-corrections-with-their-targets"
     ],
     "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: rebase": [
       "release-rebuild/editor-rebases-the-correction",
@@ -548,7 +551,9 @@
     "/actionInventory/actions/[]/execution/proposal/reviewContext: null": [
       "release-rebuild/editor-reads-the-registry-description",
       "release-rebuild/editor-without-the-scope-reads-the-registry-description",
-      "release-rebuild/reader-changes-the-email-of-fay"
+      "release-rebuild/reader-changes-the-email-of-fay",
+      "release-rebuild/reviewer-asks-for-the-review-context-of-a-registration",
+      "release-rebuild/reviewer-reads-two-review-contexts"
     ],
     "/actionInventory/actions/[]/execution/proposal/subject: absent": [
       "release-rebuild/editor-submits-the-registration",
@@ -2435,7 +2440,9 @@
       "release-rebuild/reviewer-renames-eli"
     ],
     "/recordTypes/*/accessProfiles/*/operations/[]: revisions": [
+      "release-rebuild/editor-reads-the-first-revision-of-ada",
       "release-rebuild/editor-reads-the-history-of-eli",
+      "release-rebuild/reader-reads-the-first-revision-of-ada",
       "release-rebuild/reader-reads-the-history-of-eli"
     ],
     "/recordTypes/*/accessProfiles/*/operations/[]: tombstone": [
@@ -2484,6 +2491,7 @@
     ],
     "/recordTypes/*/accessProfiles/*/readableFields/[]": [
       "release-rebuild/person-with-two-profiles-reads-ada-as-supervisor",
+      "release-rebuild/reviewer-lists-the-corrections-with-their-targets",
       "release-rebuild/supervisor-reads-ada",
       "reviewed-notice/reviewer-reads-ada"
     ],
@@ -2610,13 +2618,16 @@
       "business-registration/steward-without-the-scope-reads-the-registry-description",
       "release-rebuild/editor-reads-the-registry-description",
       "release-rebuild/editor-without-the-scope-reads-the-registry-description",
+      "release-rebuild/reader-reads-the-first-revision-of-ada",
       "release-rebuild/reader-reads-the-history-of-eli",
       "reviewed-notice/intake-reads-the-history-of-ada",
       "reviewed-notice/intake-reads-the-registry-description",
       "reviewed-notice/intake-without-the-scope-reads-the-registry-description"
     ],
     "/recordTypes/*/accessProfiles/*/revisionAccess: true": [
+      "release-rebuild/editor-reads-the-first-revision-of-ada",
       "release-rebuild/editor-reads-the-history-of-eli",
+      "release-rebuild/reader-reads-the-first-revision-of-ada",
       "release-rebuild/reader-reads-the-history-of-eli"
     ],
     "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim": [
@@ -2703,6 +2714,7 @@
       "business-registration/steward-without-the-scope-reads-the-registry-description",
       "release-rebuild/editor-reads-the-registry-description",
       "release-rebuild/editor-without-the-scope-reads-the-registry-description",
+      "release-rebuild/trainee-renames-eli",
       "reviewed-notice/intake-reads-the-registry-description",
       "reviewed-notice/intake-without-the-scope-reads-the-registry-description"
     ],
@@ -2970,8 +2982,10 @@
       "business-registration/steward-counts-the-links",
       "business-registration/steward-reads-the-registry-description",
       "business-registration/steward-without-the-scope-reads-the-registry-description",
+      "release-rebuild/dispatcher-lists-the-corrections-with-their-targets",
       "release-rebuild/editor-reads-the-registry-description",
-      "release-rebuild/editor-without-the-scope-reads-the-registry-description"
+      "release-rebuild/editor-without-the-scope-reads-the-registry-description",
+      "release-rebuild/reviewer-lists-the-corrections-with-their-targets"
     ],
     "/recordTypes/*/eventRecord: absent": [
       "business-registration/steward-counts-the-links",
@@ -3330,11 +3344,13 @@
       "business-registration/bob-reads-the-mill"
     ],
     "/recordTypes/*/membership/validity/from": [
+      "release-rebuild-mandates/dora-lists-the-parties",
       "release-rebuild-mandates/dora-reads-birch",
       "release-rebuild-mandates/dora-reads-cedar",
       "release-rebuild-mandates/dora-reads-dogwood"
     ],
     "/recordTypes/*/membership/validity/until": [
+      "release-rebuild-mandates/dora-lists-the-parties",
       "release-rebuild-mandates/dora-reads-birch",
       "release-rebuild-mandates/dora-reads-cedar",
       "release-rebuild-mandates/dora-reads-dogwood"
