@@ -24,6 +24,25 @@
   still needs a person. Proposals, hook
   deliveries and Record timers stay as they are, and open import runs that
   patch Records are blocked as by every activation.
+- The request entry of `bregctl history erase --apply` names what to erase
+  again after a restore: `recordType`, `recordReference`,
+  `eraseThroughRevision` and the slots in `eraseFiles`. The reference is the
+  keyed one that other entries of the same activation use for the Record. The
+  schema stays `breg-history-erasure-audit/v4`.
+- BReg can start without the work it does on its own, for use after a restore.
+  No hook is delivered, no Record timer runs, no review is sent, collected or
+  applied, no automatic Proposal is applied, no attachment is checked, no
+  external source is refreshed, and nothing is erased except expired audit
+  files until the next ordinary start. Requests run, with the calls
+  that answer them. Deadlines keep running: the next ordinary start runs the
+  timers and erases the data that are due by then. A hook whose payload expired
+  meanwhile is never sent, and a review submission past the `recoveryDays` of
+  its authority fails. The option for operators is
+  `registry-compact --restore-hold breg`. Rust callers use
+  `StartupInputs::without_sending` or `PreparedServer::without_sending`. The
+  gauge `breg_sending_held` is `1` for a process started this way, and a
+  warning at the start names the work that waits. The audit journal does not
+  record it.
 - BREAKING: `bregctl plan` reports `appliesUnattended: false` when the active
   package and the candidate come from different releases and a packaged file
   differs. Each such file is one `breg.unattended.package-file-changed` reason

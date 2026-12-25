@@ -312,6 +312,22 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     )
     .await
     .expect("targeted erasure succeeds");
+    let request_entry = &database.audit_entries()[0]["record"];
+    assert_eq!(request_entry["recordType"], ENTITY);
+    assert_eq!(
+        request_entry["recordReference"],
+        audit_profile
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-record-v1",
+                &expected.activation_id,
+                &record_id.to_string()
+            )
+            .expect("the Record reference derives")
+            .as_str()
+    );
+    assert_eq!(request_entry["eraseThroughRevision"], 1);
+    assert_eq!(request_entry["eraseFiles"], json!([]));
 
     assert_eq!(
         preview, outcome,
@@ -3462,6 +3478,9 @@ async fn history_erase_previews_then_applies_through_configured_bregctl() {
             ("outcome", json!("started")),
             ("operationId", json!("history-erasure-maintenance")),
             ("activationId", json!(expected.activation_id)),
+            ("recordType", json!(ENTITY)),
+            ("eraseThroughRevision", json!(1)),
+            ("eraseFiles", json!([])),
             ("eraseFileCount", json!(0)),
         ],
     );

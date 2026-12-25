@@ -1786,6 +1786,19 @@ async fn a_write_once_slot_refuses_a_second_file_even_after_erasure() {
         Err(MutationError::AttachmentSlotWriteOnce)
     ));
     let outcome = erase_history_and_files(&fixture, record).await;
+    let requested = fixture
+        .database
+        .audit_entries()
+        .into_iter()
+        .rfind(|entry| {
+            entry["schema"] == registry_breg::history_erasure::HISTORY_ERASURE_AUDIT_SCHEMA
+                && entry["phase"] == "request"
+        })
+        .expect("the erasure has a request entry");
+    assert_eq!(requested["record"]["recordType"], "application");
+    assert_eq!(requested["record"]["eraseThroughRevision"], 1);
+    assert_eq!(requested["record"]["eraseFiles"], json!(["evidence"]));
+    assert!(!requested.to_string().contains(&record.to_string()));
     assert_eq!(outcome.erased_file_reference_count, 1);
     assert_eq!(outcome.kept_file_reference_count, 0);
     assert!(matches!(

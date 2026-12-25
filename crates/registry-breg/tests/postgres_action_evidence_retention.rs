@@ -939,27 +939,40 @@ async fn supervised_runtime_evidence_expiry_is_audited_and_stops_with_server() {
     .await;
     sentinel(&database).await;
     let pool = database.runtime_config.build_pool().unwrap();
-    let worker = registry_breg::action_evidence_retention::EvidenceRetentionWorker::new_for_test(
-        pool.clone(),
-        expected,
-        RegistryLockKey::derive(PACKAGE).unwrap(),
-        database.audit(
-            registry_platform_audit::AuditProfile::production_from_secret_bytes(
-                vec![0x5e; 32].into(),
-            )
-            .unwrap(),
-        ),
-    );
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = listener.local_addr().unwrap();
     drop(listener);
-    let prepared = registry_breg::startup::PreparedServer::from_parts_for_test(
-        bind,
-        axum::Router::new(),
-        Duration::from_secs(2),
-    )
-    .with_evidence_retention_for_test(worker);
-    registry_breg::startup::serve_until_shutdown(prepared, async {
+    let prepare = || {
+        let worker =
+            registry_breg::action_evidence_retention::EvidenceRetentionWorker::new_for_test(
+                pool.clone(),
+                expected.clone(),
+                RegistryLockKey::derive(PACKAGE).unwrap(),
+                database.audit(
+                    registry_platform_audit::AuditProfile::production_from_secret_bytes(
+                        vec![0x5e; 32].into(),
+                    )
+                    .unwrap(),
+                ),
+            );
+        registry_breg::startup::PreparedServer::from_parts_for_test(
+            bind,
+            axum::Router::new(),
+            Duration::from_secs(2),
+        )
+        .with_evidence_retention_for_test(worker)
+    };
+    // Without sending, the server stays up, erases nothing and stops cleanly.
+    registry_breg::startup::serve_until_shutdown(prepare().without_sending(), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(tokio::net::TcpStream::connect(bind).await.is_ok());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(count(&database).await, 1);
+    assert!(database.audit_entries().is_empty());
+    registry_breg::startup::serve_until_shutdown(prepare(), async {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if database

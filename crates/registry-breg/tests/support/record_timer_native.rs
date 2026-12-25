@@ -2127,12 +2127,26 @@ impl NativeTimerHarness {
         record: &BRegComplete<RegistryRecordSingleResponse>,
         description: &str,
     ) -> Result<BRegComplete<RegistryRecordSingleResponse>, String> {
+        self.replace_field(client, binding, record, "description", description)
+            .await
+    }
+
+    /// Patch one field of a Record this harness read. Patching `status`
+    /// captures a hook delivery.
+    pub async fn replace_field(
+        &self,
+        client: &BaseRegistryClient,
+        binding: &BRegPatchBinding,
+        record: &BRegComplete<RegistryRecordSingleResponse>,
+        field: &str,
+        value: &str,
+    ) -> Result<BRegComplete<RegistryRecordSingleResponse>, String> {
         let etag = record
             .metadata
             .etag()
             .ok_or_else(|| "unrelated Record read did not expose an ETag".to_owned())?;
         let patch = BRegPatchRequest::builder()
-            .replace("description", json!(description))
+            .replace(field, json!(value))
             .map_err(|error| format!("unrelated Record patch body failed: {error}"))?
             .build()
             .map_err(|error| format!("unrelated Record patch body failed: {error}"))?;
@@ -2935,6 +2949,44 @@ impl NativeTimerHarness {
         })
         .await
         .map_err(|_| "native timer did not complete within the bounded wait".to_owned())?
+    }
+
+    /// Every stored row that the work of a process changes on its own: hook
+    /// deliveries, the outbox and Record timers.
+    #[allow(dead_code)] // Consumed by the sibling native integration target.
+    pub async fn stored_background_work(&self) -> Result<String, String> {
+        self.database()
+            .admin
+            .query_one(
+                "SELECT pg_catalog.concat_ws(E'\\n',
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_outbox r),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_webhook_deliveries r),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_webhook_delivery_state r),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_record_timer_generations r),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_record_timer_current r),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM registry_internal.registry_record_timer_attempts r))",
+                &[],
+            )
+            .await
+            .map(|row| row.get(0))
+            .map_err(|error| format!("native timer stored work read failed: {error}"))
+    }
+
+    /// The attempts of each hook delivery, oldest event first.
+    #[allow(dead_code)] // Consumed by the sibling native integration target.
+    pub async fn hook_attempts(&self) -> Result<Vec<i32>, String> {
+        self.database()
+            .admin
+            .query(
+                "SELECT state.attempt::INT
+                   FROM registry_internal.registry_webhook_delivery_state AS state
+                   JOIN registry_internal.registry_outbox AS outbox USING (event_id)
+                  ORDER BY outbox.outbox_id",
+                &[],
+            )
+            .await
+            .map(|rows| rows.iter().map(|row| row.get(0)).collect())
+            .map_err(|error| format!("native timer hook attempts read failed: {error}"))
     }
 
     /// Stop every live replica while keeping the database and package ready
