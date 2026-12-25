@@ -8,7 +8,7 @@ Nobody else can.
 `x-registry-file` in the `resultSchema` marks the property that holds the file.
 It states the media types and the largest size the policy accepts. The result
 carries a reference with five values: `documentId`, `versionId`, `digest`,
-`mediaType` and `length`. The bytes stay in Document Store.
+`mediaType` and `byteSize`. The bytes stay in Document Store.
 
 The example has a second policy, `certify-seed-lots`. The certification office
 sends its own officer a case that shows the report. `x-registry-file` in the

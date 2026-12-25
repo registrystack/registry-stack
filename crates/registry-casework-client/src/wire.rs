@@ -719,7 +719,7 @@ struct ReviewResultFileWire {
     version_id: uuid::Uuid,
     digest: String,
     media_type: String,
-    length: u64,
+    byte_size: u64,
 }
 
 response_wire!(ReviewHistoryEntryWire => registry_casework_core::ReviewHistoryEntry {

@@ -4797,7 +4797,7 @@ mod tests {
             "versionId": Uuid::from_u128(2),
             "digest": ContentDigest::for_bytes(b"report"),
             "mediaType": "application/pdf",
-            "length": 6
+            "byteSize": 6
         });
         decide(json!({"report": reference})).expect("a complete reference settles");
 
@@ -4834,7 +4834,7 @@ mod tests {
             "versionId": Uuid::from_u128(2),
             "digest": ContentDigest::for_bytes(b"report"),
             "mediaType": "application/pdf",
-            "length": 6
+            "byteSize": 6
         }});
         snapshot.validate_display(&display).unwrap();
         snapshot

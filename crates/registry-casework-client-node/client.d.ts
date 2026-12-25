@@ -481,7 +481,7 @@ export interface ReviewClockOccurrence {
 export interface ReviewTaskDraftInput { body: JsonValue }
 export interface ReviewTaskDraft { taskId: Uuid; author: IssuerPrincipal; body: JsonValue; revision: SafeInteger; updatedAt: string }
 /** One exact file version, as a result names it. */
-export interface ReviewResultFile { documentId: Uuid; versionId: Uuid; digest: ContentDigest; mediaType: string; length: SafeInteger }
+export interface ReviewResultFile { documentId: Uuid; versionId: Uuid; digest: ContentDigest; mediaType: string; byteSize: SafeInteger }
 /** The file on a held review task. A result names `file` unchanged once `status` is `ready`. */
 export interface ReviewTaskFile { file: ReviewResultFile; status: 'awaiting-content' | 'pending' | 'ready' | 'rejected' | 'unavailable' }
 export type DecisionKind =

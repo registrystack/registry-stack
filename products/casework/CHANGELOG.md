@@ -26,6 +26,16 @@
   Rust callers use `StartupInputs::without_sending`. The new gauge
   `casework_sending_held` is `1` for a process started this way, and a warning
   at the start names the work that waits. The audit journal does not record it.
+- BREAKING: a file in a review result gives its size as `byteSize` instead of
+  `length` (`byte_size` in the Rust client), in results, file displays,
+  decisions, drafts, fixtures, the OpenAPI document and the Rust, Node.js,
+  Python and TypeScript clients. A file in a result or display that v0.62.0
+  stored cannot be opened. Finish or withdraw such cases before the upgrade.
+- A stored file reference that Casework cannot read is now an error. Before,
+  the review looked like one without a file.
+- The OpenAPI document lists `409 review.blocked` only on the reads that can
+  answer it: a task, its context and its draft, the history and clocks of a
+  request, and the file routes. Other reads no longer list it.
 
 ## 0.62.0
 

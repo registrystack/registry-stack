@@ -1035,7 +1035,7 @@ impl CaseworkClient {
         let complete: CaseworkComplete<ReviewTaskFile> =
             self.send_json(request, StatusCode::OK).await?;
         let file = &complete.value.file;
-        if file.digest != digest || file.length != length || file.media_type != media_type {
+        if file.digest != digest || file.byte_size != length || file.media_type != media_type {
             return Err(protocol(
                 StatusCode::OK,
                 CaseworkProtocolFailure::Body,
@@ -1139,14 +1139,14 @@ impl CaseworkClient {
         url: Url,
         file: &ReviewResultFile,
     ) -> Result<CaseworkComplete<Vec<u8>>, CaseworkClientError> {
-        if file.length > MAXIMUM_RESULT_FILE_BYTES {
+        if file.byte_size > MAXIMUM_RESULT_FILE_BYTES {
             return Err(CaseworkClientError::invalid_request(
                 "the file is larger than 64 MiB",
             ));
         }
         let request = self
             .authorized(self.http.get(url), &auth)?
-            .timeout(self.file_timeout(file.length));
+            .timeout(self.file_timeout(file.byte_size));
         let response = self.send(request).await?;
         let status = response.status();
         if status != StatusCode::OK {
@@ -1160,12 +1160,13 @@ impl CaseworkClient {
                 Some(trace_id),
             ));
         }
-        let content = read_bounded(response, file.length.max(1))
+        let content = read_bounded(response, file.byte_size.max(1))
             .await
             .map_err(|error| CaseworkClientError::Transport {
                 kind: read_failure_kind(&error),
             })?;
-        if content.len() as u64 != file.length || ContentDigest::for_bytes(&content) != file.digest
+        if content.len() as u64 != file.byte_size
+            || ContentDigest::for_bytes(&content) != file.digest
         {
             return Err(protocol(
                 status,

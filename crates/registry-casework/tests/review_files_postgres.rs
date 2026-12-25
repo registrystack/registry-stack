@@ -78,7 +78,7 @@ fn project(issuer: &str) -> CaseworkProject {
     let text = json!({"type": "string", "maxLength": 200});
     shown["unmarked"] = json!({"type": "object", "additionalProperties": false, "properties": {
         "documentId": text, "versionId": text, "digest": text, "mediaType": text,
-        "length": {"type": "integer"}}});
+        "byteSize": {"type": "integer"}}});
     let project = CaseworkProject::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
     project.check().expect("the example is valid");
     project
@@ -610,7 +610,7 @@ async fn the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody
     assert_eq!(attached["status"], "ready");
     assert_eq!(attached["file"]["digest"], digest(REPORT));
     assert_eq!(attached["file"]["mediaType"], "application/pdf");
-    assert_eq!(attached["file"]["length"], REPORT.len());
+    assert_eq!(attached["file"]["byteSize"], REPORT.len());
     assert_eq!(
         f.get("analyst", &file_path(task)).await.ok().json(),
         attached
@@ -925,6 +925,48 @@ async fn a_shown_file_opens_only_where_its_sender_declared_it_and_may_open_it() 
     assert_eq!(f.released().len(), 1);
 }
 
+/// A stored reference that does not read is reported and not taken for a
+/// missing file.
+#[tokio::test]
+async fn a_stored_reference_that_does_not_read_is_an_error() {
+    let f = Fixture::new().await;
+    let (request, tested) = f.held("lot-damaged").await;
+    let report = f.attach("analyst", tested, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", tested, &report).await.ok();
+    let (certifying, shown) = f
+        .certifying(
+            "requester",
+            "of-damaged",
+            json!({"lot": "l", "report": report}),
+        )
+        .await;
+    for (table, column, path, id) in [
+        (
+            "casework_review_requests",
+            "context",
+            "{report}",
+            certifying,
+        ),
+        ("casework_review_results", "result", "{report}", request),
+    ] {
+        let changed =
+            f.db.execute(
+                &format!(
+                    "UPDATE {table} SET {column}=jsonb_set({column},'{path}','\"damaged\"',false)
+                      WHERE request_id=$1 AND {column} #> '{path}' IS NOT NULL"
+                ),
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed, 1, "{table}");
+    }
+    let content = format!("/v1/review-requests/{request}/result/file");
+    for (who, path) in [("officer", shown_path(shown)), ("requester", content)] {
+        assert_eq!(f.get(who, &path).await.status, 500, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_shown_file_closes_when_its_sender_loses_it() {
     let mut f = Fixture::new().await;
@@ -1068,7 +1110,7 @@ async fn a_result_names_only_the_ready_file_on_its_own_task() {
     for (member, value) in [
         ("versionId", json!(Uuid::new_v4())),
         ("digest", json!(digest(OTHER_REPORT))),
-        ("length", json!(REPORT.len() + 1)),
+        ("byteSize", json!(REPORT.len() + 1)),
     ] {
         let mut changed = file.clone();
         changed[member] = value;
