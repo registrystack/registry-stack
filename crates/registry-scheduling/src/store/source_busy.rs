@@ -584,25 +584,17 @@ pub(super) async fn append_busy_allocation_blocks(
     client: &impl GenericClient,
     bindings: &std::collections::BTreeMap<String, Vec<String>>,
     lines: &[BundleSupplyLine<'_>],
-    request: &registry_scheduling_core::AdmissionRequest,
+    displayed_start: DateTime<Utc>,
+    duration_minutes: u32,
     now: DateTime<Utc>,
     snapshot: &mut registry_scheduling_core::LedgerSnapshot,
 ) -> Result<(), BusyStoreError> {
-    let Some(primary) = lines.first() else {
-        return Err(StoreError::Corrupt.into());
-    };
-    let duration = primary
-        .exact
-        .selected_duration_minutes(request.duration_minutes)
-        .ok_or(StoreError::Corrupt)?;
-    let displayed_end = request
-        .start
-        .checked_add_signed(chrono::TimeDelta::minutes(i64::from(duration)))
+    let displayed_end = displayed_start
+        .checked_add_signed(chrono::TimeDelta::minutes(i64::from(duration_minutes)))
         .ok_or(StoreError::Corrupt)?;
     let mut candidates = Vec::new();
     for line in lines {
-        let start = request
-            .start
+        let start = displayed_start
             .checked_sub_signed(chrono::TimeDelta::minutes(i64::from(
                 line.exact.buffer_before_minutes,
             )))
