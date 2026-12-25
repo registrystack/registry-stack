@@ -8,6 +8,8 @@ mod frozen_snapshot;
 mod postgres_harness;
 #[path = "support/sealed_release.rs"]
 mod sealed_release;
+#[path = "support/v062_register.rs"]
+mod v062_register;
 
 use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, time::Duration};
 
@@ -70,6 +72,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
+use v062_register::{activate_as_v062, sealed_by_v062};
 
 const ENVIRONMENT: &str = "local";
 const INSTANCE: &str = "migration-instance";
@@ -4235,6 +4238,102 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
         .expect("the grant reads")
         .get(0);
     assert!(granted, "the activation gives the grant back");
+    database.cleanup().await;
+}
+
+/// The begin compares no catalog for a successor that another release built. Its
+/// plan still names a lost grant that every release gives alike, and an apply
+/// that expects a plan refuses one that came after it. An apply of the active
+/// package gives the grant back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_the_plan_of_another_releases_successor_names_a_lost_engine_state_grant() {
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let root = sealed_by_v062("predecessor");
+    let initial = load_package(&root, &context).expect("the active package loads");
+    let predecessor = load_predecessor_package(&root, &context).expect("it loads as a predecessor");
+    let successor =
+        load_package(&sealed_by_v062("successor"), &context).expect("the package that waits loads");
+    let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(initial.registry()).await;
+    let (migration, task) = database.connect_migration().await;
+    let active = activate_as_v062(&migration, &database.runtime_role, DATABASE, &initial).await;
+    task.abort();
+    database.provision_policy_roles(successor.registry()).await;
+    let precondition = || ApplyPrecondition::Successor { current: &active };
+    let planned = || async {
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                &successor,
+                deployment(),
+                precondition(),
+                ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                timeouts(),
+            )
+            .with_verified_predecessor(&predecessor),
+        )
+        .await
+        .expect("the successor plans")
+    };
+    let ordinary = planned().await;
+    assert_eq!(ordinary.activation, PlannedActivation::Successor);
+    assert_eq!(ordinary.active_catalog_finding, None);
+
+    let runtime = database.runtime_role.as_str();
+    for lost in std::iter::once("USAGE ON SCHEMA registry_internal".to_owned())
+        .chain(ENGINE_STATE_TABLES.map(|table| format!("SELECT ON {table}")))
+    {
+        database
+            .admin
+            .batch_execute(&format!("REVOKE {lost} FROM {runtime}"))
+            .await
+            .expect("the administrator takes the grant away");
+        let before = plan_durable_state(&database).await;
+
+        let named = planned().await;
+        assert!(
+            unattended_reasons(&named, &successor, Some(&predecessor))
+                .iter()
+                .any(|reason| reason.code == "breg.unattended.package-not-servable"),
+            "{lost}"
+        );
+        let finding = named.active_catalog_finding.expect("the plan names it");
+        assert!(
+            finding.contains("run `bregctl apply` with the active package, which gives it back"),
+            "{finding}"
+        );
+        assert_eq!(
+            apply_verified_package_with_report(
+                request(&database, &successor, precondition())
+                    .with_verified_predecessor(&predecessor)
+                    .with_expected_plan(&ordinary)
+            )
+            .await
+            .expect_err("the plan was made before the change"),
+            MigrationError::PlanOutdated,
+            "{lost}"
+        );
+        assert_eq!(plan_durable_state(&database).await, before, "{lost}");
+
+        database
+            .admin
+            .batch_execute(&format!("GRANT {lost} TO {runtime}"))
+            .await
+            .expect("the administrator gives the grant back");
+    }
+    assert_eq!(planned().await, ordinary);
+
+    let held = revoke_runtime_grants(&database).await;
+    apply(
+        &database,
+        &initial,
+        ApplyPrecondition::RoleChange { current: &active },
+    )
+    .await
+    .expect("the active package activates again");
+    assert_eq!(runtime_grants(&database).await, held);
     database.cleanup().await;
 }
 

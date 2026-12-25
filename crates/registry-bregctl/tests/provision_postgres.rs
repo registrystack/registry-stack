@@ -18,6 +18,8 @@
 
 #[path = "../../registry-breg/tests/support/sealed_release.rs"]
 mod sealed_release;
+#[path = "../../registry-breg/tests/support/v062_register.rs"]
+mod v062_register;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,7 @@ use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClie
 use sealed_release::{record_release, seals_openapi_before_v063};
 use serde_json::{json, Value};
 use uuid::Uuid;
+use v062_register::{sealed_by_v062, CONTINUATIONS};
 
 const AUDIENCE: &str = "urn:example:applications";
 
@@ -1660,9 +1663,6 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     unchanged(&successor, None, &repaired);
 }
 
-/// The table this release adds to the engine's own schema.
-const CONTINUATIONS: &str = "registry_internal.registry_action_continuations";
-
 async fn has_continuations(session: &tokio_postgres::Client) -> bool {
     session
         .query_one(
@@ -1674,24 +1674,8 @@ async fn has_continuations(session: &tokio_postgres::Client) -> bool {
         .get(0)
 }
 
-/// A frozen package the released v0.62.0 sealed.
-fn sealed_by_v062(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!(
-            "../registry-breg/tests/fixtures/v0.62.0-action-{name}/package"
-        ))
-        .canonicalize()
-        .unwrap()
-}
-
-/// The database the released v0.62.0 left with its own `package` active: the
-/// schema of this release without the table it adds. The fingerprint v0.62.0
-/// sealed proves that nothing else differs.
+/// Leaves `database` as the released v0.62.0 left it with `package` active.
 async fn activate_as_v062(deployment: &Deployment, database: &str, package: &Path) {
-    use registry_breg::postgres::{
-        initialize_compiled_registry_state_for_test, install_compiled_schema,
-        RegistryStateTestIdentity, SqlIdentifier,
-    };
     let package = load_package(
         package,
         &PackageLoadContext {
@@ -1699,42 +1683,10 @@ async fn activate_as_v062(deployment: &Deployment, database: &str, package: &Pat
         },
     )
     .unwrap();
-    let registry = package.registry();
     let url = deployment.url(&deployment.migration, &deployment.passwords[0], database);
     let migration = connect_verified(&url, &deployment.ca, None).await;
-    let runtime_role = SqlIdentifier::parse(&deployment.runtime_role).unwrap();
-    install_compiled_schema(&migration, registry, &runtime_role)
-        .await
-        .unwrap();
-    migration
-        .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
-        .await
-        .unwrap();
-    let identity = initialize_compiled_registry_state_for_test(
-        &migration,
-        &runtime_role,
-        registry,
-        RegistryStateTestIdentity {
-            package_id: registry.registry_id(),
-            database_id: "provision-proof",
-            label: package.package_digest(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(identity.package_digest, package.package_digest());
-    assert_eq!(
-        identity.schema_fingerprint,
-        package.manifest().schema_fingerprint
-    );
-    // An apply records the register revision it serves.
-    migration
-        .execute(
-            "UPDATE registry_internal.registry_migrations SET registry_revision = $1",
-            &[&registry.revision()],
-        )
-        .await
-        .unwrap();
+    let runtime = registry_breg::postgres::SqlIdentifier::parse(&deployment.runtime_role).unwrap();
+    v062_register::activate_as_v062(&migration, &runtime, "provision-proof", &package).await;
 }
 
 /// Copies the project of `package` and answers it with the schema fingerprint

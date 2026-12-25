@@ -62,9 +62,9 @@
   changed catalog, or an instance claim that names another database is a reason
   for a person too when the package is a successor of the active one. After a
   lost grant, run `bregctl apply` with the active package first, which gives
-  the grant back. When another release built the active package, `plan` and
-  `apply` refuse a successor over a lost grant or a changed catalog before the
-  activation begins, with `apply.database.catalog-refused`, or with
+  the grant back. When another release built the active package and this one the
+  successor, `plan` and `apply` refuse the successor over a lost grant or a
+  changed catalog before the activation begins, with `apply.database.catalog-refused`, or with
   `apply.package.fingerprint-mismatch` when only the schema fingerprint
   differs. Without the option, `apply` works as before. Add the three options
   to a pipeline that runs `apply` after it reads `appliesUnattended`, and give
@@ -159,12 +159,15 @@
   v0.42.0, such a loss stopped the activation in maintenance: an operator saw
   `apply.migration.failed`, running servers answered `503`, and the same
   `apply` failed again until somebody gave the grant back by hand. Run the same
-  `apply` again to finish a database that is stopped this way. This holds when
-  this release built the active package. Otherwise `apply` refuses before the
-  activation begins, as described above. If this release refuses the package of
-  a stopped activation, give the grant back by hand as the owner, and run the
-  same `apply` with the release that built the package. When one of these four
-  tables is missing, the activation still stops.
+  `apply` again to finish a database that is stopped this way. When this release
+  built the successor and another one the active package, `apply` refuses before
+  the activation begins instead, as described above. If this release refuses the
+  package of a stopped activation, give the grant back by hand as the owner, and
+  run the same `apply` with the release that built the package. When one of
+  these four tables is missing, the activation still stops.
+- Fixed: `bregctl plan` names one of these lost grants also for a successor that
+  another release built, as a reason for a person. It does not compare any other
+  grant for such a successor, and none when it resumes a stopped activation.
 - Fixed: `bregctl plan` reports a missing `registry_field_encryption_keys`,
   `registry_field_encryption_flips` or `registry_history_schemas` table as a
   changed catalog, and `bregctl apply` with the active package refuses before

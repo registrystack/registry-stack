@@ -369,7 +369,7 @@ apply, also when the answer is yes.
 
 | `breg.unattended.*` code | Why a person decides |
 | --- | --- |
-| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or a database that is not in the state of the active package: a lost runtime grant, a changed catalog, or an instance claim that names another database. The plan of a successor names these too, because its activation would start over such a database. After a lost grant, find out who took it away. Then run `bregctl apply` with the active package, which gives the grant back, before you apply the successor. When another release built the active package, `plan` and `apply` refuse the successor instead, as described below |
+| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or a database that is not in the state of the active package: a lost runtime grant, a changed catalog, or an instance claim that names another database. The plan of a successor names these too, because its activation would start over such a database. After a lost grant, find out who took it away. Then run `bregctl apply` with the active package, which gives the grant back, before you apply the successor. How much is compared depends on the releases that built the two packages, as described below |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
 | `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would or may block as `package-changed`, withdrawing its Review |
@@ -405,11 +405,27 @@ refuses with `apply.plan.outdated` and starts no activation. An index that it bu
 stay in the database. Run `plan` again then. A run that is refused in one of these two ways writes
 no audit entry, so keep the report of the job.
 
-When another release built the active package, `plan` and `apply` refuse a successor over a lost
-grant or a changed catalog before the activation begins. The code is
-`apply.database.catalog-refused`, or `apply.package.fingerprint-mismatch` when only the schema
-fingerprint differs. In that case, run `bregctl doctor` before you rebuild the package. To give a
-lost grant back, first run `bregctl apply` with the active package and the release that built it.
+For a successor, what `plan` compares with the active package depends on the releases that built the
+two packages:
+
+- **This release built both.** `plan` reports that a runtime grant was lost, or else a change in the
+  catalog. After a lost grant it does not compare the rest, so run `plan` again when the grant is
+  back.
+- **This release built the successor, another one the active package.** `plan` and `apply` refuse the
+  successor over a lost grant or a changed catalog before the activation begins. The code is
+  `apply.database.catalog-refused`, or `apply.package.fingerprint-mismatch` when only the schema
+  fingerprint differs. In that case, run `bregctl doctor` before you rebuild the package. To give a
+  lost grant back, first run `bregctl apply` with the active package and the release that built it.
+- **Another release built the successor.** `plan` names a lost `USAGE` on the schema
+  `registry_internal`, and a lost `SELECT` on its tables `registry_state`,
+  `registry_field_encryption_keys`, `registry_field_encryption_flips` and
+  `registry_history_schemas`. It does not compare any other grant or the rest of the catalog. An
+  `apply` gives every other lost runtime grant back too, and stops in maintenance if the tables or
+  functions in the catalog differ. So build the successor with this release. Otherwise give the lost
+  grant back and run `bregctl doctor` first. While a grant is lost, `doctor` names only that.
+
+When `plan` reports `resumesActivationId`, it compares none of this. The `apply` finishes the stopped
+activation and gives lost grants back.
 
 **A package that waits while you move to v0.63.0.** BReg v0.63.0 adds a table to its own schema, for
 the earlier registers under which a prepared Action command may still be sent. A package that
