@@ -542,9 +542,18 @@ accessProfiles:
               operator: equals
       proposals:
         - action: correct-contact-name
-          operations: [get, get-review-context]
+          operations: [get, list, get-review-context]
           readableInputs: [contact, name]
           readableContextFields: [contactId, currentName, proposedName]
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+        # A registration has no review context, so this right shows nothing.
+        - action: register-contact
+          operations: [get-review-context]
           targets:
             - recordType: contact
               rowBoundaries:
@@ -609,6 +618,40 @@ accessProfiles:
                 - field: sector
                   claim: sector
                   operator: equals
+
+  directory-dispatcher:
+    label: Directory dispatcher
+    description: Follows the name corrections of one jurisdiction, and never reads a contact.
+    principalClaim: registry_principal
+    requiredScopes: ["registry:directory:dispatch"]
+    requiredPurposes: [directory-administration]
+    permissions:
+      proposals:
+        - action: correct-contact-name
+          operations: [get, list]
+          readableInputs: [contact, name]
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+
+  directory-trainee:
+    label: Directory trainee
+    description: Reads the contacts of one jurisdiction. May send a change, but no field is open for it.
+    principalClaim: registry_principal
+    requiredScopes: ["registry:directory:train"]
+    requiredPurposes: [directory-administration]
+    permissions:
+      records:
+        - recordType: contact
+          operations: [get, patch]
+          readableFields: [name, jurisdiction]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
 
   directory-reader:
     label: Directory reader

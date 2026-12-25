@@ -14,10 +14,14 @@ contact directory, the parts of BReg whose result a package decides:
 - values with a limit: a length, a list of codes, a pattern and a range
 - three access profiles that differ in scope, purpose, kind of caller, client,
   row boundary and readable fields
+- `directory-dispatcher`, a profile that lists name corrections and never reads
+  a contact, and `directory-trainee`, which may patch a contact but has no
+  field that it may write. `bregctl check` warns about the second on purpose
 - `directory-supervisor`, a profile that needs two scopes, two matching row
   values and a search, and takes either of two clients and two purposes
 - `update-contact-email`, an immediate Action with a guard
-- `register-contact`, a Proposal without review that a person applies
+- `register-contact`, a Proposal without review that a person applies. The
+  reviewer may ask for its review context, which it does not have
 - `auto-register-contact`, a Proposal without review that BReg applies
 - `correct-contact-name`, a Proposal that BReg applies after its review
 - `close-office`, an Action whose guard compares a status, an input and today's

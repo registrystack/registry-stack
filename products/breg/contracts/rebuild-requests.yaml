@@ -1232,6 +1232,26 @@ projects:
           - "/recordTypes/*/accessProfiles/*/operations/[]: patch"
           - "/recordTypes/*/hooks/*/trigger: patched"
           - "/eventDeliveryInventory/deliveries/[]/owner/trigger: patched"
+      # The trainee may patch a contact, but names no field that is open for it.
+      - id: trainee-reads-eli
+        outcome: allowed
+        send:
+          profile: directory-trainee
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{eli}
+        exercises: []
+      - id: trainee-renames-eli
+        outcome: refused
+        send:
+          profile: directory-trainee
+          claims: {jurisdiction: zone-a}
+          method: PATCH
+          path: /v1/records/contacts/{eli}
+          ifMatch: /v1/records/contacts/{eli}
+          body: [{op: replace, path: /data/name, value: Eli Again}]
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/writableFields: []"
       - id: editor-reads-the-history-of-eli
         outcome: allowed
         send:
@@ -1248,6 +1268,27 @@ projects:
           profile: directory-reader
           method: GET
           path: /v1/records/contacts/{eli}/revisions
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: false"
+      # One revision has a route of its own, and the model names both routes once.
+      - id: editor-reads-the-first-revision-of-ada
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}/revisions/1
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
+      - id: reader-reads-the-first-revision-of-ada
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts/{ada}/revisions/1
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
           - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
@@ -1762,6 +1803,16 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/pattern"
 
       # The Proposal that was submitted before the upgrade and waits for Apply.
+      # The reviewer may ask for its review context, but the Action declares none.
+      - id: reviewer-asks-for-the-review-context-of-a-registration
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-registration}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext: null"
       - id: editor-applies-the-waiting-registration-with-another-digest
         outcome: refused
         send:
@@ -1922,6 +1973,77 @@ projects:
           path: /v1/proposals/{waiting-correction}/review-context
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
+      # Two review contexts at once. The registration has none and stays hidden.
+      - id: reviewer-reads-two-review-contexts
+        outcome: allowed
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/review-context
+          query: {ids: "{waiting-correction},{waiting-registration}"}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext: null"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
+      - id: editor-reads-the-submission-of-the-correction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/submissions/1
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
+      # A report without the signature of the review service. No request here sends a
+      # signed one.
+      - id: reviewer-reports-a-decision-to-breg
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          defaultProfile: true
+          method: POST
+          path: /v1/review-completions
+          body: {}
+        exercises: []
+      # BReg chooses the title of a target from the fields that the caller reads.
+      - id: reviewer-lists-the-corrections-with-their-targets
+        outcome: allowed
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals
+          query: {include: targets}
+        exercises:
+          - "/recordTypes/*/display/titleField: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list"
+        withholds:
+          - missing: bo@example.test
+            shownBy: editor-creates-bo
+            entries:
+              - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+      - id: dispatcher-lists-the-corrections-with-their-targets
+        outcome: allowed
+        send:
+          profile: directory-dispatcher
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals
+          query: {include: targets}
+        exercises:
+          - "/recordTypes/*/display/titleField: absent"
+        withholds:
+          - missing: zone-a
+            shownBy: reviewer-lists-the-corrections-with-their-targets
+            entries: []
+      - id: dispatcher-reads-bo
+        outcome: refused
+        send:
+          profile: directory-dispatcher
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{bo}
+        exercises: []
       # The profile that BReg takes when a person has two and names neither. The
       # editor may not read the contact that the correction is for, the reviewer may.
       - id: person-who-edits-and-reviews-reads-the-correction
@@ -3056,6 +3178,114 @@ projects:
           - "/recordTypes/*/membership/validity/until"
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
           - "/recordTypes/*/membershipBoundaries/*: one"
+
+      # The organizations that a person may act for now. The dates of a mandate stand
+      # only in the answer to a profile that reads the mandate.
+      - id: dora-lists-the-parties
+        outcome: allowed
+        send:
+          profile: delegate
+          defaultProfile: true
+          principal: synthetic-dora
+          method: GET
+          path: /v1/acting-for/parties
+        exercises:
+          - "/recordTypes/*/membership: absent"
+          - "/recordTypes/*/membership/profiles/[]"
+          - "/recordTypes/*/membership/validity/from"
+          - "/recordTypes/*/membership/validity/until"
+        withholds:
+          - missing: validFrom
+            shownBy: registrar-gives-dora-a-mandate-of-today
+            entries: []
+          - missing: validUntil
+            shownBy: registrar-gives-dora-a-mandate-of-today
+            entries: []
+      - id: another-person-lists-the-parties
+        outcome: allowed
+        send:
+          profile: delegate
+          defaultProfile: true
+          principal: synthetic-eve
+          method: GET
+          path: /v1/acting-for/parties
+        exercises:
+          - "/recordTypes/*/membership: absent"
+          - "/recordTypes/*/membership/profiles/[]"
+        withholds:
+          - missing: party
+            shownBy: dora-lists-the-parties
+            entries: []
+
+      # The registrar is a service without the right to ask for the mandates of a person.
+      # A package that gives this right needs signed contexts from the operator, so no
+      # request here shows a mandate that BReg confirms.
+      - id: registrar-asks-whether-dora-acts-for-birch
+        outcome: refused
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: POST
+          path: /v1/mandate-checks
+          body:
+            basis: service-stated
+            actor: {issuer: "https://identity.example.test", subject: synthetic-dora}
+            party: "{birch}"
+            mandateSource: mandate
+            operation: read
+        exercises: []
+
+      # Routes that every package has. BReg refuses the map before it looks for a
+      # collection, because the rehearsal sets no public origin. So these four do not
+      # show the map itself. The two probes need no access profile.
+      - id: registrar-opens-the-map
+        outcome: refused
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /v1/gis
+        exercises: []
+      - id: registrar-reads-the-map-description
+        outcome: refused
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /v1/gis/api
+        exercises: []
+      - id: registrar-reads-what-the-map-conforms-to
+        outcome: refused
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /v1/gis/conformance
+        exercises: []
+      - id: registrar-lists-the-map-collections
+        outcome: refused
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /v1/gis/collections
+        exercises: []
+      - id: operator-asks-whether-the-program-lives
+        outcome: allowed
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /health
+        exercises: []
+      - id: operator-asks-whether-the-program-is-ready
+        outcome: allowed
+        send:
+          profile: registrar
+          defaultProfile: true
+          method: GET
+          path: /ready
+        exercises: []
 
       # A caller with two mandates can name the organization that a request is for. An
       # organization has one open filing at a time.
