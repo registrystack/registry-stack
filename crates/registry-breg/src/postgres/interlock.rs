@@ -2193,7 +2193,7 @@ impl DedicatedApplyConnection {
         settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
-            predecessor.map(crate::package::VerifiedPredecessorPackage::migration_baseline),
+            predecessor,
             &crate::proposal_retention::OpenWorkStatements::new(),
             &BTreeSet::new(),
             events,
@@ -2511,7 +2511,7 @@ impl DedicatedApplyConnection {
         settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
-            predecessor.map(crate::package::VerifiedPredecessorPackage::migration_baseline),
+            predecessor,
             statements,
             rewritten,
             events,
@@ -3053,7 +3053,7 @@ async fn reviewed_migration_progress_in(
 async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<&crate::package::VerifiedPredecessorPackage>,
     statements: &crate::proposal_retention::OpenWorkStatements,
     rewritten: &BTreeSet<String>,
     events: crate::proposal_events::ActivationEventCapture<'_>,
@@ -3078,7 +3078,10 @@ async fn finish_proposal_activation_in(
         registry,
         current,
         target,
-        same_package.as_ref().or(predecessor),
+        same_package
+            .as_ref()
+            .map(Into::into)
+            .or(predecessor.map(Into::into)),
         statements,
         rewritten,
         events,

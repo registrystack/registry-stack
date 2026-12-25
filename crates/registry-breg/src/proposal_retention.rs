@@ -7,7 +7,7 @@ mod activation;
 #[path = "proposal_retention/carry.rs"]
 mod carry;
 pub(crate) use activation::{submission_admission, SubmissionAdmission};
-pub(crate) use carry::{open_work_statements, ActivationCarry, RecordReads};
+pub(crate) use carry::{open_work_statements, ActivationCarry, RecordReads, ReplacedPackage};
 pub use carry::{BlockDetail, OpenWorkStatements};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1147,7 +1147,7 @@ pub async fn guard_successor_activation(
     guard_open_work(
         client,
         candidate,
-        predecessor,
+        predecessor.map(ReplacedPackage::from),
         destinations,
         statements,
         RecordReads::LeftOut,
@@ -1163,7 +1163,7 @@ pub async fn guard_successor_activation(
 pub(crate) async fn guard_open_work(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
     statements: &OpenWorkStatements,
     reads: RecordReads,
@@ -1250,7 +1250,7 @@ pub(crate) async fn guard_open_work(
 /// replaces.
 struct OpenWorkChecks<'a> {
     candidate: &'a CompiledRegistry,
-    predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'a>>,
     statements: &'a OpenWorkStatements,
     reads: RecordReads,
     carries: ActivationCarry<'a>,
@@ -1264,7 +1264,7 @@ impl<'a> OpenWorkChecks<'a> {
     async fn load(
         client: &impl GenericClient,
         candidate: &'a CompiledRegistry,
-        predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
+        predecessor: Option<ReplacedPackage<'a>>,
         statements: &'a OpenWorkStatements,
         reads: RecordReads,
     ) -> Result<Self> {
@@ -1431,6 +1431,7 @@ impl<'a> OpenWorkChecks<'a> {
             .predecessor
             .and_then(|predecessor| {
                 predecessor
+                    .model
                     .actions
                     .actions
                     .iter()
@@ -1608,7 +1609,7 @@ pub async fn count_unsettled_review_requests(
     count_unsettled_reading(
         client,
         candidate,
-        predecessor,
+        predecessor.map(ReplacedPackage::from),
         statements,
         RecordReads::LeftOut,
     )
@@ -1620,7 +1621,7 @@ pub async fn count_unsettled_review_requests(
 pub(crate) async fn count_unsettled_reading(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     statements: &OpenWorkStatements,
     reads: RecordReads,
 ) -> Result<BTreeMap<String, u64>> {
@@ -1683,7 +1684,7 @@ pub async fn count_open_work_blocks(
     count_blocks_reading(
         client,
         candidate,
-        predecessor,
+        predecessor.map(ReplacedPackage::from),
         statements,
         RecordReads::LeftOut,
     )
@@ -1695,7 +1696,7 @@ pub async fn count_open_work_blocks(
 pub(crate) async fn count_blocks_reading(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     statements: &OpenWorkStatements,
     reads: RecordReads,
 ) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
@@ -1770,7 +1771,7 @@ async fn lift_row_security(
 pub(crate) async fn lift_target_row_security(
     transaction: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     statements: &OpenWorkStatements,
 ) -> Result<()> {
     if !proposal_tables_exist(transaction).await? {
@@ -1828,7 +1829,7 @@ pub(crate) async fn mark_incompatible_proposals(
     candidate: &CompiledRegistry,
     replaced: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Option<ReplacedPackage<'_>>,
     statements: &OpenWorkStatements,
     rewritten: &BTreeSet<String>,
     events: crate::proposal_events::ActivationEventCapture<'_>,
@@ -1908,7 +1909,7 @@ pub(crate) async fn mark_incompatible_proposals(
                         &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
                         &action.definition_revision,
                         &current_grant,
-                        &predecessor.package_digest,
+                        &predecessor.model.package_digest,
                         &candidate_digest,
                         &activation,
                     ]
@@ -1968,7 +1969,7 @@ pub(crate) async fn mark_incompatible_proposals(
         .await
         .map_err(|_| ProposalRetentionError::Unavailable)?;
         let adopts_evidence = predecessor.is_some_and(|predecessor| {
-            predecessor.actions.actions.iter().any(|before| {
+            predecessor.model.actions.actions.iter().any(|before| {
                 before.id == action.id
                     && crate::commit_evidence::configuration_revision_changed(
                         &before.commit_evidence,
@@ -2096,7 +2097,7 @@ pub async fn classify_open_work_for_test(
         candidate,
         None,
         &target,
-        Some(predecessor),
+        Some(predecessor.into()),
         statements,
         &BTreeSet::new(),
         crate::proposal_events::ActivationEventCapture::new("activation-test"),

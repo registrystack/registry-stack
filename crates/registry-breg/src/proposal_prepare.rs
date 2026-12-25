@@ -825,6 +825,33 @@ pub(crate) fn validate_frozen_targets(
     Ok(())
 }
 
+/// Name, in the frozen copies of the Records a carried submission changes, the
+/// fields their Record types have today and did not have at Submit. They were
+/// empty then, because an activation carries a submission only over such
+/// fields. Apply still compares the whole Record, so a value in one of them
+/// refuses the change.
+pub(crate) fn name_added_fields(
+    registry: &CompiledRegistry,
+    targets: &mut [ProposalTargetSnapshot],
+) -> Result<(), MutationError> {
+    for target in targets {
+        // A create has no Record to compare, and it writes what its copy names.
+        let Some(before) = &mut target.before else {
+            continue;
+        };
+        let entity = registry
+            .entities()
+            .get(&target.entity_id)
+            .ok_or(MutationError::PreconditionFailed)?;
+        for field in entity.fields.keys() {
+            for copy in [&mut *before, &mut target.after] {
+                copy.entry(field).or_insert(Value::Null);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Check a retained packet against its own effects. Completed work can outlive
 /// its Action's allocation policy, and is never eligible for another Apply.
 pub(crate) fn validate_target_snapshots(

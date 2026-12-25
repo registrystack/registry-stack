@@ -29,8 +29,8 @@ use tokio_postgres::GenericClient;
 
 use crate::immediate_actions::definition_revision;
 use crate::model::{
-    CompiledAction, CompiledActionPermission, CompiledEntity, CompiledEventDelivery,
-    CompiledEventDeliveryInventory, CompiledRegistry,
+    CompiledAction, CompiledActionExecution, CompiledActionPermission, CompiledEntity,
+    CompiledEventDelivery, CompiledEventDeliveryInventory, CompiledRegistry,
 };
 use crate::package::VerifiedPredecessorPackage;
 use crate::postgres::{ExpectedRegistryIdentity, RuntimeRevoke, SqlIdentifier};
@@ -44,7 +44,7 @@ pub const ACTION_CONTINUATIONS_TABLE: &str = "registry_internal.registry_action_
 const MAX_CONTINUATIONS: usize = 32;
 
 /// Fields by Record type.
-type AddedFields = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type AddedFields = BTreeMap<String, BTreeSet<String>>;
 
 /// One earlier register revision, for one Action under one access profile.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -244,6 +244,34 @@ impl<'a> ActivationStep<'a> {
         Some((before, added))
     }
 
+    /// Whether the grants on a Proposal Action stay the same, and the rules
+    /// around its write for each profile that holds one. The empty profile
+    /// stands for the rules that belong to none, so an Action without a grant
+    /// is asked too.
+    fn keeps_rules_of_submissions(&self, action: &CompiledAction) -> bool {
+        let Some(before) = self.predecessor.action(&action.id) else {
+            return false;
+        };
+        let (
+            CompiledActionExecution::Proposal { proposal: prior },
+            CompiledActionExecution::Proposal { proposal: next },
+        ) = (&before.execution, &action.execution)
+        else {
+            return false;
+        };
+        let starting = action.permissions.iter().map(|grant| &grant.profile_id);
+        let handling = next.permissions.iter().map(|grant| &grant.profile_id);
+        before.permissions == action.permissions
+            && prior.permissions == next.permissions
+            && starting
+                .chain(handling)
+                .map(String::as_str)
+                .chain([""])
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .all(|profile_id| self.keeps_rules_around(action, profile_id))
+    }
+
     /// Whether the rules around a write of `action` stay the same for
     /// `profile_id`: the time zone, those of every Record type the Action
     /// names, and what the hooks of these types may do afterwards.
@@ -332,6 +360,28 @@ pub(crate) fn changed_rules_around_actions(
             })
         })
         .map(|action| action.id.clone())
+        .collect()
+}
+
+/// The fields `candidate` adds that leave the open submissions on a Proposal
+/// Action as they are, by Action. A reviewer approved a Record without them, so
+/// the package must leave the rest of what decides about it alone: the grants
+/// on the Action, and for each profile that holds one the rules around the
+/// Record types the Action names.
+pub(crate) fn fields_open_submissions_ignore(
+    active: &WriteRules<'_>,
+    candidate: &CompiledRegistry,
+) -> BTreeMap<String, AddedFields> {
+    let candidate = WriteRules::compiled(candidate);
+    let step = ActivationStep::new(active, &candidate);
+    if step.added.is_empty() {
+        return BTreeMap::new();
+    }
+    candidate
+        .actions
+        .iter()
+        .filter(|action| step.keeps_rules_of_submissions(action))
+        .map(|action| (action.id.clone(), step.added.clone()))
         .collect()
 }
 
@@ -1389,6 +1439,179 @@ pub(crate) mod tests {
                 changed_rules_around_actions(&WriteRules::compiled(&before), &compile(&project)),
                 if named { &["register-site"][..] } else { &[] },
                 "{name}"
+            );
+        }
+    }
+
+    /// A clerk submits a site and an officer applies it. A timer opens the
+    /// site with an Action on the same type, so an added field moves the
+    /// revision that the timer states.
+    fn submitted_project() -> Value {
+        let mut project = project();
+        let site = &mut project["recordTypes"]["site"];
+        for (id, kind) in [
+            ("opens-at", "timestamp"),
+            ("opens-until", "timestamp"),
+            ("opens-key", "uuid"),
+        ] {
+            push(
+                &mut site["fields"],
+                json!({"id": id, "type": kind, "classification": "internal"}),
+            );
+        }
+        site["timers"] = json!([{"id": "open", "at": "opens-at", "notAfter": "opens-until",
+            "rearmOn": "opens-key", "invoke": "open-site", "input": {"site": {"fromRecordId": true}}}]);
+        project["timerGrants"] = json!([{"recordType": "site", "timer": "open"}]);
+        project["actions"]["open-site"] = json!({
+            "execution": {"mode": "immediate"},
+            "inputs": [{"id": "site", "type": "reference", "target": "site", "required": true,
+                "classification": "internal"}],
+            "plan": {"type": "fixed", "effects": [{"id": "opened",
+                "target": {"fromInput": "site"}, "operation": "patch",
+                "set": {"area": {"value": "opened"}}}]}});
+        project["actions"]["register-site"]["execution"] = json!({"mode": "proposal",
+            "proposal": {"review": {"type": "none"}, "application": {"mode": "manual"},
+                "retention": {"mode": "retain"}}});
+        let targets = json!([{"recordType": "site", "rowBoundaries": "unrestricted"}]);
+        let clerk = &mut project["accessProfiles"]["clerk"]["permissions"];
+        clerk["actions"] = json!([{"action": "register-site", "operations": ["start"],
+            "targets": targets.clone()}]);
+        clerk["proposals"] = json!([{"action": "register-site", "party": "owner",
+            "operations": ["get", "edit", "submit", "cancel"], "readableInputs": ["name"],
+            "targets": targets.clone()}]);
+        project["accessProfiles"]["officer"] = json!({"principalClaim": "sub",
+            "requiredScopes": ["sites:apply"], "permissions": {
+                "records": [{"recordType": "site", "operations": ["get"],
+                    "readableFields": ["name"], "rowBoundaries": "unrestricted"}],
+                "proposals": [{"action": "register-site", "operations": ["get", "apply"],
+                    "targets": targets}]}});
+        project
+    }
+
+    #[test]
+    fn an_open_submission_ignores_an_unread_field_and_no_other_change_beside_it() {
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change, bool); 10] = [
+            ("nothing else", |_| {}, true),
+            (
+                "label",
+                |project| project["recordTypes"]["site"]["label"] = json!("Site"),
+                true,
+            ),
+            (
+                "a rule of a profile without a grant on the Action",
+                |project| {
+                    project["accessProfiles"]["auditor"]["permissions"]["records"][0]
+                        ["readableFields"] = json!(["name", "area"]);
+                },
+                true,
+            ),
+            (
+                "a hook that informs a receiver",
+                |project| {
+                    push(
+                        &mut project["recordTypes"]["site"]["hooks"],
+                        json!({"id": "renamed", "phase": "after", "trigger": "patched",
+                            "projection": ["name"],
+                            "handler": {"type": "url", "destinationId": "partner"}}),
+                    );
+                },
+                true,
+            ),
+            (
+                "a reader of the field",
+                |project| *project = with_boundary_of_the_auditor(project.clone()),
+                false,
+            ),
+            (
+                "the Records the officer reaches",
+                |project| {
+                    project["accessProfiles"]["officer"]["permissions"]["records"][0]
+                        ["rowBoundaries"] =
+                        json!([{"field": "area", "claim": "area", "operator": "equals"}]);
+                },
+                false,
+            ),
+            (
+                "the grant to apply",
+                |project| {
+                    project["accessProfiles"]["officer"]["permissions"]["proposals"][0]
+                        ["targets"][0]["rowBoundaries"] =
+                        json!([{"field": "area", "claim": "area", "operator": "equals"}]);
+                },
+                false,
+            ),
+            (
+                "the grant to start",
+                |project| {
+                    project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"][0]
+                        ["rowBoundaries"] =
+                        json!([{"field": "area", "claim": "area", "operator": "equals"}]);
+                },
+                false,
+            ),
+            (
+                "time zone",
+                |project| project["project"]["timezone"] = json!("Asia/Colombo"),
+                false,
+            ),
+            (
+                "the deadline of the timer",
+                |project| {
+                    project["recordTypes"]["site"]["timers"][0]
+                        .as_object_mut()
+                        .expect("a timer")
+                        .remove("notAfter");
+                },
+                false,
+            ),
+        ];
+        // No profile holds a grant on the Action any more, but its submissions
+        // stay open. Only the rules that belong to no profile are left.
+        let mut closed = submitted_project();
+        for (profile, grant) in [
+            ("clerk", "actions"),
+            ("clerk", "proposals"),
+            ("officer", "proposals"),
+        ] {
+            closed["accessProfiles"][profile]["permissions"]
+                .as_object_mut()
+                .expect("permissions")
+                .remove(grant);
+        }
+        for (state, base) in [("open", submitted_project()), ("closed", closed)] {
+            let before = compile(&base);
+            for (name, change, ignored) in changes {
+                if state == "closed" && (name.contains("grant to") || name.contains("officer")) {
+                    continue;
+                }
+                let mut project = with_field(base.clone(), "note");
+                change(&mut project);
+                assert_eq!(
+                    fields_open_submissions_ignore(
+                        &WriteRules::compiled(&before),
+                        &compile(&project)
+                    ),
+                    ignored
+                        .then(|| (
+                            "register-site".to_owned(),
+                            BTreeMap::from([(
+                                "site".to_owned(),
+                                BTreeSet::from(["note".to_owned()])
+                            )])
+                        ))
+                        .into_iter()
+                        .collect(),
+                    "{state}, {name}"
+                );
+            }
+            let acting = changed_model(&compile(&with_field(base, "note")), |model| {
+                model.pointer_mut(SITE_DELIVERY).expect("the site hook")["principal"] =
+                    json!("auditor");
+            });
+            assert!(
+                fields_open_submissions_ignore(&WriteRules::compiled(&before), &acting).is_empty(),
+                "{state}, a hook that acts under a principal"
             );
         }
     }

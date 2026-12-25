@@ -118,6 +118,19 @@
   answers `503 service.unavailable`. The Rust client exposes the list on the
   selected Action. The first package of this release lists the revision that
   v0.62.0 served, for each Action whose rules stay the same.
+- An open submitted Proposal goes on when a package adds an optional field that
+  has no condition, that BReg does not fill and that no rule of a Record type
+  reads. Before, it was blocked as `shape-changed`, and the requester had to
+  submit again. An approval already given stays valid, and the reviewer is not
+  told about the field. The package must leave the grants on the Action as they
+  are, and for the profiles that hold one the other rules around its Record
+  types. Otherwise the Proposal is blocked as before.
+  - `bregctl plan` counts these Proposals under `continues`, and these
+    Proposals are no longer a reason for `apply --unattended` to ask for a
+    person.
+  - Fill the field after the waiting changes of a Record are applied. A value
+    moves the Record, and its Proposal then has to be submitted again.
+  - A Proposal that an earlier activation blocked stays blocked.
 - The Rust client recovers a prepared command also under a register that lists
   the saved one, with the separate call `recover_continued_action`. Everything
   but the two revisions still has to match exactly. `recover_action` stays

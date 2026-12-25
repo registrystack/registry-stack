@@ -200,8 +200,9 @@ async fn client_with_audit_key(
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
-    OptionalField,
-    OptionalFieldOnly,
+    ReadField,
+    UnreadField,
+    UnreadFieldOnly,
     Pattern,
     Type,
     Classification,
@@ -319,19 +320,20 @@ async fn shape_journey(change: Change) {
     assert_eq!(counts.get::<_, i64>(2), 0, "neither request applied");
     if !matches!(
         change,
-        Change::DisplayOnly | Change::EventRecordOnly | Change::OptionalFieldOnly
+        Change::DisplayOnly | Change::EventRecordOnly | Change::UnreadFieldOnly
     ) {
         source["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
             json!(format!("sha256:{}", "c".repeat(64)));
     }
     match change {
-        Change::OptionalField | Change::OptionalFieldOnly => source["recordTypes"]["target"]
-            ["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(
-                json!({"id":"extra","type":"boolean","required":false,"classification":"internal"}),
-            ),
+        Change::ReadField | Change::UnreadField | Change::UnreadFieldOnly => {
+            let target = &mut source["recordTypes"]["target"];
+            target["fields"].as_array_mut().unwrap().push(json!({"id":"extra","type":"string","required":false,"maximumLength":64,"classification":"internal"}));
+            if matches!(change, Change::ReadField) {
+                target["hooks"] = json!([{"id":"extra-sent","phase":"after","trigger":"patched","projection":["extra"],
+                    "handler":{"type":"url","destinationId":"observer"}}]);
+            }
+        }
         Change::Pattern => {
             source["recordTypes"]["target"]["fields"][0]["pattern"] = json!("^[AB].*$")
         }
@@ -356,10 +358,9 @@ async fn shape_journey(change: Change) {
     }
     use registry_platform_config::Posture;
     let candidate = shape_package::candidate(&fixture, &source, Posture::Production).await;
-    if matches!(change, Change::OptionalFieldOnly) {
-        // The change set holds one optional field and nothing else, the case
-        // the unattended answer must still send to a person, because both
-        // open Proposals on the Action that writes `target` block.
+    if matches!(change, Change::UnreadFieldOnly) {
+        // The change set holds one optional field and nothing else, so the
+        // unattended answer rests on what it does to the open Proposals.
         let codes: Vec<_> = candidate
             .manifest()
             .migration_plan
@@ -453,18 +454,23 @@ async fn shape_journey(change: Change) {
     let get = metadata.value.select_proposal_get("clerk").unwrap();
     let shape_changed = !matches!(
         change,
-        Change::PolicyOnly | Change::DisplayOnly | Change::EventRecordOnly
+        Change::UnreadField
+            | Change::UnreadFieldOnly
+            | Change::PolicyOnly
+            | Change::DisplayOnly
+            | Change::EventRecordOnly
     );
     // With the predecessor verified, the block names the check that made it:
     // a changed field a frozen effect writes, or any other change to the
     // shape of the Record type the Proposal targets.
     let detail = match change {
         Change::Pattern | Change::Required => Some("field-changed"),
-        Change::OptionalField
-        | Change::OptionalFieldOnly
-        | Change::Type
-        | Change::Classification => Some("shape-changed"),
-        Change::PolicyOnly | Change::DisplayOnly | Change::EventRecordOnly => None,
+        Change::ReadField | Change::Type | Change::Classification => Some("shape-changed"),
+        Change::UnreadField
+        | Change::UnreadFieldOnly
+        | Change::PolicyOnly
+        | Change::DisplayOnly
+        | Change::EventRecordOnly => None,
     };
     assert_eq!(
         planned.open_proposals, applied.open_proposals,
@@ -491,6 +497,14 @@ async fn shape_journey(change: Change) {
         shape_changed,
         "{change:?}: a plan that blocks Proposals needs a person"
     );
+    #[cfg(feature = "tooling")]
+    if matches!(change, Change::UnreadFieldOnly) {
+        assert_eq!(
+            registry_breg::unattended::unattended_reasons(&planned, &candidate, Some(&archive)),
+            [],
+            "a pipeline may add the field while an approved Proposal waits"
+        );
+    }
     for original in [&approved, &reviewing] {
         let request = current
             .client
@@ -583,9 +597,13 @@ async fn shape_journey(change: Change) {
             assert_eq!(row.get::<_, i64>(3), 0, "old approval cannot follow Rebase");
         }
     }
-    if matches!(change, Change::EventRecordOnly) {
-        // The submission frozen before the descriptor existed applies after
-        // it, with the effects it froze and without a second review.
+    if matches!(
+        change,
+        Change::EventRecordOnly | Change::UnreadField | Change::UnreadFieldOnly
+    ) {
+        // The submission frozen before the descriptor or the field existed
+        // applies after it, with the effects it froze and without a second
+        // review.
         let request = current
             .client
             .get_proposal(&get, approved.id())
@@ -600,7 +618,7 @@ async fn shape_journey(change: Change) {
                 json!({
                     "submissionVersion": request.submission_version(),
                     "effectDigest": request.effect_digest().unwrap(),
-                    "reason": "descriptor-only activation"
+                    "reason": "carried over the activation"
                 }),
                 &key("apply-after-descriptor"),
             )
@@ -615,12 +633,12 @@ async fn shape_journey(change: Change) {
         assert_eq!(
             after.get::<_, i64>(0),
             2,
-            "descriptor-only activation queued no new review submission"
+            "{change:?}: activation queued no new review submission"
         );
         assert_eq!(
             after.get::<_, i64>(1),
             1,
-            "descriptor-only activation produced no new review result"
+            "{change:?}: activation produced no new review result"
         );
         assert_eq!(
             after.get::<_, i64>(2),
@@ -684,11 +702,15 @@ async fn shape_journey(change: Change) {
 
 #[tokio::test]
 async fn optional_field_and_policy_change_cannot_retain_old_shape_approval() {
-    shape_journey(Change::OptionalField).await;
+    shape_journey(Change::ReadField).await;
 }
 #[tokio::test]
-async fn an_optional_field_alone_blocks_waiting_requests() {
-    shape_journey(Change::OptionalFieldOnly).await;
+async fn an_unread_optional_field_alone_keeps_the_approval() {
+    shape_journey(Change::UnreadFieldOnly).await;
+}
+#[tokio::test]
+async fn an_unread_optional_field_beside_a_policy_change_under_continue_keeps_the_approval() {
+    shape_journey(Change::UnreadField).await;
 }
 #[tokio::test]
 async fn tighter_pattern_and_policy_change_require_fresh_review() {

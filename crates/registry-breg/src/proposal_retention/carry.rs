@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 
 use super::ProposalRetentionError;
+use crate::action_continuation::{fields_open_submissions_ignore, AddedFields, WriteRules};
 use crate::contract::Operation;
 use crate::migration_plan::open_work::{
     application_mode_switches, changed_inputs, changed_promotions, decide_open_work,
@@ -33,7 +34,10 @@ use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledEntity, CompiledProposalApplication,
     CompiledProposalReview, CompiledRegistry,
 };
-use crate::package::{CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline};
+use crate::package::{
+    CompiledRegistryChange, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
+    VerifiedPredecessorPackage,
+};
 
 /// The reviewed migration's `openWork` statement for each Action, by Action
 /// id.
@@ -295,13 +299,44 @@ pub(crate) struct SubmissionChecks {
     rewrites_pending: bool,
 }
 
+/// The verified package an activation replaces.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplacedPackage<'a> {
+    pub(crate) model: &'a CompiledRegistryMigrationBaseline,
+    /// Absent where the caller holds the model alone, which does not state the
+    /// time zone or the hook deliveries. Every added field then changes the
+    /// shape of its Record type.
+    archive: Option<&'a VerifiedPredecessorPackage>,
+}
+
+impl<'a> From<&'a CompiledRegistryMigrationBaseline> for ReplacedPackage<'a> {
+    fn from(model: &'a CompiledRegistryMigrationBaseline) -> Self {
+        Self {
+            model,
+            archive: None,
+        }
+    }
+}
+
+impl<'a> From<&'a VerifiedPredecessorPackage> for ReplacedPackage<'a> {
+    fn from(archive: &'a VerifiedPredecessorPackage) -> Self {
+        Self {
+            model: archive.migration_baseline(),
+            archive: Some(archive),
+        }
+    }
+}
+
 /// What one activation compares every Proposal Action against: the
 /// verified predecessor archive and what the package change does to Record
 /// shapes, computed once.
 pub(crate) struct ActivationCarry<'a> {
     candidate: &'a CompiledRegistry,
     predecessor: Option<&'a CompiledRegistryMigrationBaseline>,
-    changed_shapes: Vec<String>,
+    shape_changes: Vec<CompiledRegistryChange>,
+    /// By Proposal Action, the added fields that are no shape change to its
+    /// open submissions.
+    ignored_fields: BTreeMap<String, AddedFields>,
     changed_fields: Value,
     authorities: Vec<String>,
 }
@@ -312,8 +347,13 @@ impl<'a> ActivationCarry<'a> {
     /// author controls.
     pub(crate) fn new(
         candidate: &'a CompiledRegistry,
-        predecessor: Option<&'a CompiledRegistryMigrationBaseline>,
+        predecessor: Option<ReplacedPackage<'a>>,
     ) -> Self {
+        let ignored_fields = predecessor
+            .and_then(|predecessor| WriteRules::archived(predecessor.archive?))
+            .map(|active| fields_open_submissions_ignore(&active, candidate))
+            .unwrap_or_default();
+        let predecessor = predecessor.map(|predecessor| predecessor.model);
         let shape_changes = predecessor
             .map(|predecessor| {
                 crate::package::compiled_registry_change_set_from_baseline(
@@ -327,12 +367,6 @@ impl<'a> ActivationCarry<'a> {
                 .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let changed_shapes = shape_changes
-            .iter()
-            .filter_map(|change| change.target.record_type_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let mut changed_fields = BTreeMap::<String, BTreeSet<String>>::new();
         for change in &shape_changes {
             if let (
@@ -353,7 +387,8 @@ impl<'a> ActivationCarry<'a> {
         Self {
             candidate,
             predecessor,
-            changed_shapes,
+            shape_changes,
+            ignored_fields,
             changed_fields: json!(changed_fields),
             authorities: candidate
                 .review_authorities()
@@ -361,6 +396,27 @@ impl<'a> ActivationCarry<'a> {
                 .map(|authority| authority.id.clone())
                 .collect(),
         }
+    }
+
+    /// The Record types whose shape changes for the open submissions on
+    /// `action`.
+    fn changed_shapes(&self, action: &CompiledAction) -> Vec<String> {
+        let ignored = self.ignored_fields.get(&action.id);
+        self.shape_changes
+            .iter()
+            .filter_map(|change| {
+                let record_type = change.target.record_type_id.as_ref()?;
+                let ignores = change.code == CompiledRegistryChangeCode::FieldAddedOptional
+                    && change.target.member_id.as_ref().is_some_and(|field| {
+                        ignored
+                            .and_then(|types| types.get(record_type))
+                            .is_some_and(|fields| fields.contains(field))
+                    });
+                (!ignores).then(|| record_type.clone())
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     /// The checks activation runs on the open submissions of one candidate
@@ -422,7 +478,7 @@ impl<'a> ActivationCarry<'a> {
         Ok(SubmissionChecks {
             archived_revision: Some(before.definition_revision.clone()),
             resubmit_revisions,
-            changed_shapes: self.changed_shapes.clone(),
+            changed_shapes: self.changed_shapes(action),
             ceiling,
             authorities: self.authorities.clone(),
             review_pin: exact_review_pin(action),

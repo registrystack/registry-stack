@@ -1956,6 +1956,7 @@ fn with_unwritten_type(source: &Value) -> Value {
     source
 }
 
+/// `source` with the optional string field `extra` on `record_type`.
 fn with_optional_field(source: &Value, record_type: &str) -> Value {
     let mut candidate = source.clone();
     candidate["recordTypes"][record_type]["fields"]
@@ -1965,11 +1966,189 @@ fn with_optional_field(source: &Value, record_type: &str) -> Value {
     candidate
 }
 
+/// [`with_optional_field`] with a lookup that reads the field.
+fn with_read_field(source: &Value, record_type: &str) -> Value {
+    let mut candidate = with_optional_field(source, record_type);
+    candidate["recordTypes"][record_type]["lookups"] =
+        json!([{"id":"by-extra","fields":["extra"]}]);
+    candidate
+}
+
+/// The Apply answer, and the revision and name of the only target Record.
+async fn apply_and_read(
+    fixture: &client_http::ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    identity: &ExpectedRegistryIdentity,
+    id: &str,
+) -> (StatusCode, Value, i64, String) {
+    let service = successor_service(fixture, package.registry(), identity);
+    let (status, answer) = http_apply(service, id, "apply-over-the-field").await;
+    let entity = &package.registry().entities()["target"];
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT record_revision,\"{}\" FROM registry_data.\"{}\"",
+                entity.fields["name"].physical_name, entity.physical_table
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    (status, answer, row.get(0), row.get(1))
+}
+
+/// The later activation declares a hook that asks whether the field changed.
+/// The frozen copy does not name the field, and Apply answers "no". The service
+/// has no destination for the hook, so sending it would refuse the Apply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submission_goes_on_over_two_activations_that_leave_an_added_field_empty() {
+    let source = registry_source(false);
+    let first = with_optional_field(&source, "target");
+    let mut second = first.clone();
+    second["recordTypes"]["target"]["hooks"] = json!([{
+        "id":"extra-changed","phase":"after","trigger":"patched","projection":["extra"],
+        "when":{"changed":["extra"]},
+        "handler":{"type":"url","destinationId":"observer"}
+    }]);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, submitted) = submitted(&fixture.http, "correct-name", "two-steps").await;
+    let (package, active, archive) =
+        proposal_activation::activate_published_over_verified_predecessor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &published.predecessor(),
+            &first,
+        )
+        .await;
+    assert_carried(&fixture, submitted.id(), &package, &active, "the field").await;
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        package.registry(),
+        &active,
+        &archive.predecessor(),
+        &second,
+    )
+    .await;
+    assert_eq!(block(&fixture, submitted.id()).await, (None, None));
+    let (status, answer, revision, name) =
+        apply_and_read(&fixture, &package, &active, submitted.id()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((revision, name.as_str()), (2, "After"));
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_worker_applies_a_submission_over_an_unread_field() {
+    let source = registry_source(true);
+    let (fixture, id, package, identity) =
+        carried_across(&source, &with_optional_field(&source, "target")).await;
+    assert_carried(
+        &fixture,
+        &id,
+        &package,
+        &identity,
+        "nothing reads the field",
+    )
+    .await;
+    let mutations = audited_mutations(
+        &fixture,
+        Arc::new(package.registry().clone()),
+        identity,
+        audit(),
+    );
+    while mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .expect("the engine worker runs")
+    {}
+    assert_eq!(stored_state(&fixture, &id).await.0, "applied");
+    fixture.finish().await;
+}
+
+/// The value arrives without a Record revision, which every write of BReg
+/// moves, so only the comparison with the frozen copy can see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_value_in_an_added_field_stops_the_submission() {
+    let source = registry_source(false);
+    let (fixture, id, package, identity) =
+        carried_across(&source, &with_optional_field(&source, "target")).await;
+    assert_eq!(block(&fixture, &id).await, (None, None));
+    let entity = &package.registry().entities()["target"];
+    let filled = fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\"='Filled'",
+                entity.physical_table, entity.fields["extra"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(filled, 1);
+    let (status, answer, _, name) = apply_and_read(&fixture, &package, &identity, &id).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{answer}");
+    assert_eq!(
+        block(&fixture, &id).await.0.as_deref(),
+        Some("application-rebase")
+    );
+    assert_eq!(name, "Before");
+    fixture.finish().await;
+}
+
+/// The clerk, who applies, reaches other Records in the same package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unread_field_beside_another_row_boundary_blocks() {
+    let source = registry_source(false);
+    let mut candidate = with_optional_field(&source, "target");
+    candidate["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!("unrestricted");
+    let (fixture, id, _, _) = carried_across(&source, &candidate).await;
+    assert_blocked(&fixture, &id, "shape-changed").await;
+    fixture.finish().await;
+}
+
+/// `correct-name` creates a numbered notice beside its change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submission_that_creates_a_record_goes_on_over_an_unread_field() {
+    let source = with_numbered_notice("apply");
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, submitted) = submitted(&fixture.http, "correct-name", "creates").await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &with_optional_field(&source, "notice"),
+    )
+    .await;
+    assert_carried(&fixture, submitted.id(), &package, &identity, "the notice").await;
+    let (status, answer, ..) = apply_and_read(&fixture, &package, &identity, submitted.id()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(reservations_and_receipt(&fixture).await.0, ["N-0001"]);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shape_change_blocks_only_on_a_type_the_frozen_effect_writes() {
     let source = with_unwritten_type(&registry_source(false));
-    let (fixture, id, _, _) =
-        carried_across(&source, &with_optional_field(&source, "target")).await;
+    let (fixture, id, _, _) = carried_across(&source, &with_read_field(&source, "target")).await;
     assert_blocked(&fixture, &id, "shape-changed").await;
     fixture.finish().await;
 
@@ -1986,7 +2165,7 @@ async fn a_shape_change_blocks_only_on_a_type_the_frozen_effect_writes() {
         &fixture.registry,
         &fixture.identity,
         &published.predecessor(),
-        &with_optional_field(&source, "other"),
+        &with_read_field(&source, "other"),
     )
     .await;
     assert_eq!(

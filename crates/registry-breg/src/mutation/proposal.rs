@@ -2935,7 +2935,7 @@ impl MutationTransaction {
                                     terminal_error = Some(error);
                                     break 'apply (workflow, "application-refused");
                                 }
-                                let targets = proposal_store::load_targets(
+                                let mut targets = proposal_store::load_targets(
                                     tx,
                                     &action.id,
                                     id,
@@ -2945,6 +2945,11 @@ impl MutationTransaction {
                                 proposal_prepare::validate_frozen_targets(
                                     registry, action, frozen, &targets,
                                 )?;
+                                if admission
+                                    == Some(crate::proposal_retention::SubmissionAdmission::Carried)
+                                {
+                                    proposal_prepare::name_added_fields(registry, &mut targets)?;
+                                }
                                 let application_id = Uuid::new_v4();
                                 // Ensure the savepoint is entered under the login role so
                                 // ROLLBACK TO SAVEPOINT always restores the login role.
