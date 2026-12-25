@@ -1086,6 +1086,9 @@ Never infer success or absence from an ordinary record read.
 :::
 
 - Worker lease lapse, for example after a crash: a step goes on by itself when no command of it is in doubt. This holds for reads, waits, timers, choices and endings, and for a command whose worker stopped before sending it. Until the next attempt the run is `running` with the code `lease-lapsed`, and `nextDueAt` says when.
+  - The code means that a worker of Coordinator stopped or lost its connection during this step. It does not prove a crash.
+    - With `uncertain: true`: Coordinator stopped or lost its connection after it marked this request as sent. Nobody knows whether it arrived.
+    - With `uncertain: false`: Coordinator stopped or lost its connection during this step. No request is in doubt.
   - A wait first pauses until its next read is allowed. If the wait ends during this pause, Coordinator reads the result once more before it takes the timeout route. A poll of an outside service takes that route at the end of the wait without another read.
   - If the limit of the case passed meanwhile, a call or a wait ends `expired` and the office gets its work. A choice or an ending still goes on.
   - A step has ten attempts, and a lapse uses one, like an answer to try again later. If the worker stops during the tenth attempt, the run is in `attention` with the code `lease-lapsed`, also after the limit of the case.
@@ -1467,6 +1470,7 @@ If the Proposal is already submitted, authorised staff can apply or reject it.
 
 `wait-for` observations are read-only and bound by a durable read floor (default 30s, configurable up to 86,400s via `minimumObservationIntervalSeconds`) and a read budget sized to that floor.
 Invalid, refused, or mismatched evidence holds the wait for investigation instead of routing as a negative outcome, and timeouts never cancel work in the owning product.
+With the default, a decision that the office takes in the first 30 seconds of a wait can count up to 30 seconds later, because Coordinator reads once when the wait begins and then waits for that time.
 
 For a [correction](../../configure/coordinator/#ask-for-corrections), inspect the current step before contacting the officer.
 At the Record read, check whether the applicant has submitted a newer revision of the same Record.
