@@ -111,11 +111,19 @@ jobs:
         run: |
           set -euo pipefail
           # Keep the release requirements independent of the script's selection.
+          # The answers of BReg are compared from predecessor v0.63.0 on, when
+          # the two versions differ. In any other run the report says why not.
           jq -e '
+            def version: ltrimstr("v") | split(".") | map(tonumber);
+            . as $report |
             (.from | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
             .fromProvenance == "cosign and SHA256SUMS verified" and
             .omitted == {} and
-            .legs == {
+            (.legs["breg-answers"] |
+              if ($report.from | version) >= [0, 63, 0] and
+                ($report.from | version) != ($report.toWorkspaceVersion | version)
+              then . == "passed" else test("^not compared: .") end) and
+            (.legs | del(.["breg-answers"])) == {
               evidence: "passed", messaging: "passed", breg: "passed",
               casework: "passed", scheduling: "passed", "casework-v053-migration": "passed"
             } and

@@ -560,7 +560,10 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(document["toWorkspaceVersion"], "0.63.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["omitted"], {})
-        self.assertEqual(document["legs"], {product: "passed" for product in MODULE.PRODUCTS})
+        self.assertEqual(document["legs"], {
+            **dict.fromkeys(MODULE.PRODUCTS, "passed"),
+            "breg-answers": "not compared: the predecessor is before v0.63.0"})
+        self.assertIn("breg-answers: not compared: the predecessor is before v0.63.0\n", stdout)
         self.assertEqual(document["fromVersions"],
                          {name: f"{name} 0.62.0" for name in MODULE.BINARIES})
         self.assertEqual(document["toVersions"],
@@ -590,7 +593,8 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(document["from"], "v0.62.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["legs"], {"evidence": "passed", "messaging": "failed",
-                                            "breg": "not run", "casework": "not run",
+                                            "breg": "not run", "breg-answers": "not run",
+                                            "casework": "not run",
                                             "scheduling": "not run", "casework-v053-migration": "not run"})
         self.assertEqual([leg[0] for leg in seen["legs"]], ["evidence", "messaging"])
 
@@ -1014,6 +1018,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         audit_after: int = 60,
         final_draft_revision: str | None = None,
         apply_refusal: tuple[int, dict[str, str], dict[str, Any]] | None = None,
+        answers: Exception | None = None,
         rebased_first_submission: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
@@ -1257,9 +1262,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             return next(audit_counts)
 
         patch = unittest.mock.patch.object
-        stderr = io.StringIO()
+        stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as temporary, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
                 patch(MODULE, "workspace_version", return_value=workspace_version), \
                 patch(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_version(from_version)), \
                 patch(MODULE, "released_versions", return_value=released_list), \
@@ -1269,7 +1274,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
                 patch(MODULE, "open_breg_proposals", side_effect=open_proposals), \
                 patch(MODULE, "audit_record_count", side_effect=audit_records), \
-                patch(MODULE, "rehearse_breg_answers", return_value={"directory": {"differences": []}}), \
+                patch(MODULE, "rehearse_breg_answers", side_effect=answers,
+                      return_value={"directory": {"differences": []}}), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
@@ -1287,7 +1293,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 "--to-bin-dir", str(root / "bin"), "--work-dir", str(work), "--report", str(report),
             ])
             yield {
-                "status": status, "stderr": stderr.getvalue(),
+                "status": status, "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
                 "document": MODULE.load_yaml(report), "work": work,
                 "fetch": fetch, "cli": cli, "postgres": postgres.return_value,
                 "proposal_calls": proposal_calls,
@@ -1483,7 +1489,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertTrue(breg["hookRetentionPrivilegesVerified"])
                 self.assertTrue(breg["successorVerified"])
                 self.assertTrue(breg["releaseOnly"])
-                self.assertEqual(breg["answers"], {"directory": {"differences": []}})
                 self.assertEqual(breg["recordsRetained"], 1)
                 self.assertEqual(breg["scopedSequenceAllocations"], 3)
                 self.assertEqual(breg["openProposalsRetained"], 1 if workspace_version == "0.61.0" else 2)
@@ -1869,6 +1874,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 doctor = ("cli", "to", "doctor")
                 self.assertEqual(breg.get("untouchedPackageServed", False), serves)
                 self.assertEqual("untouchedPackageSeconds" in breg, serves)
+                skipped = None if serves else "the predecessor is before v0.63.0"
+                self.assertEqual(breg.get("untouchedPackageSkipped"), skipped)
+                self.assertEqual(
+                    f"breg: candidate not started on the untouched predecessor package: {skipped}\n"
+                    in run["stdout"], not serves)
                 self.assertEqual(doctor in events, serves)
                 if serves:
                     start = events.index(("service_start", "to", "breg", True))
@@ -1880,6 +1890,26 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     self.assertEqual(
                         [args[3:] for args in checked],
                         [("--runtime-config", str(run["work"] / "breg" / "runtime-from.yaml"))])
+
+    def test_the_answers_are_compared_from_the_floor_on_between_two_releases(self) -> None:
+        for from_version, candidate, expected in (
+                ("0.62.0", "0.63.0", "not compared: the predecessor is before v0.63.0"),
+                ("0.63.0", "0.63.0", "not compared: both sides are v0.63.0"),
+                ("0.63.0", "0.63.1", "passed"), ("0.63.0", "0.64.0", "passed")):
+            with self.subTest(from_version=from_version, candidate=candidate), self.mocked_breg_rehearsal(
+                    workspace_version=candidate, candidate_version=f"{candidate}-dev",
+                    from_version=from_version) as run:
+                self.assertEqual(run["status"], 0, run["stderr"])
+                self.assertEqual(run["document"]["legs"], {"breg": "passed", "breg-answers": expected})
+                self.assertIn(f"breg-answers: {expected}\n", run["stdout"])
+                self.assertEqual("answers" in run["document"]["breg"], expected == "passed")
+
+    def test_other_answers_fail_the_comparison_and_not_the_upgrade_before_it(self) -> None:
+        with self.mocked_breg_rehearsal(
+                workspace_version="0.64.0", candidate_version="0.64.0-dev", from_version="0.63.0",
+                answers=Error("other answers")) as run:
+            self.assertEqual(run["status"], 1)
+            self.assertEqual(run["document"]["legs"], {"breg": "passed", "breg-answers": "failed"})
 
     def test_v061_role_scoped_rehearsal_provisions_before_apply_and_covers_all_proposal_modes(self) -> None:
         contact_table = "breg_e_contact_67133dce65a54144"
@@ -2073,7 +2103,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
                 patch(MODULE, "open_breg_proposals", return_value=opened), \
                 patch(MODULE, "audit_record_count", side_effect=lambda *_: next(audit_counts)), \
-                patch(MODULE, "rehearse_breg_answers", return_value={}), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl_with_transitions), \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
@@ -2610,6 +2639,54 @@ class BregAnswersTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in sql.call_args_list if "SELECT" not in call.args[1]], [
             "CREATE DATABASE breg_kept TEMPLATE breg;", "DROP DATABASE breg;",
             "CREATE DATABASE breg TEMPLATE breg_kept OWNER breg_owner OID 4711;"])
+
+    def test_the_old_the_untouched_and_the_rebuilt_package_get_the_same_requests(self) -> None:
+        old, new = unittest.mock.Mock(name="old"), unittest.mock.Mock(name="new")
+        requests = [{"id": "read", "send": {"profile": "clerk"}}]
+        served: list[tuple[Any, str, str]] = []
+
+        class Point:
+            def __init__(self, point: str) -> None:
+                self.point, self.first_calls, self.kept = point, {}, {}
+                self.database = unittest.mock.Mock(held={})
+
+            def send(self, request: dict[str, Any]) -> str:
+                return f"{self.point} answers {request['id']}"
+
+        @contextlib.contextmanager
+        def serving(side: Any, runtime: str, point: str) -> Any:
+            served.append((side, runtime, point))
+            yield Point(point)
+
+        def compare(before: list[Any], after: list[Any], point: str, _shared: Any) -> Any:
+            self.assertEqual(before[1:], ["A answers read"])
+            self.assertEqual(after[1:], [f"{point} answers read"])
+            return unittest.mock.Mock(differences=[f"seen at {point}"], expected={})
+
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "package"
+            (package / "inventories").mkdir(parents=True)
+            dump_json(package / "effective-model.json", {})
+            dump_json(package / "inventories/routes.json", {"routes": []})
+            dump_json(package / "inventories/physical-names.json", {"entities": {}})
+            answers = object.__new__(MODULE.BregAnswers)
+            vars(answers).update(
+                project={"id": "directory", "requests": requests}, model={"project": {}}, database="breg",
+                files=unittest.mock.Mock(work=Path(directory)), postgres=unittest.mock.MagicMock(),
+                authority=unittest.mock.Mock(), provision=unittest.mock.Mock(), serving=serving,
+                build=lambda _side, name, _baseline=None: (package, f"{name} digest"),
+                runtime=lambda name, *_: name, activate=unittest.mock.Mock(return_value=[]))
+            with (unittest.mock.patch.object(self.ANSWERS, "Database"),
+                  unittest.mock.patch.object(self.ANSWERS, "gone", return_value={}),
+                  unittest.mock.patch.object(self.ANSWERS, "derived_requests", return_value=[]),
+                  unittest.mock.patch.object(self.ANSWERS, "withheld_problems", return_value=[]),
+                  unittest.mock.patch.object(self.ANSWERS, "compare", side_effect=compare)):
+                report = answers.compare(old, new)
+        self.assertEqual(served, [
+            (old, "runtime-from", "seed"), (old, "runtime-from", "A"),
+            (new, "runtime-from", "B"), (new, "runtime-to", "C")])
+        answers.activate.assert_called_once_with(new, "runtime-from", package, "to digest")
+        self.assertEqual(report["differences"], ["point B: seen at B", "point C: seen at C"])
 
     def test_the_rehearsal_fails_on_any_difference(self) -> None:
         project = {"id": "directory", "path": "x", "requests": []}

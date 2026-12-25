@@ -3540,9 +3540,10 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         _, document = workflow("release-upgrade-rehearsal.yml")
         check = step_run(document, "rehearse", "Check the upgrade report")
         products = ("evidence", "messaging", "breg", "casework", "scheduling")
-        legs = dict.fromkeys((*products, "casework-v053-migration"), "passed")
+        legs = dict.fromkeys((*products, "breg-answers", "casework-v053-migration"), "passed")
         report = {
-            "from": "v0.60.0", "fromProvenance": "cosign and SHA256SUMS verified",
+            "from": "v0.63.0", "toWorkspaceVersion": "0.64.0",
+            "fromProvenance": "cosign and SHA256SUMS verified",
             "legs": legs, "omitted": {},
             **{product: {"checked": True} for product in products},
             "caseworkV053Migration": {
@@ -3556,6 +3557,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                 {}, {"legs": {k: v for k, v in legs.items() if k != "scheduling"}},
                 {"legs": {**legs, "casework-v053-migration": "not run"}},
                 {"legs": {**legs, "messaging": "failed"}}, {"legs": {**legs, "extra": "passed"}},
+                {"legs": {**legs, "breg-answers": "failed"}},
                 {"casework": None}, {"caseworkV053Migration": None},
                 {"caseworkV053Migration": {"from": "v0.53.0"}},
                 {"fromProvenance": "UNVERIFIED local override"}, {"from": None},
@@ -3567,6 +3569,41 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                         capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode == 0, not change, result.stderr)
+
+    def test_upgrade_report_check_accepts_uncompared_answers_only_where_no_comparison_is_possible(self) -> None:
+        _, document = workflow("release-upgrade-rehearsal.yml")
+        check = step_run(document, "rehearse", "Check the upgrade report")
+        script = (ROOT / "release/scripts/rehearse-upgrade.py").read_text(encoding="utf-8")
+        floor = re.search(r"^BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = \((.+)\)$", script, re.MULTILINE)
+        self.assertIn(f">= [{floor[1]}] and", check)
+        products = ("evidence", "messaging", "breg", "casework", "scheduling")
+        skipped = "not compared: a reason"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "upgrade-rehearsal-report.json"
+            for predecessor, version, answers, accepted in (
+                ("v0.62.0", "0.63.0", skipped, True), ("v0.62.0", "0.63.0", "passed", False),
+                ("v0.62.0", "0.63.0", "not compared: ", False), ("v0.62.0", "0.63.0", "not run", False),
+                ("v0.62.0", "0.63.0", None, False),
+                ("v0.63.0", "0.63.0", skipped, True), ("v0.63.0", "0.63.1", skipped, False),
+                ("v0.63.0", "0.64.0", "passed", True), ("v0.63.0", "0.64.0", skipped, False),
+                ("v0.63.10", "0.64.0", skipped, False), ("v1.0.0", "1.0.1", skipped, False),
+            ):
+                with self.subTest(predecessor=predecessor, version=version, answers=answers):
+                    legs = dict.fromkeys((*products, "casework-v053-migration"), "passed")
+                    path.write_text(json.dumps({
+                        "from": predecessor, "toWorkspaceVersion": version,
+                        "fromProvenance": "cosign and SHA256SUMS verified", "omitted": {},
+                        "legs": {**legs, **({"breg-answers": answers} if answers is not None else {})},
+                        **{product: {"checked": True} for product in products},
+                        "caseworkV053Migration": {
+                            "from": "v0.53.0",
+                            "fromProvenance": "cosign, checksum provenance, and SHA256SUMS verified"},
+                    }))
+                    result = subprocess.run(
+                        ["bash", "-c", check], env={**os.environ, "RUNNER_TEMP": directory},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
     def test_release_manifest_ci_uses_the_event_comparison_source(self) -> None:
         _, document = workflow("ci.yml")

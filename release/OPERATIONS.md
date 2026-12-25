@@ -1259,6 +1259,12 @@ delivered. Rows that are gone before the first request stand under
 another outcome than the file states. It also fails when an answer or an event
 contains what the request names under `withholds`.
 
+The answers are compared from predecessor `v0.63.0` on, and only when the two
+versions differ. BReg `v0.63.0` does not serve a package that an earlier
+release sealed, and no release rebuilds its own unchanged package. A run that
+does not compare them prints the reason. In the report it stands in `legs`,
+under `breg-answers`.
+
 The message names the project, the request, the access profile and the member.
 It repeats a status or a refusal code, but no other value. First decide
 whether the new answer is right. Add an entry to `EXPECTED` only for a value
@@ -1314,7 +1320,8 @@ stream is short.
 
 The workflow checks the finished report against the required legs. Evidence,
 Messaging, BReg, Casework, Scheduling and the separate Casework v0.53.0
-migration must all pass. The workflow checks the predecessor tag and
+migration must all pass, and so must `breg-answers` wherever the answers of
+BReg can be compared. The workflow checks the predecessor tag and
 verification details and requires a summary for each product. Wait for the
 full run to succeed before merging the release PR.
 

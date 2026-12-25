@@ -131,6 +131,9 @@ BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
 # later release serves the untouched package of its predecessor, or moves this
 # floor on purpose.
 BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 63, 0)
+# The comparison of the answers is an entry of its own in the legs of the
+# report, so that a run without it does not read as one that passed it.
+BREG_ANSWERS_LEG = "breg-answers"
 SCHEDULING_REHEARSAL_FIRST_PREDECESSOR = (0, 60, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
@@ -1954,6 +1957,27 @@ def tool_version(tool: str) -> tuple[int, int, int]:
     return parse_version(parts[-1].removesuffix("-dev"))
 
 
+def breg_untouched_package_skipped(previous_tool: str) -> str | None:
+    """Why the candidate does not start on the package the predecessor sealed, if it does not."""
+    if tool_version(previous_tool) >= BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR:
+        return None
+    return "the predecessor is before v{}.{}.{}".format(*BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR)
+
+
+def breg_answers_skipped(previous_tool: str, candidate_tool: str) -> str | None:
+    """Why the answers are not compared, if they are not.
+
+    One of the three points is the candidate on the untouched package. A
+    release refuses to rebuild its own unchanged package, so there is no third
+    point when both sides are the same release.
+    """
+    if reason := breg_untouched_package_skipped(previous_tool):
+        return reason
+    if tool_version(previous_tool) == tool_version(candidate_tool):
+        return "both sides are v{}.{}.{}".format(*tool_version(candidate_tool))
+    return None
+
+
 def breg_retires_submissions(previous_tool: str, candidate_tool: str) -> bool:
     return tool_version(previous_tool) < BREG_EVALUATION_CONTRACT_FIRST_RELEASE <= tool_version(candidate_tool)
 
@@ -2224,9 +2248,12 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     # serve them fails here, before any successor exists. From a predecessor
     # before the floor, the operator first builds the package again, as the
     # steps below do.
-    serves_untouched_package = tool_version(previous_tool) >= BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR
+    untouched_skipped = breg_untouched_package_skipped(previous_tool)
     untouched_seconds: float | None = None
-    if serves_untouched_package:
+    if untouched_skipped:
+        print(f"breg: candidate not started on the untouched predecessor package: {untouched_skipped}",
+              flush=True)
+    else:
         started = time.monotonic()
         service = Service(new, "breg", old_runtime, work / "breg-to-untouched.log", origin + "/ready")
         try:
@@ -2423,7 +2450,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     # untouched predecessor package adds one Record read.
     proposal_calls = 2 + 3 * 3 + int(release_only) + (2 + 2 * 3) * int(submission_retired)
     candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls
-                             + int(serves_untouched_package))
+                             + int(not untouched_skipped))
     losses = audit_stream_losses("BReg", audit_before,
                                  audit_record_count(work, "breg_rehearsal-audit.jsonl"),
                                  candidate_records)
@@ -2437,7 +2464,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         "modelChanges": model_changes, "migrationStatements": migration_statements,
         **proposals,
     }
-    if untouched_seconds is not None:
+    if untouched_skipped:
+        breg_report["untouchedPackageSkipped"] = untouched_skipped
+    else:
         breg_report["untouchedPackageServed"] = True
         breg_report["untouchedPackageSeconds"] = untouched_seconds
     if hook_retention_privileges_verified:
@@ -2449,7 +2478,6 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         breg_report["automaticProposalApplied"] = automatic_proposal_applied
         breg_report["carriedProposalApplied"] = carried_proposal_applied
         breg_report["blockedProposalApplyRefused"] = blocked_proposal_apply_refused
-    breg_report["answers"] = rehearse_breg_answers(work / "answers", keys, postgres, old, new)
     report["breg"] = breg_report
 
 
@@ -2685,6 +2713,20 @@ def rehearse_breg_answers(work: Path, keys: Keys, postgres: Postgres, old: Side,
     if failures:
         raise RehearsalError("BReg gave other answers after the upgrade:\n" + "\n".join(failures))
     return report
+
+
+def rehearse_breg_answers_leg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
+                              report: dict[str, Any]) -> None:
+    """Compare the answers, or print and report why this upgrade does not compare them."""
+    legs = report["legs"]
+    skipped = breg_answers_skipped(report["fromVersions"]["bregctl"], report["toVersions"]["bregctl"])
+    if skipped:
+        legs[BREG_ANSWERS_LEG] = f"not compared: {skipped}"
+    else:
+        legs[BREG_ANSWERS_LEG] = "failed"
+        report["breg"]["answers"] = rehearse_breg_answers(work, keys, postgres, old, new)
+        legs[BREG_ANSWERS_LEG] = "passed"
+    print(f"{BREG_ANSWERS_LEG}: {legs[BREG_ANSWERS_LEG]}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -3908,6 +3950,8 @@ def main(argv: list[str]) -> int:
         report.update({"from": from_tag, "toWorkspaceVersion": version, "omitted": omitted})
         if not args.fetch_only:
             legs.update(dict.fromkeys(products, "not run"))
+            if "breg" in products:
+                legs[BREG_ANSWERS_LEG] = "not run"
             if args.casework_v053_migration:
                 legs["casework-v053-migration"] = "not run"
         for product, reason in omitted.items():
@@ -3970,6 +4014,8 @@ def main(argv: list[str]) -> int:
                     print("evidence: predecessor state retained and signed use verified",
                           flush=True)
                 legs[product] = "passed"
+                if product == "breg":
+                    rehearse_breg_answers_leg(leg_work / "answers", keys, postgres, old, new, report)
             if args.casework_v053_migration:
                 legs["casework-v053-migration"] = "failed"
                 report["caseworkV053Migration"] = rehearse_casework_v053_migration(
