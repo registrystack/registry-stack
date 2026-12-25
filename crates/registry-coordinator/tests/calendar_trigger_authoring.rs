@@ -380,6 +380,23 @@ async fn unverified_start_by_calendar_keeps_the_due_occurrence_for_a_mixed_workf
 
 #[cfg(feature = "postgres-test")]
 #[tokio::test]
+async fn a_calendar_time_that_the_input_does_not_allow_is_refused() {
+    let fixture = Fixture::new().await;
+    let store = fixture.store().await;
+    let mut project = project();
+    // `check` tries the input with a time in the year 2000.
+    project["workflow"]["input"]["properties"]["scheduledAt"]["pattern"] = json!("^2000-");
+    let definition = fixture.definition(&project);
+    let check = || store.admit_calendar_due(&definition, "month-end", &fixture.runtime);
+    assert_eq!(check().await.unwrap(), CalendarCheck::Idle);
+    let earlier = fixture.now().await - chrono::Duration::days(40);
+    fixture.set_cursor(&definition.workflow.id, earlier).await;
+    assert_eq!(check().await.unwrap_err().code, "definition.input");
+    assert!(store.list_runs(100).await.unwrap().is_empty());
+}
+
+#[cfg(feature = "postgres-test")]
+#[tokio::test]
 async fn calendar_admission_is_latest_only_atomic_and_fenced() {
     use async_trait::async_trait;
     use registry_coordinator::{
