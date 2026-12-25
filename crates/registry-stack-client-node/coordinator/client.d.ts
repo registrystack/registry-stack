@@ -443,7 +443,7 @@ export interface HistoryEntry {
   attempts: SafeInteger | null
   /** The next step, the action, the state, or what a check found. */
   result: string | null
-  /** The label of the step in `result`, for `route-chosen` and `timer-passed`. */
+  /** The label of the step in `result`, when `result` is the next step. */
   resultLabel?: string
   cause: string | null
   reasonCode: string | null

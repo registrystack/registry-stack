@@ -312,10 +312,11 @@ async fn a_declared_refusal_takes_the_workflow_refusal_route() {
         let run = serde_json::from_value(inspection["run"]["runId"].clone()).unwrap();
         let operator = operator();
         let history = h.store.history_owned(run, 20, None, &operator).await;
-        let entries = history.unwrap().entries;
+        let entries = history.unwrap().items;
         let refused = entries.iter().find(|entry| entry.kind == "call-refused");
         let refused = refused.expect("the refusal is told");
         assert_eq!(refused.result.as_deref(), Some("not-drafted"));
+        assert_eq!(refused.result_label.as_deref(), Some("Nothing was drafted"));
     }
 }
 

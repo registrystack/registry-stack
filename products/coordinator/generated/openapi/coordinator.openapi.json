@@ -660,7 +660,7 @@
             ]
           },
           "resultLabel": {
-            "description": "The label of the step in result, for route-chosen and timer-passed. Absent when that step has no label, and when the stored definition cannot be opened.",
+            "description": "The label of the step in result, for every entry whose result is the next step. Absent when that step has no label, and when the stored definition cannot be opened.",
             "type": "string"
           },
           "step": {

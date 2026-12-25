@@ -831,7 +831,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `call-accepted`, `call-refused` | The service answered. `result` is the next step |
 | `call-uncertain` | Nobody knows whether the call took effect. With the cause `refused-after-doubt`, the service refused this attempt, and an earlier one is unclear |
 | `call-failed` | The call gave no result that the workflow can use. It is also written when Coordinator could not make the call |
-| `route-chosen`, `timer-passed` | The run went on to the step in `result`. `resultLabel` is the label of that step |
+| `route-chosen`, `timer-passed` | The run went on to the step in `result` |
 | `wait-started`, `wait-ended` | A wait for an answer. `cause` says why it ended: `answer`, `time-limit`, `service-deadline`, `case-limit`, `cancelled` or `read-failed`. `attempts` is how often the wait read its service |
 | `correction-asked`, `correction-received` | The applicant had to correct the application, and did |
 | `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference. For a `retry-same` that [named a code](#send-a-held-command-again), `cause` is that code. For a `cancel --checked`, it is `receiver` or `payment-provider` |
@@ -842,6 +842,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `held`, `hold-lifted` | A restore review, or a definition that this release refuses |
 | `stopped`, `ended` | The state in `result`, with the failure code or the outcome in `cause` |
 
+When `result` is the next step, `resultLabel` is the label of that step.
 A later release can add kinds and causes. An application must show an entry that it does not know instead of failing.
 
 What you should know when you read it:

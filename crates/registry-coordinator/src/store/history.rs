@@ -263,6 +263,20 @@ impl RunHistory {
     }
 }
 
+/// Whether the `result` of an entry of this kind is the step that the run went
+/// on to.
+fn result_is_a_step(kind: &str) -> bool {
+    matches!(
+        kind,
+        kind::ROUTE_CHOSEN
+            | kind::TIMER_PASSED
+            | kind::CALL_ACCEPTED
+            | kind::CALL_REFUSED
+            | kind::CALL_FAILED
+            | kind::CORRECTION_RECEIVED
+    )
+}
+
 /// Why the named wait ended, from what its last read came to.
 pub(super) fn wait_end(written: &str, detail: &Detail) -> &'static str {
     if written == "expired" {
@@ -754,7 +768,7 @@ impl Store {
         let result: Option<String> = row.get(6);
         let result_label = result
             .as_deref()
-            .filter(|_| [kind::ROUTE_CHOSEN, kind::TIMER_PASSED].contains(&kind.as_str()))
+            .filter(|_| result_is_a_step(&kind))
             .and_then(|next| step_label(steps, next));
         let reason: Option<CoordinatorReason> = row
             .get::<_, Option<Value>>(8)
@@ -807,6 +821,25 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_result_that_is_a_step_gets_the_label_of_a_step() {
+        let steps: Vec<_> = HISTORY_KINDS
+            .into_iter()
+            .filter(|kind| result_is_a_step(kind))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "call-accepted",
+                "call-refused",
+                "call-failed",
+                "route-chosen",
+                "timer-passed",
+                "correction-received",
+            ]
+        );
+    }
 
     /// The history is a record for people. A run that went on because of what
     /// its history says would depend on a table that promises nothing.
