@@ -1772,8 +1772,9 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
 
    Look for `applies unattended` in the answer:
 
-   - **`yes`:** Nobody has to decide. Your service is unchanged, and so is the
-     rest, apart from what the new release adds to BReg itself. Go on with step 3.
+   - **`yes`:** Nobody has to compare the packages: your service is unchanged,
+     apart from what the new release adds to BReg itself. This is no decision about
+     the new release. Read its release notes for that. Then go on with step 3.
    - **`no`:** A person has to decide. Under `needs a person because` is every
      reason with its code, and
      [the guide explains the codes](https://docs.registrystack.org/operate/breg-changes/#decide-whether-a-plan-applies-unattended).
@@ -1783,6 +1784,12 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
      The code `breg.unattended.trial-not-finished` is no reason to decide: BReg
      could not finish its look, for example because a backup runs. Ask again at a
      quiet time.
+     With the code `breg.unattended.open-hook-answers-refused`, first let the open
+     events of your own `url` hooks end. The hook can answer such an event with a
+     change, and BReg refuses the answer after the upgrade. Wait until
+     `bregctl hook list` shows no pending or leased event of the hook, and ask
+     again. A dead letter does not count and does not end by itself, so first
+     replay the ones that matter.
    - **An error instead of a plan:** Do what the message says, and ask again. With
      the code `apply.database.prerequisite-missing`, a PostgreSQL role is missing.
      BReg runs each access profile under its own roles, and an unchanged service
@@ -1807,6 +1814,13 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    ```bash
    "${compose[@]}" stop gateway compact
    ```
+
+   Run the block of step 2 that asks BReg once more, because work went on until
+   the stop. If the answer now has the code
+   `breg.unattended.open-hook-answers-refused`, the events cannot end while BReg is
+   stopped. Start the old release again with
+   `"${compose[@]}" up --detach --wait --wait-timeout 120`, let the events end, and
+   repeat this step. Or a person decides that the change can be made by hand later.
 
    Now make a backup, still with the shell values and the checkout of the running
    release, because the backup records both.
@@ -1919,8 +1933,10 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    BReg answers `Planned a successor activation`, also when it counts no
    changes. If it says that the database already runs this package, you copied
    the old one. In a new namespace, Coordinator lists one schema version as
-   pending. BReg answers the question of step 2 again. If the answer is another
-   one now, find out what changed in the database.
+   pending. BReg answers the question of step 2 again. If the answer is not the one
+   of step 3, stop here and find out what changed in the database. Do not start the
+   old release now, because step 4 changed its files. Either a person decides, or
+   you [go back](#go-back-after-a-failed-upgrade) with the backup.
 
    The last command below is the one of BReg. With `--unattended`, BReg looks once
    more and applies the package only if nobody has to decide:
@@ -2150,7 +2166,10 @@ release, upgrades it to this checkout with the command blocks of
 [Upgrade](#upgrade), goes back once, and upgrades again. For the first upgrade
 it changes one line in the BReg project. BReg then refuses to apply the package
 without a person, and the block for a person applies it. For the second upgrade
-the service is unchanged, and no person decides. The `workflow-upgrade`
+the service is unchanged, and the script does what `plan` answers. From release
+`v0.63.0` on, BReg has to answer `yes` there, or the run fails. In an upgrade from
+an earlier release, BReg may ask for a person. The report says in
+`unchangedService` how the package was applied. The `workflow-upgrade`
 profile of the reference host job in CI runs it from the release in
 `tests/upgrade-from.txt`. It needs a Linux amd64 host and the ten executables and the image of this
 source. Fetch the published release first. `--fetch-only` checks its signature

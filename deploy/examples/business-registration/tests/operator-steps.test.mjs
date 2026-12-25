@@ -799,7 +799,10 @@ test('the reviewed-notice upgrade explains each answer of bregctl before the com
     assert.deepEqual(places, places.toSorted((one, other) => one - other), texts[0])
   }
   inOrder(['<!-- upgrade: breg-check -->', 'Look for `applies unattended` in the answer', '**`yes`:**', '**`no`:**', '`needs a person because`',
-    '`breg.unattended.trial-not-finished` is no reason to decide', '`apply.database.prerequisite-missing`', 'Only for a missing role', '<!-- upgrade: roles -->', '<!-- upgrade: stop -->'])
+    '`breg.unattended.trial-not-finished` is no reason to decide', '`breg.unattended.open-hook-answers-refused`', '`apply.database.prerequisite-missing`', 'Only for a missing role',
+    '<!-- upgrade: roles -->', '<!-- upgrade: stop -->', 'Run the block of step 2 that asks BReg once more', 'Now make a backup'])
+  // The files change in step 4, so after it the old release must not start again.
+  inOrder(['<!-- upgrade: stop -->', 'Start the old release again', '<!-- upgrade: switch -->', '<!-- upgrade: plan -->', 'Do not start the old release now', '<!-- upgrade: apply -->'])
   inOrder(['<!-- upgrade: apply -->', '`Activated the package over its predecessor`', '`this package does not apply unattended, and nothing was changed`',
     '`No activation was started`', 'after a person has read the reasons and accepted them', '<!-- upgrade: apply-as-a-person -->', '<!-- upgrade: activate -->'])
   // The words of the page are the words of bregctl.

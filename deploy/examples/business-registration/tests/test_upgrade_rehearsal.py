@@ -125,11 +125,14 @@ esac
         for name in used:
             self.assertRegex(text, rf"<!-- (?:upgrade|online-backup): {name} -->")
 
-    def test_the_report_is_written_for_both_coordinator_layouts(self):
+    def test_the_report_is_written_for_each_coordinator_layout_and_answer_of_breg(self):
         # The run writes its report last, so this jq has to accept the filter before the long run starts.
         script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
         report = re.search(r"^jq -n --arg tag .*?^  \}' >\"\$proof\"$", script, re.M | re.S).group(0)
-        for layout, coordinator, more in (("same-layout", "continued", 0), ("new-layout", "drained", 1)):
+        for layout, coordinator, answer, service, more in (
+                ("same-layout", "continued", "yes", "applied without a person", 0),
+                ("new-layout", "drained", "yes", "applied without a person", 1),
+                ("new-layout", "drained", "no", "applied by a person", 2)):
             with tempfile.TemporaryDirectory() as scratch:
                 for name in ("images-before", "images-after", "probes-after", "breg-package", "coordinator-package"):
                     Path(scratch, f"{name}.json").write_text('{"packageDigest": "sha256:0"}')
@@ -137,12 +140,15 @@ esac
                            "digests() { printf '{}'; }; upgrade_tag=v0.1.0; old_commit=a; new_commit=b; "
                            "programs_commit=; new_changes=[]; new_version=0.2.0; old_image=c; new_image=d; "
                            "old_programs=e; new_programs=f; breg_digest=g; coordinator_digest=h; backup_kind=stopped; "
-                           f"downtime=1; coordinator_layout={layout}\n")
+                           f"downtime=1; coordinator_layout={layout}; declare -A breg_says=([second]={answer})\n")
                 result = subprocess.run([BASH, "-c", prelude + report], capture_output=True, text=True)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 written = json.loads(Path(scratch, "report.json").read_text())
             self.assertEqual(written["coordinator"], coordinator)
-            self.assertEqual(len(written["doesNotShow"]), 7 + more)
+            self.assertEqual(written["unchangedService"], service)
+            self.assertEqual(len(written["doesNotShow"]), 8 + more)
+            without = [text for text in written["shows"] if "without a person." in text]
+            self.assertEqual(len(without), int(answer == "yes"))
 
 
 class RehearsalChecks(unittest.TestCase):
@@ -151,20 +157,42 @@ class RehearsalChecks(unittest.TestCase):
     def check(self, commands, prelude=""):
         script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
         functions = "\n".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}$", script, re.M | re.S).group(0)
-                              for name in ("breg_answers", "apply_page", "reference_recorded"))
+                              for name in ("breg_answer", "check_breg_answer", "same_breg_answer", "apply_page", "reference_recorded"))
+        functions += "\n" + re.search(r"^unattended_from=.*$", script, re.M).group(0) + "\ndeclare -A breg_says"
         with tempfile.TemporaryDirectory() as scratch:
             return shell(scratch, f"{functions}\nREFERENCE_CONFIG={scratch} NEW_WORK={scratch} WORK={scratch}\n{prelude}\n{commands}")
 
-    def test_the_answer_of_the_plan_is_read(self):
-        plan = "  role mode           split\\n  applies unattended  {}\\n{}"
-        reason = "  breg.unattended.{} (packageDigest): changed\\n"
-        for expected, answer, code, passes in (("yes", "yes", "", True), ("yes", "no", "package-file-changed", False),
-                                               ("no", "no", "package-file-changed", True), ("no", "yes", "", False),
-                                               ("no", "no", "engine-schema-change", False)):
-            with self.subTest(expected=expected, answer=answer, code=code):
-                text = plan.format(answer, reason.format(code) if code else "")
-                result = self.check(f'breg_answers {expected} "$WORK/plan"', f"printf '{text}' >\"$WORK/plan\"")
+    @staticmethod
+    def plan(answer, code=""):
+        reason = f"  breg.unattended.{code} (packageDigest): changed\\n" if code else ""
+        return f"""printf '  role mode           split\\n  applies unattended  {answer}\\n{reason}' >"$WORK/plan\""""
+
+    def test_the_run_follows_the_answer_of_the_plan(self):
+        changed, engine = "package-file-changed", "engine-schema-change"
+        for upgrade, tag, answer, code, passes in (
+                ("first", "v0.62.0", "no", changed, True), ("first", "v0.63.0", "no", changed, True),
+                ("first", "v0.63.0", "yes", "", False), ("first", "v0.63.0", "no", engine, False),
+                ("second", "v0.62.0", "yes", "", True), ("second", "v0.62.0", "no", engine, True),
+                ("second", "v0.63.0", "yes", "", True), ("second", "v0.63.0", "no", engine, False),
+                ("second", "v0.100.0", "no", engine, False), ("second", "v0.63.0", "perhaps", "", False)):
+            with self.subTest(upgrade=upgrade, tag=tag, answer=answer, code=code):
+                result = self.check(f'breg_says[{upgrade}]=$(breg_answer "$WORK/plan"); check_breg_answer {upgrade} "$WORK/plan"',
+                                    f"set -euo pipefail; upgrade_tag={tag}\n{self.plan(answer, code)}")
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
+                asked = passes and upgrade == "second" and answer == "no"
+                self.assertEqual("asks for a person for the unchanged service" in result.stdout, asked)
+
+    def test_another_answer_after_the_stop_is_an_error(self):
+        for before, now, passes in (("yes", "yes", True), ("no", "no", True), ("yes", "no", False), ("no", "yes", False)):
+            with self.subTest(before=before, now=now):
+                result = self.check(f'breg_says[second]={before}; same_breg_answer second "$WORK/plan"', self.plan(now))
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_both_rehearsals_name_the_same_first_release(self):
+        script = (RECIPE / "tests/rehearse-upgrade.sh").read_text()
+        release = (RECIPE.parents[2] / "release/scripts/rehearse-upgrade.py").read_text()
+        numbers = re.search(r"^BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = \((\d+), (\d+), (\d+)\)$", release, re.M).groups()
+        self.assertIn(f"\nunattended_from=v{'.'.join(numbers)}\n", script)
 
     def test_the_journal_holds_the_hash_of_the_reference(self):
         entry = {"operationId": "breg.activation", "outcome": "applied", "packageDigest": DIGEST, "operatorReference": "hash:1"}
