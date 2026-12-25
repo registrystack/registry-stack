@@ -339,7 +339,7 @@ Set the stop timeout of your supervisor in the same change or before, never afte
 
 1. Take the longest `attemptTimeoutMilliseconds` of the runtime file in seconds and add 21. For the longest call of 120 seconds this is 141 seconds.
 2. Set this number in your supervisor and raise `attemptTimeoutMilliseconds`. Then restart Coordinator.
-3. Run `coordinatorctl doctor`. `shutdownGraceSeconds` is how long a stop can take. It must be 10 less than the number in your supervisor, or smaller. Only a [slow check of a reply](../../reference/coordinator-configuration/#external-provider-connections) can hold a stop up for longer, until the supervisor kills the process. A command that was being sent is then in doubt.
+3. Run `coordinatorctl doctor`. `shutdownGraceSeconds` is how long a stop can take. It must be 10 less than the number in your supervisor, or smaller. Only a slow check of [a reply](../../reference/coordinator-configuration/#external-provider-connections), a start or an event can hold a stop up for longer, until the supervisor kills the process. A command that was being sent is then in doubt.
 
 A Pod keeps the number that it started with. A later change of the chart value does not help the Pod that runs.
 
