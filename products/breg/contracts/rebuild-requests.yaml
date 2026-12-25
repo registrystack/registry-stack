@@ -58,6 +58,17 @@ projects:
     requests:
       # State from before the upgrade. The published release answers these
       # first. Each point then repeats them with their old Idempotency-Key.
+      - id: editor-creates-north
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: North, status: open, openedOn: "2020-03-01", desks: 12}}
+          keep: {north: /data/recordId}
+        exercises: []
       - id: editor-creates-ada
         outcome: allowed
         send:
@@ -66,9 +77,21 @@ projects:
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/records/contacts
-          body: {data: {name: Ada, email: ada@example.test, jurisdiction: zone-a, note: Calls back on Monday}}
+          body:
+            data:
+              name: Ada
+              email: ada@example.test
+              jurisdiction: zone-a
+              note: Calls back on Monday
+              office: "{north}"
           keep: {ada: /data/recordId}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/relationships/**"
+          - "/recordTypes/*/fields/*/fieldType/type: reference"
+          - "/recordTypes/*/fields/*/fieldType/onDelete: restrict"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: reference"
+          - "/recordTypes/*/storedFields/[]/fieldType/onDelete: restrict"
+          - "/recordTypes/*/relationships/*/cardinality: optional-one"
       - id: editor-creates-bo
         outcome: allowed
         send:
@@ -164,8 +187,8 @@ projects:
           - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
           - "/recordTypes/*/consentRequirements: absent"
-          - '/recordTypes/*/accessProfiles/*/requiredPurposes/[]: "directory-administration"'
-          - '/recordTypes/*/accessProfiles/*/principalClaim: "registry_principal"'
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes/[]"
+          - "/recordTypes/*/accessProfiles/*/principalClaim"
           - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
@@ -220,7 +243,7 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
-          - '/recordTypes/*/accessProfiles/*/requiredPurposes/[]: "directory-administration"'
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes/[]"
       - id: reviewer-reads-ada
         outcome: allowed
         send:
@@ -319,7 +342,7 @@ projects:
           path: /v1/records/contacts/{ada}
           principal: ""
         exercises:
-          - '/recordTypes/*/accessProfiles/*/principalClaim: "registry_principal"'
+          - "/recordTypes/*/accessProfiles/*/principalClaim"
       - id: editor-reads-ada-without-naming-the-profile
         outcome: allowed
         send:
@@ -348,8 +371,57 @@ projects:
           method: GET
           path: /v1/registry
         exercises:
-          - '/defaultLanguage: "en"'
           - "/**: unused"
+      - id: editor-without-the-scope-reads-the-registry-description
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/registry
+          scopes: []
+        exercises:
+          - "/**: unused"
+      - id: reader-reads-the-registry-description
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/registry
+        exercises:
+          - "/manifestProjection/classificationCeiling: internal"
+          - "/manifestProjection/datasets/*/effectiveClassificationCeiling: internal"
+          - "/manifestProjection/datasets/*/source/status: active"
+          - "/manifestProjection/datasets/*/source/classificationCeiling: absent"
+      - id: reader-without-the-scope-reads-the-registry-description
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/registry
+          scopes: []
+        exercises:
+          - "/manifestProjection/classificationCeiling: internal"
+          - "/manifestProjection/datasets/*/effectiveClassificationCeiling: internal"
+          - "/manifestProjection/datasets/*/source/status: active"
+          - "/manifestProjection/datasets/*/source/classificationCeiling: absent"
+      - id: editor-reads-the-api-description
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /openapi.json
+        exercises: []
+      - id: editor-without-the-scope-reads-the-api-description
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /openapi.json
+          scopes: []
+        exercises: []
       - id: editor-reads-the-schema-of-contacts
         outcome: allowed
         send:
@@ -383,7 +455,6 @@ projects:
           - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
-          - "/display/**: unused"
 
       # Lists and the lookup.
       - id: editor-lists-contacts
@@ -494,8 +565,7 @@ projects:
           path: /v1/records/contacts
           query: {$orderby: name}
         exercises:
-          - '/recordTypes/*/accessProfiles/*/sortableFields/[]: "name"'
-          - '/queryInventory/operations/[]/sortFields/[]/field: "name"'
+          - "/recordTypes/*/accessProfiles/*/sortableFields/[]"
           - "/queryInventory/operations/[]/sortFields/[]/directions/[]: asc"
       - id: reader-sorts-by-email
         outcome: refused
@@ -505,8 +575,7 @@ projects:
           path: /v1/records/contacts
           query: {$orderby: email}
         exercises:
-          - '/recordTypes/*/accessProfiles/*/sortableFields/[]: "name"'
-          - '/queryInventory/operations/[]/sortFields/[]/field: "name"'
+          - "/recordTypes/*/accessProfiles/*/sortableFields/[]"
           - "/queryInventory/operations/[]/sortFields/[]/directions/[]: asc"
       - id: editor-counts-contacts
         outcome: refused
@@ -574,6 +643,8 @@ projects:
           path: /v1/proposals
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-editor"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-reviewer"'
 
       # Creating a Record, with both kinds of generated identifier.
       - id: editor-creates-eli
@@ -606,9 +677,6 @@ projects:
           - "/recordTypes/*/constraints/*/type: unique"
           - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
-          - "/recordTypes/*/canonicalId/fieldType/**"
-          - "/recordTypes/*/fields/*/fieldType/**"
-          - "/recordTypes/*/storedFields/[]/fieldType/**"
           - "/recordTypes/*/hooks/*/trigger: created"
           - "/eventDeliveryInventory/deliveries/[]/owner/trigger: created"
           - "/recordTypes/*/hooks/*/handler/type: url"
@@ -623,6 +691,39 @@ projects:
           - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
           - "/eventDeliveryInventory/deliveries/[]/**: unused"
+          - '/recordTypes/*/hooks/*/id: "contact-created-v1"'
+          - '/recordTypes/*/hooks/*/id: "contact-patched-v1"'
+          - '/recordTypes/*/hooks/*/projection/[]: "code"'
+          - '/recordTypes/*/hooks/*/projection/[]: "email"'
+          - '/recordTypes/*/hooks/*/projection/[]: "jurisdiction"'
+          - '/recordTypes/*/hooks/*/projection/[]: "name"'
+          - '/recordTypes/*/hooks/*/projection/[]: "number"'
+          - '/recordTypes/*/hooks/*/handler/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-created-v1.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-patched-v1.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.proposals.auto-register-contact.registration-events.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-created-v1"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-patched-v1"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "registration-events"'
+          - '/eventDeliveryInventory/deliveries/[]/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "code"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "email"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "jurisdiction"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "name"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "number"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-created-v1:sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-patched-v1:sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "https://id.registrystack.org/contracts/breg/proposal-event/v1"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-created-v1.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-patched-v1.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/proposal-lifecycle.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:b7935d6208ea85076a0fb1f94380f98eb2a7efe4651735a8fb99ed9a47941847"'
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 5402"
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 4858"
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 8192"
+          - '/eventDeliveryInventory/deliveries/[]/owner/recordType: "contact"'
       - id: editor-reads-eli
         outcome: allowed
         send:
@@ -676,6 +777,39 @@ projects:
           - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
           - "/eventDeliveryInventory/deliveries/[]/**: unused"
+          - '/recordTypes/*/hooks/*/id: "contact-created-v1"'
+          - '/recordTypes/*/hooks/*/id: "contact-patched-v1"'
+          - '/recordTypes/*/hooks/*/projection/[]: "code"'
+          - '/recordTypes/*/hooks/*/projection/[]: "email"'
+          - '/recordTypes/*/hooks/*/projection/[]: "jurisdiction"'
+          - '/recordTypes/*/hooks/*/projection/[]: "name"'
+          - '/recordTypes/*/hooks/*/projection/[]: "number"'
+          - '/recordTypes/*/hooks/*/handler/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-created-v1.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-patched-v1.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/id: "events.proposals.auto-register-contact.registration-events.webhook"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-created-v1"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-patched-v1"'
+          - '/eventDeliveryInventory/deliveries/[]/eventId: "registration-events"'
+          - '/eventDeliveryInventory/deliveries/[]/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "code"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "email"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "jurisdiction"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "name"'
+          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "number"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-created-v1:sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-patched-v1:sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "https://id.registrystack.org/contracts/breg/proposal-event/v1"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-created-v1.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-patched-v1.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/proposal-lifecycle.schema.json"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
+          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:b7935d6208ea85076a0fb1f94380f98eb2a7efe4651735a8fb99ed9a47941847"'
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 5402"
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 4858"
+          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 8192"
+          - '/eventDeliveryInventory/deliveries/[]/owner/recordType: "contact"'
       - id: editor-writes-the-generated-code
         outcome: refused
         send:
@@ -885,6 +1019,9 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: set"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
           - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
           - "/actionInventory/actions/[]/permissions/[]/default: true"
       - id: editor-changes-the-email-of-fay
         outcome: allowed
@@ -915,16 +1052,17 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
           - "/actionInventory/actions/[]/permissions/[]/results/[]"
           - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
-          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "registry_principal"'
-          - '/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/permissions/[]/principalClaim"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
           - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
           - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
-          - "/actionInventory/actions/[]/inputs/[]/fieldType/**"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/**"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
       - id: reader-changes-the-email-of-fay
         outcome: refused
         send:
@@ -941,8 +1079,8 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
           - "/actionInventory/actions/[]/permissions/[]/results/[]"
           - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
-          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "registry_principal"'
-          - '/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/permissions/[]/principalClaim"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
@@ -987,6 +1125,31 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
           - '/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim: "registry_principal"'
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "contact"'
+      - id: editor-without-the-scope-reads-the-registration
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          scopes: ["registry:directory:read"]
+          method: GET
+          path: /v1/proposals/{registration}
+        exercises:
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:write"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:review"'
+      - id: editor-with-another-purpose-reads-the-registration
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          purpose: statistics
+          method: GET
+          path: /v1/proposals/{registration}
+        exercises:
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes/[]: "directory-administration"'
       - id: editor-edits-the-registration
         outcome: allowed
         send:
@@ -999,6 +1162,10 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "contact"'
       - id: editor-applies-the-registration
         outcome: refused
         send:
@@ -1017,6 +1184,21 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "auto-register-contact"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "correct-contact-name"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:8b56e47287096f7fa08cc3d61405d4c54e6d2140aa158c512a261cb639bee038"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:e310a426bf0ad710b0f7926283bee35518508023b0914613e913f9845e5921b8"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:593c0855c66d9bd4ad44796eb13eda357c34eb1333e3a49891e1678ea11dafbb"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:713eb5a405c61fc92cc1fdd1f278fc81f70da0abaf617044e7a93a264fefbda8"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/recordType: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "code"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "number"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "name"'
       - id: editor-submits-the-registration
         outcome: allowed
         send:
@@ -1050,6 +1232,28 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/recordType: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/id: "registration-events"'
+          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/owner/action: "auto-register-contact"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "auto-register-contact"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "correct-contact-name"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:8b56e47287096f7fa08cc3d61405d4c54e6d2140aa158c512a261cb639bee038"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:e310a426bf0ad710b0f7926283bee35518508023b0914613e913f9845e5921b8"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:593c0855c66d9bd4ad44796eb13eda357c34eb1333e3a49891e1678ea11dafbb"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:713eb5a405c61fc92cc1fdd1f278fc81f70da0abaf617044e7a93a264fefbda8"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/recordType: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "code"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "number"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "email"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "jurisdiction"'
+          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:write"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:review"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes/[]: "directory-administration"'
       - id: editor-reads-the-applied-registration
         outcome: allowed
         send:
@@ -1112,6 +1316,10 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: applied"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: proposal-action"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/recordType: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/id: "registration-events"'
+          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/destinationId: "directory-events"'
+          - '/eventDeliveryInventory/deliveries/[]/owner/action: "auto-register-contact"'
       - id: reader-starts-a-registration
         outcome: refused
         send:
@@ -1184,6 +1392,12 @@ projects:
           - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "contactId"'
           - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "currentName"'
           - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "proposedName"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/id: "contact-name-context"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-editor"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-reviewer"'
       - id: person-of-another-client-reads-the-review-context
         outcome: refused
         send:
@@ -1217,6 +1431,10 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: input"
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: record"
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/id: "contact-name-context"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field: "name"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "contact"'
+          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "name"'
       - id: editor-reads-the-review-context
         outcome: refused
         send:
@@ -1287,6 +1505,11 @@ projects:
           keep: {correction-digest: /effectDigest}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/review/type: required"
+          - '/actionInventory/actions/[]/execution/proposal/review/authority: "directory-review"'
+          - '/actionInventory/actions/[]/execution/proposal/review/source: "release-rebuild"'
+          - '/actionInventory/actions/[]/execution/proposal/review/policy/id: "directory-name-review"'
+          - '/reviewAuthorities/[]/id: "directory-review"'
+          - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
       - id: editor-applies-the-correction-before-its-review
         outcome: refused
         send:
@@ -1299,6 +1522,11 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
           - "/actionInventory/actions/[]/execution/proposal/review/type: required"
+          - '/actionInventory/actions/[]/execution/proposal/review/authority: "directory-review"'
+          - '/actionInventory/actions/[]/execution/proposal/review/source: "release-rebuild"'
+          - '/actionInventory/actions/[]/execution/proposal/review/policy/id: "directory-name-review"'
+          - '/reviewAuthorities/[]/id: "directory-review"'
+          - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
       - id: editor-rebases-the-correction
         outcome: refused
         send:
@@ -1344,6 +1572,290 @@ projects:
           body: {input: {name: Ivy, email: ivy@example.test, jurisdiction: zone-a}}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: rebase"
+
+      # Offices: the module, public values and guards on more than one field.
+      - id: reader-reads-north
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices/{north}
+        exercises:
+          - "/recordTypes/*/classification: public"
+          - "/recordTypes/*/fields/*/classification: public"
+          - "/recordTypes/*/storedFields/[]/classification: public"
+      - id: reviewer-reads-north
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/offices/{north}
+        exercises:
+          - "/recordTypes/*/classification: public"
+          - "/recordTypes/*/fields/*/classification: public"
+          - "/recordTypes/*/storedFields/[]/classification: public"
+      - id: reader-selects-the-closing-time-of-north
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices/{north}
+          query: {$select: closedAt}
+        exercises: []
+      - id: reader-lists-offices-opened-since-2020
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices
+          query: {$filter: "openedOn ge '2020-01-01' and desks gt 10"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: range"
+      - id: reader-filters-offices-by-their-closing-time
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices
+          query: {$filter: "closedAt ge '2020-01-01T00:00:00Z'"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: range"
+      - id: editor-creates-south
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: South, status: closed, openedOn: "2021-06-01", desks: 4}}
+          keep: {south: /data/recordId}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: vocabulary-code"
+          - "/recordTypes/*/fields/*/fieldType/values/[]"
+          - "/recordTypes/*/fields/*/fieldType/vocabulary"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: vocabulary-code"
+          - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
+          - "/recordTypes/*/storedFields/[]/fieldType/vocabulary"
+          - "/recordTypes/*/fields/*/fieldType/type: date"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: date"
+      - id: editor-creates-an-office-with-an-unknown-status
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: burnt, openedOn: "2021-06-01", desks: 4}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: vocabulary-code"
+          - "/recordTypes/*/fields/*/fieldType/values/[]"
+          - "/recordTypes/*/fields/*/fieldType/vocabulary"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: vocabulary-code"
+          - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
+          - "/recordTypes/*/storedFields/[]/fieldType/vocabulary"
+      - id: editor-creates-an-office-with-a-date-that-does-not-exist
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: open, openedOn: "2021-02-30", desks: 4}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: date"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: date"
+      - id: editor-creates-a-contact-in-an-unknown-office
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, office: 00000000-0000-0000-0000-000000000000}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: reference"
+          - "/recordTypes/*/fields/*/fieldType/onDelete: restrict"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: reference"
+          - "/recordTypes/*/storedFields/[]/fieldType/onDelete: restrict"
+      - id: editor-asks-for-the-conditions-to-close-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office/target-conditions
+          body: {input: {office: "{north}"}}
+          keep: {close-north: /preconditions}
+        exercises: []
+      - id: editor-closes-north-after-a-wrong-count
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{north}", desks: 11, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atLeast: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/greaterThan: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/in: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/isNull: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/lessThan: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/output: absent"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: int64"
+      - id: reader-closes-north
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{north}", desks: 12, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/classification: public"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
+      - id: editor-asks-for-the-conditions-to-reopen-the-open-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/reopen-office/target-conditions
+          body: {input: {office: "{north}"}}
+          keep: {reopen-open-north: /preconditions}
+        exercises: []
+      - id: editor-reopens-the-open-north
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/reopen-office
+          body: {input: {office: "{north}"}, preconditions: "{reopen-open-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals: (text)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
+      - id: editor-closes-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{north}", desks: 12, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/classification: public"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atLeast: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/greaterThan: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/in: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/isNull: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/lessThan: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/output: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (text)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (text)"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
+          - "/timezone: (another zone)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: int64"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: vocabulary-code"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/values/[]"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/vocabulary"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: date"
+      - id: editor-asks-for-the-conditions-to-close-the-closed-south
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office/target-conditions
+          body: {input: {office: "{south}"}}
+          keep: {close-south: /preconditions}
+        exercises: []
+      - id: editor-closes-the-closed-south
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{south}", desks: 4, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-south}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (text)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (text)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: vocabulary-code"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/values/[]"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/vocabulary"
+      # The guard compares with today in the time zone of the project. The date
+      # stands so far ahead that every hour of every day gives this answer.
+      - id: editor-creates-an-office-of-the-far-future
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: East, status: open, openedOn: "2999-01-01", desks: 3}}
+          keep: {future-office: /data/recordId}
+        exercises: []
+      - id: editor-asks-for-the-conditions-to-close-the-office-of-the-far-future
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office/target-conditions
+          body: {input: {office: "{future-office}"}}
+          keep: {close-future-office: /preconditions}
+        exercises: []
+      - id: editor-closes-the-office-of-the-far-future
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{future-office}", desks: 3, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-future-office}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
+          - "/timezone: (another zone)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: date"
+      - id: editor-reads-the-closed-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/offices/{north}
+        exercises: []
+      - id: editor-asks-for-the-conditions-to-reopen-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/reopen-office/target-conditions
+          body: {input: {office: "{north}"}}
+          keep: {reopen-north: /preconditions}
+        exercises: []
+      - id: editor-reopens-north
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/reopen-office
+          body: {input: {office: "{north}"}, preconditions: "{reopen-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals: (text)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
 
   - id: reviewed-notice
     path: products/coordinator/examples/reviewed-notice-service/breg
@@ -1545,7 +2057,15 @@ projects:
           method: GET
           path: /v1/registry
         exercises:
-          - '/defaultLanguage: "en"'
+          - "/**: unused"
+      - id: intake-without-the-scope-reads-the-registry-description
+        outcome: refused
+        send:
+          profile: intake
+          scopes: []
+          method: GET
+          path: /v1/registry
+        exercises:
           - "/**: unused"
       - id: intake-reads-the-schema-of-applications
         outcome: allowed
@@ -1593,9 +2113,8 @@ projects:
           - "/recordTypes/*/fields/*/generate: absent"
           - "/recordTypes/*/mutationMode: create-only"
           - "/recordTypes/*/changeControl: absent"
-          - "/recordTypes/*/canonicalId/fieldType/**"
-          - "/recordTypes/*/fields/*/fieldType/**"
-          - "/recordTypes/*/storedFields/[]/fieldType/**"
+          - "/recordTypes/*/fields/*/fieldType/type: int64"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
       - id: intake-reads-bo
         outcome: allowed
         send:
@@ -1624,7 +2143,9 @@ projects:
           method: POST
           path: /v1/records/applications
           body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: "900", email: cy@example.test, noticeAllowed: true}}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: int64"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
       - id: intake-files-an-unknown-field
         outcome: refused
         send:
@@ -2092,7 +2613,15 @@ projects:
           method: GET
           path: /v1/registry
         exercises:
-          - '/defaultLanguage: "en"'
+          - "/**: unused"
+      - id: steward-without-the-scope-reads-the-registry-description
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          scopes: []
+          method: GET
+          path: /v1/registry
+        exercises:
           - "/**: unused"
       - id: steward-reads-the-schema-of-the-links
         outcome: allowed
@@ -2240,11 +2769,7 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/requesterClients/[]"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: human"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
-          - "/recordTypes/*/canonicalId/fieldType/**"
           - "/actionInventory/actions/[]/handler/limits/**"
-          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/**"
-          - "/recordTypes/*/fields/*/fieldType/**"
-          - "/recordTypes/*/storedFields/[]/fieldType/**"
       - id: registrar-reads-the-smithy
         outcome: allowed
         send:
@@ -2488,6 +3013,9 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (boolean)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (null)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
       - id: steward-claims-the-smithy
         outcome: refused
         send:
@@ -2547,9 +3075,11 @@ projects:
           - "/actionInventory/actions/[]/targetUses/[]/operation: get"
           - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
           - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
-          - "/actionInventory/actions/[]/inputs/[]/fieldType/**"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/**"
           - "/recordTypes/*/relationships/**"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
       - id: bob-reads-the-smithy
         outcome: allowed
         send:
@@ -2569,6 +3099,7 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/equals: (boolean)"
           - "/actionInventory/actions/[]/concurrency: current-revision"
           - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
       - id: steward-issues-a-proof-of-another-form
         outcome: refused
         send:
@@ -2608,7 +3139,9 @@ projects:
           method: POST
           path: /v1/actions/deactivate-business-claim
           body: {input: {businessId: "{smithy}", membershipId: "{mill-link}"}}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: reference"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/onDelete: restrict"
       - id: service-ends-the-link-of-the-mill
         outcome: refused
         send:
@@ -2624,7 +3157,9 @@ projects:
           method: POST
           path: /v1/actions/deactivate-business-claim
           body: {input: {businessId: "{mill}", membershipId: "{mill-link}"}}
-        exercises: []
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: reference"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/onDelete: restrict"
       - id: steward-ends-the-link-of-the-mill-again
         outcome: refused
         send:

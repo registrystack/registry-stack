@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/module/module.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: directory-offices
+version: 0.1.0
+
+recordTypes:
+  office:
+    route: offices
+    primaryDataset: directory
+    mutationMode: mutable
+    classification: public
+    label: Office
+    description: A place where contacts work. Everybody who may read the directory may read it.
+    fields:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: public
+      - id: status
+        type: vocabulary-code
+        vocabulary: office-status
+        required: true
+        classification: public
+      - id: opened-on
+        type: date
+        required: true
+        classification: public
+      - id: desks
+        type: int64
+        required: true
+        classification: public
+      - id: closed-at
+        type: timestamp
+        classification: public
+
+actions:
+  close-office:
+    label: Close office
+    description: Close an open office after a count of its desks, once it has opened.
+    execution:
+      mode: immediate
+    inputs:
+      - id: office
+        type: reference
+        target: office
+        required: true
+        classification: public
+      - id: desks
+        type: int64
+        required: true
+        classification: public
+      - id: closed-at
+        type: timestamp
+        required: true
+        classification: public
+    commitGuards:
+      targets:
+        - input: office
+          when:
+            allOf:
+              - field: status
+                equals: open
+              - field: desks
+                equals: {input: desks}
+              - field: opened-on
+                atMost: {today: {}}
+    plan:
+      type: fixed
+      effects:
+        - id: office
+          target:
+            fromInput: office
+          operation: patch
+          set:
+            status:
+              value: closed
+            closed-at:
+              fromInput: closed-at
+
+  reopen-office:
+    label: Reopen office
+    description: Open a closed office again.
+    execution:
+      mode: immediate
+    inputs:
+      - id: office
+        type: reference
+        target: office
+        required: true
+        classification: public
+    commitGuards:
+      targets:
+        - input: office
+          when:
+            field: status
+            equals: closed
+    plan:
+      type: fixed
+      effects:
+        - id: office
+          target:
+            fromInput: office
+          operation: patch
+          set:
+            status:
+              value: open
+          clear: [closed-at]
