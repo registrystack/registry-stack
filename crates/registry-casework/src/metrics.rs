@@ -87,6 +87,8 @@ pub(crate) struct MetricsState {
 struct MetricsInner {
     store: PostgresStore,
     package_digest: String,
+    /// This process does no work on its own.
+    sending_held: bool,
     failures: SampleFailures,
     readings: tokio::sync::Mutex<Option<(tokio::time::Instant, Readings)>>,
 }
@@ -95,11 +97,13 @@ impl MetricsState {
         store: PostgresStore,
         _providers: Vec<String>,
         package_digest: String,
+        sending_held: bool,
     ) -> Self {
         Self {
             inner: Arc::new(MetricsInner {
                 store,
                 package_digest,
+                sending_held,
                 failures: SampleFailures::default(),
                 readings: Default::default(),
             }),
@@ -205,9 +209,14 @@ pub(crate) async fn begin_sample<'a>(
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub async fn scrape_for_test(store: PostgresStore, deadline: ScrapeDeadline) -> String {
-    let state = MetricsState::new(store, Vec::new(), "sha256:test".to_owned());
+    let state = MetricsState::new(store, Vec::new(), "sha256:test".to_owned(), false);
     let readings = state.sample(deadline).await;
-    render(readings, &state.inner.failures, &refusal_recorder())
+    render(
+        readings,
+        state.inner.sending_held,
+        &state.inner.failures,
+        &refusal_recorder(),
+    )
 }
 pub(crate) fn metrics_router(
     state: MetricsState,
@@ -228,13 +237,23 @@ async fn metrics(
     let readings = state.readings().await;
     (
         [(CONTENT_TYPE, METRICS_CONTENT_TYPE)],
-        render(readings, &state.inner.failures, &refusal_recorder()),
+        render(
+            readings,
+            state.inner.sending_held,
+            &state.inner.failures,
+            &refusal_recorder(),
+        ),
     )
 }
 /// The exposition for one scrape. A part of `readings` that could not be
 /// read has no series. The database counts as up when the review counts were
 /// read. The refusal counter follows, one series per check.
-fn render(readings: Readings, failures: &SampleFailures, refusals: &RefusalRecorder) -> String {
+fn render(
+    readings: Readings,
+    sending_held: bool,
+    failures: &SampleFailures,
+    refusals: &RefusalRecorder,
+) -> String {
     const DECLARATION: &str = "the metric declarations are valid";
     let mut out = Exposition::new();
     out.header("casework_database_up", None, MetricKind::Gauge)
@@ -291,6 +310,14 @@ fn render(readings: Readings, failures: &SampleFailures, refusals: &RefusalRecor
         )
         .expect(DECLARATION);
     }
+    out.header(
+        "casework_sending_held",
+        Some("Whether this process was started without sending, 1 or 0."),
+        MetricKind::Gauge,
+    )
+    .expect(DECLARATION);
+    out.sample("casework_sending_held", &[], u8::from(sending_held))
+        .expect(DECLARATION);
     out.header(
         "casework_metrics_sample_failures_total",
         Some("Scrape-time database samples that failed since this process started, by sample."),
@@ -363,6 +390,9 @@ mod tests {
              # HELP casework_completion_oldest_undelivered_age_seconds Seconds the oldest undelivered completion delivery has waited, or 0 when none.\n\
              # TYPE casework_completion_oldest_undelivered_age_seconds gauge\n\
              casework_completion_oldest_undelivered_age_seconds 7200\n";
+    const HELD: &str =
+        "# HELP casework_sending_held Whether this process was started without sending, 1 or 0.\n\
+             # TYPE casework_sending_held gauge\n";
     const FAILURES: &str = "# HELP casework_metrics_sample_failures_total Scrape-time database samples that failed since this process started, by sample.\n\
              # TYPE casework_metrics_sample_failures_total counter\n";
 
@@ -374,18 +404,24 @@ mod tests {
         };
         let refusals = refusal_series(None);
         assert_eq!(
-            render(readings, &SampleFailures::default(), &recorder()),
+            render(readings, false, &SampleFailures::default(), &recorder()),
             format!(
-                "{REVIEW}{COMPLETIONS}{FAILURES}\
+                "{REVIEW}{COMPLETIONS}{HELD}casework_sending_held 0\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 0\n\
                  {refusals}"
             )
         );
         assert_eq!(
-            render(Readings::default(), &SampleFailures::default(), &recorder()),
+            render(
+                Readings::default(),
+                true,
+                &SampleFailures::default(),
+                &recorder()
+            ),
             format!(
-                "# TYPE casework_database_up gauge\ncasework_database_up 0\n{FAILURES}\
+                "# TYPE casework_database_up gauge\ncasework_database_up 0\n\
+                 {HELD}casework_sending_held 1\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 0\n\
                  {refusals}"
@@ -398,9 +434,14 @@ mod tests {
         let recorder = recorder();
         let _ = recorder.record(FailedCheck::TokenSignature);
         assert_eq!(
-            render(Readings::default(), &SampleFailures::default(), &recorder)
-                .split_once("# HELP casework_request_refusals_total")
-                .map(|(_, series)| format!("# HELP casework_request_refusals_total{series}")),
+            render(
+                Readings::default(),
+                false,
+                &SampleFailures::default(),
+                &recorder
+            )
+            .split_once("# HELP casework_request_refusals_total")
+            .map(|(_, series)| format!("# HELP casework_request_refusals_total{series}")),
             Some(refusal_series(Some(FailedCheck::TokenSignature)))
         );
     }
@@ -415,9 +456,9 @@ mod tests {
         failures.0[SampleKind::CompletionBacklog as usize]
             .store(2, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            render(readings, &failures, &recorder()),
+            render(readings, false, &failures, &recorder()),
             format!(
-                "{REVIEW}{FAILURES}\
+                "{REVIEW}{HELD}casework_sending_held 0\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 2\n\
                  {}",
@@ -452,7 +493,8 @@ mod tests {
             (Posture::Development, Some("development")),
             (Posture::Production, None),
         ] {
-            let state = super::MetricsState::new(store.clone(), vec![], "sha256:test".to_owned());
+            let state =
+                super::MetricsState::new(store.clone(), vec![], "sha256:test".to_owned(), false);
             let response = super::metrics_router(state, posture)
                 .oneshot(
                     Request::builder()

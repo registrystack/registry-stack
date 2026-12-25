@@ -481,7 +481,7 @@ fn blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator() {
         applied["activation"]["activationId"]
     );
     assert_eq!(unchanged["activatedAt"], applied["activation"]["appliedAt"]);
-    assert_eq!(unchanged["nextStep"], "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `caseworkctl doctor --runtime-config FILE`.");
+    assert_eq!(unchanged["nextStep"], "Restart the service unless you know that it was restarted after this activation finished. Then run `caseworkctl doctor --runtime-config FILE`.");
     assert!(unchanged.get("restartRequired").is_none());
     assert_eq!(warned(&unchanged), warned(&applied));
     let (exit, status) = deployment.invoke(&["status"], development, &[]);
