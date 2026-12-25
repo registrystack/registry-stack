@@ -16,12 +16,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use registry_breg::activation_notice::ActivationNotice;
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
 use registry_breg::migration_plan::open_work::{
     classify_open_work, review_authority_absent_warning, OpenWorkDecision,
 };
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
+use registry_breg::model::CompiledEventOwner;
 use registry_breg::open_work_report::{
     blocked_open_work, BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
 };
@@ -2892,6 +2894,8 @@ struct PlanSuccessReport {
     migration: MigrationInspectionSummary,
     timer_previews: Vec<TimerActivationPreview>,
     statistical_release_impacts: Vec<registry_breg::migration::StatisticalReleaseImpact>,
+    #[serde(flatten)]
+    notice: ActivationNotice,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     field_rule_impacts: Vec<registry_breg::migration::FieldRuleImpact>,
     open_proposals: Vec<OpenProposalImpact>,
@@ -8049,6 +8053,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         migration: outcome.migration,
         timer_previews: outcome.plan.timer_previews,
         statistical_release_impacts: outcome.plan.statistical_release_impacts,
+        notice: outcome.plan.notice,
         field_rule_impacts: outcome.plan.field_rule_impacts,
         open_proposals: outcome.plan.open_proposals,
         prepared_indexes: outcome.plan.prepared_indexes,
@@ -16853,6 +16858,7 @@ fn write_plan_success(
                 );
             }
         }
+        push_activation_notice(&report.notice, &mut lines);
         push_open_proposals(
             "Open submitted Proposals by Action:",
             &report.open_proposals,
@@ -16954,6 +16960,68 @@ fn push_prepared_indexes(
             1,
             "note: a concurrent index build waits for transactions holding older snapshots",
         );
+    }
+}
+
+/// What reaches open work without stopping it. Nothing here needs a person,
+/// so it names what changes and leaves the decision to the reader.
+fn push_activation_notice(notice: &ActivationNotice, lines: &mut report::Lines) {
+    if notice.active_rules_unreadable {
+        lines.blank();
+        lines.prose(0, "This release cannot read the rules of the active package. The Actions whose surrounding rules change are therefore not named, and every hook receiver is.");
+    }
+    if !notice.changed_rules_around_actions.is_empty() {
+        lines.blank();
+        lines.item("Actions that stay the same while their grant or a rule around them changes");
+        for action in &notice.changed_rules_around_actions {
+            lines.item_at(1, action);
+        }
+        lines.prose(0, "Open cases of other systems, such as Coordinator, are not counted here. They go on under the new rule. To stop them, hold or cancel them first.");
+    }
+    if !notice.new_hook_receivers.is_empty() {
+        lines.blank();
+        lines.item("what hooks newly send, also about what open cases write from then on");
+        for receiver in &notice.new_hook_receivers {
+            let (kind, owner) = match &receiver.owner {
+                CompiledEventOwner::RecordType {
+                    record_type,
+                    trigger,
+                } => (
+                    format!(
+                        "({}) of record type",
+                        hook_lifecycle::trigger_name(*trigger)
+                    ),
+                    record_type,
+                ),
+                CompiledEventOwner::ProposalAction { action } => ("of Action".to_owned(), action),
+                CompiledEventOwner::StatisticalDataset { dataset } => {
+                    ("of dataset".to_owned(), dataset)
+                }
+            };
+            let fields = receiver
+                .fields
+                .iter()
+                .map(|sent| {
+                    let classification = sent.classification.as_str();
+                    format!("{} ({classification})", sent.field)
+                })
+                .collect::<Vec<_>>();
+            let sent = if !receiver.read_by.is_empty() {
+                let profiles = receiver.read_by.join(", ");
+                format!("who read which record, and why, for reads under {profiles}")
+            } else if fields.is_empty() {
+                "a notice without Record fields".to_owned()
+            } else {
+                fields.join(", ")
+            };
+            lines.item_at(
+                1,
+                &format!(
+                    "to {}, hook {} {kind} {owner}: {sent}",
+                    receiver.destination_id, receiver.hook
+                ),
+            );
+        }
     }
 }
 
@@ -24918,6 +24986,99 @@ fn unique_indexes_built_ahead_are_named_by_plan_doctor_and_a_failed_apply() {
     let advisory = &report["advisories"][0];
     assert_eq!(advisory["code"], "database.unique-index-not-active");
     assert!(advisory["message"].as_str().unwrap().contains(repair));
+}
+
+#[test]
+fn plan_names_the_receiver_each_field_and_the_actions_in_text_and_json() {
+    use registry_breg::activation_notice::{NewHookReceiver, SentField};
+    use registry_breg::contract::{Classification, EventTrigger};
+
+    let receiver = |destination_id: &str, owner, fields| NewHookReceiver {
+        destination_id: destination_id.to_owned(),
+        owner,
+        hook: "registered".to_owned(),
+        fields,
+        read_by: Vec::new(),
+    };
+    let sent = |field: &str, classification| SentField {
+        field: field.to_owned(),
+        classification,
+    };
+    let render = |notice: &ActivationNotice| {
+        let mut lines = report::Lines::new();
+        push_activation_notice(notice, &mut lines);
+        let text = lines.finish();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let notice = ActivationNotice {
+        changed_rules_around_actions: vec!["register-entry".to_owned()],
+        new_hook_receivers: vec![
+            receiver(
+                "partner",
+                CompiledEventOwner::RecordType {
+                    record_type: "entry".to_owned(),
+                    trigger: EventTrigger::Created,
+                },
+                vec![
+                    sent("area", Classification::Internal),
+                    sent("name", Classification::Restricted),
+                ],
+            ),
+            receiver(
+                "office",
+                CompiledEventOwner::ProposalAction {
+                    action: "correct-entry".to_owned(),
+                },
+                Vec::new(),
+            ),
+            NewHookReceiver {
+                read_by: vec!["auditor".to_owned(), "clerk".to_owned()],
+                ..receiver(
+                    "watch",
+                    CompiledEventOwner::RecordType {
+                        record_type: "entry".to_owned(),
+                        trigger: EventTrigger::Read,
+                    },
+                    Vec::new(),
+                )
+            },
+        ],
+        active_rules_unreadable: false,
+    };
+    let text = render(&notice);
+    for expected in [
+        "register-entry",
+        "Open cases of other systems, such as Coordinator, are not counted here. They go on under the new rule. To stop them, hold or cancel them first.",
+        "to partner, hook registered (created) of record type entry: area (internal), name (restricted)",
+        "to office, hook registered of Action correct-entry: a notice without Record fields",
+        "to watch, hook registered (read) of record type entry: who read which record, and why, for reads under auditor, clerk",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} from {text}");
+    }
+    assert_eq!(
+        serde_json::to_value(&notice).unwrap(),
+        serde_json::json!({
+            "changedRulesAroundActions": ["register-entry"],
+            "newHookReceivers": [
+                {"destinationId": "partner", "hook": "registered",
+                    "owner": {"type": "record-type", "recordType": "entry", "trigger": "created"},
+                    "fields": [{"field": "area", "classification": "internal"},
+                        {"field": "name", "classification": "restricted"}]},
+                {"destinationId": "office", "hook": "registered",
+                    "owner": {"type": "proposal-action", "action": "correct-entry"},
+                    "fields": []},
+                {"destinationId": "watch", "hook": "registered",
+                    "owner": {"type": "record-type", "recordType": "entry", "trigger": "read"},
+                    "fields": [], "readBy": ["auditor", "clerk"]}
+            ]
+        })
+    );
+    assert_eq!(render(&ActivationNotice::default()), "");
+    let unreadable = ActivationNotice {
+        active_rules_unreadable: true,
+        ..ActivationNotice::default()
+    };
+    assert!(render(&unreadable).contains("cannot read the rules of the active package"));
 }
 
 #[test]

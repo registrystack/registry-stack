@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+use crate::activation_notice::ActivationNotice;
 use crate::audit::RegistryAudit;
 use crate::event_destination::EventDestinationCompatibilityInventory;
 use crate::generated_ddl::{DdlObjectOwner, DdlStatement, DdlStatementKind};
@@ -1824,6 +1825,7 @@ fn already_active_plan(
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
+        notice: ActivationNotice::default(),
         open_proposals: Vec::new(),
         open_import_runs: OpenImportRunImpact::default(),
         field_rule_impacts: Vec::new(),
@@ -1912,6 +1914,8 @@ pub struct ActivationPlan {
     pub timer_previews: Vec<TimerActivationPreview>,
     /// Retained release series whose definition digest changes on activation.
     pub statistical_release_impacts: Vec<StatisticalReleaseImpact>,
+    /// What this successor changes for open work without stopping it.
+    pub notice: ActivationNotice,
     /// The open submitted Proposals of each changed Proposal Action, counted
     /// with the predicate activation applies.
     pub open_proposals: Vec<OpenProposalImpact>,
@@ -2742,6 +2746,11 @@ async fn activate_inner(
         } else {
             Vec::new()
         };
+        let notice = if current.is_some() && !role_change {
+            ActivationNotice::read(request.verified_predecessor, request.package.registry())
+        } else {
+            ActivationNotice::default()
+        };
         let field_rule_impacts = if !role_change {
             if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
                 inspect_field_rule_impacts(&mut connection, request, predecessor).await?
@@ -2775,6 +2784,7 @@ async fn activate_inner(
             required_backups,
             timer_previews,
             statistical_release_impacts,
+            notice,
             open_proposals,
             open_import_runs,
             field_rule_impacts,

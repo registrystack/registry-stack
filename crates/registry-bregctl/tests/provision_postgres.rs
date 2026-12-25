@@ -1883,8 +1883,65 @@ async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades()
     )
     .unwrap();
     let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let publish = |source: &str, to: &Path| {
+        publish_successor(&active, &project_root, source, &fingerprint, to);
+    };
+
+    // A new hook that only informs stops nothing, so the plan names who gets
+    // which field. The plan changes nothing.
+    let constraints = "    constraints:\n";
+    assert_eq!(source.matches(constraints).count(), 1);
+    let informing = source.replace(
+        constraints,
+        &format!(
+            "    hooks:\n      - {{id: issued, phase: after, trigger: created, \
+             projection: [number, holder], \
+             handler: {{type: url, destinationId: ministry}}}}\n{constraints}"
+        ),
+    );
+    let with_hook = deployment.path("with-hook");
+    publish(&informing, &with_hook);
+    private_file(&deployment.path("secrets").join("event-key"), &[0x5a; 32]);
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    config["destinations"] = json!({"hooks": {"ministry": {
+        "origin": "https://ministry.example/", "path": "/events",
+        "networkProfile": "production-https", "dnsFamily": "dual-stack-strict",
+        "allowedPrivateCidrs": [], "hmacSha256KeyRef": "secret:file/event-key",
+        "classificationCeiling": "restricted",
+        "deliveryCeilings": {"attemptTimeoutMilliseconds": 1000, "maximumAttempts": 3}
+    }}});
+    let runtime_with_hook = deployment.path("activation-with-hook.yaml");
+    std::fs::write(
+        &runtime_with_hook,
+        serde_norway::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let informed = ctl_ok(&[
+        "plan".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime_with_hook.as_os_str(),
+        "--package".as_ref(),
+        with_hook.as_os_str(),
+    ]);
+    assert_eq!(
+        informed["newHookReceivers"],
+        json!([{
+            "destinationId": "ministry",
+            "owner": {"type": "record-type", "recordType": "permit", "trigger": "created"},
+            "hook": "issued",
+            "fields": [
+                {"field": "holder", "classification": "restricted"},
+                {"field": "number", "classification": "internal"}
+            ]
+        }]),
+        "{informed:#}"
+    );
+    assert!(informed.get("changedRulesAroundActions").is_none());
+    assert!(informed.get("activeRulesUnreadable").is_none());
+
     let rebuilt = deployment.path("rebuilt");
-    publish_successor(&active, &project_root, &source, &fingerprint, &rebuilt);
+    publish(&source, &rebuilt);
     let planned = run("plan", &rebuilt);
     assert_eq!(planned["activation"], "successor", "{planned:#}");
     assert_eq!(planned["migration"]["changeCount"], 0);
@@ -1898,6 +1955,16 @@ async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades()
             .any(|reason| reason["code"] == "breg.unattended.engine-schema-change"),
         "{planned:#}"
     );
+    let files: Vec<&str> = planned["unattendedReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|reason| reason["code"] == "breg.unattended.package-file-changed")
+        .map(|reason| reason["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(files.len(), 1, "{planned:#}");
+    assert!(files[0].contains("`openapi/openapi.json`"), "{planned:#}");
+    assert!(planned.get("newHookReceivers").is_none(), "{planned:#}");
     run("apply", &rebuilt);
     let continued: Vec<(String, String)> = session
         .query(

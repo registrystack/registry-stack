@@ -129,6 +129,13 @@
   but the two revisions still has to match exactly. `recover_action` stays
   strict, and so do the Node and Python clients and the Adapter hosts.
   `lookup_action_receipt` sends no write and accepts a listed register too.
+- `bregctl plan` names what a package changes for open work without stopping it.
+  `newHookReceivers` lists each hook that sends a receiver something new, with
+  the added fields and their classification, and for a hook on reads the access
+  profiles whose reads it newly reports (`readBy`). `changedRulesAroundActions`
+  lists the Actions that stay the same while their grant or a rule around them
+  changes, such as the time zone or a row boundary. Both are left out when there is nothing to name,
+  and neither changes `appliesUnattended`.
 - A repeated Action call or Proposal Start with the same `Idempotency-Key` gets
   its first answer also after an activation that only added an optional field
   nothing reads. The same holds for `lookupReceipt`. BReg answered
