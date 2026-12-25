@@ -544,6 +544,14 @@ RELEASE_TOOL_ROSTER_INPUTS = (
     "clients/typescript/package.json",
     "crates/registry-rstack/",
 )
+# The requests the upgrade rehearsal sends to BReg, and the projects they go
+# to. The release tooling suite checks one against the other.
+UPGRADE_REQUEST_INPUTS = frozenset({
+    "products/breg/contracts/rebuild-requests.yaml",
+    "products/breg/acceptance/release-rebuild/registry.yaml",
+    "products/coordinator/examples/reviewed-notice-service/breg/registry.yaml",
+    "products/platform/examples/service-previews/business-registration/project/registry.yaml",
+})
 
 # The compact launcher suite runs in the TypeScript client job, which has the
 # built client and the reference host dependencies its Functions host needs.
@@ -1791,7 +1799,7 @@ def classify(
     release_tool = (
         complete
         or unified_client_changed
-        or any(path in PRODUCT_CHANGELOGS for path in paths)
+        or any(path in PRODUCT_CHANGELOGS or path in UPGRADE_REQUEST_INPUTS for path in paths)
         or "release_tool" in security_workflow_gates
         or any(is_root_workflow(path) for path in paths)
         or any(
@@ -2184,6 +2192,7 @@ def classify(
             "clients/typescript/tests/fixtures/breg-list.openapi.json",
             # The upgrade profile fetches the published release with this script.
             "release/scripts/rehearse-upgrade.py",
+            "release/scripts/breg_answers.py",
             "products/casework/examples/standalone-decision/**",
             ".github/workflows/ci.yml",
             # The function host network test renders these release overlays.
