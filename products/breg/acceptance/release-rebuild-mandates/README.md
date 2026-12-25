@@ -8,7 +8,7 @@ membership, in a registry of organizations and their delegates:
 - reads, writes, history and an Action that need a current mandate
 - a caller with several mandates who names the organization a request is for
 - a unique rule that counts only open filings
-- the time zone UTC
+- a guard that compares a date with today in the time zone UTC
 
 The requests are in
 [`rebuild-requests.yaml`](../../contracts/rebuild-requests.yaml). The project
