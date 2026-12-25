@@ -34,8 +34,8 @@ use crate::migration_plan::{
     ValidatedReviewedMigrationStep,
 };
 use crate::model::{
-    CompiledAction, CompiledBlindIndex, CompiledEntity, CompiledEventDelivery, CompiledEventOwner,
-    CompiledField, CompiledRegistry,
+    CompiledBlindIndex, CompiledEntity, CompiledEventDelivery, CompiledEventOwner, CompiledField,
+    CompiledRegistry,
 };
 use crate::mutation::install_mutation_schema;
 use crate::open_work_report::BlockedOpenWork;
@@ -3866,22 +3866,12 @@ fn keeps_hook_authority(
     if captured.and_then(|hook| hook.principal.as_deref()) != Some(principal) {
         return false;
     }
-    successor.actions().actions.iter().all(|action| {
-        let permission = |action: &CompiledAction| {
-            action
-                .permissions
-                .iter()
-                .find(|grant| grant.profile_id == principal)
-                .cloned()
-        };
-        let granted = permission(action);
-        granted.is_none()
-            || predecessor.actions.actions.iter().any(|before| {
-                before.id == action.id
-                    && before.definition_revision == action.definition_revision
-                    && permission(before) == granted
-            })
-    })
+    crate::action_continuation::grants_no_more(
+        principal,
+        &predecessor.actions.actions,
+        &successor.actions().actions,
+        |before, action| before.definition_revision == action.definition_revision,
+    )
 }
 
 /// Unfinished local deliveries, leaving out those `successor` would run with

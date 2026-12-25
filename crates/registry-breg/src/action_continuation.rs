@@ -12,8 +12,10 @@
 //! every Record type the Action names are the same without the added fields. The
 //! revision covers what the Action writes and checks. The rules are the Record
 //! contract of the profile, so they cover boundaries, memberships, consent,
-//! timers, and the hooks that act under a principal. A hook without one only
-//! informs and is left out, as are the relationships other types declare.
+//! timers, and the hooks that act under a principal. Such a hook can start a
+//! second write, so every Action its principal may use has to stay the same
+//! too. A hook without a principal only informs and is left out, as are the
+//! relationships other types declare.
 //!
 //! An earlier revision stays on the list while every later step continues the
 //! Action too. The fields added since then are kept with it, because a field
@@ -27,8 +29,8 @@ use tokio_postgres::GenericClient;
 
 use crate::immediate_actions::definition_revision;
 use crate::model::{
-    CompiledAction, CompiledActionPermission, CompiledEntity, CompiledEventDeliveryInventory,
-    CompiledRegistry,
+    CompiledAction, CompiledActionPermission, CompiledEntity, CompiledEventDelivery,
+    CompiledEventDeliveryInventory, CompiledRegistry,
 };
 use crate::package::VerifiedPredecessorPackage;
 use crate::postgres::{ExpectedRegistryIdentity, RuntimeRevoke, SqlIdentifier};
@@ -90,6 +92,14 @@ impl<'a> WriteRules<'a> {
         })
     }
 
+    pub(crate) fn deliveries(&self) -> &[CompiledEventDelivery] {
+        &self.event_deliveries.deliveries
+    }
+
+    pub(crate) fn record_type(&self, id: &str) -> Option<&'a CompiledEntity> {
+        self.entities.get(id)
+    }
+
     fn action(&self, id: &str) -> Option<&CompiledAction> {
         self.actions.iter().find(|action| action.id == id)
     }
@@ -97,10 +107,6 @@ impl<'a> WriteRules<'a> {
 
 /// One activation: the rules it replaces and the ones it makes active.
 struct ActivationStep<'a> {
-    /// The register revision BReg served before the step.
-    replaced_revision: &'a str,
-    /// The register revision BReg serves after it.
-    revision: &'a str,
     predecessor: &'a WriteRules<'a>,
     candidate: &'a WriteRules<'a>,
     /// The candidate's Record types without `added`.
@@ -112,10 +118,7 @@ struct ActivationStep<'a> {
 }
 
 impl<'a> ActivationStep<'a> {
-    fn new(
-        (replaced_revision, predecessor): (&'a str, &'a WriteRules<'a>),
-        (revision, candidate): (&'a str, &'a WriteRules<'a>),
-    ) -> Self {
+    fn new(predecessor: &'a WriteRules<'a>, candidate: &'a WriteRules<'a>) -> Self {
         let mut entities = candidate.entities.clone();
         let mut added = AddedFields::new();
         for (id, before) in predecessor.entities {
@@ -147,8 +150,6 @@ impl<'a> ActivationStep<'a> {
             .map(|action| action.id.as_str())
             .collect();
         Self {
-            replaced_revision,
-            revision,
             predecessor,
             candidate,
             entities,
@@ -158,9 +159,15 @@ impl<'a> ActivationStep<'a> {
     }
 
     /// The revisions the candidate's Actions may continue from, newest first
-    /// per Action and profile. `earlier` is the list of the replaced
+    /// per Action and profile. BReg served `replaced_revision` before the step
+    /// and serves `revision` after it. `earlier` is the list of the replaced
     /// activation, in the same order.
-    fn continuations(&self, earlier: &[ActionContinuation]) -> Vec<ActionContinuation> {
+    fn continuations(
+        &self,
+        replaced_revision: &str,
+        revision: &str,
+        earlier: &[ActionContinuation],
+    ) -> Vec<ActionContinuation> {
         // Many rows name the same field, and the search for its readers is
         // slow, so each field is asked once.
         let harmless = earlier
@@ -181,7 +188,7 @@ impl<'a> ActivationStep<'a> {
                 let replaced = ActionContinuation {
                     action_id: action.id.clone(),
                     profile_id: permission.profile_id.clone(),
-                    registry_revision: self.replaced_revision.to_owned(),
+                    registry_revision: replaced_revision.to_owned(),
                     action_revision: before.definition_revision.clone(),
                     added_fields: AddedFields::new(),
                 };
@@ -191,7 +198,7 @@ impl<'a> ActivationStep<'a> {
                             entry.action_id == action.id
                                 && entry.profile_id == permission.profile_id
                         }))
-                        .filter(|entry| entry.registry_revision != self.revision)
+                        .filter(|entry| entry.registry_revision != revision)
                         .filter(|entry| {
                             fields_of(&entry.added_fields).all(|field| harmless.contains(&field))
                         })
@@ -221,35 +228,13 @@ impl<'a> ActivationStep<'a> {
         permission: &CompiledActionPermission,
     ) -> Option<(&'a CompiledAction, AddedFields)> {
         let before = self.predecessor.action(&action.id)?;
-        if self.predecessor.timezone != self.candidate.timezone
-            || !before.permissions.contains(permission)
+        if !before.permissions.contains(permission)
             || !self.unchanged_actions.contains(action.id.as_str())
+            || !self.keeps_rules_around(action, &permission.profile_id)
         {
             return None;
         }
-        let record_types = action
-            .target_uses
-            .iter()
-            .map(|target| &target.entity_id)
-            .chain(action.requires.iter().map(|guard| &guard.entity_id))
-            .collect::<BTreeSet<_>>();
-        for record_type in &record_types {
-            let rules = |entities: &BTreeMap<String, CompiledEntity>,
-                         deliveries: &CompiledEventDeliveryInventory| {
-                Some(self.record_rules(
-                    entities.get(*record_type)?,
-                    deliveries,
-                    &permission.profile_id,
-                ))
-            };
-            let before = rules(
-                self.predecessor.entities,
-                &self.predecessor.event_deliveries,
-            )?;
-            if rules(&self.entities, &self.candidate.event_deliveries)? != before {
-                return None;
-            }
-        }
+        let record_types = record_types_of(action);
         let added = self
             .added
             .iter()
@@ -257,6 +242,37 @@ impl<'a> ActivationStep<'a> {
             .map(|(record_type, fields)| (record_type.clone(), fields.clone()))
             .collect();
         Some((before, added))
+    }
+
+    /// Whether the rules around a write of `action` stay the same for
+    /// `profile_id`: the time zone, those of every Record type the Action
+    /// names, and what the hooks of these types may do afterwards.
+    fn keeps_rules_around(&self, action: &CompiledAction, profile_id: &str) -> bool {
+        self.predecessor.timezone == self.candidate.timezone
+            && record_types_of(action).into_iter().all(|record_type| {
+                let (Some(before), Some(after)) = (
+                    self.predecessor.entities.get(record_type),
+                    self.entities.get(record_type),
+                ) else {
+                    return false;
+                };
+                let candidate = &self.candidate.event_deliveries;
+                self.record_rules(before, &self.predecessor.event_deliveries, profile_id)
+                    == self.record_rules(after, candidate, profile_id)
+                    && contract_deliveries(candidate, after)
+                        .iter()
+                        .filter_map(|delivery| delivery.principal.as_deref())
+                        .all(|principal| self.keeps_authority(principal))
+            })
+    }
+
+    /// Whether `principal` may use the same Actions with the same grants, and
+    /// each of them writes and checks the same without the added fields.
+    fn keeps_authority(&self, principal: &str) -> bool {
+        let (before, after) = (self.predecessor.actions, self.candidate.actions);
+        grants_no_more(principal, before, after, |_, action| {
+            self.unchanged_actions.contains(action.id.as_str())
+        }) && grants_no_more(principal, after, before, |_, _| true)
     }
 
     /// The Record contract of `profile_id`, without what other types declare
@@ -287,6 +303,71 @@ impl<'a> ActivationStep<'a> {
         }
         record_contract(&entity, &acting, profile_id)
     }
+}
+
+/// The Actions of `candidate` that write and check the same as in `active`,
+/// while the grant or a rule around that write changes for a profile that may
+/// use them in both. A run that prepared no call yet goes on under the change.
+pub(crate) fn changed_rules_around_actions(
+    active: &WriteRules<'_>,
+    candidate: &CompiledRegistry,
+) -> Vec<String> {
+    let candidate = WriteRules::compiled(candidate);
+    let step = ActivationStep::new(active, &candidate);
+    candidate
+        .actions
+        .iter()
+        .filter(|action| step.unchanged_actions.contains(action.id.as_str()))
+        .filter(|action| {
+            let before = active.action(&action.id);
+            action.permissions.iter().any(|permission| {
+                let profile_id = &permission.profile_id;
+                before
+                    .into_iter()
+                    .flat_map(|before| &before.permissions)
+                    .find(|before| before.profile_id == *profile_id)
+                    .is_some_and(|before| {
+                        before != permission || !step.keeps_rules_around(action, profile_id)
+                    })
+            })
+        })
+        .map(|action| action.id.clone())
+        .collect()
+}
+
+/// Whether every Action `profile_id` may use in `after` stands in `before`
+/// with the same grant, and `unchanged` holds for the two. An Action or grant
+/// that `after` takes away is no obstacle.
+pub(crate) fn grants_no_more(
+    profile_id: &str,
+    before: &[CompiledAction],
+    after: &[CompiledAction],
+    unchanged: impl Fn(&CompiledAction, &CompiledAction) -> bool,
+) -> bool {
+    let grant = |action: &CompiledAction| {
+        action
+            .permissions
+            .iter()
+            .find(|grant| grant.profile_id == profile_id)
+            .cloned()
+    };
+    after.iter().all(|action| {
+        let granted = grant(action);
+        granted.is_none()
+            || before.iter().any(|earlier| {
+                earlier.id == action.id && unchanged(earlier, action) && grant(earlier) == granted
+            })
+    })
+}
+
+/// The Record types `action` writes or checks. The compiler lists the type of
+/// each guard among the target uses.
+fn record_types_of(action: &CompiledAction) -> BTreeSet<&String> {
+    action
+        .target_uses
+        .iter()
+        .map(|target| &target.entity_id)
+        .collect()
 }
 
 /// Each field with its Record type.
@@ -394,11 +475,11 @@ pub(crate) async fn record_activation(
         (Some(predecessor), Some(replaced)) => {
             let earlier = load(transaction, replaced).await?;
             let replaced_revision = served_revision(transaction, replaced).await?;
-            ActivationStep::new(
-                (&replaced_revision, predecessor),
-                (candidate.revision(), &WriteRules::compiled(candidate)),
+            ActivationStep::new(predecessor, &WriteRules::compiled(candidate)).continuations(
+                &replaced_revision,
+                candidate.revision(),
+                &earlier,
             )
-            .continuations(&earlier)
         }
         _ => Vec::new(),
     };
@@ -585,7 +666,7 @@ async fn load(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use serde_json::{json, Value};
 
     use super::*;
@@ -599,7 +680,7 @@ mod tests {
     const SITE_DELIVERY: &str = "/eventDeliveryInventory/deliveries/0";
 
     /// A clerk registers sites with an Action. The auditor only reads them.
-    fn project() -> Value {
+    pub(crate) fn project() -> Value {
         json!({
             "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
@@ -662,7 +743,7 @@ mod tests {
     }
 
     /// Adds the optional field `id` to a site. The clerk may read it.
-    fn with_field(mut project: Value, id: &str) -> Value {
+    pub(crate) fn with_field(mut project: Value, id: &str) -> Value {
         push(
             &mut project["recordTypes"]["site"]["fields"],
             json!({"id": id, "type": "string", "maximumLength": 40,
@@ -675,7 +756,7 @@ mod tests {
         project
     }
 
-    fn push(list: &mut Value, item: Value) {
+    pub(crate) fn push(list: &mut Value, item: Value) {
         list.as_array_mut().expect("a list").push(item);
     }
 
@@ -695,7 +776,7 @@ mod tests {
         project
     }
 
-    fn compile(project: &Value) -> CompiledRegistry {
+    pub(crate) fn compile(project: &Value) -> CompiledRegistry {
         let project = parse_project_json(&serde_json::to_vec(project).expect("serializes"))
             .unwrap_or_else(|failure| panic!("{:#?}", failure.diagnostics()));
         let derives = project
@@ -732,10 +813,10 @@ mod tests {
                 unreachable!("a window of two steps");
             };
             list = ActivationStep::new(
-                (before.0, &WriteRules::compiled(before.1)),
-                (after.0, &WriteRules::compiled(after.1)),
+                &WriteRules::compiled(before.1),
+                &WriteRules::compiled(after.1),
             )
-            .continuations(&list);
+            .continuations(before.0, after.0, &list);
         }
         list
     }
@@ -986,6 +1067,141 @@ mod tests {
         }
     }
 
+    /// The Action only names the region of the site: it takes it as input.
+    fn with_region_input(mut project: Value) -> Value {
+        let action = &mut project["actions"]["register-site"];
+        push(
+            &mut action["inputs"],
+            json!({"id": "region", "type": "reference", "target": "region", "required": true,
+                "classification": "internal"}),
+        );
+        action["plan"]["effects"][0]["set"]["region"] = json!({"fromInput": "region"});
+        project["recordTypes"]["site"]["fields"][2]["required"] = json!(true);
+        push(
+            &mut project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"],
+            json!({"recordType": "region", "rowBoundaries": "unrestricted"}),
+        );
+        project
+    }
+
+    /// The Action checks the region but does not write it, so its revision
+    /// says nothing about who may read a region.
+    #[test]
+    fn a_rule_of_a_type_the_action_only_checks_holds_the_action() {
+        let mut checking = with_region_input(project());
+        checking["actions"]["register-site"]["commitGuards"] =
+            json!({"targets": [{"input": "region", "when": {"field": "name", "equals": "North"}}]});
+        let mut bounded = checking.clone();
+        bounded["accessProfiles"]["clerk"]["permissions"]["records"][1]["rowBoundaries"] =
+            json!([{"field": "name", "claim": "region", "operator": "equals"}]);
+        let (checking, bounded) = (compile(&checking), compile(&bounded));
+        assert_eq!(
+            checking.actions().actions[0].definition_revision,
+            bounded.actions().actions[0].definition_revision
+        );
+        assert_eq!(
+            revisions(&activate(&[("A", &checking), ("B", &checking)])),
+            ["A"]
+        );
+        assert!(activate(&[("A", &checking), ("B", &bounded)]).is_empty());
+    }
+
+    /// None of these belongs to the Action revision. Each decides which sites
+    /// the clerk reaches or what the answer shows.
+    #[test]
+    fn a_changed_reach_of_the_callers_profile_holds_the_action() {
+        type Change = fn(&mut Value);
+        let mut base = with_region_input(project());
+        let region = &mut base["recordTypes"]["region"];
+        region["hierarchy"] = json!({"parent": "parent"});
+        for id in ["parent", "former-parent"] {
+            push(
+                &mut region["fields"],
+                json!({"id": id, "type": "reference", "target": "region",
+                    "classification": "public"}),
+            );
+        }
+        base["recordTypes"]["assignment"] = json!({
+            "primaryDataset": "main", "route": "assignments", "mutationMode": "mutable",
+            "membership": {"key": "region", "principal": "subject", "active": "active",
+                "profiles": ["clerk"]},
+            "fields": [
+                {"id": "region", "type": "reference", "target": "region", "required": true,
+                    "classification": "internal"},
+                {"id": "subject", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal"},
+                {"id": "active", "type": "boolean", "required": true,
+                    "classification": "internal"}
+            ]
+        });
+        base["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
+            json!([{"within": "region", "fields": ["region"], "membership": "assignment"}]);
+        let changes: [(&str, Change, bool); 4] = [
+            ("nothing", |_| {}, true),
+            (
+                "tree behind the membership",
+                |project| {
+                    project["recordTypes"]["region"]["hierarchy"]["parent"] =
+                        json!("former-parent");
+                },
+                false,
+            ),
+            (
+                "lookup",
+                |project| {
+                    project["recordTypes"]["site"]["lookups"] =
+                        json!([{"id": "by-name", "fields": ["name"]}]);
+                    let grant =
+                        &mut project["accessProfiles"]["clerk"]["permissions"]["records"][0];
+                    push(&mut grant["operations"], json!("lookup"));
+                    grant["lookups"] = json!([{"selector": "by-name", "valueOrigin": "request"}]);
+                },
+                false,
+            ),
+            (
+                "read path",
+                |project| {
+                    project["recordTypes"]["site"]["readPaths"] = json!([{"id": "regions",
+                        "through": "coverage", "to": "region", "route": "regions"}]);
+                    project["recordTypes"]["coverage"] = json!({
+                        "primaryDataset": "main", "route": "coverages", "mutationMode": "mutable",
+                        "fields": [
+                            {"id": "site", "type": "reference", "target": "site",
+                                "classification": "internal"},
+                            {"id": "region", "type": "reference", "target": "region",
+                                "classification": "internal"}
+                        ]
+                    });
+                    project["accessProfiles"]["clerk"]["permissions"]["records"][0]["readPaths"] =
+                        json!([{"path": "regions", "readableFields": ["name"]}]);
+                },
+                false,
+            ),
+        ];
+        let before = compile(&base);
+        let revision =
+            |registry: &CompiledRegistry| registry.actions().actions[0].definition_revision.clone();
+        for (name, change, continues) in changes {
+            let mut project = base.clone();
+            change(&mut project);
+            let after = compile(&project);
+            assert_eq!(revision(&before), revision(&after), "{name}");
+            let list = activate(&[("A", &before), ("B", &after)]);
+            assert_eq!(!list.is_empty(), continues, "{name}");
+        }
+        // The compiler asks for a whole consent model, so the requirement
+        // goes straight into the compiled one.
+        for (profile, continues) in [("clerk", false), ("auditor", true)] {
+            let after = changed_model(&before, |model| {
+                let site = model.pointer_mut("/entities/site").expect("the site type");
+                site["consentRequirements"][profile] =
+                    json!([{"record": "consent-decision", "on": "id"}]);
+            });
+            let list = activate(&[("A", &before), ("B", &after)]);
+            assert_eq!(!list.is_empty(), continues, "consent of {profile}");
+        }
+    }
+
     #[test]
     fn a_hook_that_acts_under_a_principal_holds_the_action() {
         let registry = compile(&project());
@@ -1001,6 +1217,182 @@ mod tests {
         assert_eq!(revisions(&activate(&[("A", &clerk), ("B", &clerk)])), ["A"]);
     }
 
+    /// A robot answers the hook of a site, and may open a region with a second
+    /// Action. Another profile keeps that Action in use without the robot.
+    fn with_answering_robot(mut project: Value) -> Value {
+        project["actions"]["open-region"] = json!({
+            "execution": {"mode": "immediate"},
+            "inputs": [{"id": "name", "type": "string", "maximumLength": 40, "required": true,
+                "classification": "public"}],
+            "plan": {"type": "fixed", "effects": [{"id": "region",
+                "target": {"recordType": "region"}, "operation": "create",
+                "set": {"name": {"fromInput": "name"}}}]}
+        });
+        let opener = json!({"principalClaim": "sub", "requiredScopes": ["regions:write"],
+        "permissions": {
+            "records": [{"recordType": "region", "operations": ["create", "get"],
+                "readableFields": ["name"], "writableFields": ["name"],
+                "rowBoundaries": "unrestricted"}],
+            "actions": [{"action": "open-region", "operations": ["invoke"],
+                "results": ["region"],
+                "targets": [{"recordType": "region", "rowBoundaries": "unrestricted"}]}]
+        }});
+        project["accessProfiles"]["opener"] = opener.clone();
+        project["accessProfiles"]["robot"] = opener;
+        project
+    }
+
+    #[test]
+    fn a_second_write_of_a_hook_that_changes_holds_the_action() {
+        type Change = fn(&mut Value);
+        let answering = |change: Change| {
+            let mut project = with_answering_robot(project());
+            change(&mut project);
+            changed_model(&compile(&project), |model| {
+                let delivery = model.pointer_mut(SITE_DELIVERY).expect("the site hook");
+                delivery["principal"] = json!("robot");
+            })
+        };
+        let same: Change = |_| {};
+        let without_grant: Change = |project| {
+            project["accessProfiles"]["robot"]["permissions"]
+                .as_object_mut()
+                .expect("permissions")
+                .remove("actions");
+        };
+        let another_plan: Change = |project| {
+            project["actions"]["open-region"]["plan"]["effects"][0]["set"]["name"] =
+                json!({"value": "north"});
+        };
+        let unread_field: Change = |project| {
+            push(
+                &mut project["recordTypes"]["region"]["fields"],
+                json!({"id": "note", "type": "string", "maximumLength": 40,
+                    "classification": "internal"}),
+            );
+        };
+        // The check goes one step deep. `plan` names the second Action.
+        let another_boundary: Change = |project| {
+            project["accessProfiles"]["robot"]["permissions"]["records"][0]["rowBoundaries"] =
+                json!([{"field": "name", "claim": "region", "operator": "equals"}]);
+        };
+        assert_eq!(
+            changed_rules_around_actions(
+                &WriteRules::compiled(&answering(same)),
+                &answering(another_boundary)
+            ),
+            ["open-region"]
+        );
+        for (name, before, after, continues) in [
+            ("nothing", same, same, true),
+            ("a field nothing reads", same, unread_field, true),
+            (
+                "a rule around the second type",
+                same,
+                another_boundary,
+                true,
+            ),
+            ("the plan", same, another_plan, false),
+            ("a new grant", without_grant, same, false),
+            ("a grant taken away", same, without_grant, false),
+        ] {
+            let (before, after) = (answering(before), answering(after));
+            let registered = |registry: &CompiledRegistry| {
+                registry
+                    .actions()
+                    .actions
+                    .iter()
+                    .find(|action| action.id == "register-site")
+                    .expect("the first Action")
+                    .definition_revision
+                    .clone()
+            };
+            assert_eq!(registered(&before), registered(&after), "{name}");
+            let list = activate(&[("A", &before), ("B", &after)]);
+            assert_eq!(
+                list.iter().any(|entry| entry.action_id == "register-site"),
+                continues,
+                "{name}"
+            );
+        }
+    }
+
+    /// The plan names an Action exactly when its own definition stays and the
+    /// rules around it do not.
+    #[test]
+    fn an_action_is_named_when_only_the_rules_around_it_change() {
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change, bool); 8] = [
+            ("nothing", |_| {}, false),
+            (
+                "own Action grant",
+                |project| {
+                    project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"][0]
+                        ["rowBoundaries"] = json!([{"field": "area", "claim": "area",
+                        "operator": "equals"}]);
+                },
+                true,
+            ),
+            (
+                "a profile that may use it now",
+                |project| {
+                    let permissions = &mut project["accessProfiles"];
+                    let granted = permissions["clerk"]["permissions"]["actions"].clone();
+                    permissions["auditor"]["permissions"]["actions"] = granted;
+                },
+                false,
+            ),
+            (
+                "unread field",
+                |project| *project = with_field(project.clone(), "note"),
+                false,
+            ),
+            (
+                "hook that informs",
+                |project| {
+                    push(
+                        &mut project["recordTypes"]["site"]["hooks"],
+                        json!({"id": "registered", "phase": "after", "trigger": "created",
+                            "projection": ["area"],
+                            "handler": {"type": "url", "destinationId": "partner"}}),
+                    );
+                },
+                false,
+            ),
+            (
+                "time zone",
+                |project| project["project"]["timezone"] = json!("Asia/Colombo"),
+                true,
+            ),
+            (
+                "own row boundary",
+                |project| {
+                    project["accessProfiles"]["clerk"]["permissions"]["records"][0]
+                        ["rowBoundaries"] = json!("unrestricted");
+                },
+                true,
+            ),
+            (
+                "another plan",
+                |project| {
+                    project["actions"]["register-site"]["plan"]["effects"][0]["set"]["area"] =
+                        json!({"value": "south"});
+                },
+                false,
+            ),
+        ];
+        let before = compile(&project());
+        for (name, change, named) in changes {
+            let mut project = project();
+            change(&mut project);
+            assert_eq!(
+                changed_rules_around_actions(&WriteRules::compiled(&before), &compile(&project)),
+                if named { &["register-site"][..] } else { &[] },
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn another_time_zone_holds_the_action() {
         let registry = compile(&project());
@@ -1014,8 +1406,7 @@ mod tests {
             (Some("Europe/Paris"), 0),
             (Some("Asia/Colombo"), 1),
         ] {
-            let list =
-                ActivationStep::new(("A", &in_zone(timezone)), ("B", &after)).continuations(&[]);
+            let list = ActivationStep::new(&in_zone(timezone), &after).continuations("A", "B", &[]);
             assert_eq!(list.len(), expected, "{timezone:?}");
         }
     }

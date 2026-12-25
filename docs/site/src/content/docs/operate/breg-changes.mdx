@@ -358,10 +358,12 @@ count as one release.
 **The answer does not cover commands that a client prepared before the activation.** A saved Action
 command is bound to the registry revision. That revision changes with the compiled registry. It also
 covers `generated/action-contracts.json` and its schema, which are not in the package, so no reason
-names a difference in them. After the revision changes, the client refuses the saved command before
-it sends it. A Coordinator run then stops with `prepared-command-mismatch`, or is held for a person
-when an earlier attempt has an unknown result. Settle such commands before you apply, also when the
-answer is yes.
+names a difference in them. After the revision changes, a client sends the saved command only if it
+supports [`continuesFrom`](../../reference/breg-api/#actions-in-metadata) and the new register
+lists the earlier revision there. Coordinator does so from v0.63.0. Otherwise the client refuses the
+command before it sends it: a Coordinator run then stops with `prepared-command-mismatch`, or is
+held for a person when an earlier attempt has an unknown result. Settle such commands before you
+apply, also when the answer is yes.
 
 | `breg.unattended.*` code | Why a person decides |
 | --- | --- |
@@ -435,8 +437,42 @@ any of it.
     a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own;
     crates/registry-breg/src/compiler.rs, compile_project (revision over canonical_inventory_bytes);
     crates/registry-breg/src/artifacts.rs, generate_artifacts;
-    crates/registry-breg-client/src/actions.rs, recover_action;
-    crates/registry-coordinator/src/breg_action.rs, ready. */}
+    crates/registry-breg-client/src/actions.rs, recover_action, recover_continued_action;
+    crates/registry-coordinator/src/breg_action.rs, current_action, ready. */}
+
+### Read what reaches open work without stopping it
+
+Some changes stop no open case and still matter for it. `plan` names two of them for a successor
+package. It blocks nothing for them, and they do not change `appliesUnattended`, so read them
+yourself:
+
+- **`newHookReceivers`** lists each hook that sends a receiver something it did not get from this
+  hook before. It names the destination, the Record type, Action or dataset of the hook, and each
+  added field with its classification. After the activation, open cases that write such a Record
+  send these fields too. A hook that moved to another destination or trigger, or has another
+  condition than before, is named with all its fields. A hook on reads sends no Record fields, but
+  who read which Record, and why: `readBy` names the access profiles whose reads it newly reports.
+  A hook on a Proposal or a statistical release sends a notice without Record fields.
+- **`changedRulesAroundActions`** lists the Actions that stay the same while something around them
+  changes for a profile that may use them before and after: its grant for the Action, the time
+  zone, or a rule of a Record type that the Action writes or checks, for example a row boundary, a
+  timer, or what a hook does under a principal. Open cases of other systems, such as Coordinator,
+  are not counted here. They go on under the new rule. To stop them, hold or cancel them first.
+
+`plan` does not see everything. It names the id of a destination and does not compare the address
+behind it, which stands in the runtime file. A field that a hook already sent and that gets a higher
+classification is not in the first list, but it is a reason for a person in the unattended answer. A
+new release can also treat the same register in another way: read its release notes.
+
+An Action that changes itself is not in the second list. Coordinator holds a run for it.
+`activeRulesUnreadable: true` means that this release cannot read the rules of the active package.
+`plan` then names every receiver with all its fields, and no Action.
+
+{/* Evidence: crates/registry-breg/src/activation_notice.rs, ActivationNotice, new_receiver;
+    crates/registry-breg/src/action_continuation.rs, changed_rules_around_actions;
+    crates/registry-bregctl/src/lib.rs, push_activation_notice;
+    crates/registry-bregctl/tests/provision_postgres.rs,
+    an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades. */}
 
 ### Read what a plan does to open work
 

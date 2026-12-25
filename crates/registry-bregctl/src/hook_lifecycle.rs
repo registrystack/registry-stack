@@ -513,7 +513,7 @@ fn sample_period_code(dataset: &registry_breg::model::CompiledStatisticalDataset
     }
 }
 
-fn trigger_name(trigger: EventTrigger) -> &'static str {
+pub(crate) fn trigger_name(trigger: EventTrigger) -> &'static str {
     match trigger {
         EventTrigger::Created => "created",
         EventTrigger::Patched => "patched",
