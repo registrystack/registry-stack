@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- BREAKING: protected state schema version 12 records the connection of each
+  step. There is no upgrade in place from v0.62.0 or any earlier version.
+  - Migration: finish the open cases on the old version, then `apply` to a new
+    namespace and database identity.
+- Coordinator works on up to 8 steps at the same time, so one service that hangs
+  holds up only the cases that need it. By default up to 4 steps call the same
+  product and up to 2 the same outside service, all outside services together get
+  at most 5 places, and one place stays for timers, choices and endings. Before,
+  one step ran at a time. Set `maximumConcurrentCalls` on a connection for
+  another number, for example `1` for a provider that takes one call at a time. It
+  is not part of the live run binding. `evidence` connections do not have it.
+- `check` warns with `coordinator.runtime.lanes` when
+  `database.pool.maximumConnections` is under 10, because fewer steps then run at
+  the same time, and when `maximumConcurrentCalls` is above what they allow.
+- The answer of a call that was out while `apply` ran is recorded. Before, the
+  run was held for a person. When `apply`, a restore hold or a restore review
+  comes just before a send, nothing is sent or recorded, and the step is taken
+  again. Before, it could be recorded as `deadline-reached`.
+- An outcome that could not be recorded because the database was away is recorded
+  again each second until the lease is taken over. A crash inside one step no
+  longer ends the service.
+- Metrics: the gauges `coordinator_connection_oldest_due_age_seconds` and
+  `coordinator_connection_running_steps` have a label `connection` with the names
+  from the runtime file. `coordinator_step_attempts_total` has the outcome
+  `crashed`, and `coordinator_metrics_sample_failures_total` the sample
+  `connections`.
 - After a crash or restart, a step whose worker stopped goes on by itself when no
   command of it is in doubt. Before, only reads did, and every wait, timer,
   choice, ending and unsent command stopped the run in `attention` with

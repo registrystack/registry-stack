@@ -122,6 +122,29 @@ pub enum CancelOutcome {
     MayHaveReachedReceiver,
 }
 
+/// Why the outcome of one send was not recorded in full. A worker that keeps
+/// the outcome of a send uses it to decide whether recording it once more can
+/// help.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum FinishError {
+    /// The database did not answer, refused a statement, or left the commit
+    /// unclear. The same finish may be repeated: the fence refuses it when the
+    /// first one did commit.
+    #[error("the database did not record the outcome")]
+    Unavailable,
+    /// The lease is gone, so this outcome can no longer be recorded.
+    #[error("the lease no longer holds this job")]
+    FenceLost,
+    /// The store refused the transaction or the outcome while the database
+    /// answered. The same finish is refused again.
+    #[error("the store refused the outcome")]
+    Refused,
+    /// The outcome is committed and its audit response is not. Repeating the
+    /// finish cannot write it.
+    #[error("the outcome is recorded without its audit response")]
+    Unaudited,
+}
+
 /// Why a fenced read of a leased job returned nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LeasedReadError<E> {
@@ -404,24 +427,57 @@ impl<S: DispatchStore> Dispatcher<S> {
         &self,
         maintenance: ClaimMaintenance,
     ) -> Result<Claim<S::Job>, DispatchError> {
+        self.claim_spawned(maintenance, None).await
+    }
+
+    /// Lease at most one due job as [`Self::claim_with_maintenance`] does, for
+    /// a consumer whose claim predicate names one value of its own. `values`
+    /// is bound as `$1`, a `text[]`, so one worker can leave out the jobs it
+    /// has no room for at this moment.
+    ///
+    /// A consumer whose predicate names `$1` claims through this method alone:
+    /// the other claim methods bind no value, and PostgreSQL refuses them.
+    ///
+    /// # Errors
+    ///
+    /// [`DispatchError::Unavailable`] on any refusal. Refusals an operator
+    /// must see are reported through [`DispatchStore::operational_event`].
+    pub async fn claim_with_values(
+        &self,
+        maintenance: ClaimMaintenance,
+        values: Vec<String>,
+    ) -> Result<Claim<S::Job>, DispatchError> {
+        self.claim_spawned(maintenance, Some(values)).await
+    }
+
+    async fn claim_spawned(
+        &self,
+        maintenance: ClaimMaintenance,
+        values: Option<Vec<String>>,
+    ) -> Result<Claim<S::Job>, DispatchError> {
         let context = self.inner.store.capture_context();
         let dispatcher = self.clone();
-        tokio::spawn(async move { dispatcher.claim_owned(&context, maintenance).await })
-            .await
-            .map_err(|_| DispatchError::Unavailable)?
+        tokio::spawn(async move {
+            dispatcher
+                .claim_owned(&context, maintenance, values.as_ref())
+                .await
+        })
+        .await
+        .map_err(|_| DispatchError::Unavailable)?
     }
 
     async fn claim_owned(
         &self,
         context: &S::Context,
         maintenance: ClaimMaintenance,
+        values: Option<&Vec<String>>,
     ) -> Result<Claim<S::Job>, DispatchError> {
         let mut client = self.inner.store.connection().await?;
         if maintenance == ClaimMaintenance::Run {
             client = self.run_maintenance(client, context).await?;
         }
         loop {
-            match self.claim_in_transaction(client, context).await? {
+            match self.claim_in_transaction(client, context, values).await? {
                 ControlFlow::Break(claim) => return Ok(claim),
                 ControlFlow::Continue(next) => client = next,
             }
@@ -491,6 +547,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         &self,
         mut client: DispatchConnection,
         context: &S::Context,
+        values: Option<&Vec<String>>,
     ) -> Result<ControlFlow<Claim<S::Job>, DispatchConnection>, DispatchError> {
         let store = &self.inner.store;
         // The lease counts from the start of this transaction.
@@ -501,8 +558,9 @@ impl<S: DispatchStore> Dispatcher<S> {
             return Err(DispatchError::Unavailable);
         }
         let mut committed = Committed::default();
+        let bound = values.map(|values| values as &(dyn ToSql + Sync));
         let row = transaction
-            .query_opt(&self.inner.statements.claim, &[])
+            .query_opt(&self.inner.statements.claim, bound.as_slice())
             .await
             .map_err(|_| {
                 self.refused(TransitionCode::ClaimSelectFailed);
@@ -924,12 +982,29 @@ impl<S: DispatchStore> Dispatcher<S> {
         job: &LeasedJob<S::Job>,
         sent: Sent<S::Detail>,
     ) -> Result<DispatchOutcome, DispatchError> {
+        self.finish_or_reason(job, sent)
+            .await
+            .map_err(|_| DispatchError::Unavailable)
+    }
+
+    /// Record what one send of a leased job did, as [`Self::finish`] does, and
+    /// say why when it was not recorded.
+    ///
+    /// # Errors
+    ///
+    /// The [`FinishError`] that names whether the same finish can still
+    /// succeed.
+    pub async fn finish_or_reason(
+        &self,
+        job: &LeasedJob<S::Job>,
+        sent: Sent<S::Detail>,
+    ) -> Result<DispatchOutcome, FinishError> {
         let context = self.inner.store.capture_context();
         let dispatcher = self.clone();
         let job = job.clone();
         tokio::spawn(async move { dispatcher.finish_owned(job, sent, &context).await })
             .await
-            .map_err(|_| DispatchError::Unavailable)?
+            .map_err(|_| FinishError::Refused)?
     }
 
     async fn finish_owned(
@@ -937,59 +1012,35 @@ impl<S: DispatchStore> Dispatcher<S> {
         job: LeasedJob<S::Job>,
         sent: Sent<S::Detail>,
         context: &S::Context,
-    ) -> Result<DispatchOutcome, DispatchError> {
+    ) -> Result<DispatchOutcome, FinishError> {
         let store = &self.inner.store;
-        let mut client = store.connection().await?;
-        let transaction = client.transaction().await?;
-        match &sent.outcome {
-            SendOutcome::Accepted { .. } | SendOutcome::Permanent { .. } => {
-                store
-                    .verify_finish_transaction(&transaction, &job, &sent)
-                    .await?;
-            }
-            SendOutcome::MaybeSent | SendOutcome::Transient { .. } => {
-                store.verify_transaction(&transaction).await?;
-            }
-        }
-        let next = match &sent.outcome {
-            SendOutcome::Accepted { .. } => Next::Delivered,
-            SendOutcome::Permanent { .. } => Next::DeadLettered,
-            SendOutcome::MaybeSent => {
-                after_uncertain(&transaction, &job.policy, job.attempt).await?
-            }
-            SendOutcome::Transient { retry_after } => {
-                after_failure(&transaction, &job.policy, job.attempt, *retry_after).await?
+        let mut client = store
+            .connection()
+            .await
+            .map_err(|_| FinishError::Unavailable)?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|_| FinishError::Unavailable)?;
+        let next = match self.write_finish(&transaction, &job, &sent).await {
+            Ok(Some(next)) => next,
+            Ok(None) => return Err(FinishError::FenceLost),
+            // A failed statement leaves the transaction unusable, and a lost
+            // session answers nothing. A transaction that still answers means
+            // that the store itself refused.
+            Err(_) => {
+                return Err(match transaction.batch_execute("SELECT 1").await {
+                    Ok(()) => FinishError::Refused,
+                    Err(_) => FinishError::Unavailable,
+                });
             }
         };
-        let next = self
-            .hold_after_earlier_uncertain(&transaction, &job, next)
-            .await?;
         let disposition = next.disposition();
-        store
-            .write_attempt(
-                &transaction,
-                &job,
-                AttemptAudit::Finished {
-                    sent: &sent,
-                    disposition,
-                },
-            )
-            .await?;
-        let columns = store.finished_columns(&job, &sent, disposition)?;
-        let changed = self
-            .transition(&transaction, job.fence(), next, &columns, false)
-            .await?;
-        if changed != 1 {
-            return Err(DispatchError::Unavailable);
-        }
-        store
-            .after_finished(&transaction, &job, disposition)
-            .await?;
         if let Err(error) = transaction.commit().await {
             give_up(client, &error);
             match self.attempt_finished_committed(&job, disposition).await {
                 Some(true) => {}
-                Some(false) => return Err(DispatchError::Unavailable),
+                Some(false) => return Err(FinishError::Unavailable),
                 None => {
                     let _ = store
                         .record_attempt_audit(
@@ -1000,7 +1051,7 @@ impl<S: DispatchStore> Dispatcher<S> {
                             context,
                         )
                         .await;
-                    return Err(DispatchError::Unavailable);
+                    return Err(FinishError::Unavailable);
                 }
             }
         }
@@ -1013,8 +1064,67 @@ impl<S: DispatchStore> Dispatcher<S> {
                 },
                 context,
             )
-            .await?;
+            .await
+            .map_err(|_| FinishError::Unaudited)?;
         Ok(next.outcome())
+    }
+
+    /// Everything a finish writes before its commit, or `None` when the fence
+    /// matched no row.
+    async fn write_finish(
+        &self,
+        transaction: &Transaction<'_>,
+        job: &LeasedJob<S::Job>,
+        sent: &Sent<S::Detail>,
+    ) -> Result<Option<Next>, DispatchError> {
+        let store = &self.inner.store;
+        match &sent.outcome {
+            SendOutcome::Accepted { .. } | SendOutcome::Permanent { .. } => {
+                store
+                    .verify_finish_transaction(transaction, job, sent)
+                    .await?;
+            }
+            SendOutcome::MaybeSent | SendOutcome::Transient { .. } => {
+                store.verify_transaction(transaction).await?;
+            }
+        }
+        // A finish that is repeated after its commit landed, or after the lapse
+        // was recovered, stops here. The store's own statements could fail on
+        // what the first one wrote, and a failed statement says nothing about
+        // the fence.
+        if !self.fence_holds(transaction, job.fence()).await? {
+            return Ok(None);
+        }
+        let next = match &sent.outcome {
+            SendOutcome::Accepted { .. } => Next::Delivered,
+            SendOutcome::Permanent { .. } => Next::DeadLettered,
+            SendOutcome::MaybeSent => {
+                after_uncertain(transaction, &job.policy, job.attempt).await?
+            }
+            SendOutcome::Transient { retry_after } => {
+                after_failure(transaction, &job.policy, job.attempt, *retry_after).await?
+            }
+        };
+        let next = self
+            .hold_after_earlier_uncertain(transaction, job, next)
+            .await?;
+        let disposition = next.disposition();
+        store
+            .write_attempt(
+                transaction,
+                job,
+                AttemptAudit::Finished { sent, disposition },
+            )
+            .await?;
+        let columns = store.finished_columns(job, sent, disposition)?;
+        let changed = self
+            .transition(transaction, job.fence(), next, &columns, false)
+            .await?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        store.after_finished(transaction, job, disposition).await?;
+        Ok(Some(next))
     }
 
     /// Hold `unknown` a job that `next` would dead-letter or expire after a
@@ -1876,6 +1986,44 @@ impl<S: DispatchStore> Dispatcher<S> {
     /// Write one lease-ending transition under `fence`, with the consumer's
     /// extra columns. `lapsed` additionally requires the lease to have
     /// expired, so recovery never takes over a live lease.
+    /// Whether `fence` still names the leased job. The lease may have lapsed, as
+    /// long as nobody recovered it.
+    ///
+    /// This takes no lock: a consumer may lock a row of its own before the job
+    /// row elsewhere, and `transition` compares the fence again as it writes.
+    async fn fence_holds(
+        &self,
+        transaction: &Transaction<'_>,
+        fence: Fence<'_>,
+    ) -> Result<bool, DispatchError> {
+        let table = &self.inner.table;
+        let statement = format!(
+            "SELECT 1 FROM {qualified}
+              WHERE {id} = $1
+                AND {part} = $2
+                AND generation = $3
+                AND attempt = $4
+                AND lease_token = $5
+                AND state = 'leased'",
+            qualified = table.qualified(),
+            id = table.id_column(),
+            part = table.part_column(),
+        );
+        let row = transaction
+            .query_opt(
+                &statement,
+                &[
+                    &fence.id,
+                    &fence.part,
+                    &fence.generation,
+                    &fence.attempt,
+                    &fence.lease_token,
+                ],
+            )
+            .await?;
+        Ok(row.is_some())
+    }
+
     async fn transition(
         &self,
         transaction: &Transaction<'_>,

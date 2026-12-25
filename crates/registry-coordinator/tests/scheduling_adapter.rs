@@ -361,6 +361,7 @@ async fn fixture(
         "bookings".into(),
         ConnectionConfig::Scheduling(Box::new(
             registry_coordinator::runtime::SchedulingConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: scheduling.uri().parse().unwrap(),
                 authorization: auth,
                 observation_authorization,

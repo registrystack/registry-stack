@@ -3628,3 +3628,116 @@ fn a_verification_key_the_receiver_cannot_use_is_refused_at_startup() {
     assert!(advice.contains(TRIGGER_KEY_PATH));
     assert!(advice.contains("5 bytes"));
 }
+
+/// How many steps may call a connection at once is a setting of the worker.
+/// A live run does not hold it.
+#[test]
+fn the_calls_at_once_are_bounded_and_stay_outside_the_identity() {
+    let example = |text: &str, name: &'static str| {
+        let document = yaml_value(text).unwrap();
+        let connection = document["connections"][name].clone();
+        assert!(!connection.is_null(), "{name}");
+        (document, name, connection)
+    };
+    let decision =
+        include_str!("../../../products/coordinator/examples/decision-follow-up/runtime.yaml");
+    let directory =
+        include_str!("../../../products/coordinator/examples/external-directory/runtime.yaml");
+    let function = json!({
+        "type":"service-function", "baseUrl":"http://127.0.0.1:9020/",
+        "function":"draft-notice",
+        "authorization":{
+            "tokenEndpoint":"http://127.0.0.1:8090/token",
+            "clientAssertionAudience":"http://127.0.0.1:8090",
+            "clientId":"coordinator-functions",
+            "signingKeyRef":"secret:file/function-client-key",
+            "resource":"urn:example:notice-functions", "scopes":["functions:invoke"]
+        },
+        "responseSchema":{"type":"object"}
+    });
+    for ((document, name, connection), maximum) in [
+        (example(RUNTIME, "applications"), 7),
+        (example(RUNTIME, "notices"), 7),
+        (example(REVIEW_RUNTIME, "review"), 7),
+        (example(SCHEDULING_RUNTIME, "bookings"), 7),
+        (example(directory, "directory"), 5),
+        (example(decision, "assessor"), 5),
+        ((yaml_value(RUNTIME).unwrap(), "functions", function), 5),
+    ] {
+        let with = |calls: Option<Value>| {
+            let mut document = document.clone();
+            document["connections"][name] = connection.clone();
+            if let Some(calls) = calls {
+                document["connections"][name]["maximumConcurrentCalls"] = calls;
+            }
+            document.to_string()
+        };
+        let identity = load(&with(None)).unwrap().binding_digest().unwrap();
+        for calls in [1, maximum] {
+            assert_eq!(
+                load(&with(Some(json!(calls))))
+                    .unwrap()
+                    .binding_digest()
+                    .unwrap(),
+                identity,
+                "{name} {calls}"
+            );
+        }
+        for calls in [json!(0), json!(maximum + 1), json!("2")] {
+            let error = refused(&with(Some(calls.clone())));
+            assert!(
+                error
+                    .diagnostics
+                    .iter()
+                    .any(|finding| finding.path
+                        == format!("/connections/{name}/maximumConcurrentCalls")),
+                "{name} {calls}: {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn check_warns_when_the_pool_leaves_too_few_lanes() {
+    let warnings = |pool: Option<u32>, calls: Option<u32>| {
+        let mut document = yaml_value(RUNTIME).unwrap();
+        if let Some(pool) = pool {
+            document["database"]["pool"] = json!({"maximumConnections":pool});
+        }
+        if let Some(calls) = calls {
+            document["connections"]["applications"]["maximumConcurrentCalls"] = json!(calls);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        fs::write(&path, document.to_string()).unwrap();
+        RuntimeConfig::check_file(&path, false)
+            .diagnostics
+            .into_iter()
+            .filter(|finding| finding.code == "coordinator.runtime.lanes")
+            .inspect(|finding| {
+                assert_eq!(finding.severity, registry_platform_yaml::Severity::Warning);
+            })
+            .map(|finding| (finding.path, finding.message, finding.suggested_action))
+            .collect::<Vec<_>>()
+    };
+    assert!(warnings(None, None).is_empty());
+    assert!(warnings(Some(10), Some(7)).is_empty());
+
+    let pool = "/database/pool/maximumConnections";
+    let small = warnings(Some(9), None);
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0].0, pool);
+    assert!(small[0].1.contains("at most 7 steps"), "{small:?}");
+    // With two lanes one outside call can hold every step that calls a product.
+    let smallest = warnings(Some(4), None);
+    assert!(smallest[0].1.contains("at most 2 steps"), "{smallest:?}");
+    assert_ne!(small[0].2, smallest[0].2);
+
+    let written = warnings(Some(6), Some(5));
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        written[0].0,
+        "/connections/applications/maximumConcurrentCalls"
+    );
+    assert!(written[0].1.contains("at most 3 steps"), "{written:?}");
+}

@@ -1086,7 +1086,9 @@ async fn open_named(
     let store = if migration {
         store
     } else {
-        store.with_workflows_digest(workflows_digest(d)?)
+        store
+            .with_workflows_digest(workflows_digest(d)?)
+            .with_connections(runtime.connections.keys().cloned())
     };
     Ok(Arc::new(store))
 }

@@ -18,6 +18,7 @@ pub mod evidence;
 pub mod external_http;
 mod follow_check;
 mod functions;
+mod lanes;
 mod mapping_check;
 pub mod operations;
 mod outbound;

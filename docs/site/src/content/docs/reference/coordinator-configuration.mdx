@@ -1602,6 +1602,25 @@ See the [deployment runbook](../../operate/coordinator/) for `deployment` settin
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs ConnectionConfig. */}
 
+### Calls at the same time
+
+`maximumConcurrentCalls` says how many steps may call one connection at the same time. Every connection type except `evidence` has it.
+
+| Connection | Default | Allowed |
+| --- | --- | --- |
+| `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling` | 4 | 1 to 7 |
+| `external-http`, `service-function`, `evaluation` | 2 | 1 to 5 |
+
+- The number holds for one connection in one `coordinator` process, not for a server. Two connections to the same server count apart.
+- Set it to `1` for a provider that should get one call at a time. This limits what Coordinator sends, not what the provider is still working on: after a time-out, a crash or a restart it can still work on the call before. A second connection or a second `coordinator` process also sends its own calls.
+- It is not part of the live run binding, so you can change it while runs are open. Restart Coordinator afterwards.
+- A larger number than [the places that Coordinator has](../../operate/coordinator/#steps-at-the-same-time) is allowed and has no further effect. `check` then warns with `coordinator.runtime.lanes`.
+
+{/* Evidence: crates/registry-coordinator/src/runtime.rs ProductCalls, OutsideCalls, is_outside, written_concurrent_calls;
+    crates/registry-coordinator/src/lanes.rs warnings;
+    crates/registry-coordinator/tests/runtime_config.rs the_calls_at_once_are_bounded_and_stay_outside_the_identity,
+    check_warns_when_the_pool_leaves_too_few_lanes. */}
+
 ### Evidence connections
 
 Use `type: evidence` only for controlled tests with synthetic data.

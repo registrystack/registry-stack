@@ -689,7 +689,10 @@ impl Store {
             if code == Some(NOTICE_UNCONFIRMED) {
                 self.stop_repeating(job.key.id(), wait, visit).await?;
             }
+            // A restart may already have been prepared while the message went
+            // out. Its reservation passed the full check before the send.
             let news = self
+                .recording()
                 .record_reminder(
                     job.key.id(),
                     wait,
@@ -889,19 +892,21 @@ impl Store {
         receipt: Option<&Value>,
         state: &str,
     ) -> std::result::Result<(), DispatchError> {
-        self.record_reminder(
-            job.key.id(),
-            job.key.part(),
-            visit,
-            receipt,
-            state,
-            Some(Attempt {
-                lease: job.fence().lease_token,
-                repeated: false,
-                code: None,
-            }),
-        )
-        .await?;
+        // As for a notice, the reservation passed the full check.
+        self.recording()
+            .record_reminder(
+                job.key.id(),
+                job.key.part(),
+                visit,
+                receipt,
+                state,
+                Some(Attempt {
+                    lease: job.fence().lease_token,
+                    repeated: false,
+                    code: None,
+                }),
+            )
+            .await?;
         Ok(())
     }
 

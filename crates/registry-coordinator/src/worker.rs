@@ -1552,7 +1552,7 @@ impl Worker {
                         let ready_at = tokio::time::Instant::now();
                         let permit = match self
                             .store
-                            .before_io(job, request.operation.has_dispatch_risk())
+                            .before_send(job, request.operation.has_dispatch_risk())
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
                         {

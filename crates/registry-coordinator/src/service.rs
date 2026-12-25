@@ -3,6 +3,7 @@ use crate::{
     adapters::HttpAdapters,
     calendar_trigger, deployment,
     http::{self, HttpState},
+    lanes::{LanePlan, Lanes},
     metrics,
     protocol::AdapterSet,
     runtime::RuntimeConfig,
@@ -24,7 +25,7 @@ use tokio::{sync::watch, time::Instant};
 // Full schema/role inspection is an operator health check. Each worker
 // transaction still verifies package activation and key custody before I/O.
 const DEPLOYMENT_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long a stop waits for the attempt in flight and the requests being
+/// How long a stop waits for the attempts in flight and the requests being
 /// answered: one attempt plus the finalization allowance its lease carries,
 /// so an attempt that began just before the stop can still record its outcome.
 const SHUTDOWN_GRACE: Duration = ATTEMPT_TIMEOUT.saturating_add(LEASE_FINALIZATION_ALLOWANCE);
@@ -164,7 +165,11 @@ async fn serve(
     }
     let adapters: Arc<dyn AdapterSet> =
         Arc::new(HttpAdapters::with_event_keys(&runtime, event_keys)?);
-    let worker = Worker::new(store.clone(), adapters.clone());
+    let lanes = Lanes::new(
+        Worker::new(store.clone(), adapters.clone()),
+        store.clone(),
+        LanePlan::new(&runtime),
+    )?;
     let listener = tokio::net::TcpListener::bind(d.listener.bind.socket_addr())
         .await
         .map_err(|_| {
@@ -236,10 +241,10 @@ async fn serve(
     let sweeps = async {
         tokio::join!(calendar, held_runs);
     };
-    let worker = worker_loop(
+    let polls = worker_loop(
         poll_interval,
         recovery_only,
-        stopped,
+        stopped.clone(),
         || async {
             // Every mode runs this check, so none needs a timer of its own.
             store.stops().write_held_back(false);
@@ -247,8 +252,9 @@ async fn serve(
                 .await
                 .map(|_| ())
         },
-        || worker.tick(),
+        || lanes.tick(poll_interval, stop_requested(stopped.clone())),
     );
+    let worker = finish_lanes(polls, lanes.drain());
     tracing::info!(
         listener = %d.listener.bind.socket_addr(),
         metrics_listener = d.metrics_listener.is_some(),
@@ -256,6 +262,54 @@ async fn serve(
         "serving Registry Coordinator"
     );
     serve_until(server, alongside(worker, sweeps), shutdown, stop).await
+}
+
+/// Run the worker loop, and let the lanes finish whatever ends it: an attempt
+/// that was sent already must record its outcome. After a stop the caller
+/// bounds the wait. After an error, or a panic of the loop itself, nobody else
+/// does, so the lanes get [`SHUTDOWN_GRACE`].
+async fn finish_lanes(
+    polls: impl Future<Output = Result<()>>,
+    drain: impl Future<Output = ()>,
+) -> Result<()> {
+    let ended = caught(polls).await.unwrap_or_else(|()| {
+        Err(CoordinatorError::new(
+            "worker-unavailable",
+            "the loop of the durable worker crashed",
+        )
+        .suggest("start the service again; a step that was interrupted is recovered once its lease expires"))
+    });
+    match ended {
+        Ok(()) => drain.await,
+        Err(_) => {
+            if tokio::time::timeout(SHUTDOWN_GRACE, drain).await.is_err() {
+                warn_unfinished();
+            }
+        }
+    }
+    ended
+}
+
+/// The output of `future`, or `Err` when it panicked.
+async fn caught<T>(future: impl Future<Output = T>) -> std::result::Result<T, ()> {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(move |context| {
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            future.as_mut().poll(context)
+        }));
+        match polled {
+            Ok(polled) => polled.map(Ok),
+            Err(_) => std::task::Poll::Ready(Err(())),
+        }
+    })
+    .await
+}
+
+fn warn_unfinished() {
+    tracing::warn!(
+        grace_seconds = SHUTDOWN_GRACE.as_secs(),
+        "stopped with work still in flight; an unfinished attempt is recovered once its lease expires"
+    );
 }
 
 /// Run the worker loop and the sweeps together, as one part of the service. A
@@ -359,11 +413,12 @@ async fn pause(delay: Duration, stopped: &watch::Receiver<bool>) -> bool {
 
 /// Run the listener and the worker until `shutdown` resolves, then stop both:
 /// the listener accepts no new connection and answers the requests it holds,
-/// and the worker leases nothing more and finishes the attempt in flight. Both
+/// and the worker leases nothing more and finishes the attempts in flight. Both
 /// get [`SHUTDOWN_GRACE`]. An attempt still unfinished after it keeps its lease
 /// until the lease expires, and Dispatch recovers it as it recovers the attempt
 /// of a worker that crashed. Either one stopping before `shutdown` ends the
-/// service with its result.
+/// service with its result. A listener that is lost stops the worker first, with
+/// the same grace. A worker that ends has finished its attempts by itself.
 async fn serve_until(
     server: impl Future<Output = Result<()>>,
     worker: impl Future<Output = Result<()>>,
@@ -372,7 +427,13 @@ async fn serve_until(
 ) -> Result<()> {
     tokio::pin!(server, worker, shutdown);
     tokio::select! {
-        result = &mut server => return result,
+        result = &mut server => {
+            stop.send_replace(true);
+            if tokio::time::timeout(SHUTDOWN_GRACE, &mut worker).await.is_err() {
+                warn_unfinished();
+            }
+            return result;
+        }
         result = &mut worker => return result,
         () = &mut shutdown => {}
     }
@@ -391,10 +452,7 @@ async fn serve_until(
             worked?;
             tracing::info!("stopped");
         }
-        Err(_) => tracing::warn!(
-            grace_seconds = SHUTDOWN_GRACE.as_secs(),
-            "stopped with work still in flight; an unfinished attempt is recovered once its lease expires"
-        ),
+        Err(_) => warn_unfinished(),
     }
     Ok(())
 }
@@ -428,6 +486,11 @@ fn retry_delay(failures: u32) -> Duration {
 // loop before the next poll or at its next pause; a poll or check already
 // running finishes first. The loop then returns `Ok(())`, the only way it
 // returns without an error.
+//
+// A poll sends the step it claims in a lane and does not wait for it. A lane
+// that could not record its attempt fails a later poll, so the full check runs
+// for it too. It does not lengthen the pause: lanes that end one after another
+// would otherwise keep every other case waiting.
 async fn worker_loop<C, CF, W, WF>(
     poll_interval: Duration,
     recovery_only: bool,
@@ -474,7 +537,11 @@ where
             match tick().await {
                 Ok(worked) => did_work = worked,
                 Err(error) => {
-                    failures = failures.saturating_add(1);
+                    failures = if error.code == crate::lanes::LANE_FAILED {
+                        failures.max(1)
+                    } else {
+                        failures.saturating_add(1)
+                    };
                     let delay = retry_delay(failures);
                     tracing::warn!(
                         code = %error.code,
@@ -802,6 +869,45 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
     }
 
+    /// Ten lanes that fail one after another each ask for a check. The next
+    /// claim comes a second later each time, not after a growing pause.
+    #[tokio::test(start_paused = true)]
+    async fn failed_lanes_do_not_lengthen_the_pause_of_the_others() {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let claimed = Arc::new(tokio::sync::Notify::new());
+        let begun = Instant::now();
+        let task = tokio::spawn(worker_loop(
+            Duration::from_millis(100),
+            false,
+            running(),
+            {
+                let checks = checks.clone();
+                move || {
+                    increment(&checks);
+                    std::future::ready(Ok(()))
+                }
+            },
+            {
+                let (ticks, claimed) = (ticks.clone(), claimed.clone());
+                move || {
+                    let tick = ticks.fetch_add(1, Ordering::SeqCst) + 1;
+                    std::future::ready(if tick <= 10 {
+                        Err(refusal(crate::lanes::LANE_FAILED))
+                    } else {
+                        claimed.notify_one();
+                        Ok(false)
+                    })
+                }
+            },
+        ));
+        claimed.notified().await;
+        assert_eq!(begun.elapsed(), Duration::from_secs(10));
+        assert_eq!(checks.load(Ordering::SeqCst), 10);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_unreachable_database_holds_every_tick_until_the_deployment_is_confirmed() {
         let checks = Arc::new(AtomicUsize::new(0));
@@ -1046,6 +1152,92 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+    }
+
+    /// A listener that is lost ends the service, but not before the attempts in
+    /// flight had their time.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_listener_lets_the_worker_finish() {
+        let (stop, stopped) = watch::channel(false);
+        let begun = Instant::now();
+        let finished = Arc::new(AtomicBool::new(false));
+        let error = serve_until(
+            std::future::ready(Err(refusal("listener-unavailable"))),
+            async {
+                stop_requested(stopped).await;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                finished.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            std::future::pending(),
+            stop,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "listener-unavailable");
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(begun.elapsed(), Duration::from_secs(4));
+
+        let (stop, _stopped) = watch::channel(false);
+        let begun = Instant::now();
+        serve_until(
+            std::future::ready(Err(refusal("listener-unavailable"))),
+            std::future::pending(),
+            std::future::pending(),
+            stop,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lanes_finish_whatever_ends_the_loop() {
+        let drain = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+        let begun = Instant::now();
+        finish_lanes(std::future::ready(Ok(())), drain(40))
+            .await
+            .unwrap();
+        assert_eq!(
+            begun.elapsed(),
+            Duration::from_secs(40),
+            "the caller bounds a stop"
+        );
+
+        let begun = Instant::now();
+        let error = finish_lanes(
+            std::future::ready(Err(refusal("activation-changed"))),
+            drain(4),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "activation-changed");
+        assert_eq!(begun.elapsed(), Duration::from_secs(4));
+
+        let begun = Instant::now();
+        finish_lanes(
+            std::future::ready(Err(refusal("activation-changed"))),
+            drain(40),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_crash_of_the_loop_ends_the_service_after_its_lanes() {
+        let begun = Instant::now();
+        let error = finish_lanes(
+            async {
+                tokio::task::yield_now().await;
+                panic!("synthetic crash of the worker loop");
+            },
+            tokio::time::sleep(Duration::from_secs(4)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "worker-unavailable");
+        assert_eq!(begun.elapsed(), Duration::from_secs(4));
     }
 
     #[tokio::test(start_paused = true)]

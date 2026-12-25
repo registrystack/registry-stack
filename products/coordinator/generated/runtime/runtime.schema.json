@@ -210,6 +210,14 @@
             "baseUrl": {
               "$ref": "#/$defs/Url"
             },
+            "maximumConcurrentCalls": {
+              "default": 4,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
             "profile": {
               "$ref": "#/$defs/ExternalId"
             },
@@ -253,6 +261,14 @@
               "$ref": "#/$defs/ReviewCompletionConfig",
               "description": "Authenticated minimized wake-ups; omission uses polling only."
             },
+            "maximumConcurrentCalls": {
+              "default": 4,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
             "producer": {
               "$ref": "#/$defs/LocalId"
             },
@@ -295,6 +311,14 @@
             "baseUrl": {
               "$ref": "#/$defs/Url"
             },
+            "maximumConcurrentCalls": {
+              "default": 4,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
             "type": {
               "const": "messaging",
               "type": "string"
@@ -319,6 +343,14 @@
             "checkoutBaseUrl": {
               "$ref": "#/$defs/Url",
               "description": "Opt in to owner-only checkout for an active simulator collection."
+            },
+            "maximumConcurrentCalls": {
+              "default": 4,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
             },
             "paymentConnection": {
               "$ref": "#/$defs/LocalId",
@@ -384,6 +416,14 @@
             "baseUrl": {
               "$ref": "#/$defs/Url"
             },
+            "maximumConcurrentCalls": {
+              "default": 4,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
             "observationAuthorization": {
               "$ref": "#/$defs/AuthorizationConfig",
               "description": "Ordinary receipt reads under the original owner, without taskAuthority."
@@ -427,6 +467,14 @@
             "commandPath": {
               "$ref": "#/$defs/ExternalId",
               "description": "The one exact relative path that `external.command/v1` may POST to.\nOmission keeps the connection read-only."
+            },
+            "maximumConcurrentCalls": {
+              "default": 2,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
             },
             "maximumResponseBytes": {
               "default": 65536,
@@ -503,6 +551,14 @@
               "$ref": "#/$defs/SecretReference",
               "description": "A static key only the function host accepts, sent as the bearer token.\n`rstack dev` generates one for each run; an operator recipe supplies\nits own. Exactly one of `authorization` and `hostKeyRef` is required."
             },
+            "maximumConcurrentCalls": {
+              "default": 2,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            },
             "maximumResponseBytes": {
               "default": 65536,
               "format": "uint64",
@@ -543,6 +599,14 @@
             "baseUrl": {
               "$ref": "#/$defs/Url",
               "pattern": "^[^\\s\\\\]+$"
+            },
+            "maximumConcurrentCalls": {
+              "default": 2,
+              "description": "How many steps may call this connection at the same time. It decides only\nhow work is shared out, so it stays outside the binding digest.",
+              "format": "uint32",
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
             },
             "maximumRequestBytes": {
               "default": 65536,

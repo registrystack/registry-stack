@@ -202,6 +202,7 @@ The runtime role must have no superuser privileges, row-level security bypass or
 It must have no `TRIGGER` privilege and cannot own or create schema objects.
 `apply`, `deployment-status` and startup enforce these restrictions.
 Size PostgreSQL `max_connections` for 10 pooled sessions per `coordinator` process by default (or the configured `database.pool.maximumConnections`).
+Keep at least 10. With fewer, Coordinator [works on fewer steps at the same time](#steps-at-the-same-time), and `check` warns with `coordinator.runtime.lanes`.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs secret_providers, state_keys, active_state_key;
     crates/registry-coordinator/src/provision.rs load;
@@ -241,11 +242,11 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --o
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deployment-status
 ```
 
-`apply` uses `database.migrationUrlRef` to create schema version 11 in a new namespace.
+`apply` uses `database.migrationUrlRef` to create schema version 12 in a new namespace.
 It verifies pinned packages, grants runtime privileges, registers state key versions permanently and records the activation.
 It refuses earlier layouts and incomplete activation history.
-There is no upgrade in place from v0.61.0 or any earlier version, and its running cases do not continue.
-[Finish them on the old version first](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620).
+There is no upgrade in place from v0.62.0 or any earlier version, and its running cases do not continue.
+[Finish them on the old version first](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0630).
 
 Confirm `deployment-status` passes before starting the service. With `--format json`, look for `status: complete` and `outcome: checked`.
 Both `deployment-status` and the service use only `database.runtimeUrlRef`.
@@ -291,6 +292,27 @@ See the [Coordinator API reference](../../reference/apis/registry-coordinator/) 
     crates/registry-coordinator/src/store.rs SCHEMA_VERSION, schema-version;
     crates/registry-coordinator/src/service.rs recovery_only, SHUTDOWN_GRACE, worker loop resumed, store-unavailable;
     crates/registry-coordinator/src/http.rs /health, /ready, activationReady, auditReady, heldRunCount. */}
+
+### Steps at the same time
+
+Coordinator works on up to 8 steps at the same time, so one service that hangs holds up only the cases that need it. Two or more that hang at the same time can hold up others.
+These numbers apply to one `coordinator` process:
+
+- At most 4 steps call the same product at the same time, and at most 2 the same outside service. Outside services are the connections of type `external-http`, `service-function` and `evaluation`. Set another number with [`maximumConcurrentCalls`](../../reference/coordinator-configuration/#calls-at-the-same-time).
+- All outside services together get at most 5 of the 8. One place always stays free for steps that call nobody, such as timers, choices and endings.
+- The number of steps is `database.pool.maximumConnections` less 2, at least 2 and at most 8. With fewer than 5 connections, one outside service that hangs can hold up every step that calls a product.
+- Coordinator takes the step that has waited longest. It keeps no share for a workflow, so a workflow with very many cases can delay the others that use the same product.
+- A reminder to an office goes out while Coordinator looks after its review, so it counts for the Casework connection. If Messaging hangs, each reminder holds one of these places for up to 10 seconds.
+
+`apply` can run while calls are out. The old process records the answers of the calls that it sent, and starts nothing more.
+A step that had not sent anything is done again by the process that you start next.
+A crash inside one step is counted as `crashed` in `coordinator_step_attempts_total` and ends only that step. Its lease lapses, and [the same rules as after a kill](#recover-a-run) apply.
+
+{/* Evidence: crates/registry-coordinator/src/lanes.rs LanePlan, warnings, ended;
+    crates/registry-coordinator/src/store.rs lane_dispatchers, recording, before_io;
+    crates/registry-coordinator/tests/support/lanes_postgres.rs a_service_that_never_answers_holds_only_its_own_cases,
+    hanging_outside_services_leave_lanes_for_the_products, an_answer_is_recorded_after_the_packages_in_force_changed,
+    hanging_reminders_delay_new_reviews_but_do_not_stop_them, two_hanging_products_can_hold_up_a_third, a_crash_in_one_lane_leaves_the_others_alone. */}
 
 ### Held runs
 
@@ -500,34 +522,37 @@ Existing runs keep their admitted rules.
 ## Watch metrics
 
 Scrape `http://<metrics-bind>/metrics` (Prometheus text, `Cache-Control: no-store`).
-Every label is closed and carries no workflow, run, or caller identifiers.
+No label carries a workflow, run, or caller identifier. Every label is closed, except `connection`: it has the names under `connections` in your runtime file.
 
 | Series | Type | Labels |
 | --- | --- | --- |
 | `coordinator_runs_admitted_total` | counter | none |
 | `coordinator_runs_finished_total` | counter | `state`: `finished`, `failed`, `cancelled`, `cancelled-after-effect`, `expired` |
-| `coordinator_step_attempts_total` | counter | `outcome`: `accepted`, `transient`, `permanent`, `maybe-sent`, `unavailable` |
+| `coordinator_step_attempts_total` | counter | `outcome`: `accepted`, `transient`, `permanent`, `maybe-sent`, `unavailable`, `crashed` |
 | `coordinator_authentication_refusals_total` | counter | `reason`: `refused`, `policy`, `unavailable` |
 | `coordinator_request_refusals_total` | counter | `check`: 45 closed check names |
-| `coordinator_metrics_sample_failures_total` | counter | `sample`: `dispatch-queue`, `run-holds` |
+| `coordinator_metrics_sample_failures_total` | counter | `sample`: `dispatch-queue`, `run-holds`, `connections` |
 | `coordinator_dispatch_jobs` | gauge | `state`: `pending`, `leased`, `unknown` |
 | `coordinator_runs_attention` | gauge | `reason`: `definition-refused`, `other` |
 | `coordinator_runs_restore_review_required` | gauge | none |
 | `coordinator_hold_active` | gauge | `hold`: `restore`, `admissions` |
 | `coordinator_oldest_due_age_seconds` | gauge | none |
 | `coordinator_withdrawals_unconfirmed` | gauge | none |
+| `coordinator_connection_oldest_due_age_seconds` | gauge | `connection` |
+| `coordinator_connection_running_steps` | gauge | `connection` |
 
 Counters are per process and reset on restart.
-Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`, `coordinator_withdrawals_unconfirmed`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
+Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`, `coordinator_withdrawals_unconfirmed`, `coordinator_connection_oldest_due_age_seconds`, `coordinator_connection_running_steps`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
 When a database query fails or times out, those gauges are omitted rather than zeroed and `coordinator_metrics_sample_failures_total` increments: alert on both high gauge values and missing gauge samples.
 `coordinator_oldest_due_age_seconds` counts only claimable steps (excluding held, cancelled, restore-review, or erased runs).
+`coordinator_connection_oldest_due_age_seconds` says for each connection how long the oldest step that needs it has been due. If it grows for one connection and stays low for the others, look at that service first. `coordinator_connection_running_steps` says how many steps call it now, for all `coordinator` processes together. The limits count for each process.
 `coordinator_withdrawals_unconfirmed` counts review withdrawals that failed ten times and are still sent again. These runs are not held, so alert when it stays above zero ([Unconfirmed withdrawals](#unconfirmed-withdrawals)).
 
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,
     coordinator_step_attempts_total, coordinator_authentication_refusals_total, coordinator_request_refusals_total,
     coordinator_metrics_sample_failures_total, coordinator_dispatch_jobs, coordinator_runs_attention,
     coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_oldest_due_age_seconds,
-    coordinator_withdrawals_unconfirmed;
+    coordinator_withdrawals_unconfirmed, coordinator_connection_oldest_due_age_seconds, coordinator_connection_running_steps;
     crates/registry-coordinator/src/store.rs run_holds. */}
 
 ### Find stopped runs in the service log
@@ -1093,7 +1118,7 @@ The office can then close the duty, and retention can erase the case.
 
 Plan for a long outage of Casework:
 
-- A worker sends one call at a time, and one attempt can take 10 seconds. If Casework hangs, about 70 repeating withdrawals fill one worker, and other cases wait. Alert on `coordinator_oldest_due_age_seconds` too.
+- By default, 4 steps call Casework at the same time, and one attempt can take 10 seconds. If Casework hangs, about 280 repeating withdrawals fill these 4 places, and other cases that need Casework wait. Cases that need another service go on. Alert on `coordinator_connection_oldest_due_age_seconds` too.
 - Each attempt writes two audit records. At the longest pause that is about 260 records for each case and day.
 - One withdrawal is sent at most 32,767 times. At the longest pause that is about eight months, so a run with a longer deadline can stop repeating before it.
 
@@ -1118,6 +1143,7 @@ An operator can also cancel before the run deadline, while the withdrawal repeat
 
 - `external.get/v1` retries `429`, `502`, `503`, and `504` on attempts 1 to 9 (requiring a single whole-second `Retry-After` from `0` to `86400`, or failing with `external-unusable-retry-after`), delivering the tenth reply to the workflow.
 - `external.command/v1` and `service.invoke-function/v1` have no read-only receipt (`reconcile` reports `reconciliation-unavailable`). `429` retries definitively, `503` retries while remaining uncertain (holding immediately if the retry window would cross the deadline), and redirects, timeouts, or server errors hold as uncertain. Confirm the provider still deduplicates the original `Idempotency-Key` before running `retry-same`.
+- If you find out that the provider did the work, Coordinator has no command to record that. Only `cancel` is left: it ends the run and does not undo the work.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs MAXIMUM_RETRY_AFTER_SECONDS, external-unusable-retry-after;
     crates/registry-coordinator/tests/external_command_postgres.rs. */}

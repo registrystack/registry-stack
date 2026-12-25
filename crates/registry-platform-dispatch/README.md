@@ -61,7 +61,9 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   `dispatch_once_with_maintenance` accept `ClaimMaintenance::Skip` so tight
   worker loops can skip lapsed-lease recovery and expiry sweeps between
   periodic maintenance runs while still expiring any due job whose own
-  captured policy has expired. A lease lasts the captured attempt timeout plus
+  captured policy has expired. `claim_with_values` also hands a list of texts to
+  the product's claim predicate, which reads it as `$1::text[]`, so a product
+  can leave out jobs by what its worker is doing at the moment. A lease lasts the captured attempt timeout plus
   `LEASE_FINALIZATION_ALLOWANCE` (5 seconds). Every later write carries the
   lease's `Fence` (key, generation, attempt, and lease token), so a worker that
   lost its lease matches no row. A lapsed lease is decided by the job's
@@ -70,6 +72,11 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   generation and attempt zero, so a product that puts the generation in its
   idempotency key sends the replay under a new key. `cancel` withdraws a job
   no worker has claimed; a claim and a cancel of the same job never both win.
+- `finish_or_reason` records an outcome like `finish`, and says why it could not:
+  `Unavailable` (the database did not answer, so the same outcome may be
+  recorded again), `FenceLost` (the lease was recovered or taken), `Refused` (the
+  product refused the outcome) or `Unaudited` (the outcome is recorded, and its
+  audit line is not).
 - `DispatchWorker` runs `dispatch_once_with_maintenance` on a bounded number of
   lanes until no job is due, then polls, until shutdown is signalled. A shared
   `MaintenanceCadence` (defaulting to `DEFAULT_MAINTENANCE_INTERVAL`, 2 seconds)

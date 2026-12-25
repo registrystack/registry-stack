@@ -133,6 +133,7 @@ impl Stack {
         config.connections.insert(
             "review".into(),
             ConnectionConfig::CaseworkReviewProducer(CaseworkConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: format!("{}/", proxy.origin).parse().unwrap(),
                 authorization,
                 profile: "requester".into(),

@@ -158,6 +158,7 @@ async fn fixture() -> Fixture {
         "review".into(),
         ConnectionConfig::CaseworkReviewProducer(
             registry_coordinator::runtime::CaseworkConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: casework.uri().parse().unwrap(),
                 authorization,
                 profile: PROFILE.into(),
@@ -788,6 +789,7 @@ async fn completion_fixture() -> (HttpAdapters, tempfile::TempDir) {
         "review".into(),
         ConnectionConfig::CaseworkReviewProducer(
             registry_coordinator::runtime::CaseworkConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: "http://127.0.0.1:9".parse().unwrap(),
                 authorization: config.connections["applications"]
                     .authorization()
