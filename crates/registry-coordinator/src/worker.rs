@@ -5,6 +5,7 @@ use crate::{
     brake::{Asks, Reply},
     contracts::CompletionContract,
     definition::{CallAs, CompletionKind, Definition, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
+    kept::in_lane,
     metrics::StepAttempt,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, ReadyCall,
@@ -859,14 +860,16 @@ impl Worker {
                             }
                             // The instant the reply was recorded decides whether it
                             // crossed the service deadline. Restart time does not.
-                            let first = crate::completion::interpret_poll(
-                                &definition,
-                                request,
-                                wait_for,
-                                accepted_value.clone(),
-                                false,
-                                &payload.outputs,
-                            );
+                            let first = in_lane(|| {
+                                crate::completion::interpret_poll(
+                                    &definition,
+                                    request,
+                                    wait_for,
+                                    accepted_value.clone(),
+                                    false,
+                                    &payload.outputs,
+                                )
+                            });
                             let mut result = wait_result(
                                 completion_contract,
                                 Some(first),
@@ -959,14 +962,16 @@ impl Worker {
                         match answer {
                             CallOutcome::Success(response) => {
                                 self.note_missing(&request.connection, declared_reply, &response);
-                                crate::completion::interpret_poll(
-                                    &definition,
-                                    request,
-                                    wait_for,
-                                    response,
-                                    false,
-                                    &payload.outputs,
-                                )
+                                in_lane(|| {
+                                    crate::completion::interpret_poll(
+                                        &definition,
+                                        request,
+                                        wait_for,
+                                        response,
+                                        false,
+                                        &payload.outputs,
+                                    )
+                                })
                             }
                             outcome => CompletionObservation::from_failure(outcome),
                         }
@@ -1668,19 +1673,21 @@ impl Worker {
                 // through the project's pinned interpretation Transform.
                 let result = match result {
                     CallOutcome::Success(response) if request.operation.interprets_response() => {
-                        crate::external_http::interpret_command(
-                            &definition,
-                            call,
-                            &request.input,
-                            response,
-                            false,
-                        )
+                        in_lane(|| {
+                            crate::external_http::interpret_command(
+                                &definition,
+                                call,
+                                &request.input,
+                                response,
+                                false,
+                            )
+                        })
                     }
                     result => result,
                 };
                 let valid = match &result {
                     CallOutcome::Success(value) => {
-                        contract.check_output(value).is_ok()
+                        in_lane(|| contract.check_output(value)).is_ok()
                             && guarded.is_none_or(|(_, _, record)| {
                                 flow.target_receipt_matches(call, record, value)
                             })
