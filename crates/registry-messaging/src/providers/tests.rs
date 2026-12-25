@@ -130,6 +130,7 @@ fn outbound(
             text: "Bring form 12-B to the Riverside office.".to_owned(),
             html: None,
         },
+        accepted_at_micros: 1_790_000_000_123_456,
         idempotency_key: IDEMPOTENCY_KEY.to_owned(),
         provider_idempotent_submit: true,
         budget: Duration::from_secs(5),
@@ -202,10 +203,9 @@ async fn configured_providers_become_transports_that_send_what_was_accepted() {
     assert!(recorded
         .commands
         .contains(&format!("RCPT TO:<{RECIPIENT_EMAIL}>")));
-    assert!(recorded
-        .content
-        .expect("content")
-        .contains(&format!("Message-ID: <{MESSAGE_ID}@example.org>")));
+    assert!(recorded.content.expect("content").contains(&format!(
+        "Message-ID: <{MESSAGE_ID}-1790000000123456@example.org>"
+    )));
 
     let gateway = transports.get("sms-gateway").expect("http transport");
     // The provider's three-second timeout rounds up to the seam's minimum

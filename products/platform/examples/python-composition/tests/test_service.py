@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +48,14 @@ def headers(body=BODY, timestamp=None, *, key=CANARY_KEY):
         ("webhook-timestamp", str(timestamp)),
         ("webhook-signature", "v1," + base64.b64encode(digest).decode("ascii")),
     ]
+
+
+def notice_key(app, proposal_id):
+    """The Messaging key stored with one registered job."""
+    with app.inbox.connect() as db:
+        return db.execute(
+            "SELECT notice_key FROM jobs WHERE id=?", (proposal_id,)
+        ).fetchone()[0]
 
 
 PROPOSAL_ID = "00000000-0000-4000-8000-000000000002"
@@ -323,7 +332,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
                     [
                         (
                             "canary-messaging-token",
-                            "proposal-one:1:notice",
+                            notice_key(app, "proposal-one"),
                             json.loads(original[0])["notice"],
                         )
                     ],
@@ -365,6 +374,20 @@ class ReceiptRecoveryTests(unittest.TestCase):
             self.assertEqual(len(receipts), 1)
             self.assertEqual(submits[0], receipts[0])
             self.assertEqual(app.inbox.jobs(), [])
+
+    def test_the_notice_key_is_random_and_kept_when_a_job_is_registered_again(self):
+        keys = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as root:
+                app = self.app(root)
+                key = notice_key(app, "proposal-one")
+                self.assertEqual(str(uuid.UUID(key)), key)
+                self.assertEqual(uuid.UUID(key).version, 4)
+                notice = json.loads(app.inbox.jobs()[0][1])["notice"]
+                app.inbox.register("proposal-one", 1, "sha256:" + "a" * 64, notice)
+                self.assertEqual(notice_key(app, "proposal-one"), key)
+                keys.append(key)
+        self.assertNotEqual(keys[0], keys[1])
 
     def test_unresolved_or_expired_receipt_does_not_mean_no_effect(self):
         for code in ("receipt.unresolved", "idempotency.expired"):
@@ -810,7 +833,7 @@ class ReconcileIsolationTests(unittest.TestCase):
             self.assertEqual(completed, [1, 0])
             self.assertEqual(reads, ["proposal-one", "proposal-two", "proposal-one"])
             self.assertEqual(len(submits), 1)
-            self.assertEqual(submits[0][1], "proposal-two:1:notice")
+            self.assertEqual(submits[0][1], notice_key(app, "proposal-two"))
             with app.inbox.connect() as db:
                 self.assertEqual(
                     db.execute(
@@ -859,6 +882,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                         )
                 notice = json.loads(original)["notice"]
                 app.inbox.register("proposal-two", 1, "sha256:" + "a" * 64, notice)
+                first_key = notice_key(app, "proposal-one")
                 reads, preparations, executions, submits, receipts = [], [], [], [], []
                 applies = fault in {
                     "prepare",
@@ -905,7 +929,7 @@ class ReconcileIsolationTests(unittest.TestCase):
 
                 def submit(*args):
                     submits.append(args)
-                    if fault == "submit" and args[1] == "proposal-one:1:notice":
+                    if fault == "submit" and args[1] == first_key:
                         raise RuntimeError("canary private remote failure")
                     return {"kind": "complete"}
 
@@ -952,7 +976,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                         ("notified",),
                     )
                 self.assertIn("proposal-two", reads)
-                self.assertEqual(submits[-1][1], "proposal-two:1:notice")
+                self.assertEqual(submits[-1][1], notice_key(app, "proposal-two"))
                 if applies:
                     self.assertEqual(
                         preparations,
@@ -973,7 +997,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                 if fault.startswith("receipt-"):
                     self.assertEqual(
                         receipts,
-                        [("canary-messaging-token", "proposal-one:1:notice", notice)],
+                        [("canary-messaging-token", first_key, notice)],
                     )
                     self.assertEqual(len(submits), 1)
 

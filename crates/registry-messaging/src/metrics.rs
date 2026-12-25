@@ -38,6 +38,8 @@
 //! five-second scrape deadline, its server-side statement timeout is the time
 //! left, and a failure is logged by its error class (timeout, pool, or the
 //! SQLSTATE) and counted once in `messaging_metrics_sample_failures_total`.
+//! `messaging_sending_held` is 1 for a process started without its dispatch
+//! worker and its retention sweep, and 0 for every other.
 //!
 //! Every counter is per process and starts from zero at each start; a
 //! retention run by `messagingctl` is a separate process and is recorded in
@@ -86,6 +88,8 @@ pub struct Metrics {
     /// Refused requests by the check that failed, and the bounded log line
     /// that goes with each.
     request_refusals: RefusalRecorder,
+    /// This process runs without its dispatch worker and its retention sweep.
+    sending_held: bool,
 }
 
 impl fmt::Debug for Metrics {
@@ -141,6 +145,7 @@ impl Default for Metrics {
                 ["dispatch-queue"],
             ),
             request_refusals: RefusalRecorder::new("messaging").expect(DECLARATION),
+            sending_held: false,
         }
     }
 }
@@ -288,6 +293,13 @@ impl CallbackOutcome {
 }
 
 impl Metrics {
+    /// These metrics for a process that sends nothing while `held`.
+    #[must_use]
+    pub fn with_sending_held(mut self, held: bool) -> Self {
+        self.sending_held = held;
+        self
+    }
+
     /// Count one scrape-time read that failed, and log its error class.
     pub fn record_sample_failure(&self, class: &str) {
         count(&self.sample_failures, &["dispatch-queue"]);
@@ -369,6 +381,14 @@ impl Metrics {
         self.request_refusals
             .counter()
             .write(&mut out)
+            .expect(DECLARATION);
+        out.header(
+            "messaging_sending_held",
+            Some("Whether this process was started without sending, 1 or 0."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        out.sample("messaging_sending_held", &[], u8::from(self.sending_held))
             .expect(DECLARATION);
         out.header(
             "messaging_dispatch_jobs",
@@ -590,7 +610,7 @@ messaging_retention_runs_total{outcome=\"failed\"} 1
 messaging_metrics_sample_failures_total{sample=\"dispatch-queue\"} 0
 ";
         let head = format!(
-            "{head}{}# HELP messaging_dispatch_jobs Messages waiting to be sent, being sent, or held unknown, sampled at scrape.\n# TYPE messaging_dispatch_jobs gauge\n",
+            "{head}{}# HELP messaging_sending_held Whether this process was started without sending, 1 or 0.\n# TYPE messaging_sending_held gauge\nmessaging_sending_held 0\n# HELP messaging_dispatch_jobs Messages waiting to be sent, being sent, or held unknown, sampled at scrape.\n# TYPE messaging_dispatch_jobs gauge\n",
             refusal_series()
         );
         assert_eq!(metrics.render(None), head);

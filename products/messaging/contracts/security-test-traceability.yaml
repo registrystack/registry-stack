@@ -67,6 +67,8 @@ entries:
       - {path: crates/registry-messaging/tests/postgres_migrate.rs, name: a_served_runtime_is_ready_and_keeps_metrics_on_the_private_listener}
       - {path: crates/registry-messaging/src/http.rs, name: a_message_route_reaches_the_store_only_for_an_identifier_a_message_can_carry}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_message_is_visible_to_its_submitter_and_an_operator_only}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: visibility_is_decided_before_the_attempts_are_read}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_predicted_message_id_does_not_tell_another_caller_whether_it_exists}
       - {path: crates/registry-messaging/src/auth.rs, name: separate_resource_rs256_and_es256_profiles_refuse_cross_resource_reuse}
   - id: MESSAGING-SEC-05
     tests:

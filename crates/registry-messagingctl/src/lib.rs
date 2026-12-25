@@ -1725,7 +1725,7 @@ fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
 
 /// What an operator does after an apply that found the database at the target.
 /// Whether the service was restarted since the activation is not known here.
-const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `messagingctl status --runtime-config FILE`.";
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `messagingctl status --runtime-config FILE`.";
 
 fn apply(args: &ApplyArgs, declared: DeclaredPosture) -> Outcome {
     let path = &args.activation.runtime_config;

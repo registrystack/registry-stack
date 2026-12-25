@@ -146,7 +146,7 @@ class Inbox:
                 "CREATE TABLE IF NOT EXISTS poll_order (proposal_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL)"
             )
             db.execute(
-                "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'prepared', attempts INTEGER NOT NULL DEFAULT 0)"
+                "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'prepared', attempts INTEGER NOT NULL DEFAULT 0, notice_key TEXT NOT NULL)"
             )
 
     @contextmanager
@@ -228,8 +228,11 @@ class Inbox:
                     "a Proposal job cannot change its accepted version, effects, or notice"
                 )
             if not previous:
+                # Others can compute a message id from its key, so the key
+                # names no Proposal. It is stored for every later pass.
                 db.execute(
-                    "INSERT INTO jobs(id,body) VALUES (?,?)", (proposal_id, body)
+                    "INSERT INTO jobs(id,body,notice_key) VALUES (?,?,?)",
+                    (proposal_id, body, str(uuid.uuid4())),
                 )
 
     def jobs(self):
@@ -239,7 +242,7 @@ class Inbox:
                 "SELECT COALESCE(MAX(sequence),0)+1 FROM poll_order"
             ).fetchone()[0]
             rows = db.execute(
-                "SELECT j.id,j.body,j.state,j.attempts FROM jobs j LEFT JOIN poll_order p ON p.proposal_id=j.id WHERE state!='notified' "
+                "SELECT j.id,j.body,j.state,j.attempts,j.notice_key FROM jobs j LEFT JOIN poll_order p ON p.proposal_id=j.id WHERE state!='notified' "
                 "ORDER BY COALESCE(p.sequence,0),EXISTS(SELECT 1 FROM wake_subjects w WHERE w.consumed=0 AND w.proposal_id=j.id "
                 "AND w.version=json_extract(j.body,'$.version') AND w.effect_digest=json_extract(j.body,'$.effectDigest')) DESC,j.id LIMIT 100"
             ).fetchall()
@@ -492,7 +495,7 @@ class Composition:
         profile = self.config["bregProfile"]
         binding = self.registry.registry_contract(profile).select_proposal_get(profile)
         count = 0
-        for proposal_id, body, state, attempts in self.inbox.jobs():
+        for proposal_id, body, state, attempts, notice_key in self.inbox.jobs():
             if state != "notice-uncertain" and attempts >= MAXIMUM_ATTEMPTS:
                 self._job_failed(proposal_id, "budget")
                 continue
@@ -563,7 +566,6 @@ class Composition:
                 if current.document["state"] != "applied":
                     self._job_failed(proposal_id, "confirm")
                     continue
-            notice_key = f"{proposal_id}:{version}:notice"
             if state == "notice-uncertain":
                 token = self.tokens["messaging"].bearer_token()
                 try:

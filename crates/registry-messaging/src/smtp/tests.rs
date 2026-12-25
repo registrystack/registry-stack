@@ -22,6 +22,9 @@ const TEXT: &str = "Bring form 12-B to the Riverside office.";
 const HTML: &str = "<p>Bring <strong>form 12-B</strong> to the Riverside office.</p>";
 const TLS_HOST: &str = "smtp.relay.example";
 
+/// 2026-09-21T14:13:20.123456Z.
+const ACCEPTED_AT_MICROS: i64 = 1_790_000_000_123_456;
+
 fn parts(html: bool) -> RenderedParts {
     RenderedParts {
         subject: Some(SUBJECT.to_owned()),
@@ -33,6 +36,7 @@ fn parts(html: bool) -> RenderedParts {
 fn message(parts: &RenderedParts) -> SmtpMessage<'_> {
     SmtpMessage {
         message_id: MESSAGE_ID,
+        accepted_at_micros: ACCEPTED_AT_MICROS,
         from: SENDER,
         to: RECIPIENT,
         parts,
@@ -119,13 +123,74 @@ async fn an_accepted_message_carries_the_relays_queue_id_and_the_derived_message
     assert_eq!(recorded.commands[2], format!("RCPT TO:<{RECIPIENT}>"));
     let content = recorded.content.expect("content");
     assert!(
-        content.contains(&format!("Message-ID: <{MESSAGE_ID}@agency.example>\r\n")),
+        content.contains(&format!(
+            "Message-ID: <{MESSAGE_ID}-1790000000123456@agency.example>\r\n"
+        )),
         "{content}"
     );
     assert!(content.contains(&format!("Subject: {SUBJECT}\r\n")));
     assert!(content.contains("multipart/alternative"));
     assert!(content.contains(TEXT));
     assert!(content.contains("<strong>form 12-B</strong>"));
+}
+
+/// The `Message-ID` header a message is sent with.
+fn sent_message_id(message: &SmtpMessage<'_>) -> String {
+    let content = String::from_utf8(prepare(message).expect("prepared").content).expect("UTF-8");
+    content
+        .split("\r\n")
+        .find_map(|line| line.strip_prefix("Message-ID: "))
+        .expect("a Message-ID header")
+        .to_owned()
+}
+
+#[test]
+fn the_message_id_header_names_the_stored_acceptance_and_nothing_of_the_content() {
+    let original = parts(true);
+    let header = sent_message_id(&message(&original));
+    assert_eq!(
+        header,
+        format!("<{MESSAGE_ID}-{ACCEPTED_AT_MICROS}@agency.example>")
+    );
+
+    let changed = [
+        RenderedParts {
+            subject: Some("Your appointment on Friday".to_owned()),
+            ..original.clone()
+        },
+        RenderedParts {
+            text: "Bring form 13-C to the Riverside office.".to_owned(),
+            ..original.clone()
+        },
+        RenderedParts {
+            html: Some("<p>Bring form 13-C to the Riverside office.</p>".to_owned()),
+            ..original.clone()
+        },
+        parts(false),
+    ];
+    for parts in &changed {
+        assert_eq!(
+            header,
+            sent_message_id(&message(parts)),
+            "the header says nothing about the content"
+        );
+    }
+    assert_eq!(
+        header,
+        sent_message_id(&SmtpMessage {
+            to: "someone.else@citizen.example",
+            ..message(&original)
+        }),
+        "the header says nothing about the recipient"
+    );
+    assert_ne!(
+        header,
+        sent_message_id(&SmtpMessage {
+            accepted_at_micros: ACCEPTED_AT_MICROS + 1,
+            ..message(&original)
+        }),
+        "another acceptance has another header"
+    );
 }
 
 #[tokio::test]

@@ -15,16 +15,39 @@
   with the same key after the database was restored to a time before it gets the
   same message id. When the content is also the same, the provider gets the same
   idempotency key, so a provider that deduplicates on that key does not send the
-  message twice. A provider without idempotent submit still sends it twice.
+  message twice while it remembers the key. Many providers forget a key after
+  hours or days. A provider without idempotent submit still sends it twice.
+  This is a safety net for a caller that repeats anyway, not a step to recover
+  a missing submission.
   This does not cover a message that was still queued in the backup: the
   restored worker sends it whether or not it was sent before. It also does not
   cover a submission first accepted by an earlier release, whose id was random.
+  A rollback to an earlier release gets no protection.
   Stored messages keep their ids, and there is no migration or configuration
   change. New ids are version 8 UUIDs, so update any reader that accepts only
   version 4.
 - Anyone who knows a caller's issuer and subject and guesses its key can compute
-  the message id. Use random keys. The id gives no access: a caller
+  the message id. Use random keys, and never put personal data or a case number
+  in a key. The id gives no access: a caller
   who may not see a message still gets `404 message.not-visible`.
+- Messaging can start without its dispatch worker, for use after a restore.
+  The API accepts and answers, but no message is sent, no lapsed attempt is
+  recovered, no message expires and nothing is erased until the next ordinary
+  start. Data past its retention period therefore stays until then. Deadlines
+  keep running: a message past its `expiresAt` then expires unsent. The option for operators is
+  `registry-compact --restore-hold messaging`.
+  Rust callers use `StartupInputs::without_sending`. The
+  `messaging.runtime.started` audit entry now carries `sendingHeld`, the new
+  gauge `messaging_sending_held` is `1` for a process started this way, and a
+  warning at the start names the work that waits.
+- The `Message-ID` header of an email is now
+  `<{message id}-{acceptance time}@{sender domain}>`, with the time the message
+  was accepted in microseconds since 1970. Every attempt for one stored message
+  has the same header, also from a restored database. A submission accepted
+  again after a restore gets another header, so a mail system that drops known
+  headers does not drop it: the recipient can get the email twice, but it is
+  not lost silently. Update a filter or a log search that matches the whole
+  header.
 
 ## 0.61.0
 

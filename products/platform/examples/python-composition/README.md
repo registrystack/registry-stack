@@ -111,7 +111,10 @@ from BReg, keeps the registered version and effect digest, and consumes matching
 hints only after that authoritative binding check. It uses the source-issued
 Apply capability. Timer passes scan registered jobs even without a hook.
 After source application is confirmed, it records `notice-uncertain` before
-submitting the unchanged notice under one stable Messaging key. If the response
+submitting the unchanged notice under one Messaging key, a random UUID stored
+with the job when it is registered. An inbox file made before the job stored
+this key does not work with this version. Finish its jobs with the version that
+made it, then name a new `inbox` file. If the response
 is lost, later passes read the original command receipt with the same caller,
 key, and body, including at the attempt budget. They do not resubmit it. A typed
 native failure with `outcome_unknown=false` restores the prepared state for a

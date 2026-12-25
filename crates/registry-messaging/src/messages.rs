@@ -33,11 +33,11 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use registry_messaging_core::{
-    derive_status, AttemptOutcome, AttemptSummary, Caller, CallerIdentity, Channel, ContentRefusal,
-    ContentSource, DeliveryReport, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
-    MessageStatus, MessageView, Package, PreparedContent, ProblemCode, Recipient, SenderProfile,
-    SubmissionContent, SubmitMessageRequest, TemplateMessageRequest, TemplateReference,
-    MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    derive_status, ActsAs, AttemptOutcome, AttemptSummary, Caller, CallerIdentity, Channel,
+    ContentRefusal, ContentSource, DeliveryReport, MessageDispatch, MessageLinks, MessageReceipt,
+    MessageReport, MessageStatus, MessageView, Package, PreparedContent, ProblemCode, Recipient,
+    SenderProfile, SubmissionContent, SubmitMessageRequest, TemplateMessageRequest,
+    TemplateReference, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use registry_platform_dispatch::postgres::{enqueue, CancelOutcome, JobKey, JobState};
@@ -500,6 +500,37 @@ impl MessageReader {
     ///
     /// The store's error when it cannot answer.
     pub async fn read(&self, message_id: Uuid) -> Result<Option<StoredMessage>, MessageStoreError> {
+        self.read_submitted_by(message_id, None).await
+    }
+
+    /// Read one message as `caller` may see it. For a sender the submitter is
+    /// part of the lookup, so visibility is decided before the attempts are
+    /// read, and a message another caller submitted is `None` like one that
+    /// does not exist.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot answer.
+    pub async fn read_for(
+        &self,
+        caller: &Caller,
+        message_id: Uuid,
+    ) -> Result<Option<StoredMessage>, MessageStoreError> {
+        let submitter = match caller.role() {
+            ActsAs::Operator => None,
+            ActsAs::Sender => Some(&caller.identity),
+        };
+        self.read_submitted_by(message_id, submitter).await
+    }
+
+    /// Read one message, only when `submitter` submitted it if one is given.
+    async fn read_submitted_by(
+        &self,
+        message_id: Uuid,
+        submitter: Option<&CallerIdentity>,
+    ) -> Result<Option<StoredMessage>, MessageStoreError> {
+        let issuer = submitter.map(|submitter| submitter.issuer.as_str());
+        let subject = submitter.map(|submitter| submitter.subject.as_str());
         let mut client = self.store.client().await?;
         let transaction = client
             .build_transaction()
@@ -509,8 +540,13 @@ impl MessageReader {
             .await?;
         let Some(row) = transaction
             .query_opt(
-                &format!("{VIEW_SELECT} WHERE message.message_id = $1"),
-                &[&message_id],
+                &format!(
+                    "{VIEW_SELECT} WHERE message.message_id = $1 \
+                        AND ($2::text IS NULL \
+                             OR (message.submitter_issuer = $2 \
+                                 AND message.submitter_subject = $3::text))"
+                ),
+                &[&message_id, &issuer, &subject],
             )
             .await?
         else {
@@ -650,6 +686,22 @@ impl MessageStore {
     pub async fn read(&self, message_id: Uuid) -> Result<Option<StoredMessage>, MessageStoreError> {
         MessageReader::new(self.store.clone())
             .read(message_id)
+            .await
+    }
+
+    /// Read one message as `caller` may see it, as
+    /// [`MessageReader::read_for`] does.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot answer.
+    pub async fn read_for(
+        &self,
+        caller: &Caller,
+        message_id: Uuid,
+    ) -> Result<Option<StoredMessage>, MessageStoreError> {
+        MessageReader::new(self.store.clone())
+            .read_for(caller, message_id)
             .await
     }
 
@@ -1292,10 +1344,14 @@ impl MessageService {
         let Ok(message_id) = Uuid::parse_str(message_id) else {
             return Err(ProblemCode::MessageNotVisible);
         };
-        let message = self.messages.read(message_id).await.map_err(|error| {
-            tracing::warn!(error = %error, "the Messaging store could not read a message");
-            ProblemCode::ServiceUnavailable
-        })?;
+        let message = self
+            .messages
+            .read_for(caller, message_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error, "the Messaging store could not read a message");
+                ProblemCode::ServiceUnavailable
+            })?;
         registry_messaging_core::check_message_visibility(
             caller,
             message.as_ref().map(|message| &message.submitter),

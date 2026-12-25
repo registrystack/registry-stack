@@ -472,11 +472,23 @@ decisions:
       idempotency key, so a submission repeated after a restore to before it
       keeps its identifier and, for the same content, its provider key. The
       request is not part of the digest, because the identifier is visible
-      outside the runtime and would then confirm a guessed recipient. A
+      outside the runtime and would then confirm a guessed recipient. The
+      email `Message-ID` header adds the stored acceptance time in
+      microseconds, and nothing derived from the content or the recipient,
+      because relays log it. Every attempt for one stored message keeps its
+      header. A submission accepted again after a restore gets another header,
+      so a repeated email is sent again and never dropped as known. A
       submission whose identifier an existing message already holds answers
-      503 service.unavailable and changes nothing.
+      503 service.unavailable and changes nothing. After a restore, or in
+      another database, one identifier can name two messages with different
+      content, so an operator compares the identifier, the acceptance time and
+      the attempt time, never the identifier alone. The installation is not
+      part of the digest, so a copy or test installation needs its own
+      provider account.
     evidence:
       - {path: crates/registry-messaging/src/messages.rs, name: a_message_id_never_changes_for_one_caller_and_key}
       - {path: crates/registry-messaging/tests/postgres_dispatch.rs, name: a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_submission_meeting_a_message_that_holds_its_id_is_refused_and_changes_nothing}
+      - {path: crates/registry-messaging/src/smtp/tests.rs, name: the_message_id_header_names_the_stored_acceptance_and_nothing_of_the_content}
+      - {path: crates/registry-messaging/tests/postgres_dispatch.rs, name: every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_predicted_message_id_does_not_tell_another_caller_whether_it_exists}

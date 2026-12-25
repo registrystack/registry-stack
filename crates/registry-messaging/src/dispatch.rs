@@ -167,7 +167,8 @@ const POLICY_COLUMNS: &str = "message.provider, message.sender_profile, \
 const PAYLOAD_SELECT: SelectSql = SelectSql {
     columns: "message.channel, message.sender_profile, message.sender, payload.recipient, \
               payload.subject, payload.text_body, payload.html_body, payload.erased_at IS NOT NULL, \
-              message.provider_idempotent_submit",
+              message.provider_idempotent_submit, \
+              (extract(epoch FROM message.accepted_at) * 1000000)::bigint",
     joins: "JOIN {schema}.messaging_messages AS message \
                 ON message.message_id = state.message_id \
             JOIN {schema}.messaging_message_payloads AS payload \
@@ -196,6 +197,9 @@ pub struct OutboundMessage {
     pub recipient: String,
     /// The parts rendered at acceptance.
     pub parts: RenderedParts,
+    /// When the message was accepted, as its row stores it, in microseconds
+    /// since the Unix epoch.
+    pub accepted_at_micros: i64,
     /// A key stable across every attempt of this generation, for a provider
     /// that deduplicates submissions.
     pub idempotency_key: String,
@@ -1150,6 +1154,7 @@ struct Payload {
     recipient: String,
     parts: RenderedParts,
     provider_idempotent_submit: bool,
+    accepted_at_micros: i64,
 }
 
 fn decode_payload(row: &Row, first: usize) -> Result<Option<Payload>, DispatchError> {
@@ -1178,6 +1183,7 @@ fn decode_payload(row: &Row, first: usize) -> Result<Option<Payload>, DispatchEr
             html: row.try_get(first + 6)?,
         },
         provider_idempotent_submit: row.try_get(first + 8)?,
+        accepted_at_micros: row.try_get(first + 9)?,
     }))
 }
 
@@ -1331,6 +1337,7 @@ impl MessageSender {
             provider_idempotent_submit: payload.provider_idempotent_submit,
             recipient: payload.recipient,
             parts: payload.parts,
+            accepted_at_micros: payload.accepted_at_micros,
             budget,
         };
         Sent {
@@ -1476,6 +1483,7 @@ mod tests {
                 html: None,
             },
             provider_idempotent_submit: true,
+            accepted_at_micros: 1_790_000_000_123_456,
         };
         let first = provider_idempotency_key(id, 1, &payload("hello"));
         assert_eq!(first, provider_idempotency_key(id, 1, &payload("hello")));
@@ -1500,6 +1508,7 @@ mod tests {
                 text: "secret body".to_owned(),
                 html: None,
             },
+            accepted_at_micros: 1_790_000_000_123_456,
             idempotency_key: "sha256:00".to_owned(),
             provider_idempotent_submit: true,
             budget: Duration::from_secs(1),
@@ -1544,6 +1553,7 @@ mod tests {
                 text: "hello".to_owned(),
                 html: None,
             },
+            accepted_at_micros: 1_790_000_000_123_456,
             idempotency_key: "sha256:00".to_owned(),
             provider_idempotent_submit: false,
             budget,

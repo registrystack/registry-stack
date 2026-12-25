@@ -69,9 +69,14 @@ const QUIT_BOUND: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy)]
 pub struct SmtpMessage<'a> {
     /// The Messaging message id: 1 to 128 ASCII letters, digits, `-`, or
-    /// `_`. The `Message-ID` header is `<{message_id}@{sender domain}>`, so
-    /// a duplicate send after an unknown outcome can be spotted downstream.
+    /// `_`. The `Message-ID` header is
+    /// `<{message_id}-{accepted_at_micros}@{sender domain}>`, so a duplicate
+    /// send after an unknown outcome can be spotted downstream, and another
+    /// message under the same message id is not taken for that duplicate.
     pub message_id: &'a str,
+    /// When the message was accepted, as its row stores it, in microseconds
+    /// since the Unix epoch. Never the time of the attempt.
+    pub accepted_at_micros: i64,
     /// The sender profile's address.
     pub from: &'a str,
     /// The recipient's address.
@@ -491,7 +496,7 @@ fn prepare(message: &SmtpMessage<'_>) -> Result<Prepared, &'static str> {
         return Err("smtp-sender-invalid");
     }
     let mut builder = Message::builder()
-        .message_id(Some(format!("<{}@{}>", message.message_id, from.domain())))
+        .message_id(Some(message_id_header(message, from.domain())))
         .from(Mailbox::new(None, from.clone()))
         .to(Mailbox::new(None, to.clone()));
     if let Some(subject) = &message.parts.subject {
@@ -510,6 +515,18 @@ fn prepare(message: &SmtpMessage<'_>) -> Result<Prepared, &'static str> {
         to,
         content: built.formatted(),
     })
+}
+
+/// The `Message-ID` header: the message id and the stored acceptance time.
+/// Every attempt for one stored message repeats it, and a submission accepted
+/// again after a restore gets another one, so no mail system drops it as
+/// known. Nothing in it is derived from the content or the recipient: relays
+/// log the header, and it would then confirm a guess.
+fn message_id_header(message: &SmtpMessage<'_>, domain: &str) -> String {
+    format!(
+        "<{}-{}@{domain}>",
+        message.message_id, message.accepted_at_micros
+    )
 }
 
 fn is_ascii(address: &Address) -> bool {
