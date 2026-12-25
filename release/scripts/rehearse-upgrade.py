@@ -836,7 +836,7 @@ class Postgres:
         self.ca_file = tls / "ca.pem"
         self._admin_password = secrets.token_hex(16)
         self._make_certificates(tls)
-        run(["docker", "rm", "-f", name], check=False)
+        run(["docker", "rm", "--force", "--volumes", name], check=False)
         run(["docker", "run", "-d", "--name", name, "-p", "127.0.0.1::5432",
              "-e", "POSTGRES_PASSWORD",
              "-v", f"{tls / 'server.pem'}:/tls/server.pem:ro",
@@ -924,7 +924,7 @@ class Postgres:
         return counts
 
     def remove(self) -> None:
-        run(["docker", "rm", "-f", self.name], check=False)
+        run(["docker", "rm", "--force", "--volumes", self.name], check=False)
 
 
 class JwksServer:
