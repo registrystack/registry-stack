@@ -300,13 +300,14 @@ See the [Coordinator API reference](../../reference/apis/registry-coordinator/) 
 
 ### Change a connection setting
 
-`apply` records the address, client, audience, scopes, issuer and limits of every connection that a workflow uses.
+`apply` records the address, client, audience, scopes and issuer of every connection that a workflow uses, and the limits of a call.
 The service compares them at its start and before each step, also when no case is open.
 If they differ, it serves nothing and exits `1` with `settings-not-applied`. No case ends because of this.
 
 - To change such a setting, edit the runtime file, run `plan` with it and read `settingsChanged`. Then run `apply`, and start the service again with the same file.
 - If you did not change anything, this is the wrong runtime file or a second Coordinator. Stop it and do not run `apply`.
 - A new signing key, a connection that no workflow uses, another listener or another pool size needs only a restart.
+- For an `external-http` or `service-function` connection, `attemptTimeoutMilliseconds` counts only up to 2,000 and `maximumResponseBytes` only up to 65,536. A change above these numbers needs only a restart, and `plan` and the audit record of `apply` do not show it. The same holds for `maximumConcurrentCalls` of every connection. `coordinatorctl doctor` shows the limits that each process uses.
 
 The service compares what the runtime file says. It does not notice when another machine answers at the same address, or when a secret of the same name belongs to another account.
 

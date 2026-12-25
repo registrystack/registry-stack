@@ -942,7 +942,7 @@ If the service sends 1,000 rows beside `total`, Coordinator drops them before a 
 - A Transform that interprets a command or a function gets the command and the reply as one value. Both together must fit the limits: a command of 60 KB leaves about 70 KB for the reply. The same holds for two large reads that you give to one Transform.
 - If the service renames a required field, the reply is refused with `external-invalid-response` or `invalid-response`. A renamed optional field only looks like a missing one. Make each field that you need `required`.
 - A whole number above 9,007,199,254,740,991 that a program can't read exactly refuses the whole reply, also in a field that you don't keep. Ask the service to send long numbers, such as record numbers, as text.
-- At most 8 steps of one workflow can read with `keep`.
+- At most 8 steps of one workflow can read with `keep`. A read without `keep` does not count, and it can also store up to 131,072 bytes in the case if IT raised `maximumResponseBytes`.
 - A fixture can have the whole reply. `coordinatorctl test` cuts it like the service does, and lists the fields that it leaves out under `leftOut`.
 
 {/* Evidence: crates/registry-coordinator/src/kept.rs undeclared, cut, cut_and_name, fits, MAXIMUM_KEPT_READS;
