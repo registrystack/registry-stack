@@ -1088,7 +1088,7 @@ async fn open_named(
     } else {
         store
             .with_workflows_digest(workflows_digest(d)?)
-            .with_connections(runtime.connections.keys().cloned())
+            .with_connections(&runtime.connections)
     };
     Ok(Arc::new(store))
 }

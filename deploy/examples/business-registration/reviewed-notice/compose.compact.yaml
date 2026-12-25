@@ -47,7 +47,9 @@ services:
     # The limit covers all products together. Reaching it ends all of them.
     mem_limit: ${REFERENCE_COMPACT_MEMORY_LIMIT:-1g}
     # Longer than the host's own drain bound, 75 seconds with these products:
-    # Messaging may take 65 to finish a send, then the host adds 10.
+    # Messaging may take 65 to finish a send, then the host adds 10. A call of
+    # Coordinator that may take more than 54 seconds makes it longer: raise this
+    # to `stopSeconds` of `registry-compact --inspect` and some seconds more.
     stop_grace_period: 90s
     # Only what serving reads. The administrator and migration credentials
     # stay in each product's admin directory, which no serving container mounts.

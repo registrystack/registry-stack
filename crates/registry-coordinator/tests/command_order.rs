@@ -319,6 +319,7 @@ async fn every_command_is_signed_in_then_marked_and_then_sent() {
             connection(operation, &url, &authorization),
         )]
         .into();
+        let store = Arc::new((*store).clone().with_connections(&config.connections));
         let adapters = Arc::new(HttpAdapters::new(&config).unwrap());
         let binding = adapters.binding_digest_for(&definition.workflow);
 

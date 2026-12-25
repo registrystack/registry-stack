@@ -396,6 +396,7 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "serve": {"type": "boolean"},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 25, "maximum": 3600},
         "image": {"$ref": "#/definitions/digestImageWithPolicy"},
         "runtimeConfig": {
           "type": "object",

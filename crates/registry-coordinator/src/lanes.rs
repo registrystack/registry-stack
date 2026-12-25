@@ -85,6 +85,15 @@ impl LanePlan {
         }
     }
 
+    /// How many steps can call this connection at once, whatever its setting is.
+    fn room(&self, connection: &ConnectionConfig) -> usize {
+        if connection.is_outside() {
+            self.outside
+        } else {
+            self.lanes - 1
+        }
+    }
+
     /// The connections that the next claim leaves out while `busy` names the
     /// connection of each step being sent, or `None` while no lane is free.
     fn full<'a>(&self, busy: impl Iterator<Item = &'a str>) -> Option<Vec<String>> {
@@ -126,6 +135,34 @@ impl LanePlan {
     }
 }
 
+/// The limits in use for one connection, as `doctor` reports them.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectionLimits {
+    maximum_concurrent_calls: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_timeout_milliseconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_response_bytes: Option<u64>,
+}
+
+pub(crate) fn limits(runtime: &RuntimeConfig) -> BTreeMap<&str, ConnectionLimits> {
+    let plan = LanePlan::new(runtime);
+    runtime
+        .connections
+        .iter()
+        .map(|(name, connection)| {
+            let (time, bytes) = connection.call_limits().unzip();
+            let limits = ConnectionLimits {
+                maximum_concurrent_calls: plan.connections[name].maximum.min(plan.room(connection)),
+                attempt_timeout_milliseconds: time,
+                maximum_response_bytes: bytes,
+            };
+            (name.as_str(), limits)
+        })
+        .collect()
+}
+
 /// What an operator should know about the lanes of this runtime file: the
 /// JSON pointer, what is wrong, and the repair.
 pub(crate) fn warnings(runtime: &RuntimeConfig) -> Vec<(String, String, String)> {
@@ -149,11 +186,7 @@ pub(crate) fn warnings(runtime: &RuntimeConfig) -> Vec<(String, String, String)>
         ));
     }
     for (name, connection) in &runtime.connections {
-        let allowed = if connection.is_outside() {
-            plan.outside
-        } else {
-            plan.lanes - 1
-        };
+        let allowed = plan.room(connection);
         if let Some(written) = connection.written_concurrent_calls() {
             if written as usize > allowed {
                 found.push((
@@ -453,6 +486,21 @@ mod tests {
         assert_eq!(
             full(&self::plan(2), &["casework"]).unwrap(),
             [EVERY_CONNECTION]
+        );
+    }
+
+    #[test]
+    fn doctor_shows_the_limits_in_use() {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/coordinator/examples/external-directory/runtime.yaml");
+        let runtime = RuntimeConfig::load(&example.canonicalize().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(limits(&runtime)).unwrap(),
+            serde_json::json!({"directory":{
+                "maximumConcurrentCalls":2,
+                "attemptTimeoutMilliseconds":10_000,
+                "maximumResponseBytes":65_536,
+            }})
         );
     }
 

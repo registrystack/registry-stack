@@ -1086,6 +1086,23 @@ mod tests {
         let verified = prepared.verify("coordinator").unwrap();
         assert_eq!(ports(&verified), [8108]);
         assert!(matches!(verified.member, Member::Coordinator(_)));
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(15)));
+        // An outside service may answer later, so the process waits longer.
+        let text = std::fs::read_to_string(&prepared.runtime).unwrap();
+        let outside = "\nconnections:\n  directory:\n    type: external-http\n    \
+             baseUrl: https://directory.example.org\n    paths: [offices]\n    \
+             responseSchema: {type: object}\n    authorization:\n      \
+             tokenEndpoint: https://issuer.example.org/oauth/token\n      \
+             clientAssertionAudience: https://issuer.example.org\n      \
+             clientId: coordinator-directory\n      signingKeyRef: secret:file/directory-jwk\n      \
+             resource: urn:example:directory\n      scopes: [directory:read]\n";
+        std::fs::write(
+            &prepared.runtime,
+            text.replacen("\nconnections:\n", outside, 1),
+        )
+        .unwrap();
+        let verified = prepared.verify("coordinator").unwrap();
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(21)));
         prepared.edit(
             "workflow.yaml",
             "deadlineSeconds: 2592000",

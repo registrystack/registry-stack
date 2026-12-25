@@ -20,7 +20,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
-    time::Duration,
 };
 use supervisor::{drain_bound, supervise, Restarts, Stop};
 use tokio::sync::oneshot;
@@ -334,15 +333,11 @@ fn verify_coordinator(
             )
             .collect(),
         audit: Audit::File(deployment.audit_path.clone()),
-        stop_within: Some(COORDINATOR_STOP),
+        stop_within: Some(inputs.shutdown_grace()),
         log_level: LevelFilter::INFO,
         member: Member::Coordinator(Box::new(inputs)),
     })
 }
-
-/// Its own limit: one attempt of ten seconds and the five its lease grants to
-/// record it.
-const COORDINATOR_STOP: Duration = Duration::from_secs(15);
 
 // Only the permit example has a local Functions adapter. Other hosts may
 // implement different authentication. Never infer that this one supports it.
@@ -949,6 +944,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn assignments(
         args: impl Iterator<Item = String>,

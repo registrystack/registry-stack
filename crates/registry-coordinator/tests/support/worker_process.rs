@@ -48,7 +48,8 @@ async fn main() {
     let store = Arc::new(
         Store::connect(&runtime.database_url().unwrap(), &runtime.namespace)
             .await
-            .expect("test store"),
+            .expect("test store")
+            .with_connections(&runtime.connections),
     );
     let value = match cli.command {
         Command::InitDb => {

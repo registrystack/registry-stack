@@ -13,6 +13,25 @@
   one step ran at a time. Set `maximumConcurrentCalls` on a connection for
   another number, for example `1` for a provider that takes one call at a time. It
   is not part of the live run binding. `evidence` connections do not have it.
+- A call to an `external-http` or `service-function` connection may take 10
+  seconds by default, before 2, and `attemptTimeoutMilliseconds` may be up to
+  120,000, before 2,000. You can change it while cases are open, except from or
+  to a value below 2,000.
+- A stop waits for the calls that are out. With the default time it can take 21
+  seconds, before 15, and with the longest call 131. Set the stop timeout of your
+  supervisor to 31 seconds or more, and to the longest call plus 21 seconds in
+  the same change that raises the call. The Helm chart
+  (`coordinator.terminationGracePeriodSeconds`) and the Compose files of the
+  business registration example do. A slow HTTP client gets at most 15 seconds of
+  a stop.
+- `coordinatorctl doctor` and `GET /v1/doctor` report `shutdownGraceSeconds`, and
+  under `connections` the calls at the same time, the time of one call and the
+  largest answer that are in use.
+- The pause between two reads of a wait counts from the record of the answer, not
+  from the start of the read.
+- Documentation: Coordinator waits at most 5 minutes when a service asks for a
+  longer pause with `Retry-After`. The page named 86,400 seconds, which is only
+  the largest value that it accepts.
 - `check` warns with `coordinator.runtime.lanes` when
   `database.pool.maximumConnections` is under 10, because fewer steps then run at
   the same time, and when `maximumConcurrentCalls` is above what they allow.

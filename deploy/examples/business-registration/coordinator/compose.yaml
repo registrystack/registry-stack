@@ -25,6 +25,9 @@ services:
     <<: *coordinator
     network_mode: service:upstreams
     command: [--runtime-config, /run/coordinator/runtime.yaml, --posture, production]
+    # The longest `attemptTimeoutMilliseconds` of an outside connection in
+    # seconds, plus 21. Raise both in the same change.
+    stop_grace_period: 31s
     environment:
       SSL_CERT_FILE: /run/trust/https-ca.pem
     volumes:

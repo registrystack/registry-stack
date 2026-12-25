@@ -89,7 +89,7 @@ fn external_only_runtime_loads_and_offline_check_never_resolves_secrets() {
     );
     assert_eq!(
         effective["connections"]["office-directory"]["attemptTimeoutMilliseconds"],
-        2000
+        10_000
     );
     assert_eq!(
         effective["connections"]["office-directory"]["maximumResponseBytes"],
@@ -216,7 +216,7 @@ fn external_only_runtime_schema_matches_reader_for_defaults_and_closed_scope() {
     assert!(validator.is_valid(&protected_document()));
     assert!(validator.is_valid(&load(&original).unwrap().document().unwrap()));
     for (member, value) in [
-        ("attemptTimeoutMilliseconds", json!(2001)),
+        ("attemptTimeoutMilliseconds", json!(120_001)),
         ("maximumResponseBytes", json!(65537)),
         ("paths", json!([])),
         ("paths", json!(["offices", "offices"])),

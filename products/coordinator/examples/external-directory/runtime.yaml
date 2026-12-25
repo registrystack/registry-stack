@@ -14,7 +14,7 @@ connections:
     paths: [offices]
     queryParameters: [district]
     # Public synthetic directory. Omitted authorization never borrows a token.
-    # Attempt defaults: two seconds and at most 65536 response bytes.
+    # Attempt defaults: ten seconds and at most 65536 response bytes.
     responseSchema:
       oneOf:
       - type: object

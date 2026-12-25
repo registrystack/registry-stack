@@ -33,6 +33,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
 use uuid::Uuid;
 use wiremock::{
@@ -114,13 +115,20 @@ fn applied() -> CompletionObservation {
 struct Fake {
     reads: Mutex<VecDeque<CompletionObservation>>,
     read_count: AtomicUsize,
+    /// How long one read takes.
+    read_time: Duration,
 }
 
 impl Fake {
     fn new(reads: Vec<CompletionObservation>) -> Arc<Self> {
+        Self::slow(reads, Duration::ZERO)
+    }
+
+    fn slow(reads: Vec<CompletionObservation>, read_time: Duration) -> Arc<Self> {
         Arc::new(Self {
             reads: Mutex::new(reads.into()),
             read_count: AtomicUsize::new(0),
+            read_time,
         })
     }
 
@@ -154,6 +162,7 @@ impl AdapterSet for Fake {
             &receipt_for(accepted["proposalId"].as_str().expect("a Proposal id"))
         );
         self.read_count.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.read_time).await;
         self.reads
             .lock()
             .unwrap()
@@ -1451,7 +1460,7 @@ async fn cancel_during_write(
     accepted_start: bool,
     response: ResponseTemplate,
 ) -> RunStatus {
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
     use tokio::sync::Notify;
 
     let entered = Arc::new(Notify::new());
@@ -2017,12 +2026,12 @@ async fn the_observation_ends_with_the_wait() {
 
 impl Harness {
     /// Assert the wait's next read is due at the read floor after its last
-    /// read, not at `resultCheckSeconds`.
+    /// answer was saved, not at `resultCheckSeconds`.
     async fn next_read_at_the_floor(&self, run: Uuid) {
         let (floor, next, _) = self.schedule_against_last_read(run).await;
         assert!(
-            (29.9..=30.1).contains(&floor),
-            "the read floor is thirty seconds after the last read: {floor}"
+            (30.0..40.0).contains(&floor),
+            "the read floor is thirty seconds after the last answer was saved: {floor}"
         );
         assert!(
             next >= floor - 0.001 && next < floor + 10.0,
@@ -2053,6 +2062,37 @@ async fn a_first_read_of_an_automatic_application_reads_again_at_the_read_floor(
         ("finished".into(), Some("applied".into()), None),
         "the run settles at the second read"
     );
+}
+
+/// A slow service gets the whole pause after its answer, also when somebody
+/// asked for a read while the read ran.
+#[tokio::test]
+async fn the_pause_between_two_reads_starts_when_the_answer_is_saved() {
+    for (change, soon) in [(None, false), (Some("woken_at=clock_timestamp()"), true)] {
+        let h = harness().await;
+        let read_time = Duration::from_secs(2);
+        let fake = Fake::slow(vec![waiting("official")], read_time);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        let meanwhile = async {
+            while fake.reads() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if let Some(change) = change {
+                h.sql(
+                    &format!("UPDATE {{schema}}.completion_waits SET {change} WHERE run_id=$1"),
+                    run,
+                )
+                .await;
+            }
+        };
+        tokio::join!(h.drain(&worker), meanwhile);
+        assert_eq!(fake.reads(), 1, "{change:?}");
+        let (floor, next, _) = h.schedule_against_last_read(run).await;
+        assert!((32.0..42.0).contains(&floor), "{change:?}: {floor}");
+        assert!(next >= floor - 0.001, "{change:?}: {next} against {floor}");
+        assert_eq!(next < floor + 10.0, soon, "{change:?}: {next}");
+    }
 }
 
 /// The read floor applies to whichever read sees the automatic application;
@@ -2184,8 +2224,8 @@ async fn check_now_on_a_followed_proposal_keeps_the_read_floor_and_counts_agains
     assert!(answer.observation_limit > answer.observations);
     let (floor, next, no_later_than_floor_or_now) = h.schedule_against_last_read(run).await;
     assert!(
-        (29.9..=30.1).contains(&floor),
-        "the read floor is thirty seconds after the last read: {floor}"
+        (30.0..40.0).contains(&floor),
+        "the read floor is thirty seconds after the last answer was saved: {floor}"
     );
     assert!(
         next >= floor - 0.001,

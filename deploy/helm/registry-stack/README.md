@@ -769,6 +769,15 @@ reviewed-notice service uses, changed only where the chart differs:
 - Messaging's SMTP provider names the institution's relay with `tls: starttls`
   or `implicit`, because the chart runs no relay in the Pod.
 
+Kubernetes lets Coordinator finish its calls for
+`coordinator.terminationGracePeriodSeconds`, 31 by default. The chart cannot read
+`runtime.yaml`. If you raise `attemptTimeoutMilliseconds` of a connection above
+10,000, set this value to the new time in seconds plus 21, in the same change or
+before. A running Pod keeps the value that it started with, so a change that
+comes later cuts a long call, and its command waits for a person. Afterwards
+`shutdownGraceSeconds` in `coordinatorctl doctor` must be at least 10 less than
+this value.
+
 Provision each database before the first apply, as the database owner, with
 `coordinatorctl provision` or `messagingctl provision` and the administrator
 URL, or apply the script `--print-sql` prints. The chart holds no database
@@ -1208,6 +1217,10 @@ session:
       nginx.ingress.kubernetes.io/proxy-read-timeout: "65"
       nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
 ```
+
+If Coordinator reaches functions through this proxy, set both timeouts above
+the longest `attemptTimeoutMilliseconds` of its `service-function` connections,
+or give Coordinator the internal address.
 
 ## Configure function connections
 

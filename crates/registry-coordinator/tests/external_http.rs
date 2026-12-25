@@ -414,6 +414,31 @@ async fn invalid_shape_duplicate_json_and_large_bodies_are_not_released() {
 }
 
 #[tokio::test]
+async fn a_service_that_needs_some_seconds_is_waited_for() {
+    let server = MockServer::start().await;
+    Mock::given(path("/offices"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"items":[]}))
+                .set_delay(Duration::from_secs(3)),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let mut document = serde_json::to_value(config(&server.uri())).unwrap();
+    document["commandPath"] = json!("offices");
+    let connection = connection(&serde_json::from_value(document).unwrap());
+    let (path, body) = (json!({"path":"offices"}), json!({}));
+    let (read, command) = tokio::join!(
+        connection.get(&path, false),
+        connection.command(&body, "synthetic-request-key", false),
+    );
+    for answer in [read, command] {
+        assert!(matches!(answer, CallOutcome::Success(reply) if reply["status"] == 200));
+    }
+}
+
+#[tokio::test]
 async fn one_attempt_has_a_bounded_deadline_and_no_internal_retry() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -554,7 +579,7 @@ fn external_config_schema_declares_safe_defaults_and_bounded_sets() {
     let schema = serde_json::to_value(schemars::schema_for!(ExternalHttpConfig)).unwrap();
     assert_eq!(
         schema["properties"]["attemptTimeoutMilliseconds"]["default"],
-        2000
+        10_000
     );
     assert_eq!(
         schema["properties"]["maximumResponseBytes"]["default"],
@@ -573,7 +598,7 @@ fn external_config_schema_declares_safe_defaults_and_bounded_sets() {
     assert!(validator.is_valid(&original));
     for (field, value) in [
         ("attemptTimeoutMilliseconds", json!(0)),
-        ("attemptTimeoutMilliseconds", json!(2001)),
+        ("attemptTimeoutMilliseconds", json!(120_001)),
         ("maximumResponseBytes", json!(0)),
         ("maximumResponseBytes", json!(65537)),
         ("paths", json!([])),

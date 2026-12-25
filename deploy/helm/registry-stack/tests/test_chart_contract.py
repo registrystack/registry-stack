@@ -2887,6 +2887,22 @@ class OneHostTest(ChartTest):
         self.assertNotIn({"podSelector": self.selector("session")},
                          admitted("pilot-registry-stack-coordinator"))
 
+    def test_coordinator_gets_the_time_to_finish_its_calls(self):
+        deployment = "pilot-registry-stack-coordinator"
+
+        def period(*args):
+            docs = render(args, values=(FIXTURE, WORKFLOW, ONE_HOST))
+            workload = named(docs, "Deployment", deployment)
+            return pod_spec(workload)["terminationGracePeriodSeconds"]
+
+        self.assertEqual(period(), 31)
+        self.assertEqual(period("--set", "coordinator.terminationGracePeriodSeconds=141"), 141)
+        refused = helm_template(
+            ["--set", "coordinator.terminationGracePeriodSeconds=24"],
+            values=(FIXTURE, WORKFLOW, ONE_HOST))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("terminationGracePeriodSeconds", refused.stderr)
+
     def test_coordinator_route_requires_both_network_policies(self):
         for component in ("session", "coordinator"):
             with self.subTest(component=component):

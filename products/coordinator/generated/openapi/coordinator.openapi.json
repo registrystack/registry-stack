@@ -195,10 +195,42 @@
         ],
         "type": "object"
       },
+      "ConnectionLimits": {
+        "properties": {
+          "attemptTimeoutMilliseconds": {
+            "description": "Only for an outside service: the time of one call.",
+            "maximum": 120000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maximumConcurrentCalls": {
+            "description": "How many steps this process lets call the connection at the same time. A small database pool can make it lower than the number in the runtime file.",
+            "maximum": 7,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maximumResponseBytes": {
+            "description": "Only for an outside service: the largest answer that is read.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maximumConcurrentCalls"
+        ],
+        "type": "object"
+      },
       "Doctor": {
         "properties": {
           "activationReady": {
             "type": "boolean"
+          },
+          "connections": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConnectionLimits"
+            },
+            "description": "The limits in use for each connection of the runtime file, by its name.",
+            "type": "object"
           },
           "findings": {
             "items": {
@@ -222,6 +254,12 @@
             },
             "maxItems": 1,
             "type": "array"
+          },
+          "shutdownGraceSeconds": {
+            "description": "How long a stop of this process can take. Let your supervisor wait ten seconds longer before it kills the process.",
+            "maximum": 131,
+            "minimum": 15,
+            "type": "integer"
           },
           "state": {
             "properties": {
@@ -350,7 +388,9 @@
         "required": [
           "activationReady",
           "state",
-          "findings"
+          "findings",
+          "shutdownGraceSeconds",
+          "connections"
         ],
         "type": "object"
       },

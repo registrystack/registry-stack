@@ -3073,6 +3073,8 @@ fn outside_connections_keep_the_identity_of_released_versions() {
                 json!({"attemptTimeoutMilliseconds":2000, "maximumResponseBytes":65536}),
                 released,
             ),
+            // An open run goes on after the time of its service was raised.
+            (json!({"attemptTimeoutMilliseconds":120_000}), released),
             (json!({"attemptTimeoutMilliseconds":500}), short),
             (json!({"maximumResponseBytes":8192}), small),
         ] {

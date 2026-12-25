@@ -315,7 +315,8 @@ There is no upgrade in place. A case that is still open stays in the old databas
 
 1. On the version you run now, do steps 1 to 5 of [the upgrade to v0.62.0](#upgrade-coordinator-to-v0620). They finish the open cases and the work that ended cases leave open, erase old payloads, and stop and back up Coordinator.
 2. Check that `database.pool.maximumConnections` is not set, or is at least 10. With fewer connections Coordinator [works on fewer steps at the same time](../../coordinator/#steps-at-the-same-time).
-3. With the v0.63.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `12`. Then start Coordinator.
+3. Set the stop timeout of your container or service manager to [31 seconds or more](../../coordinator/#stop-the-service). A call to an outside service can now take 10 seconds instead of 2. The Helm chart and our Compose files have it already.
+4. With the v0.63.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `12`. Then start Coordinator.
 
 Your services now get several calls at the same time, up to 4 for a product and up to 2 for an outside service. Before, they got one. If a provider can take only one, set [`maximumConcurrentCalls`](../../../reference/coordinator-configuration/#calls-at-the-same-time) to `1` first.
 
