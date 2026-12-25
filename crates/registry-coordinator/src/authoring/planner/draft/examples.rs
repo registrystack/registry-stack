@@ -18,7 +18,7 @@ use super::{
     refusal,
     rehearsal::Candidate,
     Choices, Files, InstalledOffer, Offers, Placement, Release, Starts, CORRECTION_OVERDUE_EXIT,
-    PENDING_EXIT,
+    NEXT_EXIT, PENDING_EXIT,
 };
 use crate::{
     contracts::{first_violation, Violation},
@@ -670,6 +670,15 @@ fn corrections<'a>(
             Some((p.id.as_str(), read, steps))
         })
         .collect()
+}
+
+/// What an owner reads where a case says nothing about a step that it reaches.
+fn unanswered(step: &str, choices: &Choices, offers: &Offers) -> (String, &'static str) {
+    let step = named(step, choices, offers);
+    (
+        format!("This case comes to {step}, and nobody has given an example answer for it at this place yet."),
+        "Whoever tries the case writes this answer. No office or service is asked for it. Add this step to reads, at the place where the case comes to it, with the result that it has there.",
+    )
 }
 
 /// The activity or ending that this result leads to.
@@ -1436,6 +1445,27 @@ impl Example {
         Err(CoordinatorError::from_diagnostics(&found))
     }
 
+    /// The first entry has to be about the first activity.
+    fn begins(&self, choices: &Choices, offers: &Offers) -> Result<()> {
+        let first = destination(choices, "start", NEXT_EXIT);
+        let mut placed = choices.placements.iter();
+        let first = first.filter(|first| placed.any(|p| p.id == *first));
+        match first {
+            Some(first)
+                if self
+                    .reads
+                    .first()
+                    .is_none_or(|read| read.id.as_str() != first) =>
+            {
+                let (message, action) = unanswered(first, choices, offers);
+                Err(CoordinatorError::new("procedure.draft", message)
+                    .at("example.json", "/expect/reads/0")
+                    .suggest(action))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The request that the saved bindings prepare for one predicted visit.
     /// Name the activity that this entry has to continue with. The simulator
     /// would only find that a generated reply is missing. With `ends_later`, an
@@ -1951,6 +1981,7 @@ impl Example {
             })?;
         }
         if prepared.is_some() {
+            self.begins(choices, offers)?;
             for index in 0..self.reads.len() {
                 self.follows(index, choices, offers, &correction_by_read, true)?;
             }
@@ -2055,6 +2086,7 @@ pub(crate) fn owner_pointer(path: &str) -> Option<&str> {
         "/expect/outcome" | "/expect/outcome/value" => Some("/ending"),
         "/expect/followUp" | "/expect/followUpAbsent" => Some("/office"),
         "/expect/input" => Some("/start"),
+        "/expect/reads" => Some("/reads"),
         _ if path.starts_with("/comparisonReads/") => Some(path),
         _ => path
             .strip_prefix("/expect")
@@ -2151,6 +2183,10 @@ impl Example {
                     return Some(format!("/expect/reads/{read}/result"));
                 }
             }
+            // The call has no entry at all, so only the list can be named.
+            if path == "/replies" && code.ends_with("scenario.reply") {
+                return Some("/expect/reads".into());
+            }
             // The host compares the record or receipt in the reply with the requested record.
             if let Some(step) = path.strip_prefix("/replies/") {
                 let (step, reply) = match step.split_once('/') {
@@ -2188,8 +2224,13 @@ impl Example {
             let pointer = owner_pointer(&path)?;
             Some(entry.map_or(path.clone(), |entry| format!("{entry}{pointer}")))
         };
-        // The owner knows a notice, and no reply of another product.
-        let words = |code: &str| {
+        // The owner knows a notice and a step, and no reply of another product.
+        let words = |code: &str, message: &str| {
+            let mut placed = choices.placements.iter();
+            let open = placed.find(|p| crate::scenarios::unanswered(message, &p.id));
+            if let Some(open) = open {
+                return Some(unanswered(&open.id, choices, offers));
+            }
             let read = notice.filter(|_| is_notice(code))?;
             let step = named(self.reads[read].id.as_str(), choices, offers);
             Some((
@@ -2201,7 +2242,7 @@ impl Example {
             .file
             .as_ref()
             .is_some_and(|f| f.as_os_str() == fixture);
-        if let Some((message, action)) = words(&error.code).filter(|_| ours) {
+        if let Some((message, action)) = words(&error.code, &error.message).filter(|_| ours) {
             error.message = message;
             error.suggested_action = Some(action.into());
         }
@@ -2214,7 +2255,7 @@ impl Example {
             let Some(source) = finding.source.as_mut().filter(|s| s.file == fixture) else {
                 continue;
             };
-            if let Some((message, action)) = words(&finding.code) {
+            if let Some((message, action)) = words(&finding.code, &finding.message) {
                 finding.message = message;
                 finding.suggested_action = action.into();
             }

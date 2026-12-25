@@ -2,7 +2,8 @@
 //! A case can leave out what a step sends. The tool answers with what the
 //! procedure would send, so that a person can check it. It confirms nothing.
 use super::{
-    correction, examples as journeys, officer_decision as permits, order, service_function, *,
+    correction, examples as journeys, observations, officer_decision as permits, order,
+    owner_question, service_function, *,
 };
 
 const ELSEWHERE: &str = "coordinator.example.ends-elsewhere";
@@ -219,6 +220,60 @@ fn a_case_that_cannot_be_played_is_told_apart() {
             assert_eq!(report["case"], json!({"status":"not-playable"}));
         }
     }
+}
+
+/// The case comes to a step that it says nothing about. The owner reads who has
+/// to write what there, and nothing about the replies of a product.
+#[test]
+fn a_step_without_an_example_answer_is_named_in_the_owners_words() {
+    let unanswered = |finding: &Value, step: &str| {
+        let says = format!(
+            "This case comes to {step}, and nobody has given an example answer for it at this place yet."
+        );
+        assert_eq!(finding["message"], says, "{finding}");
+        let action = finding["suggestedAction"].as_str().unwrap();
+        for part in [
+            "Whoever tries the case",
+            "No office",
+            "Add this step to reads",
+        ] {
+            assert!(action.contains(part), "{part}: {finding}");
+        }
+        assert!(!words(finding).contains("repl"), "{finding}");
+    };
+    let temp = owner_question::installation();
+    let root = temp.path();
+    save(root, &plan(root, &owner_question::journey(), true));
+    let mut all = owner_question::examples();
+    all[0]["reads"].as_array_mut().unwrap().remove(0);
+    let report = owner_question::try_example(root, &all[0], false);
+    let finding = &report["diagnostics"][0];
+    unanswered(finding, "\"Check the place\"");
+    assert_eq!(finding["path"], "/expect/reads/0", "{report}");
+    assert_eq!(finding["source"]["file"], "example.json", "{report}");
+    assert_eq!(report["case"], json!({"status":"not-playable"}));
+
+    let report = owner_question::promote(root, &all, false);
+    let finding = &report["diagnostics"][0];
+    unanswered(finding, "\"Check the place\"");
+    assert_eq!(finding["path"], "/examples/0/reads", "{report}");
+    assert_eq!(finding["source"]["file"], "examples.json", "{report}");
+    assert!(finding["source"]["line"].is_u64(), "{report}");
+
+    // The same for a step that reads from a service.
+    let temp = installation();
+    let root = temp.path();
+    let report = plan(root, &assigned(), true);
+    let mut activities = report["activities"].as_array().unwrap().iter();
+    let label = &assigned()["placements"][1]["offer"];
+    let label = activities.find(|one| one["id"] == *label).unwrap()["label"].clone();
+    save(root, &report);
+    let mut all = journeys::examples();
+    all[1]["reads"].as_array_mut().unwrap().pop().unwrap();
+    let report = observations::promote(root, &all, false);
+    let finding = &report["diagnostics"][0];
+    unanswered(finding, &label.to_string());
+    assert_eq!(finding["path"], "/examples/1/reads", "{report}");
 }
 
 #[test]
