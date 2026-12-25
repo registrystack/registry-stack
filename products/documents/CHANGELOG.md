@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- BREAKING: `documentsctl plan` and `documentsctl apply` refuse a changed
+  package that drops or renames a document policy while documents are still
+  held under it (#3420). Before, `apply` accepted such a package, and custodians
+  and recipients lost access to these documents. The refusal is
+  `documentsctl.activation.policy-undeclared` at `/package`, once for each policy,
+  with the number of documents. Declare the policy again under its old id, and
+  remove it only when its documents are erased. Before you remove it, discard its
+  dead-lettered verification jobs and settle its dead-lettered hook deliveries.
+  Afterwards the operator routes no longer show them, and the verification jobs
+  stay in the dead-letter gauge. For another name, keep the id and change
+  `label`. For other terms, add a second policy and keep the first.
+  The package that is already active is never refused. If it lost a policy
+  under an earlier release, the upgrade works, the service starts, and `plan`
+  gives a warning. The next changed package must declare that policy again.
+  Going back to an older package is refused too, if it lacks a newer policy that
+  holds documents.
+- Where a policy that the package no longer declares still holds documents, an
+  operator profile that every remaining policy lists in `operatorProfiles` now
+  sees all verification, erasure and hook work about these documents, also if it
+  never operated the missing policy (#3420). If they all list it in
+  `recoveryProfiles` too, it can replay or discard this work. Until now the
+  operator routes showed it to nobody. Only the policies declared now count, so
+  in a package with one policy its operator is enough. Work about an erased
+  document stays hidden, so a policy that you remove after its documents are
+  erased opens nothing to other operators. Custodians and recipients gain no access. The operator sees
+  identifiers, states, counts and times, never content.
 - BREAKING: `documentsctl apply` with the package that is already active no longer
   reports `restartRequired: false`. The command cannot know which package the
   running service loaded, so that value could leave the earlier one serving.

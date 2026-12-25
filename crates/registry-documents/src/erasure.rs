@@ -58,6 +58,24 @@ use crate::replay::{
 };
 use crate::store::{PostgresStore, StoreError};
 
+/// The SQL condition that the versions row `version` is held: its bytes are
+/// stored or can still arrive. Released, rejected, and unverified versions
+/// are held, also while their erasure is owed. An erased version keeps its
+/// row for good, and a stopped service records no upload as lapsed, so
+/// neither is held.
+///
+/// It decides both which policies a package must declare and which work
+/// under an undeclared policy an operator reaches, so a package that `apply`
+/// accepts opens no work.
+pub(crate) fn held_condition(version: &str) -> String {
+    format!(
+        "{version}.erasure_state <> 'erased'
+         AND ({version}.upload_state = 'finalized'
+              OR ({version}.upload_state = 'reserved'
+                  AND {version}.upload_expires_at > now()))"
+    )
+}
+
 /// The erasure job table, in the shape `registry-platform-dispatch`
 /// declares.
 pub const JOB_TABLE: &str = "documents_erasure_jobs";

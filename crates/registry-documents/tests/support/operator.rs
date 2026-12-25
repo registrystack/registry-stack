@@ -70,9 +70,103 @@ pub fn operator_project() -> String {
     project
 }
 
+/// The policy no profile operates in [`project_with_an_unoperated_policy`].
+pub const UNOPERATED_POLICY: &str = "named-share";
+
+/// [`operator_project`] with one policy that lists no operator, so that no
+/// profile operates every policy.
+pub fn project_with_an_unoperated_policy() -> String {
+    let project = operator_project();
+    let (listed, last) = project
+        .rsplit_once("    operatorProfiles: [operations]\n    recoveryProfiles: [operations]\n")
+        .expect("the last policy lists its operator");
+    let declared = format!("\n  {UNOPERATED_POLICY}:\n");
+    assert!(
+        listed.rfind(&declared) > listed.rfind(&format!("\n  {POLICY_B}:\n")),
+        "the starter project changed shape"
+    );
+    format!("{listed}    operatorProfiles: []\n    recoveryProfiles: []\n{last}")
+}
+
+/// [`operator_project`] with policy A operated and recovered by
+/// `delivery-operations` alone, and every other policy by `operations`.
+pub fn project_with_divided_operators() -> String {
+    let both = "    operatorProfiles: [operations, delivery-operations]\n    recoveryProfiles: [operations]\n";
+    let project = operator_project();
+    assert_eq!(
+        project.matches(both).count(),
+        1,
+        "the starter project changed shape"
+    );
+    project.replace(
+        both,
+        "    operatorProfiles: [delivery-operations]\n    recoveryProfiles: [delivery-operations]\n",
+    )
+}
+
+/// `project` with the policy `id` taken out, and out of every hook that
+/// names it, as an operator who drops a policy leaves it.
+pub fn without_policy(project: &str, id: &str) -> String {
+    let start = project
+        .find(&format!("\n  {id}:\n"))
+        .expect("the project declares the policy")
+        + 1;
+    let body = start + format!("  {id}:\n").len();
+    let length = project[body..]
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("    "))
+        .map(str::len)
+        .sum::<usize>();
+    let dropped = format!("{}{}", &project[..start], &project[body + length..])
+        .replace(&format!(", {id}]"), "]")
+        .replace(&format!(", {id},"), ",")
+        .replace(&format!("[{id}, "), "[");
+    assert!(!dropped.contains(id), "{dropped}");
+    dropped
+}
+
+/// Let the erasure every removed document still owes come due, and run it.
+pub async fn erase_removed(deployment: &Deployment, prepared: &Prepared) {
+    deployment
+        .execute(
+            "UPDATE documents_versions
+                SET erasure_requested_at = erasure_requested_at - interval '2 days',
+                    erasure_due_at = now() - interval '1 second'
+              WHERE erasure_state = 'pending'",
+        )
+        .await;
+    prepared.sweep_due().await;
+    let owed: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_versions WHERE erasure_state = 'pending'")
+        .await;
+    assert_eq!(owed, 0);
+}
+
+/// A policy id no test project declares.
+pub const RETIRED_POLICY: &str = "retired-policy";
+
+/// Hold `documents` under [`RETIRED_POLICY`], as a deployment has them whose
+/// package lost their policy under a release that did not check.
+pub async fn retire_policy_of(deployment: &Deployment, documents: &[&str]) {
+    for document in documents {
+        deployment
+            .execute(&format!(
+                "UPDATE documents_documents SET policy_id = '{RETIRED_POLICY}'
+                  WHERE document_id = '{document}'"
+            ))
+            .await;
+    }
+}
+
 pub async fn operator_deployment() -> Deployment {
+    operator_deployment_of(&operator_project()).await
+}
+
+/// As [`operator_deployment`], with `project`, a variation of
+/// [`operator_project`], as the packaged project.
+pub async fn operator_deployment_of(project: &str) -> Deployment {
     let mut deployment =
-        Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &operator_project()).await;
+        Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, project).await;
     deployment.admit_clients(
         "[civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console, delivery-console, idle-console]",
     );

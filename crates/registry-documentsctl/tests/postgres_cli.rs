@@ -376,6 +376,99 @@ async fn init_package_plan_apply_and_status_activate_a_starter_deployment() {
     assert_eq!(refused["diagnostics"][0]["path"], "erasure");
 }
 
+/// A changed package without a policy that still holds a document is refused
+/// by `plan` and `apply` under one code that names the policy and its count
+/// and says what to do. Once such a package is the active one, as an earlier
+/// release could leave it, `plan` reports the same finding as a warning and
+/// exits zero.
+#[tokio::test]
+async fn plan_and_apply_name_a_dropped_policy_that_still_holds_documents() {
+    let deployment = Deployment::new().await;
+    deployment.deploy();
+    let runtime = deployment.runtime();
+    let (code, applied) = ctl(&["apply", "--runtime-config", &runtime]);
+    assert_eq!(code, 0, "{applied:#}");
+    let schema = &deployment.schema;
+    deployment
+        .admin
+        .batch_execute(&format!(
+            "INSERT INTO {schema}.documents_documents
+                 (document_id, policy_id, policy_version, policy_digest, custodian_issuer,
+                  custodian_subject, custodian_kind, created_at)
+             VALUES ('00000000-0000-4000-8000-000000000001', 'named-share', '1',
+                     'sha256:' || repeat('a', 64), 'issuer', 'service', 'service', now());
+             INSERT INTO {schema}.documents_versions
+                 (version_id, document_id, upload_id, upload_state, verification_state,
+                  eligibility, media_type, expected_digest, length, actor_issuer,
+                  actor_subject, actor_kind, client_id, access_profile_id, reserved_at,
+                  upload_expires_at)
+             VALUES (gen_random_uuid(), '00000000-0000-4000-8000-000000000001',
+                     gen_random_uuid(), 'reserved', 'pending', 'suspended', 'application/pdf',
+                     'sha256:' || repeat('b', 64), 10, 'issuer', 'service', 'service',
+                     'client', 'profile', now(), now() + interval '1 hour')"
+        ))
+        .await
+        .unwrap();
+
+    let project = deployment.path("project");
+    let file = project.join("documents.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("named-share", "shared")).unwrap();
+    let package = deployment.path("renamed");
+    let (code, packaged) = ctl(&[
+        "package",
+        project.to_str().unwrap(),
+        "--output",
+        package.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{packaged:#}");
+    let digest = packaged["packageDigest"].as_str().unwrap();
+    deployment.write_runtime(&package, digest);
+
+    let finding = |severity: &str| {
+        serde_json::json!([{
+            "severity": severity,
+            "code": "documentsctl.activation.policy-undeclared",
+            "artifact": "database-activation",
+            "path": "/package",
+            "message": "the package does not declare document policy \"named-share\", which still holds 1 document",
+            "suggestedAction": "Declare the policy again under this id. Remove it only when its documents are erased.",
+        }])
+    };
+    for verb in ["plan", "apply"] {
+        let (code, refused) = ctl(&[verb, "--runtime-config", &runtime]);
+        assert_eq!(code, 1, "{refused:#}");
+        assert_eq!(refused["status"], "domain-refusal");
+        assert_eq!(refused["diagnostics"], finding("error"), "{verb}");
+        assert_eq!(refused["refusals"].as_array().unwrap().len(), 1, "{verb}");
+    }
+
+    deployment
+        .admin
+        .execute(
+            &format!("UPDATE {schema}.documents_activations SET package_digest = $1"),
+            &[&digest],
+        )
+        .await
+        .unwrap();
+    let (code, plan) = ctl(&["plan", "--runtime-config", &runtime]);
+    assert_eq!(code, 0, "{plan:#}");
+    assert_eq!(plan["change"], "none");
+    assert_eq!(plan["refusals"], serde_json::json!([]));
+    assert_eq!(plan["diagnostics"], finding("warning"));
+    let output = Command::new(env!("CARGO_BIN_EXE_documentsctl"))
+        .args(["plan", "--runtime-config", &runtime])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning")
+            && warned.contains("\"named-share\", which still holds 1 document"),
+        "{warned}"
+    );
+}
+
 #[tokio::test]
 async fn the_dead_letter_verbs_refuse_a_database_that_is_not_activated() {
     let deployment = Deployment::new().await;

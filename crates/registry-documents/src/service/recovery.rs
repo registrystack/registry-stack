@@ -3,8 +3,10 @@
 //! Operator actions: replay or discard one dead-lettered content
 //! verification job, erasure job, or hook delivery.
 //!
-//! Only a profile the item's policy lists in `recoveryProfiles` acts. A
-//! caller that cannot read the item is answered as for a missing one; an
+//! Only a profile the item's policy lists in `recoveryProfiles` acts, and
+//! under a policy the project no longer declares only one that every declared
+//! policy lists there, while the version the item is about is held. A caller
+//! that cannot read the item is answered as for a missing one; an
 //! operator that reads it without recovery authority is refused as not
 //! authorized. The request names the generation the operator read, and the
 //! action is refused at any other.
@@ -37,6 +39,10 @@
 //! unfinished and records no key. The key records a
 //! digest of the generation, the reason code, and the operator reference, so
 //! another reason code or operator reference under the key is another body.
+//!
+//! An erasure that finishes after an action was admitted changes no answer:
+//! the item is read back, and a command repeated under its key is answered,
+//! as it stands, also when its version is no longer held.
 
 use registry_documents_core::{
     Caller, ErasureJobView, HookDeliveryView, OperatorActionRequest, ProblemCode,
@@ -295,11 +301,23 @@ impl DocumentService {
         action: OperatorAction,
         request: &OperatorActionRequest,
     ) -> Result<Acted, ServiceError> {
-        let view = self.work_view(scope, item).await?;
-        let policy = self
-            .policy(view.policy_id().as_str())
-            .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
-        if !policy.recovery_profiles.contains(&caller.profile_id) {
+        let view = match self.work_view(scope, item).await {
+            Ok(view) => view,
+            Err(hidden) => {
+                let repeated = self
+                    .repeated_since_erased(caller, scope, key, item, action, request)
+                    .await?;
+                return repeated.ok_or(hidden);
+            }
+        };
+        // The caller reads the item, so every later read answers it, also
+        // when an erasure finishes in between.
+        let scope = &scope.for_read_back();
+        let recoverable = match self.document_policies().get(view.policy_id()) {
+            Some(policy) => policy.recovery_profiles.contains(&caller.profile_id),
+            None => self.recovers_every_policy(caller),
+        };
+        if !recoverable {
             // The caller reads the item, so hiding it would be inconsistent.
             return Err(ServiceError::not_authorized(FailedCheck::Operation));
         }
@@ -327,12 +345,7 @@ impl DocumentService {
         if let Replay::Repeat(_) = replay(&transaction, &key, &digest).await? {
             drop(transaction);
             drop(client);
-            let answer = self.work_view(scope, item).await;
-            return Ok(Acted {
-                outcome: "repeated",
-                generation: answer.as_ref().ok().map(WorkView::generation),
-                answer,
-            });
+            return Ok(self.repeated(scope, item).await);
         }
         if let Some(conflict) = view.conflict(expected) {
             return Err(conflict);
@@ -460,6 +473,60 @@ impl DocumentService {
                     .await
             }
         }
+    }
+
+    /// Whether every declared policy lists `caller` in `recoveryProfiles`,
+    /// which acting on work under an undeclared policy takes.
+    fn recovers_every_policy(&self, caller: &Caller) -> bool {
+        self.document_policies()
+            .values()
+            .all(|policy| policy.recovery_profiles.contains(&caller.profile_id))
+    }
+
+    /// The answer to a command that already ran under its key: `item` as it
+    /// stands now, through `scope`.
+    async fn repeated(&self, scope: &OperatorScope, item: &WorkItem) -> Acted {
+        let answer = self.work_view(scope, item).await;
+        Acted {
+            outcome: "repeated",
+            generation: answer.as_ref().ok().map(WorkView::generation),
+            answer,
+        }
+    }
+
+    /// The answer to a command `caller` repeats under its key on an item
+    /// `scope` no longer reads because its version was erased since. `None`
+    /// when the command never ran, so the item is a missing one.
+    async fn repeated_since_erased(
+        &self,
+        caller: &Caller,
+        scope: &OperatorScope,
+        key: &str,
+        item: &WorkItem,
+        action: OperatorAction,
+        request: &OperatorActionRequest,
+    ) -> Result<Option<Acted>, ServiceError> {
+        if !scope.covers_undeclared() || !self.recovers_every_policy(caller) {
+            return Ok(None);
+        }
+        let key = key_digest(caller, &item.operation(action), key);
+        let digest = request_digest(request)?;
+        let mut client = self.client().await?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|error| unavailable("operator action transaction", &error))?;
+        self.store
+            .fence(&transaction)
+            .await
+            .map_err(|error| unavailable("operator action package admission", &error))?;
+        let ran = replay(&transaction, &key, &digest).await?;
+        drop(transaction);
+        drop(client);
+        Ok(match ran {
+            Replay::Fresh => None,
+            Replay::Repeat(_) => Some(self.repeated(&scope.for_read_back(), item).await),
+        })
     }
 
     /// What a verification discard whose commit did not succeed did. Only

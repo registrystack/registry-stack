@@ -85,6 +85,8 @@ pub(crate) fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
         Err(refused) => refused,
         Ok(Err(error)) => failure(&runtime.given, declared, error),
         Ok(Ok(plan)) => {
+            let mut diagnostics = activation_diagnostics("error", &plan.refusals);
+            diagnostics.extend(activation_diagnostics("warning", &plan.warnings));
             let exit = if plan.refusals.is_empty() {
                 0
             } else {
@@ -102,7 +104,7 @@ pub(crate) fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
                     "runtimeRoleMode": plan.runtime_role_mode,
                     "grantsCurrent": plan.grants_current,
                     "refusals": plan.refusals,
-                    "diagnostics": activation_diagnostics(&plan.refusals),
+                    "diagnostics": diagnostics,
                 }),
                 exit,
                 view: View::Activation,
@@ -172,10 +174,7 @@ pub(crate) fn status(path: &Path, declared: DeclaredPosture) -> Outcome {
                 "runtimeConfig": runtime.given,
                 "active": status.active,
                 "history": status.history,
-                "diagnostics": activation_diagnostics(&status.findings).into_iter().map(|mut finding| {
-                    finding["severity"] = json!("warning");
-                    finding
-                }).collect::<Vec<_>>(),
+                "diagnostics": activation_diagnostics("warning", &status.findings),
                 "schemaVersion": status.schema_version,
                 "runtimeRoleMode": status.runtime_role_mode,
                 "grantsCurrent": status.grants_current,
@@ -317,7 +316,7 @@ pub(crate) fn failure(path: &Path, declared: DeclaredPosture, error: RuntimeErro
         RuntimeError::Activation(ActivationError::Refused(refusals)) => Outcome {
             report: json!({
                 "refusals": refusals,
-                "diagnostics": activation_diagnostics(refusals),
+                "diagnostics": activation_diagnostics("error", refusals),
             }),
             exit: DOMAIN_REFUSAL_EXIT,
             view: View::Activation,
@@ -470,13 +469,13 @@ fn config_refusal(path: &Path, declared: DeclaredPosture, error: &RuntimeConfigE
     Outcome::diagnosed(OPERATIONAL_FAILURE_EXIT, &Report::new(vec![diagnostic]))
 }
 
-fn activation_diagnostics(refusals: &[ActivationRefusal]) -> Vec<Value> {
+fn activation_diagnostics(severity: &str, refusals: &[ActivationRefusal]) -> Vec<Value> {
     refusals
         .iter()
         .map(|refusal| {
             let (artifact, action) = guidance(refusal.code, DOMAIN_REFUSAL_EXIT);
             json!({
-                "severity": "error",
+                "severity": severity,
                 "code": refusal.code,
                 "artifact": artifact,
                 "path": refusal.path,

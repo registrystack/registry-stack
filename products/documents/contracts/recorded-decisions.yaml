@@ -381,11 +381,15 @@ decisions:
   - id: DOCUMENTS-DEC-26
     subject: A document under an undeclared policy cannot be removed over HTTP
     decision: >-
-      A document whose policy the deployed package no longer declares is seen
-      by nobody, so its custodian's removal request answers resource.not-found.
-      Declaring the policy again makes it removable.
+      A document whose policy the deployed package no longer declares is
+      given to no custodian, recipient, or representative, so its custodian's
+      removal request answers resource.not-found. Declaring the policy again
+      makes it removable.
     alsoTrue: >-
-      The bytes are kept until the declaration is restored.
+      The bytes are kept until the declaration is restored. plan and apply
+      refuse a changed package that would bring a document into this state
+      (DOCUMENTS-SEC-73). An operator of every policy declared now reads the
+      state of its work while the version is held (DOCUMENTS-SEC-57).
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_document_under_an_undeclared_policy_cannot_be_removed}
   - id: DOCUMENTS-DEC-27
@@ -667,8 +671,14 @@ decisions:
       later binding superseded keeps its stored row and state, but it is not
       counted, so a dead letter no operator can see or act on never holds a
       dead-letter alert up. The erasure and hook delivery gauges count every
-      row of their tables, which are exactly the items the routes show to an
-      operator of every policy.
+      row of their tables, which are the items the routes show to an
+      operator of every policy. The one exception, in all three gauges, is
+      work about an erased version under a policy the package no longer
+      declares: the routes show it to nobody (DOCUMENTS-SEC-57), and it is
+      still counted. A hook delivery is counted until it is pruned. A
+      dead-lettered verification job is not pruned: it is counted until it is
+      discarded, which needs the policy to be declared. An operator therefore
+      settles both before removing a policy.
     evidence:
       - {path: crates/registry-documents/tests/postgres_metrics.rs, name: every_queue_gauge_counts_what_the_operator_lists_show_state_by_state}
   - id: DOCUMENTS-DEC-46

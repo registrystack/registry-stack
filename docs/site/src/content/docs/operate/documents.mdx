@@ -509,6 +509,82 @@ Runtime-only edits need only a restart, with two cautions:
     crates/registry-platform-config/src/package.rs;
     observed with documentsctl 0.43.0-dev on 2026-10-22. */}
 
+### Rename or remove a policy
+
+Each stored document keeps the ID of the policy it was reserved under. If the package no longer
+declares that policy, custodians and recipients can't open the document, and nobody can ask for
+its removal.
+
+`plan` and `apply` therefore refuse a changed package that no longer declares a policy with
+documents. The refusal is `documentsctl.activation.policy-undeclared`. It names the policy and the
+number of documents, and changes nothing in the database. Declare the policy again under the same
+ID, then choose what you need:
+
+- **Another name.** Keep the ID and change `label`.
+- **Other terms.** Add a second policy and keep the old one. Let the systems that reserve documents
+  switch to the new one.
+- **No policy.** Stop reserving documents under it. Ask the custodians to
+  [remove their documents](#removal-and-erasure) and wait until these are erased.
+  [Settle its dead letters](#settle-dead-letters-before-you-remove-a-policy), then take the policy
+  out. If one custodian keeps a document, the policy has to stay.
+
+An upload that was reserved but not finished also counts, until its window closes.
+Don't empty `custodyProfiles` to close a policy. An institution would lose access to its own documents.
+`rstack dev start` refuses in the same way while it keeps documents from an earlier run.
+
+An earlier release may already have applied a package without such a policy. The service still
+starts, and `plan` gives a warning. Declare the policy again in your next package. The custodians
+and recipients then have their documents back. Until then, the Document Store sends no new events
+about these documents, and it does not send them later either. Over HTTP, only
+[an operator that every remaining policy lists](#declare-an-operator-profile) sees the work about them,
+also if it did not operate the missing policy.
+
+#### Settle dead letters before you remove a policy
+
+Do this while the policy is still declared and after its documents are erased. Afterwards, nobody
+sees this work on the operator routes. A removal cancels only pending verification jobs. A
+dead-lettered one stays, and nothing deletes it later.
+
+1. [List](#list-and-read-stuck-work) the dead-lettered verification jobs and hook deliveries.
+   Pick those whose `policyId` is the policy you remove.
+2. Discard each verification job. It can't be replayed, because its document is gone:
+
+   ```sh test-skip="needs a dead-lettered job on a served Document Store"
+   documentsctl verification discard --url https://documents.example.org \
+     --token-file operator-token --version-id "<version-id>" \
+     --expected-generation "<generation>" --reason-code other \
+     --operator-reference OPS-1042
+   ```
+
+3. [Replay or discard](#replay-or-discard-an-item) each hook delivery.
+4. Wait until `documentsctl hook list` shows no `pending` or `leased` delivery with this `policyId`.
+   A replayed delivery and the events of the removal are sent first, and can become dead letters
+   too. Then list the dead-lettered hook deliveries once more, and discard those that remain.
+
+If you forget a verification job, `documents_verification_jobs{state="dead-lettered"}` stays above
+zero, and so does [an alert on it](../stuck-work/#prometheus-scrape-and-alert-patterns). Declare the
+policy again under the same ID, discard the job, and remove the policy again. A forgotten hook
+delivery leaves the metrics when its retention ends.
+
+{/* Evidence: crates/registry-documents/src/activation.rs, undeclared_policies;
+    crates/registry-documents/src/service/erasure.rs, documents_verification_jobs;
+    crates/registry-documents/src/verification.rs, discard;
+    crates/registry-documents/src/metrics.rs, Sample;
+    crates/registry-documents/src/erasure.rs, prune_hook_deliveries;
+    crates/registry-documentsctl/src/lib.rs, VerificationCommand;
+    crates/registry-documents/src/hooks.rs, capture;
+    crates/registry-documents/src/service.rs, access_in;
+    crates/registry-documents/src/erasure.rs, held_condition;
+    crates/registry-rstack-dev/src/products.rs, activate_additional;
+    crates/registry-documents/tests/postgres_operator.rs,
+    a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply,
+    a_policy_whose_documents_are_erased_or_whose_uploads_lapsed_can_be_dropped,
+    a_policy_dropped_after_its_erasure_opens_none_of_its_work_to_another_operator,
+    a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again;
+    crates/registry-documentsctl/tests/postgres_cli.rs,
+    plan_and_apply_name_a_dropped_policy_that_still_holds_documents;
+    products/documents/contracts/security-invariant-matrix.yaml, DOCUMENTS-SEC-73. */}
+
 ## Migrate a v1alpha1 project to v1alpha2
 
 Projects authored for v0.59.0 used `id.registrystack.org/formats/documents/project/v1alpha1` and
@@ -665,6 +741,14 @@ documentPolicies:
     recoveryProfiles: [operations]
 ```
 
+Decide if one profile may operate every policy. An earlier release may have applied a package that
+[lost a policy with documents](#rename-or-remove-a-policy). A profile that every remaining policy
+lists in `operatorProfiles` then sees all work about the documents that are still held, also if it
+did not operate the lost policy. If they all list it in `recoveryProfiles` too, it can replay or
+discard this work. This also applies when only one policy remains. Without such a profile, nobody
+sees this work over HTTP until you declare the policy again. Declare it before you replay a
+verification job. Otherwise the owning system gets no event when the version is ready.
+
 Admit the client in `allowedClients` and issue tokens matching the profile's scope and actor kind.
 The project refuses an operator profile for a service (`documents.project.operator-not-human`):
 only a person replays or discards held work.
@@ -673,6 +757,12 @@ only a person replays or discards held work.
     crates/registry-documents-core/src/project.rs, ActsAs::Operator, operator_profiles,
     recovery_profiles, documents.project.recovery-profile-not-operator,
     documents.project.operator-institution, documents.project.operator-not-human;
+    crates/registry-documents/tests/postgres_operator_reads.rs,
+    only_an_operator_of_every_policy_sees_work_under_an_undeclared_one,
+    work_under_an_undeclared_policy_is_seen_only_while_its_version_is_held;
+    crates/registry-documents/tests/postgres_operator_actions.rs,
+    only_recovery_of_every_policy_replays_or_discards_work_under_an_undeclared_one,
+    an_operator_of_every_remaining_policy_recovers_only_held_work_of_a_lost_one;
     products/documents/contracts/security-invariant-matrix.yaml, DOCUMENTS-SEC-57. */}
 
 ### List and read stuck work
@@ -781,11 +871,11 @@ Replaying a hook resends the captured event with the same `webhook-id`. Receiver
 
 | HTTP status and code | Action |
 | --- | --- |
-| `404 resource.not-found` | Profile does not operate the policy or ID is wrong. Re-list with the same token. |
+| `404 resource.not-found` | Profile does not operate the policy or ID is wrong. If the package [lost the policy](#rename-or-remove-a-policy), every remaining policy must list the profile, and the document must still be held. Re-list with the same token. |
 | `403 profile.not-authorized` | Profile can read but is not in `recoveryProfiles`. Use a recovery profile token. |
 | `409 operator.generation-mismatch` | Item changed since read. Inspect `currentGeneration` and re-read before acting. |
 | `409 operator.not-dead-lettered` | Only dead-lettered items can be replayed or discarded. Re-read item state. |
-| `409 operator.not-recoverable` | Removal or erasure started, or hook payload retention expired (pruned after the longer of `receiptRetentionDays` and `hookPayloadRetentionDays`). Leave the item. |
+| `409 operator.not-recoverable` | Removal or erasure started, or hook payload retention expired (pruned after the longer of `receiptRetentionDays` and `hookPayloadRetentionDays`). It can't be replayed. Discard a dead-lettered verification job, or it stays in the metrics. Leave any other item. |
 | `409 operator.erasure-discard-refused` | Owed erasure cannot be discarded. Replay once storage answers or pause erasure. |
 | `409 idempotency.key-reused` | Key was used with another body. Generate a new key for a new action. |
 
@@ -1007,13 +1097,16 @@ before you serve traffic again, and only their original callers can repeat them.
 1. Set `cleanup.erasure: paused` and stop traffic at your edge.
 2. Restore the database. Keep the audit journal written since the backup (or restore the newest
    off-host copy) rather than replacing it with the backup's older copy.
-3. Start the service. Erasure does not run while paused. Undelivered events in the backup resend
+3. If you changed the package after the backup, run `plan` and `apply` with your current one. If you
+   [removed a policy](#rename-or-remove-a-policy) after the backup, its documents are back, and both
+   commands refuse. Declare the policy again, and keep it until these documents are erased.
+4. Start the service. Erasure does not run while paused. Undelivered events in the backup resend
    with their original `webhook-id`, which receivers deduplicate.
-4. Diff the audit journal after the backup time against restored state to find every missed
+5. Diff the audit journal after the backup time against restored state to find every missed
    revocation and removal. No operator token or `documentsctl` command revokes a grant or removes a
    document, so have each original caller repeat those HTTP calls (repeated removals restart a full
    `cleanupGraceHours` grace window).
-5. If you restored the database without rolling back the S3 bucket, check for orphaned objects.
+6. If you restored the database without rolling back the S3 bucket, check for orphaned objects.
 
    :::danger[Confirm exclusive use before selecting objects]
    Stop if another deployment uses the bucket or you cannot confirm exclusive use.
@@ -1025,7 +1118,7 @@ before you serve traffic again, and only their original callers can repeat them.
    Compute the scope for every `object_id` in `documents_staged_objects`, then list keys under `documents/`.
    Delete only objects uploaded after the backup whose scope is absent from the restored database.
 
-6. Set `cleanup.erasure: active` and restart so the next sweep erases everything due.
+7. Set `cleanup.erasure: active` and restart so the next sweep erases everything due.
 
 Rehearse this drill before relying on it.
 

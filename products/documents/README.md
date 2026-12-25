@@ -350,6 +350,15 @@ records the verified package digest in the activation ledger, and grants the
 runtime role what serving needs. Applying the active package again records
 nothing. `status` reports the active package and the activation history.
 
+`plan` and `apply` refuse a changed package that no longer declares a policy
+that still holds documents, with `documentsctl.activation.policy-undeclared`.
+There is one refusal for each policy, with its id and the number of
+documents. A document counts until it is erased, and a reserved upload until
+its window closes. A renamed policy is a dropped one: to give it another
+name, keep the id and change `label`. The package that is already active is
+never refused. `plan` then reports the finding as a warning, and `serve`
+starts.
+
 `serve` refuses a database with no active package, one recorded for another
 `identity.databaseId`, and one whose active package is not the configured
 one; apply the package first. It also refuses a runtime role that lost
@@ -403,7 +412,12 @@ deliveries of exactly the policies that list it in `operatorProfiles`:
 `state`, and each has a one-item read
 (`/verification-jobs/{versionId}`, `/erasure-jobs/{versionId}`,
 `/hook-deliveries/{eventId}/{deliveryId}`). A hook delivery belongs to the
-policy of the document its event is about. A caller that operates no policy,
+policy of the document its event is about. Work under a policy the package no
+longer declares is shown only while the document version is still held, by the
+same rule `plan` and `apply` count by, and only to a profile that every policy
+declared now lists in `operatorProfiles`, also when it never operated the
+missing policy. To replay or discard it, they must all list the profile in
+`recoveryProfiles` too. A caller that operates no policy,
 an item under another policy, and an unknown item all answer
 `resource.not-found`. The views carry identifiers, states, generations,
 attempt counts, a failure class, and times, never content, a label, a

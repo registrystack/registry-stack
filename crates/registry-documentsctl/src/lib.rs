@@ -783,6 +783,10 @@ fn guidance(code: &str, exit: u8) -> (&'static str, &'static str) {
             "database-activation",
             "Use the database belonging to this deployment, or restore the configured deployment identity.",
         ),
+        "documentsctl.activation.policy-undeclared" => (
+            "database-activation",
+            "Declare the policy again under this id. Remove it only when its documents are erased.",
+        ),
         "documentsctl.activation.role-mode-weakened" => (
             "database-activation",
             "Restore the split-role ownership and grants, then rerun documentsctl plan.",
@@ -2851,6 +2855,7 @@ mod tests {
             "documentsctl.activation.not-activated",
             "documentsctl.activation.package-not-active",
             "documentsctl.activation.database-id-mismatch",
+            "documentsctl.activation.policy-undeclared",
             "documentsctl.activation.role-mode-weakened",
             "documentsctl.activation.grants-stale",
             "documentsctl.activation.ledger-unreadable",

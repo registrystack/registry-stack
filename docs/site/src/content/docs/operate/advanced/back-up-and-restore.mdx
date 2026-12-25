@@ -185,6 +185,7 @@ A hold covers one process, so also stop every other process that uses a restored
 ### Before the first start
 
 1. Restore each product as its section below describes. For BReg, this includes adopting the copy.
+   For the Document Store, [apply your current package](../../documents/#restore-from-a-backup) if it changed after the backup. If you removed a policy since then, its documents are back, and you must declare the policy again first.
 2. [Mark the messages that may have left](#mark-messages-that-may-have-left).
 3. If you use Session, [end the restored sign-ins](../../../configure/session/#end-every-sign-in-after-a-restore). Everyone signs in again.
 4. Keep the payment service and `adapter-job` stopped.
