@@ -1240,6 +1240,9 @@ fn human_lead(report: &Value) -> String {
             "Activation planned: the package is already active; nothing needs applying.".to_owned()
         }
         "plan" => "Activation planned; nothing was written.".to_owned(),
+        "apply" if report["change"] == "none" => {
+            "The package is already active; nothing was changed.".to_owned()
+        }
         "apply" => "Package activated.".to_owned(),
         "status" => "Activation status read.".to_owned(),
         "records apply" => "Environment records applied.".to_owned(),
@@ -1905,6 +1908,7 @@ mod tests {
         assert_eq!(diagnostic["code"], "schedulingctl.audit-unavailable");
 
         let applied = anyhow::Error::new(activation::AppliedUnaudited {
+            recorded: true,
             package_digest: "sha256:00".to_owned(),
             activation_id: uuid::Uuid::nil(),
             cause: "audit destination is unavailable".to_owned(),

@@ -5337,25 +5337,18 @@ fn run_logged_tool(
         .with_context(|| format!("cannot start {product} {stage}"))
         .map_err(operational)?;
     let status = wait_for_guarded_tool(&mut child, active)?;
-    if stage == "apply" && !status.success() {
-        let unchanged = match product {
-            "casework" => Some(CASEWORK_ALREADY_ACTIVE),
-            "scheduling" => Some("schedulingctl.activation.package-already-active"),
-            _ => None,
-        };
-        if let Some(code) = unchanged {
-            output.rewind()?;
-            let mut bytes = Vec::new();
-            (&mut output)
-                .take(MAX_TOOL_REPORT + 1)
-                .read_to_end(&mut bytes)?;
-            if serde_json::from_slice::<Value>(&bytes)
-                .is_ok_and(|report| only_refusal(&report, code))
-            {
-                return Ok(output);
-            }
-            output.rewind()?;
+    if product == "casework" && stage == "apply" && !status.success() {
+        output.rewind()?;
+        let mut bytes = Vec::new();
+        (&mut output)
+            .take(MAX_TOOL_REPORT + 1)
+            .read_to_end(&mut bytes)?;
+        if serde_json::from_slice::<Value>(&bytes)
+            .is_ok_and(|report| only_refusal(&report, CASEWORK_ALREADY_ACTIVE))
+        {
+            return Ok(output);
         }
+        output.rewind()?;
     }
     logged_tool_result(status, &mut output, root, (product, stage))?;
     if retain_receipt {

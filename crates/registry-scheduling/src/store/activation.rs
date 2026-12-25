@@ -206,10 +206,15 @@ pub struct ActivationRequest<'a> {
     pub runtime_role: &'a str,
 }
 
-/// What one committed apply did.
+/// What one apply did.
 #[derive(Clone, Debug)]
 pub struct ActivationOutcome {
+    /// The package's row in the ledger: the one this apply recorded, or the
+    /// active one when `recorded` is false.
     pub activation: Activation,
+    /// Whether this apply recorded an activation. False when the database is
+    /// already at the target, and then this apply changed nothing.
+    pub recorded: bool,
     pub schema_versions_applied: Vec<i64>,
     pub publication: PolicyPublication,
     /// Whether this apply claimed an unadopted database for the policy's
@@ -342,11 +347,13 @@ impl PostgresStore {
     }
 
     /// Accept one package in one transaction under the migration lock:
-    /// refuse a foreign database, or the package already active with nothing
-    /// left to change, before any statement changes anything, then migrate,
-    /// adopt the scheduling id, publish the policy, in split mode grant the
-    /// runtime role the service's privileges without the ledger's, and
-    /// record the ledger row with the role mode those grants leave it.
+    /// refuse a foreign database before any statement changes anything, then
+    /// migrate, adopt the scheduling id, publish the policy, in split mode
+    /// grant the runtime role the service's privileges without the ledger's,
+    /// and record the ledger row with the role mode those grants leave it.
+    /// When the package is already active, no refusal applies, and nothing in
+    /// the database differs from the target, the outcome names the active
+    /// ledger row and nothing is written.
     ///
     /// `blocked_retained` names the retained hook deliveries the candidate's
     /// destinations block. It runs on its own connection against the committed
@@ -375,6 +382,7 @@ impl PostgresStore {
             .query_one("SELECT current_user::text", &[])
             .await?
             .get(0);
+        let mut at_target = false;
         if let Some(active) = &active {
             if let Some(error) = posture_mismatch(active.posture, request.posture) {
                 return Err(error);
@@ -397,18 +405,14 @@ impl PostgresStore {
                 role_mode_in(&*transaction, request.runtime_role, Some(&migration_role)).await?;
             let grants_current =
                 grants_current_in(&*transaction, request.runtime_role, mode_now).await?;
-            if already_active(
+            at_target = already_active(
                 active,
                 request.package_digest,
                 request.runtime_role,
                 mode_now,
                 grants_current,
                 &schema,
-            ) {
-                return Err(StoreError::PackageAlreadyActive {
-                    digest: active.package_digest.clone(),
-                });
-            }
+            );
         }
         if request.role_mode == RoleMode::Split {
             if let Some(weakened) =
@@ -425,6 +429,27 @@ impl PostgresStore {
             if retains_hook_state(deployed, &schema) {
                 blocked_hook_deliveries = blocked_retained(deployed.clone()).await?;
             }
+        }
+        if let Some(activation) = active.filter(|_| at_target) {
+            // The policy the database serves must be this package's too, as
+            // startup requires.
+            if !deployed.is_some_and(|deployed| {
+                deployed.scheduling_id == *request.policy.project.id
+                    && deployed.policy_digest == request.policy.policy_digest()
+            }) {
+                return Err(StoreError::Corrupt);
+            }
+            let publication =
+                check_policy_publication(&transaction, self.observed_now(), request.policy).await?;
+            transaction.rollback().await?;
+            return Ok(ActivationOutcome {
+                activation,
+                recorded: false,
+                schema_versions_applied: Vec::new(),
+                publication,
+                scheduling_id_adopted: false,
+                blocked_hook_deliveries,
+            });
         }
 
         // Lock order: the migration advisory lock, then every supply anchor
@@ -513,6 +538,7 @@ impl PostgresStore {
         self.finish_publication(client, committed).await?;
         Ok(ActivationOutcome {
             activation,
+            recorded: true,
             schema_versions_applied,
             publication,
             scheduling_id_adopted,
@@ -658,7 +684,8 @@ impl PostgresStore {
     }
 }
 
-/// Whether an apply of the candidate would change nothing: it is the active
+/// Whether the ledger, the schema, and the runtime role leave an apply of the
+/// candidate nothing to change: it is the active
 /// package, this release has no schema version left to apply, and the
 /// runtime credential is the role the ledger recorded, holding the role mode
 /// the ledger recorded. The active package is accepted again otherwise,

@@ -1206,29 +1206,122 @@ async fn fresh_claim_storage_refuses_a_partial_owner() {
     deployment.drop().await;
 }
 
+/// The one next step a repeated apply names. The command cannot know whether
+/// the service was restarted, so it never reports that no restart is needed.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `schedulingctl status --runtime-config FILE`.";
+
 #[tokio::test]
-async fn apply_refuses_the_active_package_and_a_foreign_database_without_writing() {
-    let deployment = Deployment::single("activation_refusals").await;
+async fn repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row() {
+    let deployment = Deployment::split("activation_unchanged").await;
     let package = deployment.package("package", POLICY);
     let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
     let applied = apply(&config).expect("the package activates");
-    let digest = applied["packageDigest"].as_str().unwrap().to_owned();
+    assert_eq!(applied["change"], "activate");
+    assert_eq!(applied["applied"], true);
+    let recorded = status(&config)["history"][0].clone();
+    let revision = "SELECT policy_revision FROM {schema}.scheduling_meta";
+    let revision_before = deployment.scalar_i64(revision).await;
 
-    let error = refusal(apply(&config));
-    assert!(
-        error.contains(&format!(
-            "package {digest} is already the active package on this database; nothing needs applying"
-        )),
-        "{error}"
-    );
+    let unchanged = apply(&config).expect("a repeat is not a failure");
+    assert_eq!(unchanged["change"], "none");
+    assert_eq!(unchanged["applied"], false);
+    assert_eq!(unchanged["packageDigest"], applied["packageDigest"]);
+    assert_eq!(unchanged["activeActivationId"], applied["activationId"]);
+    assert_eq!(unchanged["activatedAt"], recorded["appliedAt"]);
+    assert_eq!(unchanged["nextStep"], UNCHANGED_NEXT_STEP);
+    // The attempt's own id names no ledger row, so the report never shows it.
+    assert!(unchanged.get("activationId").is_none(), "{unchanged}");
+    assert!(unchanged.get("restartRequired").is_none(), "{unchanged}");
+    assert_eq!(unchanged["blockedHookDeliveries"], serde_json::json!([]));
+
     assert_eq!(deployment.ledger_rows().await, 1);
+    assert_eq!(status(&config)["history"][0], recorded);
+    assert_eq!(deployment.scalar_i64(revision).await, revision_before);
     let audit = deployment.activation_audit();
     assert_eq!(audit.len(), 4, "{audit:?}");
-    assert_eq!(audit[3]["record"]["outcome"], "refused");
+    assert_eq!(audit[3]["record"]["outcome"], "unchanged");
     assert_eq!(
-        audit[3]["record"]["reason"],
-        "schedulingctl.activation.package-already-active"
+        audit[3]["record"]["activeActivationId"],
+        applied["activationId"]
     );
+    assert_ne!(audit[3]["correlation"], applied["activationId"]);
+    assert_eq!(audit[2]["correlation"], audit[3]["correlation"]);
+
+    // The package stands, but this command's own entry is missing.
+    let error = apply_audited_by(&config, 1).expect_err("the unaudited response is reported");
+    let message = error
+        .downcast_ref::<activation::AppliedUnaudited>()
+        .expect("the failure names the missing audit entry")
+        .to_string();
+    assert!(message.contains("nothing was changed"), "{message}");
+    assert!(!message.contains("was applied"), "{message}");
+    assert!(
+        message.contains(applied["activationId"].as_str().unwrap()),
+        "{message}"
+    );
+    assert_eq!(deployment.ledger_rows().await, 1);
+    deployment.drop().await;
+}
+
+/// The active package digest is not enough: a repeat names every difference
+/// between the database and the target instead of answering unchanged.
+#[tokio::test]
+async fn repeating_the_active_package_refuses_a_database_that_is_not_at_the_target() {
+    let deployment = Deployment::split("activation_not_at_target").await;
+    let package = deployment.package("package", POLICY);
+    let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
+    apply(&config).expect("the package activates");
+    let schema = &deployment.schema;
+    let [runtime_role, migration_role] = [&deployment.roles[0], &deployment.roles[1]];
+
+    // The writer fence on scheduling_meta admits only a marked session.
+    deployment
+        .admin
+        .batch_execute("SET registry_scheduling.allocation_writer='v2'")
+        .await
+        .unwrap();
+    for (break_it, restore, expected) in [
+        (
+            format!("INSERT INTO {schema}.scheduling_schema_migrations(version, applied_at) VALUES (999999, now())"),
+            format!("DELETE FROM {schema}.scheduling_schema_migrations WHERE version=999999"),
+            "holds schema version 999999, newer than this release knows",
+        ),
+        (
+            format!("UPDATE {schema}.scheduling_meta SET policy_digest='sha256:{}'", "0".repeat(64)),
+            format!("UPDATE {schema}.scheduling_meta SET policy_digest=(SELECT policy_digest FROM {schema}.scheduling_policy_revisions ORDER BY policy_revision DESC LIMIT 1)"),
+            "not in the state this runtime expects",
+        ),
+        (
+            format!("UPDATE {schema}.scheduling_meta SET scheduling_id='another-deployment'"),
+            format!("UPDATE {schema}.scheduling_meta SET scheduling_id='registry-updates'"),
+            "belongs to another deployment",
+        ),
+        (
+            format!("ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} GRANT TRIGGER ON TABLES TO {runtime_role}"),
+            format!("ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} REVOKE TRIGGER ON TABLES FROM {runtime_role}"),
+            "TRIGGER",
+        ),
+    ] {
+        deployment.admin.batch_execute(&break_it).await.expect("the database is changed");
+        let error = refusal(apply(&config));
+        assert!(error.contains(expected), "{expected}: {error}");
+        assert_eq!(deployment.ledger_rows().await, 1, "{expected}");
+        deployment.admin.batch_execute(&restore).await.expect("the database is restored");
+        assert_eq!(
+            apply(&config).expect("the restored database is at the target")["change"],
+            "none",
+            "{expected}"
+        );
+    }
+    deployment.drop().await;
+}
+
+#[tokio::test]
+async fn apply_refuses_a_foreign_database_without_writing() {
+    let deployment = Deployment::single("activation_refusals").await;
+    let package = deployment.package("package", POLICY);
+    let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
+    apply(&config).expect("the package activates");
 
     // Planning the active package changes nothing and is not a refusal.
     let report = plan(&config);
@@ -1272,10 +1365,22 @@ async fn apply_refuses_the_active_package_and_a_foreign_database_without_writing
         meta_before,
         "the refused apply published its policy"
     );
+    // The active package does not make another database identity acceptable.
+    let foreign_repeat = deployment.config(
+        "foreign-repeat.yaml",
+        &package,
+        ConfigOptions {
+            database_id: "another-database",
+            ..ConfigOptions::default()
+        },
+    );
+    let error = refusal(apply(&foreign_repeat));
+    assert!(error.contains("identity.databaseId"), "{error}");
+    assert_eq!(deployment.ledger_rows().await, 1);
     let audit = deployment.activation_audit();
     assert_eq!(audit.len(), 6, "{audit:?}");
     assert_eq!(
-        audit[5]["record"]["reason"],
+        audit[3]["record"]["reason"],
         "schedulingctl.activation.database-id-mismatch"
     );
     deployment.drop().await;
@@ -1803,14 +1908,8 @@ async fn split_apply_grants_the_runtime_role_only_scheduling_objects() {
     );
 
     // The foreign objects it was never granted do not count as lost grants.
-    let digest = applied["packageDigest"].as_str().unwrap().to_owned();
-    let error = refusal(apply(&config));
-    assert!(
-        error.contains(&format!(
-            "package {digest} is already the active package on this database; nothing needs applying"
-        )),
-        "{error}"
-    );
+    let unchanged = apply(&config).expect("the runtime role holds every grant");
+    assert_eq!(unchanged["change"], "none");
     deployment
         .admin
         .batch_execute(&format!(
