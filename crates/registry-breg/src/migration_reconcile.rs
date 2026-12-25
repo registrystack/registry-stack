@@ -321,6 +321,8 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::PackageDdlRefused(_)
             | MigrationError::ActivePackageMismatch
             | MigrationError::AlreadyActive
+            | MigrationError::ActivePackageNotServable(_)
+            | MigrationError::NotAtTarget
             | MigrationError::DatabaseMismatch
             | MigrationError::HistoryCoverage
             | MigrationError::RetainedLocalHooks(_)
@@ -344,6 +346,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::BackupEvidence
             | MigrationError::BackupBindingDocument(_)
             | MigrationError::ActivationAuditIncomplete
+            | MigrationError::UnchangedAuditIncomplete
             | MigrationError::ActivationRefusalAuditIncomplete
             | MigrationError::ActivationAuditUnavailable
             | MigrationError::UnrecognizedDatabase

@@ -351,6 +351,27 @@ impl TestDatabase {
         }
     }
 
+    /// Gives the first compiled row policy another marker, which is what an
+    /// activation that installs the computed policies repairs. Returns the
+    /// policy as a report names it.
+    #[allow(dead_code)] // Only activation integration targets repair a policy.
+    pub async fn outdate_a_row_policy(&self, registry: &registry_breg::CompiledRegistry) -> String {
+        let (table, policy) = registry
+            .ddl()
+            .tables
+            .iter()
+            .find_map(|table| Some((&table.physical_name, &table.policies.first()?.name)))
+            .expect("the managed data has a row policy");
+        self.admin
+            .batch_execute(&format!(
+                "COMMENT ON POLICY \"{policy}\" ON registry_data.\"{table}\"
+                 IS 'breg/policy/v1/other'"
+            ))
+            .await
+            .expect("test administrator owns the policy");
+        format!("registry_data.{table}.{policy}")
+    }
+
     /// The statement that switches a transaction to a derived policy role, as
     /// the runtime does. The login role alone reaches no governed row, so a
     /// proof that a row is hidden or a write refused must run it first.

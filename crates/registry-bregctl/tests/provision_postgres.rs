@@ -619,12 +619,9 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     assert_eq!(unchanged["activation"], "none");
     assert_eq!(unchanged["pending"], false);
     assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
-    let (code, unchanged) = ctl(&activation_args("apply"));
-    assert_eq!(code, 1, "{unchanged:#}");
-    assert_eq!(
-        unchanged["diagnostics"][0]["code"],
-        "apply.package.already-active"
-    );
+    let unchanged = ctl_ok(&activation_args("apply"));
+    assert_eq!(unchanged["change"], "none", "{unchanged:#}");
+    assert_eq!(unchanged["activeActivationId"], initial["activationId"]);
 
     let mut config: Value =
         serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
@@ -995,6 +992,22 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         );
         assert!(report.contains("build a successor package"), "{report}");
     }
+    let before = ctl_ok(&status_args);
+    let (code, refused) = ctl(&activation_args("apply"));
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["apply.package.not-servable"]
+    );
+    assert!(
+        refused.to_string().contains("build a successor package"),
+        "{refused:#}"
+    );
+    assert_eq!(
+        ctl_ok(&status_args),
+        before,
+        "a refused apply records nothing"
+    );
 
     // The database lacks an index this release's engine owns, as it would
     // after an image swap to a release that adds one. Serving refuses it;
@@ -1022,6 +1035,12 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(
         drifted["unattendedReasons"][0]["path"],
         "activePackageDigest"
+    );
+    let (code, refused) = ctl(&activation_args("apply"));
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["apply.package.not-servable"]
     );
     let (code, doctor) = ctl(&[
         "doctor".as_ref(),
@@ -1086,6 +1105,254 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     registry_breg::startup::prepare_loaded(config)
         .await
         .expect("breg starts over the policies the rebuild installed");
+}
+
+/// An update that stops half way is repeated with the same commands. Each
+/// `apply` of the package the database already runs answers `change: none`
+/// and names the activation that installed it, also with `--initial` and with
+/// a runtime file that still names the replaced package. None of the repeats
+/// starts an activation, and a runtime file that names any other package
+/// stays refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_repeated_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let measured = ctl_ok(&[
+        "test".as_ref(),
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
+    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let labelled = |label: &str| {
+        let mut project: Value = serde_norway::from_str(&source).unwrap();
+        project["recordTypes"]["note"]["label"] = json!(label);
+        serde_norway::to_string(&project).unwrap()
+    };
+    let publish = |name: &str, project: &str, from, migration_plan| {
+        let package = deployment.path(name);
+        prepare_package(PackageBuildRequest {
+            from_package_digest: from,
+            compiler_source_revision: "provision-proof".into(),
+            schema_fingerprint: fingerprint.into(),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".into(),
+                bytes: project.as_bytes().to_vec(),
+            },
+            modules: vec![],
+            fixture_journeys: PackageSourceFile {
+                path: "tests/journeys.yaml".into(),
+                bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+            },
+            migration_plan,
+        })
+        .unwrap()
+        .publish_to_directory(&package)
+        .unwrap();
+        package
+    };
+    let first = publish(
+        "first",
+        &source,
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let unrelated = publish(
+        "unrelated",
+        &labelled("Other notes"),
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let active = load_predecessor_package(
+        &first,
+        &PackageLoadContext {
+            posture: Posture::Production,
+        },
+    )
+    .unwrap();
+    let successor = publish(
+        "successor",
+        &labelled("Notes"),
+        Some(active.package_digest().into()),
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    );
+    let runtime = deployment.write_runtime("activation", &database, &first, "127.0.0.1:0");
+    let args = |command: &'static str, package: &Path, option: Option<&'static str>| {
+        let mut args: Vec<std::ffi::OsString> = vec![
+            command.into(),
+            "--runtime-config".into(),
+            (&runtime).into(),
+            "--package".into(),
+            package.into(),
+        ];
+        args.extend(option.map(Into::into));
+        args
+    };
+    let run = |args: Vec<std::ffi::OsString>| {
+        ctl(&args.iter().map(|arg| arg.as_os_str()).collect::<Vec<_>>())
+    };
+    let status = || {
+        ctl_ok(&[
+            "status".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+        ])
+    };
+    let unchanged = |package: &Path, option, activated: &Value| {
+        let before = status();
+        let (code, report) = run(args("apply", package, option));
+        assert_eq!(code, 0, "{report:#}");
+        assert_eq!(report["change"], "none", "{report:#}");
+        assert_eq!(report["applied"], false);
+        assert_eq!(report["activation"], "none");
+        assert_eq!(report["packageDigest"], activated["packageDigest"]);
+        assert_eq!(report["activeActivationId"], activated["activationId"]);
+        let entry = before["ledger"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["activationId"] == activated["activationId"])
+            .unwrap();
+        assert_eq!(report["activatedAt"], entry["appliedAt"]);
+        assert!(report["activatedAt"].is_string());
+        assert!(report.get("activationId").is_none(), "{report:#}");
+        assert!(report.get("restartRequired").is_none(), "{report:#}");
+        assert_eq!(status(), before, "an unchanged apply records no activation");
+        report["nextStep"].as_str().unwrap().to_owned()
+    };
+    let refused = |args: Vec<std::ffi::OsString>, code: &str| {
+        let before = status();
+        let (exit, report) = run(args);
+        assert_eq!(exit, 1, "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], code, "{report:#}");
+        assert_eq!(status(), before, "a refused apply records nothing");
+    };
+    let restart = "Restart the service unless you know that it was restarted after this activation finished. Then run `bregctl doctor --runtime-config FILE`.";
+
+    let (code, initial) = run(args("apply", &first, Some("--initial")));
+    assert_eq!(code, 0, "{initial:#}");
+    assert_eq!(initial["change"], "activate");
+    assert_eq!(initial["applied"], true);
+    assert_eq!(unchanged(&first, Some("--initial"), &initial), restart);
+    assert_eq!(unchanged(&first, None, &initial), restart);
+    assert_eq!(unchanged(&first, Some("--unattended"), &initial), restart);
+
+    let (code, applied) = run(args("apply", &successor, None));
+    assert_eq!(code, 0, "{applied:#}");
+    assert_eq!(applied["change"], "activate");
+    assert_eq!(applied["activation"], "successor");
+
+    // The runtime file still names the first package. The answer says what to
+    // set, and `plan` agrees that nothing is pending.
+    let next_step = unchanged(&successor, None, &applied);
+    assert!(next_step.contains("`package.root`"), "{next_step}");
+    assert!(
+        next_step.contains("`package.expectedDigest`"),
+        "{next_step}"
+    );
+    unchanged(&successor, Some("--unattended"), &applied);
+    let (code, planned) = run(args("plan", &successor, None));
+    assert_eq!(code, 0, "{planned:#}");
+    assert_eq!(planned["activation"], "none", "{planned:#}");
+    assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+    assert_eq!(planned["activePackageDigest"], applied["packageDigest"]);
+    // The first package is not the target any more.
+    refused(args("apply", &first, None), "apply.package.active-mismatch");
+
+    // A lost grant is an activation, which neither repeat starts.
+    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    let state = "SELECT ON registry_internal.registry_state";
+    let role = &deployment.runtime_role;
+    admin
+        .batch_execute(&format!("REVOKE {state} FROM {role}"))
+        .await
+        .unwrap();
+    refused(
+        args("apply", &successor, None),
+        "apply.package.active-mismatch",
+    );
+    refused(
+        args("apply", &successor, Some("--initial")),
+        "apply.initial.already-initialized",
+    );
+    admin
+        .batch_execute(&format!("GRANT {state} TO {role}"))
+        .await
+        .unwrap();
+
+    let point_at = |package: &Path| {
+        let mut config: Value =
+            serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+        config["package"]["root"] = json!(package);
+        std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    };
+    point_at(&unrelated);
+    refused(
+        args("apply", &successor, None),
+        "apply.package.active-mismatch",
+    );
+    point_at(&successor);
+    assert_eq!(unchanged(&successor, None, &applied), restart);
+
+    // A row policy with another marker is all that differs, and this release
+    // built the package: `plan` announces the repair, and the active package
+    // applies again with no person present.
+    let policy = admin
+        .query_one(
+            "SELECT pg_catalog.format('%I ON registry_data.%I', p.polname, c.relname),
+                    'registry_data.' || c.relname || '.' || p.polname
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'
+              ORDER BY p.polname COLLATE \"C\" LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (on, name): (String, String) = (policy.get(0), policy.get(1));
+    admin
+        .batch_execute(&format!("COMMENT ON POLICY {on} IS 'breg/policy/v1/other'"))
+        .await
+        .unwrap();
+    let doctor: [&std::ffi::OsStr; 3] = [
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ];
+    let (code, outdated) = ctl(&doctor);
+    assert_eq!(code, 1, "{outdated:#}");
+    assert!(
+        outdated
+            .to_string()
+            .contains("Run `bregctl apply` with it again"),
+        "{outdated:#}"
+    );
+    let (code, planned) = run(args("plan", &successor, None));
+    assert_eq!(code, 0, "{planned:#}");
+    assert_eq!(planned["activation"], "role-change", "{planned:#}");
+    assert_eq!(planned["pending"], true);
+    assert_eq!(planned["repairedRowPolicies"], json!([name]));
+    assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+    let (code, repaired) = run(args("apply", &successor, Some("--unattended")));
+    assert_eq!(code, 0, "{repaired:#}");
+    assert_eq!(repaired["change"], "activate");
+    assert_eq!(repaired["repairedRowPolicies"], json!([name]));
+    assert_eq!(repaired["packageDigest"], applied["packageDigest"]);
+    ctl_ok(&doctor);
+    unchanged(&successor, None, &repaired);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1337,12 +1604,18 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
     );
 
     // Roles belong to the server, and PostgreSQL drops none that the
-    // rehearsal database still names in its policies and grants.
-    deployment
-        .admin
-        .batch_execute(&format!("DROP DATABASE {rehearsal} WITH (FORCE)"))
-        .await
-        .unwrap();
+    // rehearsal database still names in its policies and grants. Dropping it
+    // waits for a checkpoint of the whole server, which the other tests of
+    // this file keep busy, so this statement alone gets a longer deadline.
+    // Each statement is sent on its own: PostgreSQL drops no database inside
+    // a transaction block, and one batch is one.
+    for statement in [
+        "SET statement_timeout = '60s'",
+        &format!("DROP DATABASE {rehearsal} WITH (FORCE)"),
+        "RESET statement_timeout",
+    ] {
+        deployment.admin.batch_execute(statement).await.unwrap();
+    }
     deployment.drop_policy_roles().await;
     let package_arguments: [&std::ffi::OsStr; 4] = [
         "--package".as_ref(),

@@ -105,6 +105,15 @@ async fn native_stale_outcome_business_refusal_cannot_overwrite_peer() {
 
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_row_policy_repair_leaves_a_pending_timer_as_it_is() {
+    let mut harness = NativeTimerHarness::start().await;
+    let result = row_policy_repair_keeps_the_timer(&mut harness).await;
+    report_identity(&harness.run_identity());
+    finish_result(harness, result).await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_removed_timer_fences_a_predecessor_process_after_claim() {
     let mut harness = NativeTimerHarness::start().await;
     let result = removed_timer_fences_predecessor_process(&mut harness).await;
@@ -898,6 +907,46 @@ async fn terminal_cancelled_restart(harness: &mut NativeTimerHarness) -> Result<
         ));
     }
     assert_restart_processes(&harness.run_identity().processes, 2, 1)
+}
+
+#[cfg(feature = "tooling")]
+async fn row_policy_repair_keeps_the_timer(harness: &mut NativeTimerHarness) -> Result<(), String> {
+    harness.start_replicas(1).await?;
+    let client = harness.client(0)?;
+    let create = harness.create_binding(&client).await?;
+    let far = harness.database_now().await? + chrono::Duration::hours(1);
+    let created = harness
+        .create_scheduled_service(&client, &create, far)
+        .await?;
+    let record_id = created.value.data.record_id.clone();
+    harness.crash_all_replicas()?;
+    let armed = harness.timer_evidence(&record_id).await?;
+    if armed.state != "pending" {
+        return Err(format!("the timer was not pending: {armed:?}"));
+    }
+    harness.repair_row_policy().await?;
+    let after = harness.timer_evidence(&record_id).await?;
+    if after != armed {
+        return Err(format!(
+            "the repair changed a pending timer: armed={armed:?}, after={after:?}"
+        ));
+    }
+
+    harness.start_replicas(1).await?;
+    let client = harness.client(1)?;
+    let patch = harness.patch_binding(&client).await?;
+    let due_at = harness.database_now().await? + chrono::Duration::seconds(1);
+    let read = harness.get_service(&client, &record_id).await?;
+    NativeTimerHarness::reschedule_activation(&client, &patch, &read, due_at).await?;
+    let completed = harness
+        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .await?;
+    if completed.action_receipts != armed.action_receipts + 1 {
+        return Err(format!(
+            "the timer did not run once after the repair: {completed:?}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tooling")]

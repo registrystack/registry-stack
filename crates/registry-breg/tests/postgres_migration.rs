@@ -23,11 +23,12 @@ use registry_breg::field_encryption_backfill::{
     FieldEncryptionBackfillPreflightRequest, FieldEncryptionBackfillTimeouts,
 };
 use registry_breg::migration::{
-    apply_verified_package, bind_active_package, plan_verified_package, read_activation_status,
-    read_recorded_registry_state, ActivationDeployment, ActivationPlan,
-    AppliedFieldEncryptionKeySource, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest, DestructiveBackupEvidence, MigrationError, PlannedActivation,
-    RecordedRegistryState, ReviewedMigrationFaultPoint,
+    apply_verified_package, apply_verified_package_with_report, bind_active_package,
+    plan_verified_package, read_activation_status, read_recorded_registry_state,
+    ActivationDeployment, ActivationPlan, AppliedFieldEncryptionKeySource, ApplyOutcome,
+    ApplyPrecondition, ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
+    DestructiveBackupEvidence, MigrationError, PlannedActivation, RecordedRegistryState,
+    ReviewedMigrationFaultPoint,
 };
 use registry_breg::migration_plan::{
     ArtifactDigestBinding, ChunkCursorProtocol, ExternalBackupBinding, MigrationRehearsalReceipt,
@@ -3485,8 +3486,8 @@ async fn real_postgres_a_role_change_reapply_of_the_active_package_is_its_own_ac
         ApplyPrecondition::RoleChange { current: &initial },
     )
     .await
-    .expect_err("the same roles leave nothing to activate");
-    assert!(matches!(unchanged, MigrationError::AlreadyActive));
+    .expect("the same roles leave nothing to activate");
+    assert_eq!(unchanged, initial);
     assert_eq!(ledger_roles(&database).await.len(), 1);
 
     provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
@@ -3558,6 +3559,578 @@ async fn real_postgres_a_role_change_reapply_of_the_active_package_is_its_own_ac
     .expect("the recorded state reads")
     .expect("the database is activated");
     assert_eq!(state.identity, split);
+}
+
+/// The same request as [`request`], accepted only while the database is
+/// already at the target.
+async fn apply_only_unchanged(
+    database: &TestDatabase,
+    package: &VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+    runtime_role: &registry_breg::postgres::SqlIdentifier,
+) -> registry_breg::migration::Result<ApplyOutcome> {
+    provision_policy_roles_for(database, package.registry(), runtime_role).await;
+    apply_verified_package_with_report(
+        ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            package,
+            deployment(),
+            ApplyPrecondition::RoleChange { current },
+            ApplyRoles::new(&database.migration_role, runtime_role),
+            timeouts(),
+            database.activation_audit(),
+        )
+        .only_unchanged(),
+    )
+    .await
+}
+
+/// A repair of lost grants that stopped part way is finished by the same
+/// apply, also when an administrator gave the grants back meanwhile: the
+/// open activation is resumed under its own id and maintenance ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_repeated_apply_finishes_the_open_activation_of_the_active_package() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    let policy = outdate_a_row_policy(&database, &package).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE SELECT ON {table} FROM {runtime};
+             ALTER TABLE {table} ADD COLUMN foreign_column integer"
+        ))
+        .await
+        .expect("the administrator takes a grant away and adds a column");
+    let role_change = ApplyPrecondition::RoleChange { current: &initial };
+    let stopped = apply(&database, &package, role_change)
+        .await
+        .expect_err("the activation refuses the added column");
+    assert!(matches!(
+        stopped,
+        MigrationError::SchemaFingerprintMismatchAfterMaintenance { .. }
+    ));
+    database
+        .admin
+        .batch_execute(&format!(
+            "ALTER TABLE {table} DROP COLUMN foreign_column;
+             GRANT SELECT ON {table} TO {runtime}"
+        ))
+        .await
+        .expect("the administrator drops the column and gives the grant back");
+    let status = || async {
+        read_activation_status(
+            &database.migration_config,
+            &database.migration_role,
+            timeouts(),
+        )
+        .await
+        .expect("status answers")
+        .expect("the database records an activation")
+    };
+    let stopped = status().await;
+    assert_eq!(stopped.maintenance_status, "failed");
+    assert_eq!(stopped.identity, initial);
+    let open = stopped
+        .ledger
+        .iter()
+        .find(|entry| entry.outcome == "failed")
+        .expect("the stopped activation stays open")
+        .activation_id
+        .clone();
+
+    let planned = plan(
+        &database,
+        &package,
+        ApplyPrecondition::RoleChange { current: &initial },
+        false,
+    )
+    .await
+    .expect("the open activation plans");
+    assert_eq!(planned.activation, PlannedActivation::RoleChange);
+    assert_eq!(planned.resumes_activation_id, Some(open.clone()));
+    let before = plan_durable_state(&database).await;
+    assert_eq!(
+        apply_only_unchanged(&database, &package, &initial, &database.runtime_role)
+            .await
+            .expect_err("an open activation is not an unchanged database"),
+        MigrationError::NotAtTarget
+    );
+    assert_eq!(plan_durable_state(&database).await, before);
+
+    let finished = apply(
+        &database,
+        &package,
+        ApplyPrecondition::RoleChange { current: &initial },
+    )
+    .await
+    .expect("running apply again finishes the open activation");
+    assert_eq!(finished.activation_id, open);
+    let entries = database.activation_audit_entries();
+    assert_eq!(
+        entries.last().expect("the activation is audited")["record"]["repairedRowPolicies"],
+        serde_json::json!([policy]),
+        "a finished activation names the policies too"
+    );
+    let ready = status().await;
+    assert_eq!(ready.maintenance_status, "ready");
+    assert_eq!(ready.maintenance_target_package_digest, None);
+    assert_eq!(ready.identity, finished);
+    assert_eq!(ready.ledger.len(), 2);
+    database.cleanup().await;
+}
+
+/// Threat: an apply of the active package answers that nothing changed over a
+/// database this release would not serve from, and an update goes on over it.
+/// Enforcement: under the apply lock, the answer needs a ready database, a
+/// claim that names it, a runtime role with the attributes startup accepts,
+/// the closed catalog and this release's row policies. Every other state is
+/// refused by name, plan reports the same finding, and neither writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_release_serves() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    let name: String = database
+        .admin
+        .query_one("SELECT current_database()", &[])
+        .await
+        .expect("the database name reads")
+        .get(0);
+    let other = format!("sha256:{}", "0".repeat(64));
+    let ready = "UPDATE registry_internal.registry_state SET maintenance_status = 'ready', \
+                 maintenance_target_package_digest = NULL WHERE singleton";
+    let live = live_database_oid(&database).await;
+    let claim = format!(
+        "UPDATE registry_internal.registry_state SET database_oid = {live} WHERE singleton"
+    );
+    let cases = [
+        (
+            format!(
+                "UPDATE registry_internal.registry_state SET maintenance_status = 'failed', \
+                 maintenance_target_package_digest = '{other}' WHERE singleton"
+            ),
+            ready.to_owned(),
+            format!("`bregctl migration reconcile` with the package {other}"),
+        ),
+        (
+            format!(
+                "UPDATE registry_internal.registry_state SET maintenance_status = 'failed', \
+                 maintenance_target_package_digest = '{}' WHERE singleton",
+                package.package_digest()
+            ),
+            ready.to_owned(),
+            "`bregctl status`".to_owned(),
+        ),
+        (
+            "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton"
+                .to_owned(),
+            claim,
+            "`bregctl instance-claim adopt`".to_owned(),
+        ),
+        (
+            "ALTER TABLE registry_internal.registry_state ALTER COLUMN system_identifier TYPE text"
+                .to_owned(),
+            "ALTER TABLE registry_internal.registry_state ALTER COLUMN system_identifier \
+             TYPE bigint USING system_identifier::bigint"
+                .to_owned(),
+            "the instance claim could not be read. Run `bregctl doctor`".to_owned(),
+        ),
+        (
+            format!("ALTER ROLE {runtime} BYPASSRLS"),
+            format!("ALTER ROLE {runtime} NOBYPASSRLS"),
+            format!("`ALTER ROLE {runtime} NOBYPASSRLS`"),
+        ),
+        (
+            format!("ALTER ROLE {runtime} CREATEDB"),
+            format!("ALTER ROLE {runtime} NOCREATEDB"),
+            format!("`ALTER ROLE {runtime} NOCREATEDB`"),
+        ),
+        (
+            format!("ALTER ROLE {runtime} CREATEROLE"),
+            format!("ALTER ROLE {runtime} NOCREATEROLE"),
+            format!("`ALTER ROLE {runtime} NOCREATEROLE`"),
+        ),
+        (
+            format!("GRANT CREATE ON DATABASE {name} TO {runtime}"),
+            format!("REVOKE CREATE ON DATABASE {name} FROM {runtime}"),
+            format!("CREATE on the database {name}"),
+        ),
+        (
+            format!("ALTER TABLE {table} ADD COLUMN foreign_column integer"),
+            format!("ALTER TABLE {table} DROP COLUMN foreign_column"),
+            "find out who changed the database".to_owned(),
+        ),
+    ];
+    for (change, restore, expected) in cases {
+        database
+            .admin
+            .batch_execute(&change)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {change}: {error}"));
+        let before = plan_durable_state(&database).await;
+        let planned = plan(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange { current: &initial },
+            false,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the active package plans after {change}: {error}"));
+        assert_eq!(planned.activation, PlannedActivation::AlreadyActive);
+        let finding = planned
+            .active_catalog_finding
+            .unwrap_or_else(|| panic!("the plan names the finding of {change}"));
+        assert!(finding.contains(&expected), "{finding}");
+        assert_eq!(
+            apply(
+                &database,
+                &package,
+                ApplyPrecondition::RoleChange { current: &initial },
+            )
+            .await
+            .expect_err("a database this release does not serve is refused"),
+            MigrationError::ActivePackageNotServable(finding)
+        );
+        assert_eq!(plan_durable_state(&database).await, before, "{change}");
+        database
+            .admin
+            .batch_execute(&restore)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {restore}: {error}"));
+    }
+
+    let before = plan_durable_state(&database).await;
+    let applied_at = read_activation_status(
+        &database.migration_config,
+        &database.migration_role,
+        timeouts(),
+    )
+    .await
+    .expect("status answers")
+    .expect("the database records an activation")
+    .active_entry()
+    .expect("the active activation is in the ledger")
+    .applied_at
+    .clone()
+    .expect("the active activation was applied");
+    let ApplyOutcome::Unchanged(unchanged) =
+        apply_only_unchanged(&database, &package, &initial, &database.runtime_role)
+            .await
+            .expect("the restored database is at the target")
+    else {
+        panic!("nothing is left to activate");
+    };
+    assert_eq!(unchanged.identity, initial);
+    assert_eq!(unchanged.activated_at, applied_at);
+    let after = plan_durable_state(&database).await;
+    assert_eq!(
+        (&after.0, &after.1, &after.2),
+        (&before.0, &before.1, &before.2)
+    );
+
+    // A runtime role that is gone is no member of the policy roles, which are
+    // checked before anything else.
+    database
+        .admin
+        .batch_execute(&format!("ALTER ROLE {runtime} RENAME TO {runtime}_gone"))
+        .await
+        .expect("the administrator renames the runtime role");
+    let refusals = [
+        plan_verified_package(ApplyVerifiedPackageRequest::plan(
+            &database.migration_config,
+            &package,
+            deployment(),
+            ApplyPrecondition::RoleChange { current: &initial },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            timeouts(),
+        ))
+        .await
+        .expect_err("a plan without the runtime role is refused"),
+        apply_verified_package(request(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange { current: &initial },
+        ))
+        .await
+        .expect_err("an apply without the runtime role is refused"),
+    ];
+    for refusal in refusals {
+        assert!(
+            matches!(
+                refusal,
+                MigrationError::PolicyRoleRefused {
+                    fault: registry_breg::postgres::PolicyRoleFault::Membership,
+                    ..
+                }
+            ),
+            "{refusal:?}"
+        );
+    }
+    database
+        .admin
+        .batch_execute(&format!("ALTER ROLE {runtime}_gone RENAME TO {runtime}"))
+        .await
+        .expect("the administrator names the runtime role again");
+    assert_eq!(plan_durable_state(&database).await, after);
+
+    // The answer has an audit request and response of its own, which name the
+    // active activation and claim no other.
+    let entries = database.activation_audit_entries();
+    let repeated = &entries[before.3..];
+    assert_eq!(repeated.len(), 2, "{repeated:?}");
+    assert_eq!(repeated[0]["correlation"], repeated[1]["correlation"]);
+    assert_ne!(repeated[0]["correlation"], initial.activation_id.as_str());
+    let record = serde_json::json!({
+        "operationId": "breg.activation",
+        "activeActivationId": initial.activation_id,
+        "packageDigest": package.package_digest(),
+        "registryRevision": package.registry().revision(),
+        "databaseId": DATABASE,
+        "environment": ENVIRONMENT,
+        "posture": "development",
+        "instanceId": INSTANCE,
+        "roleMode": "split",
+        "operatorReference": null,
+    });
+    assert_eq!(
+        repeated[0]["record"],
+        with_outcome(&record, "attempt", "started")
+    );
+    assert_eq!(
+        repeated[1]["record"],
+        with_outcome(&record, "terminal", "unchanged")
+    );
+
+    // A lost grant and other roles are activations, which a request for an
+    // unchanged database does not start.
+    let refused = apply_only_unchanged(&database, &package, &initial, &database.migration_role)
+        .await
+        .expect_err("other roles are an activation");
+    assert_eq!(refused, MigrationError::NotAtTarget);
+    database
+        .admin
+        .batch_execute(&format!("REVOKE SELECT ON {table} FROM {runtime}"))
+        .await
+        .expect("the administrator takes a grant away");
+    let before = plan_durable_state(&database).await;
+    let refused = apply_only_unchanged(&database, &package, &initial, &database.runtime_role)
+        .await
+        .expect_err("a lost grant is an activation");
+    assert_eq!(refused, MigrationError::NotAtTarget);
+    assert_eq!(plan_durable_state(&database).await, before);
+    database.cleanup().await;
+}
+
+/// Gives the first compiled row policy another marker, and returns the policy
+/// as a report names it.
+async fn outdate_a_row_policy(database: &TestDatabase, package: &VerifiedPackage) -> String {
+    let (table, policy) = package
+        .registry()
+        .ddl()
+        .tables
+        .iter()
+        .find_map(|table| Some((&table.physical_name, &table.policies.first()?.name)))
+        .expect("the package has a row policy");
+    database
+        .admin
+        .batch_execute(&format!(
+            "COMMENT ON POLICY \"{policy}\" ON registry_data.\"{table}\" IS 'breg/policy/v1/other'"
+        ))
+        .await
+        .expect("the administrator changes the marker");
+    format!("registry_data.{table}.{policy}")
+}
+
+/// An activation of the active package gives back a lost runtime grant. What
+/// startup refuses the database for beside that grant stays, so the plan and
+/// the report name it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_change() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    let planned = || async {
+        plan_verified_package(ApplyVerifiedPackageRequest::plan(
+            &database.migration_config,
+            &package,
+            deployment(),
+            ApplyPrecondition::RoleChange { current: &initial },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            timeouts(),
+        ))
+        .await
+        .expect("a lost grant plans as an activation")
+    };
+    database
+        .admin
+        .batch_execute(&format!("REVOKE SELECT ON {table} FROM {runtime}"))
+        .await
+        .expect("the administrator takes a grant away");
+    let alone = planned().await;
+    assert_eq!(alone.activation, PlannedActivation::RoleChange);
+    assert_eq!(alone.active_catalog_finding, None);
+
+    let live = live_database_oid(&database).await;
+    for (change, restore, expected) in [
+        (
+            format!("ALTER ROLE {runtime} BYPASSRLS"),
+            format!("ALTER ROLE {runtime} NOBYPASSRLS"),
+            format!("`ALTER ROLE {runtime} NOBYPASSRLS`"),
+        ),
+        (
+            format!("ALTER TABLE {table} ADD COLUMN foreign_column integer"),
+            format!("ALTER TABLE {table} DROP COLUMN foreign_column"),
+            "find out who changed the database".to_owned(),
+        ),
+        (
+            "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton"
+                .to_owned(),
+            String::new(),
+            "`bregctl instance-claim adopt`".to_owned(),
+        ),
+    ] {
+        database
+            .admin
+            .batch_execute(&change)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {change}: {error}"));
+        let before = plan_durable_state(&database).await;
+        let planned = planned().await;
+        assert_eq!(planned.activation, PlannedActivation::RoleChange);
+        let finding = planned
+            .active_catalog_finding
+            .unwrap_or_else(|| panic!("the plan names the finding of {change}"));
+        assert!(finding.contains(&expected), "{finding}");
+        assert_eq!(plan_durable_state(&database).await, before, "{change}");
+        database
+            .admin
+            .batch_execute(&restore)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {restore}: {error}"));
+    }
+
+    // The claim still names another database.
+    let ApplyOutcome::Activated(applied) = apply_verified_package_with_report(request(
+        &database,
+        &package,
+        ApplyPrecondition::RoleChange { current: &initial },
+    ))
+    .await
+    .expect("the activation gives the grant back") else {
+        panic!("giving a grant back is an activation");
+    };
+    let finding = applied.finding.expect("the report names the claim");
+    assert!(
+        finding.contains("`bregctl instance-claim adopt`"),
+        "{finding}"
+    );
+    assert_eq!(
+        apply(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange {
+                current: &applied.identity
+            },
+        )
+        .await
+        .expect_err("the grants are back and the claim is not"),
+        MigrationError::ActivePackageNotServable(finding)
+    );
+    database
+        .admin
+        .batch_execute(&format!(
+            "UPDATE registry_internal.registry_state SET database_oid = {live} WHERE singleton"
+        ))
+        .await
+        .expect("the administrator corrects the claim");
+    assert_eq!(
+        apply(
+            &database,
+            &package,
+            ApplyPrecondition::RoleChange {
+                current: &applied.identity
+            },
+        )
+        .await
+        .expect("the database is at the target"),
+        applied.identity
+    );
+    database.cleanup().await;
+}
+
+/// Every activation of the active package names the outdated row policies it
+/// installs, in the plan, the report and the audit entries, also when they are
+/// not all that differs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_an_activation_for_another_reason_names_the_row_policies_it_installs() {
+    let (database, package) = initial_package_database().await;
+    let mut current = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let runtime = database.runtime_role.as_str();
+    let table = first_model_table(&database).await;
+    for (change, single_role) in [
+        (format!("REVOKE SELECT ON {table} FROM {runtime}"), false),
+        (String::new(), true),
+    ] {
+        let policy = outdate_a_row_policy(&database, &package).await;
+        database
+            .admin
+            .batch_execute(&change)
+            .await
+            .expect("the administrator takes a grant away");
+        let precondition = ApplyPrecondition::RoleChange { current: &current };
+        let planned = plan(&database, &package, precondition, single_role)
+            .await
+            .expect("the active package plans");
+        assert_eq!(planned.activation, PlannedActivation::RoleChange);
+        assert_eq!(planned.repaired_row_policies, std::slice::from_ref(&policy));
+        assert!(!planned.only_row_policies);
+        let role = if single_role {
+            &database.migration_role
+        } else {
+            &database.runtime_role
+        };
+        let before = database.activation_audit_entries().len();
+        let ApplyOutcome::Activated(applied) =
+            apply_verified_package_with_report(ApplyVerifiedPackageRequest::new(
+                &database.migration_config,
+                &package,
+                deployment(),
+                ApplyPrecondition::RoleChange { current: &current },
+                ApplyRoles::new(&database.migration_role, role),
+                timeouts(),
+                database.activation_audit(),
+            ))
+            .await
+            .expect("the active package activates again")
+        else {
+            panic!("a lost grant and other roles are activations");
+        };
+        assert_eq!(applied.repaired_row_policies, std::slice::from_ref(&policy));
+        assert!(!applied.only_row_policies);
+        assert_eq!(applied.finding, None);
+        let entries = database.activation_audit_entries();
+        assert_eq!(entries.len(), before + 2);
+        for entry in &entries[before..] {
+            assert_eq!(
+                entry["record"]["repairedRowPolicies"],
+                serde_json::json!([policy])
+            );
+        }
+        current = applied.identity;
+    }
+    database.cleanup().await;
 }
 
 /// Threat: a split-role runtime role that owns a registry table can add a
@@ -3657,15 +4230,16 @@ async fn real_postgres_split_apply_refuses_a_runtime_role_that_owns_a_model_tabl
     .await
     .expect("the apply after the ownership changes reissues the runtime grants");
     assert_ne!(reissued.activation_id, initial.activation_id);
-    assert!(matches!(
+    assert_eq!(
         apply(
             &database,
             &package,
             ApplyPrecondition::RoleChange { current: &reissued },
         )
-        .await,
-        Err(MigrationError::AlreadyActive)
-    ));
+        .await
+        .expect("the reissued grants leave nothing to activate"),
+        reissued
+    );
     database.cleanup().await;
 }
 
@@ -3827,15 +4401,16 @@ async fn real_postgres_split_apply_names_an_ownership_change_for_every_kind_of_o
     .await
     .expect("the apply after the ownership changes reissues the runtime grants");
     assert_ne!(reissued.activation_id, initial.activation_id);
-    assert!(matches!(
+    assert_eq!(
         apply(
             &database,
             &package,
             ApplyPrecondition::RoleChange { current: &reissued },
         )
-        .await,
-        Err(MigrationError::AlreadyActive)
-    ));
+        .await
+        .expect("the reissued grants leave nothing to activate"),
+        reissued
+    );
     database.cleanup().await;
 }
 
@@ -3894,15 +4469,16 @@ async fn real_postgres_split_apply_refuses_a_runtime_role_that_holds_schema_crea
             .await
             .expect("the administrator runs the named revoke");
     }
-    assert!(matches!(
+    assert_eq!(
         apply(
             &database,
             &package,
             ApplyPrecondition::RoleChange { current: &initial },
         )
-        .await,
-        Err(MigrationError::AlreadyActive)
-    ));
+        .await
+        .expect("the named revokes leave nothing to activate"),
+        initial
+    );
     database.cleanup().await;
 }
 
@@ -4343,7 +4919,11 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
         in_maintenance
             .active_catalog_finding
             .as_deref()
-            .is_some_and(|finding| finding.contains("maintenance")),
+            .is_some_and(|finding| finding.contains("maintenance")
+                && finding.contains(
+                    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                )
+                && finding.contains("bregctl migration reconcile")),
         "{:?}",
         in_maintenance.active_catalog_finding
     );
@@ -4357,8 +4937,8 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
         .expect("the test restores the ready state");
 
     // An apply of the active package that stopped part way leaves its ledger
-    // row open. The plan keeps the activation it would resume, which needs a
-    // person.
+    // row open and the database in maintenance. The plan reports the
+    // activation it would resume, which needs a person.
     let resumed: uuid::Uuid = database
         .admin
         .query_one(
@@ -4367,6 +4947,9 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
                  SELECT (jsonb_populate_record(m, jsonb_build_object(
                      'activation_id', gen_random_uuid(),
                      'apply_order', (SELECT max(apply_order) + 1 FROM registry_internal.registry_migrations),
+                     'predecessor_package_digest', package_digest,
+                     'plan_kind', 'successor', 'migration_kind', 'metadata-only',
+                     'statement_checksums', '[]'::jsonb,
                      'outcome', 'failed', 'applied_at', null))).*
                  FROM registry_internal.registry_migrations m
                  WHERE package_digest = $1 AND outcome = 'applied'
@@ -4377,6 +4960,15 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
         .await
         .expect("the test leaves an open activation of the active package")
         .get(0);
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_state SET maintenance_status = 'failed', \
+             maintenance_target_package_digest = $1 WHERE singleton",
+            &[&initial.package_digest()],
+        )
+        .await
+        .expect("the test pins the active package in maintenance");
     let resuming = plan(
         &database,
         &initial,
@@ -4385,7 +4977,7 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
     )
     .await
     .expect("the active package plans with an open activation");
-    assert_eq!(resuming.activation, PlannedActivation::AlreadyActive);
+    assert_eq!(resuming.activation, PlannedActivation::RoleChange);
     assert_eq!(
         resuming.resumes_activation_id,
         Some(resumed.hyphenated().to_string())
@@ -4398,6 +4990,14 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
         )
         .await
         .expect("the test removes the open activation");
+    database
+        .admin
+        .batch_execute(
+            "UPDATE registry_internal.registry_state SET maintenance_status = 'ready', \
+             maintenance_target_package_digest = NULL WHERE singleton",
+        )
+        .await
+        .expect("the test restores the ready state");
 
     let single = plan(
         &database,

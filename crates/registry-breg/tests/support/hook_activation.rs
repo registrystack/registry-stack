@@ -2,8 +2,9 @@
 
 use super::*;
 use registry_breg::migration::{
-    apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
+    apply_verified_package, apply_verified_package_with_report, plan_verified_package,
+    ActivationDeployment, ApplyOutcome, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
+    ApplyVerifiedPackageRequest, MigrationError,
 };
 use registry_breg::migration_plan::{
     rehearsed_plan_digest, MigrationRehearsalReceipt, ReviewedChangeCover,
@@ -532,6 +533,71 @@ async fn a_pending_local_hook_spans_an_activation_that_keeps_its_program() {
     assert_eq!(drained.remaining.retained_deliveries, 0);
     assert_eq!(record_count(&setup, "followup").await, 2);
     plan().await.unwrap();
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// Installing the row policies of the active package again is an activation
+/// of the same package, so a pending delivery stays exactly as it is and runs
+/// once afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_policy_repair_leaves_a_pending_delivery_as_it_is() {
+    let receiver = HttpsReceiver::start().await;
+    let (project, assets) = project(true);
+    let active = package(&project, &assets, None).await;
+    let mut setup = activated_setup(&active, &receiver, true).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    let event = create_case(&setup, &mut client, "pending-across-a-repair").await;
+    drop(client);
+    let stored = || async {
+        setup
+            .database
+            .admin
+            .query_one(
+                "SELECT pg_catalog.concat_ws(E'\\n',
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(o)) FROM registry_internal.registry_outbox o),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(d)) FROM registry_internal.registry_webhook_deliveries d),
+                    (SELECT pg_catalog.jsonb_agg(to_jsonb(s)) FROM registry_internal.registry_webhook_delivery_state s))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, String>(0)
+    };
+    let before = stored().await;
+    let policy = setup.database.outdate_a_row_policy(active.registry()).await;
+    let inventory = setup
+        .fixture
+        .activate_without_destinations(active.registry())
+        .compatibility_inventory();
+    let ApplyOutcome::Activated(repaired) = apply_verified_package_with_report(
+        request(
+            &setup.database,
+            &active,
+            ApplyPrecondition::RoleChange {
+                current: &setup.identity,
+            },
+            false,
+        )
+        .with_event_destination_compatibility_inventory(&inventory),
+    )
+    .await
+    .expect("the active package installs its row policies again") else {
+        panic!("installing a policy is an activation");
+    };
+    assert_eq!(repaired.repaired_row_policies, [policy]);
+    assert_eq!(stored().await, before, "no delivery was touched");
+
+    setup.service = setup.service_for_identity(repaired.identity.clone());
+    setup.identity = repaired.identity;
+    setup.service.verify_retained_bindings().await.unwrap();
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    let row = delivery_row(&setup, event.event_id, single_delivery(&event)).await;
+    assert_eq!((row.state.as_str(), row.attempt), ("delivered", 1));
+    assert_eq!(record_count(&setup, "followup").await, 1);
     setup.teardown().await;
     receiver.stop().await;
 }
@@ -1661,6 +1727,56 @@ async fn retained_hook_refusal_audit_failures_preserve_ready_state() {
         refused,
         registry_breg::migration::MigrationError::ActivationRefusalAuditIncomplete
     );
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// An apply over a database at the target reports a response entry the audit
+/// destination refused, and changes nothing. The same apply answers again once
+/// the destination accepts entries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unchanged_apply_reports_a_refused_response_entry() {
+    let receiver = HttpsReceiver::start().await;
+    let (project, assets) = project(true);
+    let active = package(&project, &assets, None).await;
+    let setup = activated_setup(&active, &receiver, true).await;
+    let inventory = setup
+        .fixture
+        .activate_without_destinations(active.registry())
+        .compatibility_inventory();
+    let apply = || {
+        apply_verified_package_with_report(
+            request(
+                &setup.database,
+                &active,
+                ApplyPrecondition::RoleChange {
+                    current: &setup.identity,
+                },
+                false,
+            )
+            .with_event_destination_compatibility_inventory(&inventory),
+        )
+    };
+    let before = setup.database.activation_audit_entries().len();
+    setup.database.activation_audit_capture().fail_after(1);
+    assert_eq!(
+        apply().await.unwrap_err(),
+        MigrationError::UnchangedAuditIncomplete
+    );
+    assert_ready(&setup).await;
+    let entries = setup.database.activation_audit_entries();
+    assert_eq!(entries.len(), before + 1, "only the request was accepted");
+    assert_eq!(entries[before]["record"]["outcome"], "started");
+    assert_eq!(
+        entries[before]["record"]["activeActivationId"],
+        setup.identity.activation_id
+    );
+
+    setup.database.activation_audit_capture().restore();
+    assert!(matches!(
+        apply().await,
+        Ok(ApplyOutcome::Unchanged(unchanged)) if unchanged.identity == setup.identity
+    ));
     setup.teardown().await;
     receiver.stop().await;
 }

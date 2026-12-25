@@ -26,8 +26,9 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 use registry_breg::migration::{
-    apply_verified_package, outdated_row_policies_message, ActivationDeployment, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
+    apply_verified_package, apply_verified_package_with_report, outdated_row_policies_message,
+    ActivationDeployment, ApplyOutcome, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
+    ApplyVerifiedPackageRequest, MigrationError, RowPolicyRemedy,
 };
 use registry_breg::package::{
     load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
@@ -43,6 +44,8 @@ use registry_breg::startup::{
     check_with_connection_config_for_test, prepare_with_connection_and_key_source_for_test,
     prepare_with_connection_config_for_test, serve_until_shutdown, PreparedServer, StartupError,
 };
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{
@@ -51,7 +54,7 @@ use registry_platform_oidc::{
 use registry_platform_testing::{
     fixtures as testing_fixtures, jwks_from_private_jwk, sign_ed25519_compact_jwt, MockIdp,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
 use tokio_postgres::GenericClient;
@@ -2305,11 +2308,35 @@ enum InstalledPolicy {
 }
 
 impl InstalledPolicy {
-    /// Whether the rest of the start's catalog check still passes, so that a
-    /// successor package repairs the policy.
+    /// Whether the rest of the start's catalog check still passes, so that an
+    /// activation repairs the policy.
     fn leaves_the_catalog_verified(self) -> bool {
         !matches!(self, Self::OtherRole | Self::Missing)
     }
+
+    /// The manifest of this case names another release, so the remedy is a
+    /// successor package.
+    fn sealed_by_another_release(self) -> bool {
+        self == Self::OtherExpression
+    }
+
+    fn remedy(self) -> RowPolicyRemedy {
+        if !self.leaves_the_catalog_verified() {
+            RowPolicyRemedy::FindTheChange
+        } else if self.sealed_by_another_release() {
+            RowPolicyRemedy::ActivateSuccessor
+        } else {
+            RowPolicyRemedy::ApplyActivePackage
+        }
+    }
+}
+
+fn previous_minor() -> String {
+    format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
+    )
 }
 
 /// Installs and activates one package whose first policy with a row filter
@@ -2395,6 +2422,9 @@ async fn install_with_policy(
     };
 
     let package = build(sealed);
+    if installed.sealed_by_another_release() {
+        package.seal_as(&previous_minor());
+    }
     let verified = load_package(&package.root, &package.context()).expect("package verifies");
     let active = initialize_compiled_registry_state_for_test(
         &migration,
@@ -2448,8 +2478,10 @@ async fn fresh_successor_fingerprint(fixture: &StartupFixture, prior: &str) -> S
 /// The start compares the installed row policies with the ones this release
 /// computes for the package, under the role the runtime connects with. An
 /// untouched installation starts. A policy that differs refuses the start by
-/// name, writing nothing, and activating a successor installs the computed
-/// policy.
+/// name, writing nothing. Applying the active package again installs the
+/// computed policy when this release built that package and the rest of the
+/// catalog is its own. A successor installs it in both cases of a verified
+/// catalog.
 async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
     for installed in [
         InstalledPolicy::Computed,
@@ -2476,7 +2508,7 @@ async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
             ),
             RoleMode::Single => write_single_role_config(&fixture, package, &database, &idp),
         };
-        let (package, active, policy) =
+        let (package, mut active, policy) =
             install_with_policy(&database, runtime_role, installed, |fingerprint| {
                 PackageFixture::build(&fixture.root, fingerprint)
             })
@@ -2501,7 +2533,7 @@ async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
             started.err(),
             Some(StartupError::RowPoliciesOutdated {
                 policies: vec![policy.clone()],
-                catalog_verified: installed.leaves_the_catalog_verified(),
+                remedy: installed.remedy(),
             }),
             "{installed:?}"
         );
@@ -2510,6 +2542,66 @@ async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
             before,
             "a refused startup writes nothing"
         );
+
+        let same = load_package(&package.root, &package.context()).expect("package verifies");
+        let again = |current| {
+            apply_verified_package_with_report(ApplyVerifiedPackageRequest::new(
+                &database.migration_config,
+                &same,
+                ActivationDeployment::new("production", INSTANCE, DATABASE),
+                ApplyPrecondition::RoleChange { current },
+                ApplyRoles::new(&database.migration_role, runtime_role),
+                ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                    .expect("test apply timeouts are bounded"),
+                database.activation_audit(),
+            ))
+        };
+        if installed.remedy() == RowPolicyRemedy::ApplyActivePackage {
+            let ApplyOutcome::Activated(repaired) = again(&active)
+                .await
+                .expect("the active package applies again")
+            else {
+                panic!("installing a policy is an activation");
+            };
+            assert_eq!(
+                repaired.repaired_row_policies,
+                std::slice::from_ref(&policy)
+            );
+            assert_ne!(repaired.identity.activation_id, active.activation_id);
+            drop(
+                prepare_with_connection_config_for_test(
+                    &config,
+                    connection.clone(),
+                    PRODUCTION_POSTURE,
+                )
+                .await
+                .expect("the repaired installation starts"),
+            );
+            assert!(matches!(
+                again(&repaired.identity).await,
+                Ok(ApplyOutcome::Unchanged(unchanged)) if unchanged.identity == repaired.identity
+            ));
+            active = repaired.identity;
+        } else {
+            let refused = again(&active)
+                .await
+                .expect_err("another remedy is not an apply of the same package");
+            assert!(
+                matches!(&refused, MigrationError::ActivePackageNotServable(_)),
+                "{installed:?}: {refused:?}"
+            );
+            if installed.sealed_by_another_release() {
+                assert!(
+                    refused.to_string().contains("build a successor package"),
+                    "{refused}"
+                );
+            }
+            assert_eq!(
+                managed_database_snapshot(&database.admin).await,
+                before,
+                "a refused apply writes nothing"
+            );
+        }
         if !installed.leaves_the_catalog_verified() {
             idp.stop().await;
             database.cleanup().await;
@@ -2565,14 +2657,15 @@ async fn one_role_starts_only_over_the_policies_this_release_computes() {
 }
 
 /// The message starts with the fastest exit. It sends a person to a successor
-/// package only when the rest of the catalog is the active package's.
+/// package only when the rest of the catalog is the active package's and
+/// another release built it.
 #[test]
 fn the_outdated_policies_message_names_the_policies_and_the_next_step() {
     let policies = [
         "registry_data.one.first".to_owned(),
         "registry_data.two.second".to_owned(),
     ];
-    let verified = outdated_row_policies_message(&policies, true);
+    let verified = outdated_row_policies_message(&policies, RowPolicyRemedy::ActivateSuccessor);
     assert!(
         verified.starts_with(
             "The check wrote nothing. The previous release still serves this database: start it again."
@@ -2580,11 +2673,11 @@ fn the_outdated_policies_message_names_the_policies_and_the_next_step() {
         "{verified}"
     );
     assert!(verified.contains("build a successor package"), "{verified}");
-    assert!(
-        verified.contains("edit a label in the source"),
-        "{verified}"
-    );
-    let differs = outdated_row_policies_message(&policies, false);
+    let own = outdated_row_policies_message(&policies, RowPolicyRemedy::ApplyActivePackage);
+    assert!(own.starts_with("The check wrote nothing. "), "{own}");
+    assert!(own.contains("Run `bregctl apply` with it again"), "{own}");
+    assert!(!own.contains("successor"), "{own}");
+    let differs = outdated_row_policies_message(&policies, RowPolicyRemedy::FindTheChange);
     assert!(
         differs.starts_with("The check wrote nothing. "),
         "{differs}"
@@ -2597,7 +2690,7 @@ fn the_outdated_policies_message_names_the_policies_and_the_next_step() {
         differs.contains("Do not build a successor package. Find out who changed the database"),
         "{differs}"
     );
-    for message in [verified, differs] {
+    for message in [verified, own, differs] {
         assert!(
             message.contains("`registry_data.one.first`, `registry_data.two.second`"),
             "{message}"
@@ -2671,7 +2764,7 @@ async fn a_renamed_migration_role_outdates_the_policies_that_name_it() {
         start(&renamed).await.err(),
         Some(StartupError::RowPoliciesOutdated {
             policies: vec![owner_policy],
-            catalog_verified: true,
+            remedy: RowPolicyRemedy::ApplyActivePackage,
         })
     );
     database
@@ -4220,6 +4313,35 @@ impl PackageFixture {
             .publish_to_directory(&root)
             .expect("fixture package publishes");
         Self { root }
+    }
+
+    /// Records `release` as the one that sealed the package, and closes the
+    /// package again.
+    fn seal_as(&self, release: &str) {
+        let manifest = self.root.join("package.json");
+        let mut envelope: Value =
+            serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
+                .expect("package manifest parses");
+        envelope["manifest"]["compiler"]["release"] = json!(release);
+        fs::write(
+            &manifest,
+            canonicalize_json(&envelope).expect("package manifest is canonical"),
+        )
+        .expect("package manifest writes");
+        fs::remove_file(self.root.join("SHA256SUMS")).expect("the earlier sum file goes away");
+        write_sum_file(
+            &self.root,
+            None,
+            &PackageLimits {
+                max_files: 4096,
+                max_file_bytes: 64 * 1024 * 1024,
+                max_total_bytes: 256 * 1024 * 1024,
+                max_depth: 16,
+                max_path_bytes: 512,
+            },
+            "test package",
+        )
+        .expect("the package closes again");
     }
 
     fn context(&self) -> PackageLoadContext {

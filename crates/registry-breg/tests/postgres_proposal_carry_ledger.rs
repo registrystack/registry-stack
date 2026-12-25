@@ -2792,6 +2792,17 @@ async fn a_role_change_keeps_a_carried_submission_whose_target_was_edited() {
         before,
         "the Proposal and its Review are untouched and no event is recorded"
     );
+    // Neither does an activation that only installs the row policies again.
+    let repaired = proposal_activation::repair_row_policy(&fixture, &package, &reactivated).await;
+    assert_carried(
+        &fixture,
+        carried.id(),
+        &package,
+        &repaired,
+        "a repair of the row policies blocks no open Proposal",
+    )
+    .await;
+    assert_eq!(workflow().await, before);
     fixture.finish().await;
 }
 
@@ -3087,11 +3098,15 @@ async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked
         .database
         .provision_policy_roles(package.registry())
         .await;
-    let applied = registry_breg::migration::apply_verified_package_with_report(apply_request(
-        &fixture, &package, &archive,
-    ))
-    .await
-    .expect("the successor activates");
+    let registry_breg::migration::ApplyOutcome::Activated(applied) =
+        registry_breg::migration::apply_verified_package_with_report(apply_request(
+            &fixture, &package, &archive,
+        ))
+        .await
+        .expect("the successor activates")
+    else {
+        panic!("a successor is an activation");
+    };
     assert_blocked(&fixture, edited.id(), "target-changed").await;
     assert_eq!(block(&fixture, untouched.id()).await, (None, None));
     let report = &applied.open_proposals[0];
@@ -3327,11 +3342,15 @@ async fn rewrite_blocks_once_accepted(source: &Value, candidate: &Value, continu
     assert_eq!(record_revision(&fixture, &record).await, revision);
     assert_eq!(block(&fixture, carried.id()).await, (None, None));
 
-    let applied = registry_breg::migration::apply_verified_package_with_report(
-        apply_request(&fixture, &package, &archive).with_accepted_blocks(1),
-    )
-    .await
-    .expect("the accepted count applies");
+    let registry_breg::migration::ApplyOutcome::Activated(applied) =
+        registry_breg::migration::apply_verified_package_with_report(
+            apply_request(&fixture, &package, &archive).with_accepted_blocks(1),
+        )
+        .await
+        .expect("the accepted count applies")
+    else {
+        panic!("a successor is an activation");
+    };
     let active = applied.identity;
     assert_eq!(
         json!(applied.blocked_open_work),

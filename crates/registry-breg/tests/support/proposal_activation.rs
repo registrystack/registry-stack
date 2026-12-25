@@ -673,6 +673,33 @@ pub async fn change_roles(
         .database
         .provision_policy_roles(package.registry())
         .await;
+    apply_active(fixture, package, current, accepted).await
+}
+
+/// Give one installed row policy another marker and activate the active
+/// package again, which installs the computed policy.
+pub async fn repair_row_policy(
+    fixture: &ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+) -> ExpectedRegistryIdentity {
+    fixture
+        .database
+        .outdate_a_row_policy(package.registry())
+        .await;
+    let repaired = apply_active(fixture, package, current, 0)
+        .await
+        .expect("the active package installs its row policies again");
+    assert_ne!(repaired.activation_id, current.activation_id);
+    repaired
+}
+
+async fn apply_active(
+    fixture: &ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+    accepted: u64,
+) -> Result<ExpectedRegistryIdentity, registry_breg::migration::MigrationError> {
     apply_verified_package(
         ApplyVerifiedPackageRequest::new(
             &fixture.database.migration_config,
