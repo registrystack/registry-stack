@@ -51,18 +51,8 @@ outside_digests() {
   done < <(as_root find -L "$REFERENCE_ARTIFACTS" "$REFERENCE_ENV" -type f -print0 | sort -z)
 }
 
-jwks() {
-  curl --disable --silent --fail --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem" \
-    --connect-to "identity.reference.test:9443:127.0.0.1:$issuer_port" \
-    https://identity.reference.test:9443/oauth2/jwks >"$1"
-}
-ledger() {
-  "${compose[@]}" run -T --rm breg-admin status --runtime-config /run/breg/runtime.yaml |
-    grep -E 'active package digest|activation id|is ready'
-}
-run_state() {
-  "${compose[@]}" run -T --rm --no-deps intake status "$1" | tail -1 | jq -c '{state, outcome}'
-}
+# shellcheck source=deploy/examples/business-registration/tests/instance-state.sh
+source "$recipe/tests/instance-state.sh"
 
 run_id=$(jq -er '.runId' "$scratch/journey.json")
 jwks "$evidence/jwks-before.json"

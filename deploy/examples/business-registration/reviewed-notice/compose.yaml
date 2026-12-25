@@ -118,7 +118,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     network_mode: service:upstreams
-    tmpfs: [/data]
+    tmpfs: ["/data:mode=1777"]
     environment:
       MP_SMTP_BIND_ADDR: 127.0.0.1:1025
       MP_UI_BIND_ADDR: 127.0.0.1:8025

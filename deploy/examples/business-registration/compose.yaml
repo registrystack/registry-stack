@@ -255,6 +255,8 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_PASSWORD_FILE: /run/postgres/bootstrap-password
+      # Read only when the volume is empty. A backup then finds a damaged page.
+      POSTGRES_INITDB_ARGS: --data-checksums
     command:
       - postgres
       - -c
@@ -277,6 +279,10 @@ services:
       - random_page_cost=1.1
       - -c
       - jit=off
+      # What an online backup may fall behind before it fails. The backup
+      # holds no replication slot, so it can never fill the disk with WAL.
+      - -c
+      - wal_keep_size=1GB
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ${REFERENCE_CONFIG}/postgres:/run/postgres:ro

@@ -164,7 +164,8 @@ REFERENCE_GID=$REFERENCE_GID
 REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 EOF
-compose=(docker compose --project-name reviewed-notice --env-file "$REFERENCE_ENV"
+PROJECT=reviewed-notice
+compose=(docker compose --project-name "$PROJECT" --env-file "$REFERENCE_ENV"
   --file "$RECIPE/compose.yaml" --file "$RECIPE/casework/compose.yaml"
   --file "$RECIPE/reviewed-notice/compose.yaml")
 run=("${compose[@]}" run -T --rm)
@@ -488,6 +489,10 @@ delete it with root.
 
 ### Back up and restore the instance
 
+This stops the instance. For the four products in one process, use
+[Back up without a stop](#back-up-without-a-stop). There, the stopped backup is
+only for an instance whose `pg_hba.conf` has no `local replication` line yet.
+
 Back up the three project volumes and `REFERENCE_CONFIG` together, from one
 stopped instance, for the reasons the base recipe gives in
 [Back up and restore the instance](../README.md#back-up-and-restore-the-instance).
@@ -674,6 +679,411 @@ Docker restarts the container when the host exits with an error. Like the other
 containers of this recipe, it does not start again after a reboot of the
 machine. Run the same `up` command then.
 
+### Back up without a stop
+
+With one backup a day you can lose up to one day of applications, decisions
+and notices. Everything after the last backup is gone.
+
+**Decide first if that is enough.**
+
+- **After a lost server, this recipe has no tested way to serve again.** The
+  backup keeps the registers and the reviews as they were, so that you can read
+  them.
+- **Do not start the ordinary Coordinator on a restored database**, and so not
+  `registry-compact`, which includes it. Nobody can prove what it accepted
+  after the backup, and nothing in this layout stops it from accepting more.
+  The two exceptions are the isolated [restore drill](#restore-drill) and
+  [going back](#go-back-after-a-failed-upgrade) before a new release has served.
+- A service that cannot live with this needs a continuous copy of the database
+  on a second server, tested before going live. See the PostgreSQL
+  documentation on
+  [continuous archiving](https://www.postgresql.org/docs/17/continuous-archiving.html)
+  and [standby servers](https://www.postgresql.org/docs/17/warm-standby.html).
+  Such a copy can miss the last moments. Only a synchronous copy misses nothing
+  that was confirmed.
+
+**Prepare for a loss, whichever copy you choose.** After the loss it is too late.
+
+- Copy the audit files to a second server all the time, not once a day. Keep
+  all key files in a third place. The audit copy helps in one case only: when
+  it surely reaches the moment of the loss and shows that nothing happened
+  after the backup.
+- Write down outside Coordinator which applications came in and which messages
+  and payments went out, so that you can compare after a loss.
+- Agree now on what you do after a loss. Finish open cases by hand, and never
+  confirm a complete history that you cannot show.
+
+Nothing stops while the backup runs. All databases are in one PostgreSQL
+instance, so one base backup holds every product, Session and the issuer at
+the same moment.
+
+**Before the first backup**
+
+- Agree on a time when nobody changes the instance. Do not run `provision`,
+  `apply` or a package change while a backup runs.
+- Decide for how many days you keep a backup, and write it down. Each one is
+  complete and needs about 1 GB plus your data, each day. It still holds the
+  people, messages and history that you erased later, so delete it on its end
+  date.
+- Set `BACKUPS` to an absolute path on this server, for example `/srv/backups`.
+- Start a dated list outside this server of each person, client and role you
+  remove, each password or key you change, and each erasure you run. A
+  restore brings all of them back, and only this list tells you what to repeat.
+
+**1. Run the backup.** The block needs the variables and the `compose` array
+of this page. Before an upgrade, set `CHECKPOINT=fast` so that it does not wait
+for a slow checkpoint.
+
+For a scheduler, put the block in a script after the lines that set them. Run
+it as the user who installed the recipe, with access to Docker and `sudo`
+without a password, and never as root. Take `REFERENCE_UID` and `REFERENCE_GID`
+from `REFERENCE_ENV` and not from `id`: with the wrong owner, a restored product
+cannot write its audit file.
+
+<!-- online-backup: backup -->
+```bash
+(
+  set -euo pipefail
+  umask 077
+  backup=$BACKUPS/$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)
+  data=$backup.partial/data
+  keys=$backup.partial/keys
+
+  # The array and the volumes must belong to one instance. Docker makes a
+  # missing volume, empty, and the backup would then hold no keys.
+  if [[ " ${compose[*]} " != *" --project-name $PROJECT "* ]]; then
+    printf 'No backup: the compose array is not for the project %s.\n' "$PROJECT" >&2
+    exit 1
+  fi
+  docker volume inspect "${PROJECT}_postgres-data" "${PROJECT}_issuer-certs" "${PROJECT}_issuer-secrets" >/dev/null
+
+  # Free space: the databases, the files and 4 GB for the images and changes.
+  sudo install -d -m 0700 "$BACKUPS"
+  databases=$("${compose[@]}" exec -T --user postgres postgres psql --username postgres --tuples-only --no-align \
+    --command 'SELECT (sum(pg_database_size(oid)) / 1024)::bigint FROM pg_database')
+  files=$(sudo du -skcD "$REFERENCE_CONFIG" "$REFERENCE_ARTIFACTS" "$WORK" "$REFERENCE_CA" | tail -n 1 | cut -f 1)
+  free=$(sudo df --output=avail -k "$BACKUPS" | tail -n 1)
+  if ((free < databases + files + 4 * 1024 * 1024)); then
+    printf 'No backup: only %s KB are free in %s.\n' "$free" "$BACKUPS" >&2
+    exit 1
+  fi
+  sudo install -d -m 0700 "$backup.partial" "$data" "$data/postgres" "$data/audit" "$data/audit-torn" "$keys"
+
+  # The images by their local ID, as a Compose file for the restore.
+  services=$("${compose[@]}" --profile setup config --format json | jq -r '.services | to_entries[] | "\(.key) \(.value.image)"')
+  while read -r service image; do
+    id=$(docker image inspect --format '{{.Id}}' "$image")
+    printf '%s %s\n' "$service" "$id"
+  done <<<"$services" |
+    jq -Rn '{services: ([inputs | split(" ") | {key: .[0], value: {image: .[1]}}] | from_entries)}' |
+    sudo tee "$data/images.json" >/dev/null
+  postgres=$(sudo jq -er '.services.postgres.image' "$data/images.json")
+
+  # The databases, with the write-ahead log that the copy needs to start.
+  "${compose[@]}" exec -T --user postgres postgres pg_basebackup --username=postgres --pgdata=- --format=tar \
+    --wal-method=fetch --checkpoint="${CHECKPOINT:-spread}" --max-rate=50M |
+    sudo tar -C "$data/postgres" --numeric-owner -xpf -
+  sudo chown -R 999:999 "$data/postgres"
+  docker run --rm --network none --user 999:999 --volume "$data/postgres:/backup:ro" "$postgres" pg_verifybackup /backup
+
+  # The audit files, only after the databases. Of each journal the active file
+  # comes first. For a moment during a rotation it does not exist.
+  for product in breg casework coordinator messaging session; do
+    to=$data/audit/$product
+    sudo install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$to"
+    for file in "$REFERENCE_CONFIG/$product"/audit/audit*.jsonl*; do
+      printf '%s\n' "${file%%.jsonl*}.jsonl"
+    done | sort -u | while read -r journal; do
+      sudo cp -p "$journal" "$to/" || { sleep 1 && sudo cp -p "$journal" "$to/"; }
+      for file in "$journal".[0-9]* "$journal.seq"; do
+        if [[ -e "$file" ]]; then sudo cp -p "$file" "$to/"; fi
+      done
+      if [[ -e "$journal.torn" ]]; then sudo cp -p "$journal.torn" "$data/audit-torn/$product-${journal##*/}.torn"; fi
+    done
+  done
+
+  # Configuration, keys, executables and project sources, apart from the data.
+  for volume in issuer-certs issuer-secrets; do
+    docker run --rm --network none --volume "${PROJECT}_$volume:/from:ro" --volume "$keys:/to" "$postgres" \
+      tar -C /from -cpzf "/to/$volume.tgz" .
+  done
+  sudo tar -C "$REFERENCE_CONFIG" --exclude './relay/*' --exclude './products-relay/*' --exclude './functions/*' \
+    --exclude './doors/*/*' --exclude ./breg/audit --exclude ./casework/audit --exclude ./coordinator/audit \
+    --exclude ./messaging/audit --exclude ./session/audit \
+    --dereference --numeric-owner -cpzf "$keys/reference-config.tgz" .
+  sudo tar -C / --dereference --numeric-owner -cpzf "$keys/outside-inputs.tgz" \
+    "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}" "${WORK#/}" "${REFERENCE_CA#/}"
+  commit=$(git -C "$REPO" rev-parse HEAD)
+  git -C "$REPO" diff --binary HEAD | sudo tee "$keys/recipe.diff" >/dev/null
+  store=$(docker info --format '{{.ServerVersion}}, {{.Driver}} {{.DriverStatus}}')
+  printf 'Recipe commit: %s\nDocker: %s\n' "$commit" "$store" | sudo tee "$keys/server.txt" >/dev/null
+  sudo jq -r '[.services[].image] | unique[]' "$data/images.json" | xargs docker image save |
+    sudo tee "$data/images.tar" >/dev/null
+
+  # A checksum list for each part. The final name is the last act.
+  for part in "$data" "$keys"; do
+    sudo bash -c 'set -euo pipefail; cd "$1"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS' bash "$part"
+  done
+  sudo sync -f "$backup.partial"
+  sudo mv "$backup.partial" "$backup"
+  printf 'Backup complete: %s\n' "$backup"
+)
+```
+
+It ends with `Backup complete:` and the path. Anything else is not a backup:
+raise an alert when the command fails or the line is missing. A folder whose
+name ends in `.partial` is left from a backup that failed. Correct the cause,
+delete that folder and run the block again.
+
+**2. Send it off this server, encrypted.** `data` alone shows all personal
+data: applicants, messages, reviews and password hashes. `keys` also lets a
+person act as the instance. So send them to two places with different access.
+Set `backup` to the path that the backup printed, `DATA_HOST` and `KEYS_HOST` to
+two servers that you reach with `ssh`, and `BACKUP_KEY` to a file with your
+public GnuPG key. Nothing is written a second time on this server.
+
+```bash
+(
+  set -euo pipefail
+  name=${backup##*/}
+  sudo tar -C "$backup" --numeric-owner -cf - data |
+    gpg --batch --encrypt --recipient-file "$BACKUP_KEY" | ssh "$DATA_HOST" "umask 077; cat >'$name-data.tar.gpg'"
+  sudo tar -C "$backup" --numeric-owner -cf - keys |
+    gpg --batch --encrypt --recipient-file "$BACKUP_KEY" | ssh "$KEYS_HOST" "umask 077; cat >'$name-keys.tar.gpg'"
+)
+```
+
+Check each file where the private key is. This must end without an error:
+
+```bash
+(set -o pipefail; gpg --decrypt "$file" | tar -tf - >/dev/null)
+```
+
+Then delete the clear folder on this server. The private key must never be on
+this server. Keep it in two places, and make sure that a second person can get
+it: without it, every backup is lost.
+
+**3. Prove it.** Run the [restore drill](#restore-drill) before you go live,
+after each change to the backup, and on a date that you both know.
+
+### Restore drill
+
+The drill proves that you can read a backup and that an instance starts from it.
+**It starts the ordinary Coordinator and Messaging, and both send at once. Run
+it only where no outside send can reach a real person, and delete the copy
+afterwards.** A notice that waited in the queue at the backup and left the old
+server later is sent a second time.
+
+**Do not touch the live server.** Use a separate one with the same CPU
+architecture and the same kind of Docker image store:
+`docker info --format '{{.Driver}} {{.DriverStatus}}'` must print the same as
+`keys/server.txt` records.
+
+Unpack both parts of the backup into one folder and set `backup` to it. Check
+out the recipe at the commit in `keys/server.txt`, and run
+`git apply` with `keys/recipe.diff` if that file is not empty. Set `RECIPE`,
+`REFERENCE_CONFIG`, `REFERENCE_ARTIFACTS`, `REFERENCE_ENV`, `WORK`,
+`REFERENCE_CA`, `REFERENCE_UID` and `REFERENCE_GID` as on the old server. Set
+`PROJECT=reviewed-notice-drill`. Then build the `compose` array as in
+[First run](#first-run) and add `--file "$WORK/images.json"` as its last file.
+
+**1. Stop every outside send first.** This holds for every restore, also when
+you bring back only one product. Give the drill server no route out: no mail
+service, no payment service, and no system that the products call. Then read in
+the backup where Messaging sends:
+
+<!-- online-backup: sink -->
+```bash
+sudo tar -xzOf "$backup/keys/reference-config.tgz" ./messaging/runtime/runtime.yaml |
+  awk '/^[^ ]/ { show = /^providers:/ } show'
+```
+
+The recipe names only its `mail-relay` at `127.0.0.1`, which is a sink. If the
+list has a real service, put a sink in its place in that file directly after
+step 3.
+
+**2. Check the backup and its certificates.**
+
+<!-- online-backup: check -->
+```bash
+(
+  set -euo pipefail
+  for part in data keys; do
+    sudo bash -c 'set -euo pipefail; cd "$1"; sha256sum --check --strict --quiet SHA256SUMS' bash "$backup/$part"
+  done
+  for certificate in app-tls/app.crt issuer-tls/issuer.crt postgres/server.crt trust/https-ca.pem trust/postgres-ca.pem; do
+    if ! sudo tar -xzOf "$backup/keys/reference-config.tgz" "./$certificate" |
+      openssl x509 -noout -subject -enddate -checkend 86400; then
+      printf 'Stop: %s has ended or ends within a day. Use a backup whose certificates are still valid.\n' "$certificate" >&2
+      exit 1
+    fi
+  done
+)
+```
+
+If a file differs, use another backup. The certificates of this recipe, with
+their CA, last 30 days. After that a backup does not start any more, and this
+page has no tested way to renew the certificates inside it. So make new ones in
+the live instance in time, and take a backup after that.
+
+**3. Put the files, volumes and images back.** The block stops before it writes
+anything if `PROJECT` already has a volume or `REFERENCE_CONFIG` is not empty.
+
+<!-- online-backup: put-back -->
+```bash
+(
+  set -euo pipefail
+  if [[ " ${compose[*]} " != *" --project-name $PROJECT "* ]]; then
+    printf 'Nothing restored: the compose array is not for the project %s.\n' "$PROJECT" >&2
+    exit 1
+  fi
+  volumes=$(docker volume ls --quiet)
+  if grep -q "^${PROJECT}_" <<<"$volumes"; then
+    printf 'Nothing restored: the project %s already has volumes. Set another PROJECT.\n' "$PROJECT" >&2
+    exit 1
+  fi
+  if [[ -e "$REFERENCE_CONFIG" && -n "$(sudo ls -A "$REFERENCE_CONFIG")" ]]; then
+    printf 'Nothing restored: %s is not empty. Move it aside.\n' "$REFERENCE_CONFIG" >&2
+    exit 1
+  fi
+  sudo cat "$backup/data/images.tar" | docker image load --quiet
+  sudo jq -r '[.services[].image] | unique[]' "$backup/data/images.json" | xargs docker image inspect --format '{{.Id}}'
+  for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}" "${WORK%/*}" "${REFERENCE_CA%/*}" "$REFERENCE_CONFIG"; do
+    [[ -d "$dir" ]] || sudo install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+  done
+  sudo tar -C / --numeric-owner -xpzf "$backup/keys/outside-inputs.tgz"
+  sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/keys/reference-config.tgz"
+  for product in breg casework coordinator messaging session; do
+    sudo cp -a "$backup/data/audit/$product" "$REFERENCE_CONFIG/$product/audit"
+  done
+  sudo install -m 0600 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$backup/data/images.json" "$WORK/images.json"
+
+  "${compose[@]}" create --pull never
+  postgres=$(jq -er '.services.postgres.image' "$WORK/images.json")
+  docker run --rm --network none --volume "$backup/data/postgres:/from:ro" --volume "${PROJECT}_postgres-data:/to" \
+    "$postgres" bash -c "cp -a /from/. /to/ && echo \"restore_command = '/bin/false'\" >>/to/postgresql.auto.conf &&
+      install -o postgres -g postgres -m 0600 /dev/null /to/recovery.signal"
+  for volume in issuer-certs issuer-secrets; do
+    docker run --rm --network none --volume "$backup/keys:/from:ro" --volume "${PROJECT}_$volume:/to" "$postgres" \
+      tar -C /to -xpzf "/from/$volume.tgz"
+  done
+)
+```
+
+The empty file `recovery.signal` gives the restored database a new timeline, so
+that Coordinator can see that it was restored. PostgreSQL deletes the file at
+the first start. A snapshot of the machine or a copied disk is never noticed, so
+step 1 stays the first step.
+
+PostgreSQL also needs `max_connections` at least as high as on the original. It
+comes from [compose.yaml](../compose.yaml) at the recipe commit of the backup.
+With a lower value it stops with `recovery aborted because of insufficient
+parameter settings`.
+
+If an image is not found, the Docker image store differs from the old server.
+
+**4. Start PostgreSQL alone and adopt the BReg copy.** The guide explains
+[why a physical copy needs this](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#after-a-physical-restore).
+The flag says that the original can no longer act on this data. In a drill it is
+right only because this copy cannot reach production.
+
+<!-- online-backup: adopt -->
+```bash
+"${compose[@]}" up --detach --wait --pull never postgres
+"${compose[@]}" run -T --rm breg-admin --format json instance-claim adopt \
+  --runtime-config /run/breg/runtime.yaml --acknowledge-original-retired
+```
+
+If your project uses [Record timers](../../../../docs/site/src/content/docs/configure/breg-record-timers.mdx),
+BReg holds them after the adoption until you run `bregctl timer resume`.
+
+**5. Take away again what came back.** The copy knows only the time of the
+backup. A person whom you removed later can sign in and decide again, and an
+old password works again. Take your dated list and repeat each removal, each
+changed key or password and each erasure.
+[Repeat what the backup undid](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#repeat-what-the-backup-undid)
+has the BReg erasures. The gateway stays closed until step 7, so do the work
+that needs a running product after step 6. This ends every old sign-in:
+
+<!-- online-backup: sign-out -->
+```bash
+openssl rand 32 >"$REFERENCE_CONFIG/session/secrets/sealing-key"
+```
+
+**6. Look, then start.** Messaging sends what waits in the queue as soon as it
+starts. Read the list first, and go on only if step 1 is done:
+
+<!-- online-backup: queue -->
+```bash
+"${compose[@]}" run -T --rm messaging-admin messages list --runtime-config /run/messaging/runtime.yaml --status queued
+```
+
+Then start everything except the gateway:
+
+<!-- online-backup: start -->
+```bash
+"${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build --scale gateway=0
+"${compose[@]}" logs compact
+```
+
+The log has one `serving` line for each product. Compare the messages in the
+sink with the queue that you read. Each of them would have reached a real
+person now, perhaps for the second time.
+
+**7. Open the gateway and finish.**
+
+<!-- online-backup: open -->
+```bash
+"${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build
+```
+
+Sign in, read an application from before the backup and file a new one. Write
+down how long the drill took and what was missing. Then remove the copy, by its
+name and not with the `compose` array:
+
+```bash
+docker compose --project-name reviewed-notice-drill --profile setup down --volumes --remove-orphans
+```
+
+Delete the unpacked `$backup` folder, `REFERENCE_CONFIG`, `REFERENCE_ENV`,
+`WORK`, `REFERENCE_CA` and `REFERENCE_ARTIFACTS` on the drill server, or wipe
+the server. They hold every secret of the live instance.
+
+### What the backup holds
+
+| State | Where it comes from | In the backup | Without it |
+| --- | --- | --- | --- |
+| Applications register, reviews, workflow runs, message queue | Databases `applications`, `review_casework`, `review_coordinator`, `notice_messaging` | `data/postgres` | The work is lost |
+| Accounts, clients and grants of the issuer | Four databases `thunderid_*` | `data/postgres` | Nobody can sign in |
+| Sign-ins | Database `session` | `data/postgres` | People sign in again |
+| Database roles and passwords | PostgreSQL | `data/postgres` | No product can connect |
+| Audit journals of the products, Session and the administration tools | `<product>/audit/` | `data/audit` | No proof of who asked for what |
+| Every container image, with `registry-compact` | Docker | `data/images.tar`, `data/images.json` | A new server cannot start the recipe |
+| Signing and encryption keys of the issuer | Volumes `issuer-certs`, `issuer-secrets` | `keys/` | Tokens stop working |
+| Packages, settings, secrets, state keys, certificates, serving copies | `REFERENCE_CONFIG` | `keys/reference-config.tgz` | The products do not start, and stored run state cannot be read |
+| Executables, environment file, project sources, CA key | `REFERENCE_ARTIFACTS`, `REFERENCE_ENV`, `WORK`, `REFERENCE_CA` | `keys/outside-inputs.tgz` | You need the exact release again, and new certificates need a new CA |
+| Recipe commit, local changes to its files, Docker version | `REPO`, Docker | `keys/server.txt`, `keys/recipe.diff`. Not a file that you added | You must guess the matching recipe |
+
+What to know about the copy:
+
+- **The audit runs past the databases.** A product writes the entry for a
+  request before it does the work, and the backup copies the audit files after
+  the databases. So each change in the copy has its request entry. A few
+  requests have no result in the copy, and some entries are in two files after
+  a rotation. Remove doubles by `eventId`. This holds for the retention period
+  of the journal, because older files are deleted.
+- **A half-written last line is normal.** The product moves it to a `.torn`
+  file at its next start.
+- **A backup that falls behind fails.** PostgreSQL keeps 1 GB of its log for
+  the backup (`wal_keep_size` in [compose.yaml](../compose.yaml)). If the
+  service writes more than that during the copy, `pg_basebackup` ends with an
+  error and the service goes on. Raise the value or choose a quieter time.
+- **Damaged pages.** An instance that you create with this recipe has data
+  checksums, so `pg_basebackup` finds a damaged page. An older instance has
+  none, and its backup copies the damage without a warning.
+  [`pg_checksums`](https://www.postgresql.org/docs/17/app-pgchecksums.html)
+  can add them while PostgreSQL is stopped.
+
 ### Upgrade
 
 All four products stop during an upgrade. Read each product's release notes
@@ -684,6 +1094,20 @@ restored copy of the instance.
    5 and 6 and get the new image as above. Build the BReg package against the
    active one, as [Upgrade the release](../README.md#upgrade-the-release)
    describes. Do not change the running instance yet.
+
+   The schema test needs an empty test database, and it still holds the last
+   run. Drop it, then repeat step 5 from its `provision` command. This is not
+   the live database, which is `applications`:
+
+   ```bash
+   "${compose[@]}" exec -T --user postgres postgres psql --username postgres \
+     --command 'DROP DATABASE applications_schema_test'
+   ```
+
+   Read in the release notes whether Coordinator needs a new database. If it
+   does, finish its open cases now, while it still runs, as
+   [Replace the Coordinator database](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#replace-the-coordinator-database)
+   says, and choose the new namespace after the backup.
 2. Create the PostgreSQL roles that the new BReg package needs, while the old
    release still serves. BReg runs each access profile under its own roles, and
    `plan`, `apply` and BReg itself refuse a database that lacks them. This is
@@ -700,16 +1124,60 @@ restored copy of the instance.
    ```
 
    If it prints `DROP ROLE` statements, keep them for the last step.
-3. Stop the instance and take a backup with
-   [Back up and restore the instance](#back-up-and-restore-the-instance).
-   Leave out the last command of the backup, which starts the instance again.
-   The host may need up to 90 seconds to finish work in progress.
+3. Stop the gateway and the products. PostgreSQL keeps running. The host may
+   need up to 90 seconds to finish work in progress.
+
+   ```bash
+   "${compose[@]}" stop gateway compact
+   ```
+
+   Run [the backup](#back-up-without-a-stop) with `CHECKPOINT=fast`. Use the
+   shell values and the source checkout of the running release until
+   `Backup complete:` appears, because the backup records both. Then dump the
+   database of each product. The backup brings the whole instance back at
+   one moment. A dump can bring back one product alone.
+
+   <!-- online-backup: dump -->
+   ```bash
+   dumps=$BACKUPS/$PROJECT-dumps-$(date -u +%Y%m%dT%H%M%SZ)
+   sudo install -d -m 0700 "$dumps"
+   for database in applications review_casework review_coordinator notice_messaging; do
+     (
+       set -euo pipefail
+       "${compose[@]}" exec -T --user postgres postgres pg_dump --username postgres --format=custom "$database" |
+         sudo tee "$dumps/$database.dump" >/dev/null
+       printf 'Dump complete: %s\n' "$dumps/$database.dump"
+     )
+   done
+   sudo bash -c 'cd "$1" && sha256sum -- *.dump >SHA256SUMS' bash "$dumps"
+   ```
+
+   Expect four lines `Dump complete:`. The dumps show all personal data. Encrypt
+   and send them like the backup, and delete them on the same end date. The
+   products were stopped before this backup, so it misses no work.
+
+   If `pg_hba.conf` of the running recipe has no `local replication` line, the
+   backup block cannot connect. Then take the
+   [backup of a stopped instance](#back-up-and-restore-the-instance) without
+   its last command, and start only `postgres` for the dumps.
 4. Point `REFERENCE_ARTIFACTS` in the environment file to the new executables
-   and `REFERENCE_COMPACT_IMAGE` to the new image. Move each old
-   `<product>/admin/package` aside and put the new package in its place. Set
-   `BREG_PACKAGE_DIGEST` to the new BReg package digest, and the new workflow
-   digest in `coordinator/admin/runtime.yaml` as step 6 does.
-5. Plan every change and read the plans. Then apply them. `apply` uses the
+   and `REFERENCE_COMPACT_IMAGE` to the new image. For Casework, Coordinator
+   and Messaging, move the old `<product>/admin/package` aside and put the new
+   package in its place. For BReg, leave `breg/admin/package` as it is, because
+   `bregctl` compares it with the active package. Copy the new package beside
+   it, as the operator and not as root. The folder must not exist yet:
+
+   ```bash
+   test ! -e "$REFERENCE_CONFIG/breg/admin/successor" &&
+     cp -R "$NEW_BREG_PACKAGE" "$REFERENCE_CONFIG/breg/admin/successor"
+   ```
+
+   Set `BREG_PACKAGE_DIGEST` to the new BReg package digest, and the new
+   workflow digest in `coordinator/admin/runtime.yaml` as step 6 does.
+5. If the new recipe names another digest for the `postgres` image,
+   [check the text sorting](../README.md#check-the-text-sorting-after-a-new-postgresql-image)
+   before a product uses the database.
+6. Plan every change and read the plans. Then apply them. `apply` uses the
    migration role, which only the administration containers can read.
 
    ```bash
@@ -717,27 +1185,70 @@ restored copy of the instance.
    "${run[@]}" messaging-admin plan --posture production --runtime-config /run/messaging/runtime.yaml
    "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml plan
    "${run[@]}" breg-admin plan --posture production --runtime-config /run/breg/runtime.yaml \
-     --package /run/breg/package
+     --package /run/breg/successor
    ```
+
+   BReg answers `Planned a successor activation`, also when it counts no
+   changes. If it says that the database already runs this package, you copied
+   the old one.
 
    ```bash
    "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
    "${run[@]}" messaging-admin apply --posture production --runtime-config /run/messaging/runtime.yaml
    "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
    "${run[@]}" breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml \
-     --package /run/breg/package --expected-digest "$BREG_PACKAGE_DIGEST"
+     --package /run/breg/successor --expected-digest "$BREG_PACKAGE_DIGEST"
    ```
 
-6. Move each old `<product>/runtime` directory and `compact/workspace` aside,
+   When BReg has activated the package, make it the active one on disk too:
+
+   ```bash
+   mv "$REFERENCE_CONFIG/breg/admin/package" "$REFERENCE_CONFIG/breg/admin/package-$(date -u +%Y%m%dT%H%M%SZ)"
+   mv "$REFERENCE_CONFIG/breg/admin/successor" "$REFERENCE_CONFIG/breg/admin/package"
+   ```
+
+7. Move each old `<product>/runtime` directory and `compact/workspace` aside,
    outside `REFERENCE_CONFIG`. Stage them again with the commands of step 9 and
    the `--workspace` command above.
-7. Start the instance and check the `serving` lines. Then review the
+8. Start the instance and check the `serving` lines. Then review the
    `DROP ROLE` statements from step 2, if there were any, and run them yourself.
 
-If the upgrade fails, restore the whole backup with the previous executables
-and image. Once `breg-admin apply` has run, never start an older BReg against
-that database, neither in this container nor in its own. Restoring the backup
-is the only way back to the earlier release.
+If the upgrade fails, [go back](#go-back-after-a-failed-upgrade). Once
+`breg-admin apply` has run, never start an older BReg against that database,
+neither in this container nor in its own. Restoring the backup is the only way
+back to the earlier release.
+
+### Go back after a failed upgrade
+
+This is only for the time before the new release has served. Nothing happened
+after the backup then, so the old release can go on from it. Once the new
+release has served, going back loses that work, and the rules for a loss in
+[Back up without a stop](#back-up-without-a-stop) apply.
+
+1. In the shell of the failed upgrade, stop it and move its files aside. This
+   keeps its volumes. Write down who did it and when.
+
+   <!-- online-backup: retire -->
+   ```bash
+   stopped=$(date -u +%Y%m%dT%H%M%SZ)
+   "${compose[@]}" --profile setup down --remove-orphans &&
+     mv -T "$REFERENCE_CONFIG" "$REFERENCE_CONFIG.retired-$stopped" &&
+     mv -T "$REFERENCE_ENV" "$REFERENCE_ENV.retired-$stopped"
+   ```
+
+2. Set every shell value and the source checkout back to the old release. Set
+   `backup` to the backup of the upgrade and `PROJECT` to a new name, for example
+   `reviewed-notice-2`. Build the `compose` array again and add
+   `--file "$WORK/images.json"` as its last file.
+3. Run the blocks of the [restore drill](#restore-drill) on this server: check
+   the backup (step 2), put it back (step 3) and adopt it (step 4). The flag is
+   right because you stopped the original in step 1.
+4. The audit files of the failed upgrade are newer than the copy. Keep them.
+5. Start everything except the gateway (step 6), look at the log, then open the
+   gateway (step 7).
+6. **Do not delete anything.** Skip the end of step 7. This is your live instance
+   now. Use the new `PROJECT` and this `compose` array from now on, also in the
+   script of your scheduler, and take a backup.
 
 ### Return to separate containers
 
@@ -761,7 +1272,12 @@ back to an earlier release, restore the backup you took before the upgrade.
 
 ### Run the journey with this overlay
 
-The runner checks this layout with the local image ID. Add
+The runner checks this layout with the local image ID. After the stopped
+backup and restore it runs the commands of
+[Back up without a stop](#back-up-without-a-stop) and the
+[restore drill](#restore-drill), under writes and with a journal that rotates
+during the copy. It needs a Linux host for that. It prints one known gap: the
+notice that waited in the queue at the backup is sent a second time. Add
 `REFERENCE_COMPACT_ROLLBACK=1` to switch to the four native containers while an
 application awaits review, and back after the notice is delivered. The runner
 then restarts the container while Messaging may not log in to its database. It
@@ -797,6 +1313,8 @@ listener in `upstreams` serves the same path on the private namespace at
 
 ## Not covered
 
+- Recovery of a lost server. The [restore drill](#restore-drill) proves the
+  backup on an isolated copy only.
 - Upgrade of this composition: no runner rehearses the products' upgrades
   together on this host, and each product's operate page covers its own.
 - Evidence. This service declares no Evidence project, so neither layout runs

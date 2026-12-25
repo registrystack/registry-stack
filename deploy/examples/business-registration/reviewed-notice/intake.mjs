@@ -23,7 +23,7 @@ class Refusal extends Error {}
 let stage = 'read the machine client key'
 let status
 
-async function token(resource, scope) {
+export async function token(resource, scope) {
   stage = 'request a token for ' + resource
   status = undefined
   const jwk = JSON.parse(await readFile('/run/intake/key.json', 'utf8'))
@@ -50,7 +50,7 @@ async function token(resource, scope) {
   return body.access_token
 }
 
-async function call(label, url, bearer, { method = 'GET', body, key } = {}) {
+export async function call(label, url, bearer, { method = 'GET', body, key } = {}) {
   stage = label
   status = undefined
   const headers = { Authorization: 'Bearer ' + bearer, Accept: 'application/json' }
@@ -124,18 +124,20 @@ async function runStatus(runId) {
   }
 }
 
-try {
-  const [command, ...args] = process.argv.slice(2)
-  let result
-  if (command === 'start' && args.length === 3) result = await start(...args)
-  else if (command === 'status' && args.length === 1) result = await runStatus(args[0])
-  else {
-    stage = 'choose start or status'
-    throw new Refusal()
+if (import.meta.main) {
+  try {
+    const [command, ...args] = process.argv.slice(2)
+    let result
+    if (command === 'start' && args.length === 3) result = await start(...args)
+    else if (command === 'status' && args.length === 1) result = await runStatus(args[0])
+    else {
+      stage = 'choose start or status'
+      throw new Refusal()
+    }
+    console.log(JSON.stringify(result))
+  } catch (error) {
+    if (!(error instanceof Refusal)) stage += ' (' + (error.cause?.code ?? error.name) + ')'
+    console.error('Intake could not ' + stage + (status === undefined ? '.' : ' (HTTP ' + status + ').'))
+    process.exitCode = 1
   }
-  console.log(JSON.stringify(result))
-} catch (error) {
-  if (!(error instanceof Refusal)) stage += ' (' + (error.cause?.code ?? error.name) + ')'
-  console.error('Intake could not ' + stage + (status === undefined ? '.' : ' (HTTP ' + status + ').'))
-  process.exitCode = 1
 }

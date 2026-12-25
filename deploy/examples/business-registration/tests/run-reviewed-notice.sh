@@ -194,7 +194,7 @@ own() {
 
 proof="$scratch/journey-receipt.json"
 cleanup() {
-  local status=$? containers volumes networks
+  local status=$? containers volumes networks name
   trap - EXIT
   phase 'tear down Compose project'
   if ((status != 0)); then
@@ -203,15 +203,18 @@ cleanup() {
       printf 'Could not keep the service logs of the failed run.\n' >&2
   fi
   "${down[@]}" >"$scratch/down.log" 2>&1 || status=1
-  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
-    ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project"); then
-    printf 'Could not verify teardown of Compose project %s.\n' "$project" >&2
-    status=1
-  elif [[ -n "$containers$volumes$networks" ]]; then
-    printf 'Compose project %s still has resources.\n' "$project" >&2
-    status=1
-  fi
+  # The restore drill runs a second project and removes it itself.
+  for name in "$project" "$project-drill"; do
+    if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$name") ||
+      ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$name") ||
+      ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$name"); then
+      printf 'Could not verify teardown of Compose project %s.\n' "$name" >&2
+      status=1
+    elif [[ -n "$containers$volumes$networks" ]]; then
+      printf 'Compose project %s still has resources.\n' "$name" >&2
+      status=1
+    fi
+  done
   if ((status == 0)); then
     (set -C && cat "$proof" >"$receipt") || status=1
   fi
@@ -507,6 +510,16 @@ if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scr
   exit 1
 fi
 check_runtime_images
+
+if [[ ${REFERENCE_COMPACT_IMAGE+x} && "$(uname -s)" == Linux ]]; then
+  phase 'back up without a stop and run the restore drill'
+  if ! bash "$recipe/tests/online-backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_APP_PORT" \
+    "$REFERENCE_ISSUER_PORT" "${compose[@]}" >"$scratch/online-backup-restore.log" 2>&1; then
+    tail -c 4000 "$scratch/online-backup-restore.log" >&2
+    exit 1
+  fi
+  grep -E '^(Backup: |KNOWN GAP: |Online backup )' "$scratch/online-backup-restore.log" >&2
+fi
 
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \
   "${version:-local}" "$runtime_id" "${REFERENCE_COMPACT_IMAGE:+compact}" >"$proof" <<'JS'
