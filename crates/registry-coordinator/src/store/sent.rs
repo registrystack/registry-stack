@@ -349,24 +349,19 @@ impl Store {
         }))
     }
 
-    /// Do not schedule work that lacks a known caller, a covered first send
-    /// or time for another attempt. The mark checks the record afresh.
-    pub(super) fn lapsed_product_repeat(
+    /// A claim or lapse has only the prior send. A missing first caller
+    /// or an uncovered send gives no time for an automatic repeat.
+    pub(super) fn product_repeat_until(
         &self,
         run: Uuid,
         step: &str,
-        sealed: Option<&Value>,
-        now: DateTime<Utc>,
-        job: &Job,
-    ) -> bool {
-        let Some(record) = sealed.and_then(|value| self.sent_record(run, step, value)) else {
-            return false;
-        };
-        let needed = TimeDelta::from_std(job.pause_before_repeat() + job.attempt_timeout)
-            .expect("bounded pause and attempt");
-        record
-            .recognized_until(RepeatWindow::Product)
-            .is_some_and(|until| now + needed <= until.min(job.deadline_at))
+        row: &Row,
+    ) -> std::result::Result<Option<DateTime<Utc>>, tokio_postgres::Error> {
+        let sealed: Option<Value> = row.try_get("prior_send")?;
+        Ok(sealed
+            .as_ref()
+            .and_then(|value| self.sent_record(run, step, value))
+            .and_then(|record| record.recognized_until(RepeatWindow::Product)))
     }
 
     /// Until when the current rule and every prior send cover this command.

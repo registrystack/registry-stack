@@ -1020,6 +1020,18 @@ fn result(args) {
         ],
         "the condition is held before the fresh read and the write"
     );
+    // The register is still down when the first repeat checks its binding.
+    // Make the repeat due instead of sleeping through the pause.
+    action_proxy.set_available(false);
+    make_retry_due(&url, &runtime.namespace, run).await;
+    assert!(worker.tick().await.unwrap());
+    let down = store.status_owned(run, &owner).await.unwrap();
+    assert_eq!(down.failure_code.as_deref(), Some("transport-unavailable"));
+    assert_eq!(down.state, "running");
+    assert!(down.uncertain);
+    assert!(down.next_due_at.unwrap() > chrono::Utc::now() + chrono::TimeDelta::seconds(25));
+    assert_eq!(messaging.count().await, 0);
+    action_proxy.set_available(true);
     drop(worker);
     drop(store);
     drop(adapters);

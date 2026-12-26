@@ -7,6 +7,9 @@
   request with the original content, caller and key. Without a recorded caller
   the command waits for a person. Automatic repeats stop after ten attempts
   in all or one hour from the first send, whichever comes first.
+  An outage or rate limit during a repeat leaves the command in doubt and
+  allows another attempt within those limits. A refusal, failed sign-in,
+  changed caller, cancellation or the run deadline can stop repeats earlier.
   `inspect` shows `recovery.repeatableUntil`, `doctor` reports
   `automaticRepeatSeconds` and `coordinator_automatic_repeats_total` counts
   repeats by product.

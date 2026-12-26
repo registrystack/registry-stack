@@ -891,6 +891,15 @@ impl LostResponse {
         }
     }
 
+    pub fn set_available(&mut self, available: bool) {
+        let state = if available { "up" } else { "down" };
+        writeln!(self.input, "{state}").unwrap();
+        self.input.flush().unwrap();
+        let mut reply = String::new();
+        self.output.read_line(&mut reply).unwrap();
+        assert_eq!(reply.trim(), state);
+    }
+
     pub fn observations(&mut self) -> Value {
         writeln!(self.input, "observations").unwrap();
         self.input.flush().unwrap();

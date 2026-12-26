@@ -183,7 +183,7 @@ const DOUBT_NEAR_LIMIT: &str = concat!(
 /// The columns that [`decode`] reads, in its order.
 macro_rules! job_columns {
     () => {
-        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code, state.connection, state.pausable"
+        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code, state.connection, state.pausable, state.sent AS prior_send"
     };
 }
 macro_rules! job_joins {
@@ -203,7 +203,7 @@ const SELECT: SelectSql = SelectSql {
 const SELECT_LAPSED: SelectSql = SelectSql {
     columns: concat!(
         job_columns!(),
-        ", wait.not_before AS wait_not_before, wait.timeout_at AS wait_timeout_at, transaction_timestamp() AS lapsed_now, state.sent AS lapsed_sent"
+        ", wait.not_before AS wait_not_before, wait.timeout_at AS wait_timeout_at, transaction_timestamp() AS lapsed_now"
     ),
     joins: concat!(
         job_joins!(),
@@ -915,6 +915,9 @@ pub struct Job {
     attempt_timeout: Duration,
     /// What permits this particular command to go again without a person.
     pub(crate) repeat: Option<RepeatWindow>,
+    /// Bounds scheduling if a product read fails before the next send mark.
+    /// Only the locked mark can let the command go out.
+    pub(crate) product_repeat_until: Option<DateTime<Utc>>,
 }
 
 impl Job {
@@ -1682,6 +1685,7 @@ impl Store {
         &self,
         run: Uuid,
         step: &str,
+        row: &Row,
         job: &mut Job,
     ) -> std::result::Result<Option<Arc<Definition>>, DispatchError> {
         let snapshot: RunSnapshot = self
@@ -1691,6 +1695,9 @@ impl Store {
         job.repeat = definition
             .as_deref()
             .and_then(|d| self.repeat_window(&snapshot, d, step));
+        if job.uncertain && job.repeat == Some(RepeatWindow::Product) {
+            job.product_repeat_until = self.product_repeat_until(run, step, row)?;
+        }
         Ok(definition)
     }
 
@@ -5153,6 +5160,7 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         heard: Arc::default(),
         attempt_timeout: ATTEMPT_TIMEOUT,
         repeat: None,
+        product_repeat_until: None,
     })
 }
 /// The pause that the read of this attempt asks for, counted from the record of
@@ -5380,7 +5388,7 @@ impl DispatchStore for Store {
         // Only a reply that is not about this request is reported as maybe
         // sent, and it holds. An unclear reply is reported as transient.
         let definition = self
-            .dispatch_definition(run, &step, &mut job)
+            .dispatch_definition(run, &step, row, &mut job)
             .ok()
             .flatten();
         let policy = if definition.is_some_and(|d| d.workflow.withdraws(&step).is_some()) {
@@ -5401,11 +5409,16 @@ impl DispatchStore for Store {
         let mut job = self.decode_job(row, first)?;
         let run: Uuid = row.try_get(0)?;
         let step: String = row.try_get(1)?;
-        let definition = self.dispatch_definition(run, &step, &mut job)?;
+        let definition = self.dispatch_definition(run, &step, row, &mut job)?;
         let now: DateTime<Utc> = row.try_get("lapsed_now")?;
         if job.uncertain && job.repeat == Some(RepeatWindow::Product) {
-            let sealed: Option<Value> = row.try_get("lapsed_sent")?;
-            if !self.lapsed_product_repeat(run, &step, sealed.as_ref(), now, &job) {
+            let needed =
+                chrono::Duration::from_std(job.pause_before_repeat() + job.attempt_timeout)
+                    .map_err(|_| DispatchError::Unavailable)?;
+            if job
+                .product_repeat_until
+                .is_none_or(|until| now + needed > until.min(job.deadline_at))
+            {
                 job.repeat = None;
             }
         }
@@ -6747,6 +6760,7 @@ mod tests {
             heard: Arc::default(),
             attempt_timeout: ATTEMPT_TIMEOUT,
             repeat: None,
+            product_repeat_until: None,
         }
     }
 

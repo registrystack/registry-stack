@@ -247,6 +247,8 @@ Look at the queue a second time with `messagingctl messages list --status queued
 
 ## Restore Base Registry Engine
 
+Stop every Coordinator that calls BReg before restoring the registry, then [restart Coordinator with its restore hold](../../coordinator/#back-up-and-restore) even if its own database is intact.
+
 Stop every `breg` process that serves the registry before you restore. How you restore then
 depends on how the copy was taken, because BReg tells a logical copy from its original but cannot
 tell a physical one.
@@ -491,6 +493,8 @@ Do this while [everything is held](#stage-1-everything-is-held), before hooks, R
     c2_a_replayed_resubmission_keeps_its_result_and_binds_the_compared_submission. */}
 
 ## Restore Registry Casework
+
+Stop every Coordinator that calls Casework before restoring the service, then [restart Coordinator with its restore hold](../../coordinator/#back-up-and-restore) even if its own database is intact.
 
 A logical restore returns review requests, task holdings, private drafts, decisions, results, clocks, Directory state, grants, and replay metadata to the backup point. Casework does not reconstruct lost reviews from the source. A producer may already have consumed a later result or applied its own business mutation, so keep the restored service isolated until you reconcile that window.
 
