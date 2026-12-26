@@ -75,6 +75,12 @@ pub enum Observation {
 
 #[async_trait]
 pub trait Owner: Send + Sync {
+    /// Compiled-in private adapter tables. Never accept SQL from a package
+    /// or from runtime configuration.
+    fn migrations(&self) -> &'static [crate::Migration] {
+        &[]
+    }
+
     /// Compare the pinned binding against the live permissions. Fail closed
     /// on a missing operation, revoked role or changed destination.
     async fn permits(&self, request: &Invocation) -> bool;

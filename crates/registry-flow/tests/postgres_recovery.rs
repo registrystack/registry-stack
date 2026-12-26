@@ -304,8 +304,26 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let (inspect, connection) = tokio_postgres::connect(&url, NoTls).await.unwrap();
     tokio::spawn(connection);
     let db = Database::local(&url).await.unwrap();
-    db.migrate().await.unwrap();
-    db.migrate().await.unwrap();
+    const HOST: &[Migration] = &[Migration {
+        id: "test-handoff",
+        sql: "CREATE TABLE flow_test_extension(id uuid)",
+    }];
+    db.migrate_with(HOST).await.unwrap();
+    db.migrate_with(HOST).await.unwrap();
+    db.verify_migrations(HOST).await.unwrap();
+    assert!(db
+        .migrate_with(&[Migration {
+            id: "test-handoff",
+            sql: "SELECT 1"
+        }])
+        .await
+        .is_err());
+    let session = db.protected_session().await.unwrap();
+    session
+        .query("SELECT id FROM flow_test_extension", &[])
+        .await
+        .unwrap();
+    drop(session);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audit.jsonl");
     let journal = AuditWriter::open(

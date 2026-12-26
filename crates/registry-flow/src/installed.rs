@@ -59,6 +59,11 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
 }
 
 impl InstalledPlan {
+    /// Resolve service authority against the same immutable plan as the worker.
+    pub fn checked(&self) -> &core::Plan {
+        &self.checked
+    }
+
     pub fn verify(
         directory: impl AsRef<Path>,
         approved_digest: &str,
@@ -66,11 +71,11 @@ impl InstalledPlan {
     ) -> Result<Self> {
         let project = core::verify(directory, approved_digest).map_err(|_| Error::Incompatible)?;
         let plan = &project.plan;
-        plan.check_roles(&deployment.roles)
+        plan.check_installation(&deployment.roles, &deployment.providers)
             .map_err(|_| Error::Denied)?;
         if deployment.institution.is_empty()
             || deployment.policy_revision.is_empty()
-            || deployment.providers != plan.provider_digests
+            || deployment.providers.len() != plan.provider_digests.len()
         {
             return Err(Error::Incompatible);
         }
@@ -146,11 +151,7 @@ impl Plan for InstalledPlan {
     fn authorize(&self, trigger: &str, role: &str) -> Result<()> {
         let p = self.checked.processes.get(trigger).ok_or(Error::Denied)?;
         let granted = match p.steps[&p.start].kind {
-            core::Kind::Request => p
-                .definition
-                .callers
-                .as_ref()
-                .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role)),
+            core::Kind::Request => self.checked.admits_machine_role(trigger, role),
             core::Kind::Event => self
                 .event_sources
                 .get(trigger)

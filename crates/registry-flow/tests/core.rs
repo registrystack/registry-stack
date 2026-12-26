@@ -77,7 +77,11 @@ fn office_answers_cannot_supply_a_permit_approval() {
             "inspection-worker":{"actorKind":"service","accessProfiles":{"offices":["producer"]}},
             "inspection-intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}}
         })).unwrap();
-        deployment.providers = p.provider_digests.clone();
+        deployment.providers = p
+            .contracts
+            .iter()
+            .map(|(alias, provider)| (provider.provider.clone(), p.provider_digests[alias].clone()))
+            .collect();
         let mut human = None;
         for process in p.processes.values() {
             if name == "permit" {
@@ -137,4 +141,13 @@ fn office_answers_cannot_supply_a_permit_approval() {
         let installed = InstalledPlan::verify(&package, &digest, deployment).unwrap();
         assert!(installed.package().bindings[&operation].kind == expected);
     }
+}
+
+#[test]
+fn product_host_can_use_the_single_verified_configuration() {
+    fn takes_plan(_: fn(&InstalledPlan) -> &registry_flow_core::Plan) {}
+    fn takes_roles(_: fn(&registry_flow::runtime::Runtime) -> &ServiceRoles) {}
+    takes_plan(InstalledPlan::checked);
+    takes_roles(registry_flow::runtime::Runtime::service_roles);
+    let _ = registry_flow::cli::run_loaded;
 }

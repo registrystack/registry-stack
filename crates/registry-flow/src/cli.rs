@@ -76,12 +76,21 @@ fn body() -> Result<Value> {
 pub async fn run_with_provider(
     cli: Cli,
     providers: Providers,
+    previous: Vec<Arc<dyn Plan>>,
+) -> Result<Value> {
+    let runtime = Runtime::load(&cli.runtime, cli.posture.as_deref(), providers)?;
+    run_loaded(cli.command, runtime, previous).await
+}
+
+/// Compose product adapters after installation checks, without reopening
+/// the current deployment. Product hosts supply their own verified prior
+/// plans. Standalone prior paths are checked with standalone bindings.
+pub async fn run_loaded(
+    command: Operation,
+    runtime: Runtime,
     mut previous: Vec<Arc<dyn Plan>>,
 ) -> Result<Value> {
-    let load =
-        |path: &PathBuf| Runtime::load(path, cli.posture.as_deref(), Providers::standalone());
-    let runtime = Runtime::load(&cli.runtime, cli.posture.as_deref(), providers)?;
-    if let Operation::Call { token_ref, request } = &cli.command {
+    if let Operation::Call { token_ref, request } = &command {
         let (client, token) = runtime.caller(token_ref)?;
         return Ok(match request {
             Request::Start { process, key } => {
@@ -100,16 +109,16 @@ pub async fn run_with_provider(
             ),
         });
     }
-    if matches!(cli.command, Operation::Capabilities) {
+    if matches!(command, Operation::Capabilities) {
         return runtime.capabilities();
     }
     let db = runtime
-        .database(matches!(cli.command, Operation::Migrate))
+        .database(matches!(command, Operation::Migrate))
         .await?;
-    match cli.command {
+    match command {
         Operation::Call { .. } => unreachable!(),
         Operation::Migrate => {
-            db.migrate().await?;
+            db.migrate_with(runtime.migrations()).await?;
             Ok(json!({"migrated":true}))
         }
         Operation::Plan => Ok(runtime.activation_plan(&db).await?.1),
@@ -119,12 +128,12 @@ pub async fn run_with_provider(
         } => runtime.apply(&db, &approved_plan, &operator).await,
         Operation::Capabilities => runtime.capabilities(),
         Operation::Serve { prior } => {
-            previous.extend(
-                prior
-                    .iter()
-                    .map(|p| Ok(load(p)?.plan as Arc<dyn Plan>))
-                    .collect::<Result<Vec<_>>>()?,
-            );
+            if !prior.is_empty() {
+                let posture = runtime.posture.as_deref();
+                for path in prior {
+                    previous.push(Runtime::load(&path, posture, Providers::standalone())?.plan);
+                }
+            }
             runtime.serve(db, previous).await?;
             Ok(json!({"stopped":true}))
         }

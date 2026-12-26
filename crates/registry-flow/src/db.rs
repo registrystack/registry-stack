@@ -13,6 +13,21 @@ use tokio_postgres::{NoTls, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub struct Migration {
+    pub id: &'static str,
+    pub sql: &'static str,
+}
+
+impl Migration {
+    fn digest(&self) -> Result<String> {
+        registry_platform_yaml::LocalId::new(self.id).map_err(|_| Error::Invalid)?;
+        Ok(crate::model::identity(
+            b"flow-extension-v1",
+            &[self.id, self.sql],
+        ))
+    }
+}
+
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -213,6 +228,40 @@ impl Database {
     /// The schema owner runs migration explicitly. Starting a worker only
     /// verifies the provider's embedded migrations.
     pub async fn migrate(&self) -> Result<()> {
+        self.migrate_with(&[]).await
+    }
+
+    /// Scoped connection for installed adapters. Callers must acquire a
+    /// session per operation and release it before the next worker turn.
+    pub async fn protected_session(&self) -> Result<Client> {
+        self.client().await
+    }
+
+    pub async fn verify_migrations(&self, migrations: &[Migration]) -> Result<()> {
+        let client = self.client().await?;
+        let state = activation::schema_state(&**client, &layout(), &[1, 2])
+            .await
+            .map_err(|_| Error::Incompatible)?;
+        if state.applied != [1, 2] {
+            return Err(Error::Incompatible);
+        }
+        for migration in migrations {
+            let expected = migration.digest()?;
+            if client
+                .query_opt(
+                    "SELECT 1 FROM flow_extension_migrations WHERE id=$1 AND digest=$2",
+                    &[&migration.id, &expected],
+                )
+                .await?
+                .is_none()
+            {
+                return Err(Error::Incompatible);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn migrate_with(&self, migrations: &[Migration]) -> Result<()> {
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         tx.batch_execute(pg::migration_lock_timeout_sql()).await?;
@@ -224,7 +273,7 @@ impl Database {
             REVOKE ALL ON SCHEMA registry_flow_engine FROM PUBLIC;",
         )
         .await?;
-        let schema = activation::schema_state(&*tx, &layout(), &[1])
+        let schema = activation::schema_state(&*tx, &layout(), &[1, 2])
             .await
             .map_err(|_| Error::Incompatible)?;
         if schema.applied.is_empty() {
@@ -233,8 +282,33 @@ impl Database {
             for ddl in table().create_statements() {
                 tx.batch_execute(&ddl).await?;
             }
-        } else if schema.applied != [1] {
+        }
+        if schema.applied.is_empty() || schema.applied == [1] {
+            tx.batch_execute(include_str!("../migrations/002.sql"))
+                .await?;
+        } else if schema.applied != [1, 2] {
             return Err(Error::Incompatible);
+        }
+        for migration in migrations {
+            let expected = migration.digest()?;
+            if let Some(row) = tx
+                .query_opt(
+                    "SELECT digest FROM flow_extension_migrations WHERE id=$1",
+                    &[&migration.id],
+                )
+                .await?
+            {
+                if row.get::<_, String>(0) != expected {
+                    return Err(Error::Incompatible);
+                }
+            } else {
+                tx.batch_execute(migration.sql).await?;
+                tx.execute(
+                    "INSERT INTO flow_extension_migrations (id,digest) VALUES ($1,$2)",
+                    &[&migration.id, &expected],
+                )
+                .await?;
+            }
         }
         tx.commit().await?;
         self.provider(true).await?;

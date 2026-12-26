@@ -92,6 +92,7 @@ impl Retention {
 pub struct Providers {
     pub owner: Arc<dyn Owner>,
     pub bindings: BTreeMap<String, Binding>,
+    /// Trusted capability digests keyed by provider identity.
     pub digests: BTreeMap<String, String>,
     pub hooks: BTreeMap<String, HookSource>,
     pub revision: String,
@@ -111,7 +112,9 @@ impl Providers {
 
 pub struct Runtime {
     loaded: cfg::LoadedRuntimeConfig<RuntimeConfig>,
+    pub(crate) posture: Option<String>,
     pub plan: Arc<InstalledPlan>,
+    roles: cfg::service_roles::ServiceRoles,
     hasher: AuditKeyHasher,
     verifier: TokenVerifier,
     machines: BTreeMap<String, Machine>,
@@ -125,12 +128,7 @@ fn invalid<T>(_: T) -> Error {
 
 impl Runtime {
     pub fn load(path: &Path, posture: Option<&str>, providers: Providers) -> Result<Self> {
-        registry_platform_crypto::tls::install_default_provider().map_err(invalid)?;
-        let posture = declared(posture).map_err(invalid)?;
-        let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
-            .require_trusted_ownership()
-            .load::<RuntimeConfig>(path)
-            .map_err(invalid)?;
+        let loaded = load_config(path, posture)?;
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let c = &loaded.config;
         c.secret_providers.check().map_err(invalid)?;
@@ -212,6 +210,7 @@ impl Runtime {
             &[
                 &loaded.effective_digest,
                 &providers.revision,
+                &model::digest(&serde_json::to_value(&providers.hooks)?)?,
                 &fingerprint,
                 &model::digest(&decode(public.expose_secret())?)?,
             ],
@@ -221,7 +220,7 @@ impl Runtime {
             c.package.expected_digest.as_deref().ok_or(Error::Invalid)?,
             Deployment {
                 institution: c.institution.to_string(),
-                roles,
+                roles: roles.clone(),
                 policy_revision,
                 bindings: providers.bindings,
                 providers: providers.digests,
@@ -234,13 +233,20 @@ impl Runtime {
         )?;
         Ok(Self {
             loaded,
+            posture: posture.map(str::to_owned),
             plan: Arc::new(plan),
+            roles,
             hasher,
             verifier,
             machines,
             owner: providers.owner,
             hooks: providers.hooks,
         })
+    }
+
+    /// The roles checked during this exact installation.
+    pub fn service_roles(&self) -> &cfg::service_roles::ServiceRoles {
+        &self.roles
     }
 
     /// Connect only to this configuration's own private listener.
@@ -274,32 +280,15 @@ impl Runtime {
     }
 
     pub async fn database(&self, migration: bool) -> Result<Database> {
-        let c = &self.loaded.config;
-        let witness = self.loaded.development.as_ref();
-        let resolver = c.secret_providers.resolver(witness).map_err(invalid)?;
-        let reference = if migration {
-            &c.database.migration_url_ref
-        } else {
-            &c.database.runtime_url_ref
-        };
-        let raw = resolver.resolve(reference).map_err(invalid)?;
-        let url = std::str::from_utf8(raw.expose_secret()).map_err(invalid)?;
-        match c.database.declared_transport(witness).map_err(invalid)? {
-            cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
-                Database::local(url).await
-            }
-            cfg::DatabaseTransport::VerifiedTls => {
-                let ca = c
-                    .database
-                    .ca_bundle_ref
-                    .as_ref()
-                    .map(|r| resolver.resolve_public_document(r))
-                    .transpose()
-                    .map_err(invalid)?;
-                Database::verified(url, ca.as_ref().map(|v| v.expose_secret())).await
-            }
-            _ => Err(Error::Incompatible),
+        let database = Database::load_connection(&self.loaded, migration).await?;
+        if !migration {
+            database.verify_migrations(self.owner.migrations()).await?;
         }
+        Ok(database)
+    }
+
+    pub fn migrations(&self) -> &'static [Migration] {
+        self.owner.migrations()
     }
 
     pub fn capabilities(&self) -> Result<Value> {
@@ -395,5 +384,63 @@ impl Runtime {
             .await?
             .serve(listener, interval, margin)
             .await
+    }
+}
+
+fn load_config(
+    path: &Path,
+    posture: Option<&str>,
+) -> Result<cfg::LoadedRuntimeConfig<RuntimeConfig>> {
+    registry_platform_crypto::tls::install_default_provider().map_err(invalid)?;
+    let posture = declared(posture).map_err(invalid)?;
+    let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
+        .require_trusted_ownership()
+        .load::<RuntimeConfig>(path)
+        .map_err(invalid)?;
+    if loaded.development.is_none() {
+        return Err(Error::Incompatible);
+    }
+    Ok(loaded)
+}
+
+impl Database {
+    /// For provider initialization before composing a Runtime. The same
+    /// secret-provider and database transport rules apply to both pools.
+    pub async fn from_runtime(path: &Path, posture: Option<&str>, migration: bool) -> Result<Self> {
+        let loaded = load_config(path, posture)?;
+        loaded.config.secret_providers.check().map_err(invalid)?;
+        Self::load_connection(&loaded, migration).await
+    }
+
+    async fn load_connection(
+        loaded: &cfg::LoadedRuntimeConfig<RuntimeConfig>,
+        migration: bool,
+    ) -> Result<Self> {
+        let c = &loaded.config;
+        let witness = loaded.development.as_ref();
+        let resolver = c.secret_providers.resolver(witness).map_err(invalid)?;
+        let reference = if migration {
+            &c.database.migration_url_ref
+        } else {
+            &c.database.runtime_url_ref
+        };
+        let raw = resolver.resolve(reference).map_err(invalid)?;
+        let url = std::str::from_utf8(raw.expose_secret()).map_err(invalid)?;
+        match c.database.declared_transport(witness).map_err(invalid)? {
+            cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
+                Database::local(url).await
+            }
+            cfg::DatabaseTransport::VerifiedTls => {
+                let ca = c
+                    .database
+                    .ca_bundle_ref
+                    .as_ref()
+                    .map(|r| resolver.resolve_public_document(r))
+                    .transpose()
+                    .map_err(invalid)?;
+                Database::verified(url, ca.as_ref().map(|v| v.expose_secret())).await
+            }
+            _ => Err(Error::Incompatible),
+        }
     }
 }

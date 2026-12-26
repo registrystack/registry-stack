@@ -36,12 +36,26 @@ pub struct Api {
     pub hooks: BTreeMap<String, HookSource>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum HookField {
+    Reference,
     Id,
     Revision,
     Data(String),
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HookSubject {
+    Record,
+    Proposal { action_id: String },
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HookSource {
+    pub subject: HookSubject,
+    #[serde(skip)]
     pub keys: DeliveryKeys,
     pub source: String,
     pub event_type: String,
@@ -76,7 +90,15 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
     if e.source != source.source
         || e.event_type != source.event_type
         || e.dataschema != source.schema
-        || !matches!(e.subject, EventSubject::Record { .. })
+        || source.object_type.is_empty()
+        || !match (&source.subject, &e.subject) {
+            (HookSubject::Record, EventSubject::Record { .. }) => true,
+            (HookSubject::Proposal { action_id }, EventSubject::Proposal { .. }) => {
+                !action_id.is_empty()
+                    && e.data.get("actionId").and_then(Value::as_str) == Some(action_id)
+            }
+            _ => false,
+        }
         || !(0..=source.replay_seconds).contains(&age)
         || !e.data.is_object()
         || source.projection.is_empty()
@@ -92,6 +114,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
                 .filter(|v| !v.is_null())
                 .cloned()
                 .ok_or(Error::Invalid)?,
+            HookField::Reference => json!(e.subject.reference()),
             HookField::Id => json!(e.id),
             HookField::Revision => json!(e.subject.revision()),
         };
