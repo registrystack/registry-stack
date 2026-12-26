@@ -74,6 +74,19 @@ impl Hook {
                 action_id: id.to_string(),
             },
         };
+        Ok(HookSource {
+            subject,
+            keys,
+            source: self.source.to_string(),
+            event_type: self.event_type.to_string(),
+            schema: self.schema.to_string(),
+            replay_seconds: i64::from(self.replay_seconds.get()),
+            object_type: self.object_type.to_string(),
+            projection: self.fields()?,
+        })
+    }
+
+    fn fields(&self) -> Result<BTreeMap<String, HookField>> {
         let mut projection = BTreeMap::new();
         for (field, source) in &self.projection {
             let selection = match source.as_str() {
@@ -94,16 +107,7 @@ impl Hook {
             };
             projection.insert(field.to_string(), selection);
         }
-        Ok(HookSource {
-            subject,
-            keys,
-            source: self.source.to_string(),
-            event_type: self.event_type.to_string(),
-            schema: self.schema.to_string(),
-            replay_seconds: i64::from(self.replay_seconds.get()),
-            object_type: self.object_type.to_string(),
-            projection,
-        })
+        Ok(projection)
     }
 }
 
@@ -424,7 +428,7 @@ pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> 
     let roles = cfg::service_roles::read_service_roles(service).map_err(|_| Error::Invalid)?;
     let site = Site::load(installation, posture)?;
     for (alias, provider) in &site.config.providers {
-        if !provider.operations.is_empty() {
+        if provider.endpoint.is_some() {
             site.endpoint(alias.as_str())?;
         }
         for grant in provider.operations.values() {
@@ -435,7 +439,15 @@ pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> 
         }
     }
     for hook in site.config.hooks.values() {
-        hook.source(&site.resolver)?;
+        hook.fields()?;
+        for reference in std::iter::once(&hook.hmac_sha256_key_ref)
+            .chain(hook.previous_hmac_sha256_key_ref.iter())
+        {
+            site.config
+                .secret_providers
+                .check_reference("hmacSha256KeyRef", reference.as_str())
+                .map_err(|_| Error::Invalid)?;
+        }
     }
     site.config.catalogue(&roles, |provider| {
         site.resolver
