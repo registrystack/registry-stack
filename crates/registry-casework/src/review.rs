@@ -3157,6 +3157,9 @@ impl PostgresStore {
         let resource = format!("review-producer:{}", producer.id);
         let binding_digest = review_submission_binding_digest(&producer.id, &request);
         let (work_procedure, work_step, work_round) = stored_work(&request);
+        // A resubmission can resume a retained round that was still available
+        // when it arrived. The new review's deadline starts only at admission.
+        let submitted_at = owner_time(&transaction).await?;
         let subject_lock = format!(
             "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
             producer.id,
@@ -3427,7 +3430,7 @@ impl PostgresStore {
                      ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1",
                     &[
                         &earlier_request_id,
-                        &now,
+                        &submitted_at,
                         &policy.identity.digest.as_str(),
                         &compared.as_str(),
                     ],
@@ -3867,59 +3870,50 @@ impl PostgresStore {
     ) -> Result<ReviewResultFeedPage, ReviewRuntimeError> {
         let client = self.client().await?;
         let position = if let Some(cursor) = cursor {
-            Some(
-                client
-                    .query_opt(
-                        "SELECT e.feed_position FROM casework_review_terminal_events e
-                         JOIN casework_review_requests r USING(request_id)
-                         WHERE e.producer_id=$1 AND r.producer_issuer=$2
-                           AND r.producer_subject=$3 AND e.event_id=$4
-                           AND e.retained_until>now()",
-                        &[&producer.id, &producer.issuer, &producer.subject, &cursor],
-                    )
-                    .await?
-                    .ok_or(ReviewRuntimeError::ResultExpired)?,
+            client
+                .query_opt(
+                    "SELECT e.feed_position FROM casework_review_terminal_events e
+                     JOIN casework_review_requests r USING(request_id)
+                     WHERE e.producer_id=$1 AND r.producer_issuer=$2
+                       AND r.producer_subject=$3 AND e.event_id=$4
+                       AND r.source_namespace=ANY($5) AND r.policy_id=ANY($6)
+                       AND e.retained_until>now()",
+                    &[
+                        &producer.id,
+                        &producer.issuer,
+                        &producer.subject,
+                        &cursor,
+                        &producer.source_namespaces,
+                        &producer.review_policies,
+                    ],
+                )
+                .await?
+                .ok_or(ReviewRuntimeError::ResultExpired)?
+                .get::<_, i64>(0)
+        } else {
+            0
+        };
+        let rows = client
+            .query(
+                "SELECT e.event_id,e.request_id,e.result_id,e.completed_at
+                 FROM casework_review_terminal_events e
+                 JOIN casework_review_requests r USING(request_id)
+                 WHERE e.producer_id=$1 AND r.producer_issuer=$2
+                   AND r.producer_subject=$3 AND e.retained_until>now()
+                   AND e.feed_position>$4
+                   AND r.source_namespace=ANY($5) AND r.policy_id=ANY($6)
+                 ORDER BY e.feed_position LIMIT $7",
+                &[
+                    &producer.id,
+                    &producer.issuer,
+                    &producer.subject,
+                    &position,
+                    &producer.source_namespaces,
+                    &producer.review_policies,
+                    &i64::try_from(limit + 1).map_err(|_| ReviewRuntimeError::Invalid)?,
+                ],
             )
-        } else {
-            None
-        };
-        let rows = if let Some(position) = position {
-            client
-                .query(
-                    "SELECT e.event_id,e.request_id,e.result_id,e.completed_at
-                     FROM casework_review_terminal_events e
-                     JOIN casework_review_requests r USING(request_id)
-                     WHERE e.producer_id=$1 AND r.producer_issuer=$2
-                       AND r.producer_subject=$3 AND e.retained_until>now()
-                       AND e.feed_position>$4
-                     ORDER BY e.feed_position LIMIT $5",
-                    &[
-                        &producer.id,
-                        &producer.issuer,
-                        &producer.subject,
-                        &position.get::<_, i64>(0),
-                        &i64::try_from(limit + 1).map_err(|_| ReviewRuntimeError::Invalid)?,
-                    ],
-                )
-                .await?
-        } else {
-            client
-                .query(
-                    "SELECT e.event_id,e.request_id,e.result_id,e.completed_at
-                     FROM casework_review_terminal_events e
-                     JOIN casework_review_requests r USING(request_id)
-                     WHERE e.producer_id=$1 AND r.producer_issuer=$2
-                       AND r.producer_subject=$3 AND e.retained_until>now()
-                     ORDER BY e.feed_position LIMIT $4",
-                    &[
-                        &producer.id,
-                        &producer.issuer,
-                        &producer.subject,
-                        &i64::try_from(limit + 1).map_err(|_| ReviewRuntimeError::Invalid)?,
-                    ],
-                )
-                .await?
-        };
+            .await?;
         let next_cursor = (rows.len() > limit).then(|| rows[limit - 1].get::<_, Uuid>(0));
         let items = rows
             .into_iter()
@@ -6664,8 +6658,10 @@ fn ensure_review_producer_access(
     } else {
         record.producer_issuer == producer.issuer && record.producer_subject == producer.subject
     };
-    let allowed = record.expires_at.is_none()
-        || record.result_erased_at.is_some()
+    // Retained work still requires a current grant for both dimensions.
+    // After erasure the source has been replaced by a digest. Only the
+    // matching producer tombstone can disclose the loss of evidence.
+    let allowed = record.result_erased_at.is_some()
         || (producer
             .source_namespaces
             .contains(&record.source_namespace)

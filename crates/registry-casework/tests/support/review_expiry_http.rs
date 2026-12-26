@@ -893,3 +893,158 @@ async fn supersession_and_withdrawal_are_distinct_and_bound_to_the_exact_round()
     ));
     server.abort();
 }
+
+fn restart_with_project(
+    idp: &MockIdp,
+    store: &PostgresStore,
+    project: CaseworkProject,
+) -> axum::Router {
+    project.check().unwrap();
+    let authenticator =
+        CaseworkAuthenticator::new(&project, vec![issuer_verifier("main", idp, false)]).unwrap();
+    router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(store.clone(), project.clone(), []).unwrap(),
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(project),
+    })
+}
+
+#[tokio::test]
+async fn retained_results_and_feed_require_current_policy_and_namespace_grants_in_both_modes() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (app, service, _, _, _, _, _) = app_with_project(&idp, project.clone()).await;
+    let (client, server) = native_review_client(app).await;
+    let producer = BearerToken::new(token(&idp)).unwrap();
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    let timed = admit(&client, &producer, &submission(&idp, "timed", false, 600)).await;
+    let original = submission(&idp, "ordinary", false, 600).request;
+    let digest = submission_digest("registry", "events", &original).unwrap();
+    let ordinary = client
+        .create_or_recover_review_request(auth(), "ordinary", &original, &digest)
+        .await
+        .unwrap()
+        .value;
+    let allowed = admit(&client, &producer, &submission(&idp, "allowed", true, 600)).await;
+    for accepted in [&timed.accepted, &ordinary, &allowed.accepted] {
+        client
+            .cancel_review_request(
+                auth(),
+                accepted,
+                "withdraw",
+                &ReviewCancelRequest {
+                    subject: accepted.subject.clone(),
+                    reason: "Withdraw".into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let page = client
+        .review_results(auth(), &Default::default())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(page.items.len(), 3);
+    let old_cursor = page.items[0].event_id;
+    server.abort();
+    for revoke_policy in [true, false] {
+        let mut current = project.clone();
+        if revoke_policy {
+            current.trusted_producers[0].review_policies = vec!["fire_safety".into()];
+        } else {
+            current.trusted_producers[0].source_namespaces = vec!["other".into()];
+        }
+        let (client, server) =
+            native_review_client(restart_with_project(&idp, service.store(), current)).await;
+        for binding in [&timed.accepted, &ordinary] {
+            assert!(matches!(
+                client.review_acceptance(auth(), binding).await,
+                Err(CaseworkClientError::Problem { status: 404, .. })
+            ));
+            assert!(matches!(
+                client.review_result(auth(), binding).await.unwrap(),
+                ReviewResultResponse::ConcealedOrUnknown { .. }
+            ));
+            assert!(client
+                .review_request(auth(), binding.request_id)
+                .await
+                .is_err());
+        }
+        assert!(matches!(
+            client.settle_review_expiry(auth(), &timed).await.unwrap(),
+            ReviewResultResponse::ConcealedOrUnknown { .. }
+        ));
+        assert!(client
+            .create_or_recover_review_request(auth(), "ordinary", &original, &digest)
+            .await
+            .is_err());
+        let page = client
+            .review_results(auth(), &Default::default())
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(page.items.len(), usize::from(revoke_policy));
+        if revoke_policy {
+            assert_eq!(page.items[0].request_id, allowed.accepted.request_id);
+            assert!(client
+                .timed_review_policy(auth(), "street_event")
+                .await
+                .is_err());
+            assert!(client
+                .timed_review_policy(auth(), "fire_safety")
+                .await
+                .is_ok());
+        }
+        let old_page = registry_casework_client::ReviewPageQuery {
+            cursor: Some(old_cursor),
+            limit: None,
+        };
+        assert!(client.review_results(auth(), &old_page).await.is_err());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn unavailable_owner_yields_no_terminal_evidence_and_restart_recovers_the_same_deadline() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (app, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let (client, server) = native_review_client(app.clone()).await;
+    let producer = BearerToken::new(token(&idp)).unwrap();
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    let request = submission(&idp, "unanswered", true, 2);
+    let binding = admit(&client, &producer, &request).await;
+    drop(client);
+    server.abort();
+    // Close the listener before opening a client connection to it. No server
+    // response may be mistaken for a terminal result while the owner is down.
+    let (offline, listener) = native_review_client(app).await;
+    listener.abort();
+    let _ = listener.await;
+    wait_until(&db, binding.due_at).await;
+    assert!(matches!(
+        offline.settle_review_expiry(auth(), &binding).await,
+        Err(CaseworkClientError::Transport { .. })
+    ));
+    let (client, server) =
+        native_review_client(restart_with_project(&idp, service.store(), project)).await;
+    let recovered = client
+        .create_or_recover_timed_review_request(
+            auth(),
+            "unanswered",
+            &request,
+            &binding.accepted.submission_digest,
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(recovered, binding);
+    let expired = available(client.settle_review_expiry(auth(), &binding).await.unwrap());
+    assert_single_expiry(&db, &binding, &expired).await;
+    server.abort();
+}
