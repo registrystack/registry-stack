@@ -299,8 +299,8 @@ def report_format() -> dict:
     }
 
 
-def adapter_format(format_id: str, kind: str) -> dict:
-    """The project fixture re-homed under the Adapter product token.
+def product_format(format_id: str, kind: str) -> dict:
+    """The project fixture re-homed under another product token.
 
     The reader and schema stay on the casework fixture's files: this helper
     exercises the product-token and kind-derivation checks, not the format's
@@ -311,8 +311,8 @@ def adapter_format(format_id: str, kind: str) -> dict:
     entry.update(
         {
             "id": format_id,
-            "product": "adapter",
-            "title": f"Adapter {kind}",
+            "product": format_id.split("/")[0],
+            "title": kind,
             "current": {
                 "apiVersion": f"id.registrystack.org/formats/{format_id}/v1alpha1",
                 "kind": kind,
@@ -651,12 +651,23 @@ class RegistryAccuracyTests(ConventionsTestCase):
         self.assertError(self.repo.run(), "kind CaseworkProject is not unique")
 
     def test_cfg_env_3_accepts_the_adapter_product_prefix(self) -> None:
-        self.repo.formats[0] = adapter_format("adapter/profile", "AdapterProfile")
+        self.repo.formats[0] = product_format("adapter/profile", "AdapterProfile")
         self.assertEqual(self.repo.run().errors, [])
 
     def test_cfg_env_2_derives_the_adapter_runtime_format_from_the_kind(self) -> None:
-        self.repo.formats[0] = adapter_format("adapter/runtime", "AdapterRuntimeConfig")
+        self.repo.formats[0] = product_format("adapter/runtime", "AdapterRuntimeConfig")
         self.assertEqual(self.repo.run().errors, [])
+
+    def test_cfg_env_3_flow_formats_use_the_flow_prefix(self) -> None:
+        for token, kind in [
+            ("project", "FlowProject"),
+            ("runtime", "FlowRuntimeConfig"),
+            ("provider", "FlowProvider"),
+            ("example", "FlowExample"),
+        ]:
+            with self.subTest(kind=kind):
+                self.repo.formats[0] = product_format(f"flow/{token}", kind)
+                self.assertEqual(self.repo.run().errors, [])
 
     def test_cfg_schema_1_refuses_missing_example(self) -> None:
         self.repo.fmt()["example"] = "products/casework/examples/missing.yaml"
