@@ -29,6 +29,9 @@ def smoke(variant, args):
             service.request("render", "/v1/document-types", "render-reader")
             service.request("messaging", "/v1/messages", method="POST", body={}, expected=(401,))
             service.request("documents", "/v1/document-policies", "render-reader", expected=(401,))
+            if args.reviews:
+                from reviews import exercise as review
+                review(service)
             if args.delivery:
                 from delivery import exercise
                 exercise(service)
@@ -40,7 +43,7 @@ def smoke(variant, args):
                 from move import exercise
                 exercise(service)
             else:
-                service.request("breg", "/v1/records/permit-applications?accessProfile=permit-reader", "officer")
+                service.request("breg", "/v1/records/permits?accessProfile=inspector", "inspector")
 
 
 if __name__ == "__main__":
@@ -50,7 +53,10 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--delivery", action="store_true", help="Probe delivery owner APIs and SMS inbox")
+    parser.add_argument("--reviews", action="store_true", help="Probe certificate decisions in Casework")
     args = parser.parse_args()
+    if args.reviews and args.variant != "documents":
+        parser.error("--reviews requires documents")
     if args.delivery and args.variant not in ("documents", "offices"):
         parser.error("--delivery requires documents or offices")
     smoke(args.variant, args)

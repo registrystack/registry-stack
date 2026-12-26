@@ -38,14 +38,33 @@ class Projects(unittest.TestCase):
     def test_approval_and_fact_requests_are_distinct(self):
         root = self.make("offices")
         policies = self.read(root, "casework/casework.yaml")["reviewPolicies"]
-        self.assertTrue(policies["street-event"]["stages"][0]["excludeInitiator"])
-        fire = policies["fire-safety"]
+        self.assertTrue(policies["street_event"]["stages"][0]["excludeInitiator"])
+        fire = policies["fire_safety"]
+        dev = self.read(root, "dev.yaml")
+        self.assertEqual(dev["bindings"]["bregReviewAuthority"], {
+            "id": "municipal", "identity": "permit-worker", "producer": "registry"})
+        self.assertEqual(dev["people"]["issue-worker"]["client"], "permit-worker")
+        self.assertEqual(dev["people"]["counter"]["roles"], ["counter"])
+        self.assertIn("issue_permit", self.read(root, "breg/registry.yaml")["actions"])
         self.assertEqual(fire["purpose"], "answer")
         self.assertFalse(fire["displaySchema"]["additionalProperties"])
         self.assertEqual(set(fire["displaySchema"]["properties"]), {"day", "venue"})
         self.assertEqual(set(fire["resultSchema"]["required"]), {"access", "conditions", "capacity"})
         self.assertTrue(all(outcome["settlement"] == "answered" for outcome in fire["outcomes"].values()))
         self.assertEqual(len({p["stages"][0]["queue"] for p in policies.values()}), len(policies))
+
+    def test_certificate_worker_only_calls_its_authorized_audience(self):
+        root = self.make("documents")
+        dev = self.read(root, "dev.yaml")
+        self.assertEqual(dev["audiences"]["casework"], "urn:example:municipal")
+        self.assertEqual(dev["people"]["certificate-worker"]["roles"], ["certificate-worker"])
+        model = self.read(root, "casework/casework.yaml")
+        producer = model["trustedProducers"]["registry"]
+        self.assertEqual(producer["issuer"], dev["issuer"])
+        self.assertEqual(producer["subject"], "certificate-worker")
+        self.assertEqual(producer["sourceNamespaces"], ["counter"])
+        self.assertEqual(producer["reviewPolicies"], ["certificate"])
+        self.assertEqual(model["reviewPolicies"]["certificate"]["displaySchema"]["required"], ["name"])
 
     def test_grant_and_notice_do_not_enable_other_channels(self):
         root = self.make("documents")

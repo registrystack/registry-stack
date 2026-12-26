@@ -12,6 +12,7 @@ python3 -m unittest -v test_projects test_fixtures test_receiver test_admission 
 python3 smoke.py move
 python3 smoke.py submission
 python3 smoke.py documents
+python3 smoke.py documents --reviews --delivery
 ```
 
 Each smoke run starts its own TLS database and local rstack dev services,
@@ -19,7 +20,8 @@ uses explicit synthetic people, probes actual HTTP endpoints, and stops its
 run. The move check starts BReg. The documents check starts Casework, Render,
 Documents and Messaging with the development SMS gateway. To exercise the
 certificate and notification owner APIs directly, add `--delivery` to the
-documents command. Use `--bin-dir DIR` to point to a matching set of built
+documents command. Add `--reviews` to exercise Casework approval and refusal using separate
+reviewer and producer credentials. Use `--bin-dir DIR` to point to a matching set of built
 product executables.
 
 These checks establish service readiness and owner behavior. They do not
