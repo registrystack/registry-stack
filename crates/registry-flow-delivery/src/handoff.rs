@@ -143,7 +143,9 @@ impl<'a> Handoff<'a> {
         command.restore(reference.clone(), bytes)
     }
 
-    async fn receipt<T: DeserializeOwned>(
+    /// Recover a protected receipt for this exact child request. Only
+    /// owner observations belong here, never credentials or contact data.
+    pub async fn receipt<T: DeserializeOwned>(
         &self,
         key: &str,
         binding: &str,
@@ -166,7 +168,8 @@ impl<'a> Handoff<'a> {
             .map_err(|_| Failure::InvalidEvidence)
     }
 
-    async fn record(
+    /// A receipt can be installed once. Concurrent observations must agree.
+    pub async fn record(
         &self,
         key: &str,
         binding: &str,
@@ -294,6 +297,9 @@ impl<'a> Handoff<'a> {
                 grant
             }
         };
+        if !request.accepts(&grant) {
+            return Err(Failure::InvalidEvidence);
+        }
         store.check_access(&grant, token).await?;
         Ok(grant)
     }

@@ -3,6 +3,7 @@
 //! A notice submits once. Reconciliation reads the same request's receipt,
 //! then observes the owner's message by ID. No transport retry or second
 //! submission can be triggered by an unresolved receipt.
+use chrono::{DateTime, Utc};
 use registry_messaging_client::{
     BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
     MessageStatus, MessagingClient, MessagingClientConfig, MessagingClientError, ProblemCode,
@@ -196,6 +197,9 @@ pub enum Progress {
 pub struct Observation {
     pub status: MessageStatus,
     pub progress: Progress,
+    pub accepted_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub reported_at: Option<DateTime<Utc>>,
 }
 
 pub struct Sender {
@@ -274,7 +278,18 @@ impl Sender {
             .map_err(failure)?
             .value;
         let request = notice.request();
+        let accepted_at = instant(&view.accepted_at)?;
+        let expires_at = instant(&view.expires_at)?;
+        let reported_at = view.reported_at.as_deref().map(instant).transpose()?;
+        let observed = |progress| Observation {
+            status: view.status,
+            progress,
+            accepted_at,
+            expires_at,
+            reported_at,
+        };
         if view.id != accepted.id()
+            || accepted_at >= expires_at
             || view.links != accepted.receipt.links
             || view.template != request.template
             || view.sender_profile != request.sender_profile
@@ -285,24 +300,14 @@ impl Sender {
             return Err(Failure::InvalidEvidence);
         }
         if let Some(grant) = notice.grant {
-            if instant(&view.expires_at)? > grant.expires_at()? {
+            if expires_at > grant.expires_at()? {
                 return Err(Failure::InvalidEvidence);
             }
             let (store, authority) = access.ok_or(Failure::Denied)?;
             match store.check_access(grant, authority).await {
                 Ok(()) => (),
-                Err(Failure::InactiveGrant) => {
-                    return Ok(Observation {
-                        status: view.status,
-                        progress: Progress::InactiveGrant,
-                    })
-                }
-                Err(_) => {
-                    return Ok(Observation {
-                        status: view.status,
-                        progress: Progress::Unresolved,
-                    })
-                }
+                Err(Failure::InactiveGrant) => return Ok(observed(Progress::InactiveGrant)),
+                Err(_) => return Ok(observed(Progress::Unresolved)),
             }
         }
         let status = view.status;
@@ -315,10 +320,7 @@ impl Sender {
                 MessageStatus::Delivered
                     if view.dispatch == MessageDispatch::Submitted
                         && view.report == MessageReport::Delivered
-                        && view
-                            .reported_at
-                            .as_deref()
-                            .is_some_and(|at| instant(at).is_ok()) =>
+                        && reported_at.is_some() =>
                 {
                     Progress::Confirmed
                 }
@@ -329,7 +331,7 @@ impl Sender {
                 _ => Progress::Unresolved,
             }
         };
-        Ok(Observation { status, progress })
+        Ok(observed(progress))
     }
 }
 

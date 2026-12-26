@@ -47,6 +47,19 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     assert!(time.check(at - TimeDelta::seconds(1)).is_err());
     let other = connect().await;
     let two = Handoff::new(&other);
+    let accepted = serde_json::json!({"requestId":"original"});
+    one.record(&key, &binding, &accepted).await.unwrap();
+    let recovered: Option<serde_json::Value> = two.receipt(&key, &binding).await.unwrap();
+    assert_eq!(recovered.as_ref(), Some(&accepted));
+    two.record(&key, &binding, &accepted).await.unwrap();
+    assert!(two
+        .record(&key, &binding, &serde_json::json!({"requestId":"other"}))
+        .await
+        .is_err());
+    assert!(two
+        .receipt::<serde_json::Value>(&key, &second_key)
+        .await
+        .is_err());
     assert!(matches!(
         two.attempt(&key, &second_key, Mode::Repeat, ttl).await,
         Err(Failure::Binding)

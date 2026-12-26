@@ -224,6 +224,10 @@ async fn exercise_approval(revoke_pending: bool) {
         Err(Failure::Expired)
     ));
     assert_eq!(ready.document(), reserved.document());
+    assert!(ready.holds(&content));
+    let mut changed = serde_json::to_value(&content).unwrap();
+    changed["length"] = json!(content.length() + 1);
+    assert!(!ready.holds(&serde_json::from_value(changed).unwrap()));
     assert!(store
         .prepare_grant(effect("c", "grant", "documents.municipal"), &other, &ready)
         .is_err());
@@ -243,6 +247,10 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(issued.id(), recovered.id());
+    assert!(recovered.covers(&ready));
+    let mut unrelated = serde_json::to_value(&ready).unwrap();
+    unrelated["version"] = json!(uuid::Uuid::new_v4());
+    assert!(!recovered.covers(&serde_json::from_value(unrelated).unwrap()));
     let count: i64 = db
         .query_one(
             "SELECT count(*) FROM flow_delivery_attempts WHERE receipt IS NOT NULL",
@@ -350,6 +358,8 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(pending.progress, Progress::Waiting);
+    assert!(pending.accepted_at < pending.expires_at);
+    assert!(pending.reported_at.is_none());
     assert_ne!(pending.status, MessageStatus::Delivered);
     if revoke_pending {
         client
@@ -379,6 +389,8 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(observed.status, MessageStatus::Delivered);
+    assert_eq!(observed.accepted_at, pending.accepted_at);
+    assert!(observed.reported_at.unwrap() >= pending.accepted_at);
     assert_eq!(
         observed.progress,
         if revoke_pending {
