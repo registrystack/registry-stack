@@ -33,6 +33,10 @@ impl PolicyDocument {
         Self(document)
     }
 
+    pub(crate) fn requires_answers(&self) -> bool {
+        self.0.get("requiredAnswers").is_some()
+    }
+
     fn stage(&self, index: usize) -> Option<&Value> {
         self.0.get("stages")?.get(index)
     }

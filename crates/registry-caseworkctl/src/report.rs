@@ -419,6 +419,8 @@ payload!(ExplainPolicy {
     clocks: Vec<String>,
     context: ReviewContextPolicy,
     context_custody: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    required_answers: std::collections::BTreeMap<String, RequiredReviewAnswer>,
     stages: Vec<ExplainStage>,
     outcomes: Vec<ReviewOutcomePolicy>,
     routing: Vec<RoutingRule>,

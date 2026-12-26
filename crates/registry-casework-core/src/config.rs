@@ -1452,6 +1452,7 @@ impl CaseworkProject {
         for policy in &self.review_policies {
             let at = keyed("reviewPolicies", &policy.id);
             findings.extend_under(&at, policy.findings());
+            policy.check_required_answers(self, &at, findings);
             for (clock_index, clock_id) in policy.clocks.iter().enumerate() {
                 if !self.clocks.iter().any(|clock| clock.id() == clock_id) {
                     findings.push(

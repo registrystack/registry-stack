@@ -259,6 +259,7 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
     let snapshot = fixture_closure(ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
+        required_answers: Default::default(),
         id: "returned-kind".to_owned(),
         label: None,
         version: "1".to_owned(),
@@ -344,6 +345,7 @@ async fn review_policy_refuses_unverified_governed_response_members() {
     let snapshot = fixture_closure(ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
+        required_answers: Default::default(),
         id: "requested-kind".to_owned(),
         label: None,
         version: "1".to_owned(),
@@ -416,6 +418,7 @@ async fn review_policy_refuses_duplicate_additive_response_members() {
     let snapshot = fixture_closure(ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
+        required_answers: Default::default(),
         id: "requested-kind".to_owned(),
         label: None,
         version: "1".to_owned(),
@@ -2494,6 +2497,7 @@ fn context_body(strategy: ReviewContextPolicy, display_schema: Value, context: V
     let snapshot = fixture_closure(ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
+        required_answers: Default::default(),
         id: "standalone-answer".to_owned(),
         label: None,
         version: "1".to_owned(),
@@ -4049,6 +4053,7 @@ async fn task_context_response() -> impl IntoResponse {
     let snapshot = fixture_closure(ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
+        required_answers: Default::default(),
         id: "standalone-answer".to_owned(),
         label: None,
         version: "1".to_owned(),

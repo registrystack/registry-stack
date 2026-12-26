@@ -1,3 +1,5 @@
+mod required_answers;
+pub use required_answers::{RequiredReviewAnswer, ReviewAnswerReference, ReviewAnswerSubmission};
 use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 use chrono::{DateTime, Utc};
@@ -540,6 +542,17 @@ pub struct ReviewPolicy {
         )
     )]
     pub correctable: Vec<String>,
+    /// Independent answer policy IDs and exact result constraints.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "required_answers::read_requirements"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "required_answers::requirements_schema")
+    )]
+    pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
     #[serde(deserialize_with = "crate::typed::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
@@ -682,6 +695,7 @@ impl ReviewPolicy {
             );
         }
         tag(ReviewPolicyError::Identity, identity);
+        tag(ReviewPolicyError::Dependencies, self.requirement_findings());
 
         let mut stages = Findings::default();
         if self.stages.is_empty() {
@@ -1108,7 +1122,14 @@ impl ReviewPolicy {
         &self,
         dependencies: crate::ReviewPolicyDependencies,
     ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
-        self.closure_in(ReviewPolicyClosureFormat::CURRENT, dependencies)
+        // Leave every existing binding byte-for-byte stable. Only policies
+        // that require independent answers need the newer stored format.
+        let format = if self.required_answers.is_empty() {
+            ReviewPolicyClosureFormat::V2
+        } else {
+            ReviewPolicyClosureFormat::CURRENT
+        };
+        self.closure_in(format, dependencies)
     }
 
     fn closure_in(
@@ -1121,6 +1142,7 @@ impl ReviewPolicy {
             format,
             resubmission: self.resubmission,
             correctable: self.correctable.clone(),
+            required_answers: self.required_answers.clone(),
             identity: ReviewPolicyIdentity {
                 id: self.id.clone(),
                 version: self.version.clone(),
@@ -1173,11 +1195,14 @@ pub enum ReviewPolicyClosureFormat {
     /// no work list settings.
     #[serde(rename = "registry-casework-review-policy/v2")]
     V2,
+    /// Binds the approval to independently authenticated answer policies.
+    #[serde(rename = "registry-casework-review-policy/v3")]
+    V3,
 }
 
 impl ReviewPolicyClosureFormat {
     /// The form new closures are written in.
-    pub const CURRENT: Self = Self::V2;
+    pub const CURRENT: Self = Self::V3;
 
     fn is_unnamed(&self) -> bool {
         *self == Self::V1
@@ -1335,6 +1360,17 @@ pub struct ReviewPolicyClosure {
         )
     )]
     pub correctable: Vec<String>,
+    /// Independent answer policy IDs and exact result constraints.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "required_answers::read_requirements"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "required_answers::requirements_schema")
+    )]
+    pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
     pub dependencies: crate::ReviewPolicyDependencies,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1355,6 +1391,10 @@ pub struct ReviewPolicyClosure {
 }
 
 impl ReviewPolicyClosure {
+    fn has_compatible_requirements(&self) -> bool {
+        self.required_answers.is_empty() == (self.format != ReviewPolicyClosureFormat::V3)
+    }
+
     pub fn binding(&self) -> PolicyBinding {
         PolicyBinding {
             id: self.identity.id.clone(),
@@ -1385,6 +1425,11 @@ impl ReviewPolicyClosure {
             .map_err(|error| StoredClosureError::Unreadable(unreadable_detail(&error)))?;
         check_encoding_bound(document)
             .map_err(|error| StoredClosureError::Unreadable(error.to_string()))?;
+        if !closure.has_compatible_requirements() {
+            return Err(StoredClosureError::Unreadable(
+                "inconsistent answer requirements".into(),
+            ));
+        }
         match closure_digest(closure.format, document) {
             Ok(digest) if digest == closure.identity.digest => Ok(closure),
             _ => Err(StoredClosureError::DigestMismatch),
@@ -1397,6 +1442,9 @@ impl ReviewPolicyClosure {
         let document = serde_json::to_value(self).map_err(|_| ReviewPolicyError::Canonical)?;
         check_encoding_bound(&document)?;
         self.as_policy().check()?;
+        if !self.has_compatible_requirements() {
+            return Err(ReviewPolicyError::Dependencies);
+        }
         if closure_digest(self.format, &document)? != self.identity.digest {
             return Err(ReviewPolicyError::DigestMismatch);
         }
@@ -1548,6 +1596,7 @@ impl ReviewPolicyClosure {
         ReviewPolicy {
             resubmission: self.resubmission,
             correctable: self.correctable.clone(),
+            required_answers: self.required_answers.clone(),
             id: self.identity.id.clone(),
             label: self.label.clone(),
             version: self.identity.version.clone(),
@@ -3716,6 +3765,7 @@ mod tests {
         ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
+            required_answers: Default::default(),
             id: "registry-correction".to_owned(),
             label: None,
             version: "1".to_owned(),
@@ -3771,6 +3821,7 @@ mod tests {
         ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
+            required_answers: Default::default(),
             id: "standalone-question".to_owned(),
             label: None,
             version: "1".to_owned(),

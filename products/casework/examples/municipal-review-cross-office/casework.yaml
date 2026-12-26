@@ -21,11 +21,18 @@ accessProfiles:
     requiredScopes: [casework:request]
     actsAs: requester
 queues:
+  permits:
+    label: Permit applications
   fire:
     label: Fire safety questions
   places:
     label: Public places questions
 teams:
+  permit-office:
+    label: Permit office
+    serves: [permits]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
   fire-office:
     label: Fire safety office
     serves: [fire]
@@ -119,6 +126,57 @@ reviewPolicies:
         settlement: answered
         reasonRequired: false
         publicReason: none
+  street_event:
+    version: "2"
+    label: Review an event application
+    purpose: approval
+    context:
+      mode: submitted
+    requiredAnswers:
+      public_places:
+        version: "1"
+        digest: sha256:d61edbf661695dc8100e231dc363263e28f564e2b6db22461c2c5fd1c6040ee3
+        outcome: found
+        expiresAfterSeconds: [172800, 259200, 345600]
+      fire_safety:
+        version: "1"
+        digest: sha256:d88936ccf8b6ec6ed2b3061fd6095422a923741b25f022934dab6a8c45c33400
+        outcome: found
+        expiresAfterSeconds: [172800, 259200, 345600]
+    stages:
+      - id: review
+        queue: permits
+        decidingProfiles: [staff]
+        excludeInitiator: true
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [venue, day, band, attendance, site, access, capacity, conditions]
+      properties:
+        venue: {type: string, maxLength: 80}
+        day: {type: string, format: date}
+        band: {type: string, enum: [lower, higher]}
+        attendance: {type: integer, minimum: 1, maximum: 10000}
+        site: {type: string, enum: [free]}
+        access: {type: string, enum: [clear]}
+        capacity: {type: integer, minimum: 0, maximum: 10000}
+        conditions: {type: string, maxLength: 200}
+    outcomes:
+      approved:
+        label: Approve
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+      rejected:
+        label: Refuse
+        settlement: rejected
+        reasonRequired: true
+        publicReason: required
+        maximumPublicReasonLength: 128
 trustedProducers:
   registry:
     profile: producer
@@ -127,6 +185,6 @@ trustedProducers:
     trustedInitiatorIssuer: https://identity.municipal.example.test
     trustedInitiatorPrincipalClaim: sub
     sourceNamespaces: [events]
-    reviewPolicies: [public_places, fire_safety]
+    reviewPolicies: [public_places, fire_safety, street_event]
     retention:
       receiptRetentionDays: 90

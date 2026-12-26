@@ -1437,3 +1437,62 @@ fn everything_that_decides_who_may_approve_moves_the_digest() {
         json!("person_id");
     assert_ne!(digest(claim), before);
 }
+
+#[test]
+fn required_answers_pin_the_answer_policies_and_leave_prior_closures_unchanged() {
+    let project = CaseworkProject::from_slice(include_bytes!(
+        "../../../products/casework/examples/municipal-review-cross-office/casework.yaml"
+    ))
+    .unwrap();
+    let old = CaseworkProject::from_slice(include_bytes!(
+        "../../../products/casework/examples/municipal-review/casework.yaml"
+    ))
+    .unwrap();
+    let fire = project.compile_policy("fire_safety").unwrap();
+    assert_eq!(fire, old.compile_policy("fire_safety").unwrap());
+    let approval = project.compile_policy("street_event").unwrap();
+    approval.verify().unwrap();
+    let stored = serde_json::to_value(&approval).unwrap();
+    assert_eq!(stored["format"], "registry-casework-review-policy/v3");
+    assert_eq!(
+        stored["requiredAnswers"]["fire_safety"]["digest"],
+        json!(fire.identity.digest)
+    );
+    assert_eq!(ReviewPolicyClosure::from_stored(&stored).unwrap(), approval);
+    let mut wrong = stored.clone();
+    wrong["requiredAnswers"]["fire_safety"]["outcome"] = json!("unable");
+    assert!(ReviewPolicyClosure::from_stored(&wrong).is_err());
+    let source = serde_json::to_value(&project).unwrap();
+    for (path, value) in [
+        (
+            "/street_event/requiredAnswers/fire_safety/version",
+            json!("2"),
+        ),
+        (
+            "/street_event/requiredAnswers/fire_safety/outcome",
+            json!("unable"),
+        ),
+        (
+            "/street_event/requiredAnswers/fire_safety/expiresAfterSeconds",
+            json!([0]),
+        ),
+        (
+            "/street_event/requiredAnswers/public_places/digest",
+            json!(fire.identity.digest),
+        ),
+        ("/street_event/requiredAnswers", json!({})),
+        ("/street_event/stages/0/excludeInitiator", json!(false)),
+        (
+            "/fire_safety/resultSchema/properties/capacity/maximum",
+            json!(10001),
+        ),
+    ] {
+        let mut invalid = source.clone();
+        *invalid["reviewPolicies"].pointer_mut(path).unwrap() = value;
+        let result = CaseworkProject::from_slice(&serde_json::to_vec(&invalid).unwrap());
+        assert!(
+            !matches!(result,Ok(project) if project.check().is_ok()),
+            "{path}"
+        );
+    }
+}

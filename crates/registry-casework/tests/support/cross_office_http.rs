@@ -37,6 +37,7 @@ fn question(
 ) -> TimedReviewCreateRequest {
     let mut request = review_request_for_subject(&subject.id, &Uuid::new_v4().to_string(), ISSUER);
     request.subject = subject.clone();
+    request.first_submitted_at = Some("2025-01-01T00:00:00Z".parse().unwrap());
     request.policy = project.compile_policy(policy).unwrap().binding().into();
     request.initiator.as_mut().unwrap().principal_claim = "sub".into();
     request.context = ReviewContext::Submitted {
@@ -174,5 +175,192 @@ async fn offices_return_only_declared_facts_and_distinguish_unable_from_expiry()
         assert_eq!(terminal.outcome.as_deref(), Some(outcome));
         assert_eq!(terminal.result, expected);
     }
+    server.abort();
+}
+
+struct Offices {
+    idp: MockIdp,
+    client: CaseworkClient,
+    project: CaseworkProject,
+    producer: BearerToken,
+}
+
+impl Offices {
+    async fn assess(
+        &self,
+        request: &TimedReviewCreateRequest,
+        outcome: &str,
+        result: Option<Value>,
+    ) -> ReviewAnswerReference {
+        let binding = admit(&self.client, &self.producer, request).await;
+        let team = if request.request.policy.id == "fire_safety" {
+            "fire-office"
+        } else {
+            "places-office"
+        };
+        let reviewer = officer(&self.idp, team);
+        let held = claim(&self.client, &reviewer, &binding).await;
+        self.client
+            .decide_review_task(
+                CaseworkAuth::new(&reviewer, "staff"),
+                held.task_id,
+                held.revision,
+                "answer",
+                &answer(outcome, result),
+            )
+            .await
+            .unwrap();
+        let response = available(
+            self.client
+                .timed_review_result(CaseworkAuth::new(&self.producer, "producer"), &binding)
+                .await
+                .unwrap(),
+        );
+        response.check_for(&binding).unwrap();
+        ReviewAnswerReference {
+            request_id: response.request_id,
+            result_id: response.result_id,
+            submission_digest: response.submission_digest,
+        }
+    }
+
+    async fn request(
+        &self,
+        subject: &SubjectBinding,
+        fire_seconds: u32,
+        outcome: &str,
+    ) -> TimedReviewCreateRequest {
+        let places = question(&self.project, subject, "public_places", 259200);
+        let fire = question(&self.project, subject, "fire_safety", fire_seconds);
+        let place = self
+            .assess(&places, "found", Some(json!({"site":"free"})))
+            .await;
+        let response = self
+            .assess(
+                &fire,
+                outcome,
+                Some(
+                    json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+                ),
+            )
+            .await;
+        let mut approval = question(&self.project, subject, "street_event", 259200);
+        let proof = ReviewAnswerSubmission {
+            display: json!({"venue":"East Hall","day":"2027-05-04","band":"higher","attendance":240,
+                "site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+            answers: BTreeMap::from([
+                ("public_places".into(), place),
+                ("fire_safety".into(), response),
+            ]),
+        };
+        approval.request.context = ReviewContext::Submitted {
+            snapshot: serde_json::to_value(proof).unwrap(),
+        };
+        approval
+    }
+}
+
+fn snapshot(request: &mut TimedReviewCreateRequest) -> &mut Value {
+    let ReviewContext::Submitted { snapshot } = &mut request.request.context else {
+        panic!()
+    };
+    snapshot
+}
+
+#[tokio::test]
+async fn required_answers_check_owner_facts_before_review_and_keep_references_private() {
+    let idp = MockIdp::start().await;
+    let project = offices();
+    let (app, db) = municipal_router(&idp, &project).await;
+    let (client, server) = native_review_client(app).await;
+    let producer = worker(&idp);
+    let office = Offices {
+        idp,
+        client,
+        project,
+        producer,
+    };
+    let client = &office.client;
+    let producer = &office.producer;
+    let auth = || CaseworkAuth::new(producer, "producer");
+    let mut request = office.request(&application(240), 259200, "found").await;
+    let original = snapshot(&mut request).clone();
+    let display = original["display"].clone();
+    let mut other = office.request(&application(240), 259200, "found").await;
+    let unrelated = snapshot(&mut other)["answers"]["fire_safety"].clone();
+    let mut flat = request.clone();
+    *snapshot(&mut flat) = display.clone();
+    refuse_admission(client, producer, &flat).await;
+    for (path, bad) in [
+        ("/answers", json!({})),
+        ("/answers/fire_safety", unrelated),
+        (
+            "/answers/public_places",
+            original["answers"]["fire_safety"].clone(),
+        ),
+        ("/answers/public_places/resultId", json!(Uuid::new_v4())),
+        ("/answers/fire_safety/requestId", json!(Uuid::new_v4())),
+        (
+            "/answers/fire_safety/submissionDigest",
+            json!(ContentDigest::for_bytes(b"other")),
+        ),
+        ("/display/venue", json!("West Hall")),
+        ("/display/day", json!("2027-05-05")),
+        ("/display/site", json!("occupied")),
+        ("/display/access", json!("blocked")),
+        ("/display/capacity", json!(500)),
+        ("/display/conditions", json!("No conditions")),
+    ] {
+        let mut changed = request.clone();
+        *snapshot(&mut changed).pointer_mut(path).unwrap() = bad;
+        refuse_admission(client, producer, &changed).await;
+    }
+    let mut changed = request.clone();
+    changed.request.initiator.as_mut().unwrap().subject = "other".into();
+    refuse_admission(client, producer, &changed).await;
+    let mut changed = request.clone();
+    changed.request.first_submitted_at = None;
+    refuse_admission(client, producer, &changed).await;
+    let mut changed = request.clone();
+    changed.request.subject.version = "2".into();
+    refuse_admission(client, producer, &changed).await;
+    for (seconds, outcome) in [(3600, "found"), (259200, "unable")] {
+        let bad = office.request(&application(240), seconds, outcome).await;
+        refuse_admission(client, producer, &bad).await;
+    }
+    let n: i64 = db
+        .query_one(
+            "SELECT count(*) FROM casework_review_requests WHERE policy_id='street_event'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(n, 0);
+    let binding = admit(client, producer, &request).await;
+    assert_eq!(admit(client, producer, &request).await, binding);
+    let officer = officer(&office.idp, "permit-office");
+    let staff = || CaseworkAuth::new(&officer, "staff");
+    let held = claim(client, &officer, &binding).await;
+    let view = client
+        .review_task_context(staff(), held.task_id)
+        .await
+        .unwrap()
+        .value;
+    let ReviewTaskContextData::Submitted { snapshot: shown } = view.context else {
+        panic!()
+    };
+    assert_eq!(shown, display);
+    client
+        .decide_review_task(staff(), held.task_id, held.revision, "approve", &approve())
+        .await
+        .unwrap();
+    let terminal = available(client.timed_review_result(auth(), &binding).await.unwrap());
+    terminal.check_for(&binding).unwrap();
+    assert_eq!(terminal.status, ReviewResultStatus::Approved);
+    assert_eq!(
+        terminal.submission_digest,
+        timed_submission_digest("registry", "events", &request).unwrap()
+    );
     server.abort();
 }

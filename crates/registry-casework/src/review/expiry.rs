@@ -4,7 +4,7 @@
 use super::*;
 
 impl ReviewRequestRecord {
-    fn timed_binding(&self) -> Option<TimedReviewRequestAccepted> {
+    pub(super) fn timed_binding(&self) -> Option<TimedReviewRequestAccepted> {
         Some(TimedReviewRequestAccepted {
             accepted: accepted(self),
             created_at: self.created_at,

@@ -304,6 +304,7 @@ fn project(version: &str) -> CaseworkProject {
         review_policies: vec![ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
+            required_answers: Default::default(),
             id: "registry-correction".to_owned(),
             label: None,
             version: version.to_owned(),

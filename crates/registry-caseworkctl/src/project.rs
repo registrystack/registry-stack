@@ -863,6 +863,7 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             "purpose": review.purpose,
             "context": review.context,
             "contextCustody": custody,
+            "requiredAnswers": review.required_answers,
             "displaySchema": review.display_schema,
             "resultSchema": review.result_schema,
             "stages": review.stages.iter().map(|stage| {
