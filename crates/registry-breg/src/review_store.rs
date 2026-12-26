@@ -727,6 +727,76 @@ impl ReviewAuthorityRegistry {
             .map(|configured| (configured.producer_id.as_str(), configured.recovery_days))
     }
 
+    /// Read the issuer's own acceptance before interpreting the decision.
+    /// Neither the caller's clock nor a caller-supplied deadline is evidence.
+    pub(crate) async fn approved_action_evidence(
+        &self,
+        authority: &str,
+        expected: &ReviewRequestAccepted,
+        seconds: Option<u32>,
+    ) -> Result<crate::review_integration::AcceptedReviewEvidence, MutationError> {
+        let configured = self
+            .authorities
+            .get(authority)
+            .ok_or(MutationError::PreconditionFailed)?;
+        let token = configured
+            .token_provider
+            .bearer_token()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let auth = || ReviewAuth::new(&token, &configured.profile);
+        let acceptance = configured
+            .client
+            .acceptance(auth(), expected)
+            .await
+            .map_err(|_| MutationError::Unavailable)?
+            .value;
+        match (seconds, acceptance.timed_binding()) {
+            (Some(seconds), Some(binding)) => {
+                binding
+                    .check_duration(seconds)
+                    .map_err(|_| MutationError::PreconditionFailed)?;
+                let result = configured
+                    .client
+                    .timed_result(auth(), &binding)
+                    .await
+                    .map_err(|_| MutationError::Unavailable)?;
+                Self::check_action_result(authority, &acceptance, result)
+            }
+            (None, None) => {
+                let result = configured
+                    .client
+                    .result(auth(), expected)
+                    .await
+                    .map_err(|_| MutationError::Unavailable)?;
+                Self::check_action_result(authority, &acceptance, result)
+            }
+            _ => Err(MutationError::PreconditionFailed),
+        }
+    }
+
+    fn check_action_result<S: Copy + Into<registry_review_client::TimedReviewResultStatus>>(
+        authority: &str,
+        acceptance: &registry_review_client::ReviewAcceptance,
+        response: ReviewResultResponse<ReviewResult<S>>,
+    ) -> Result<crate::review_integration::AcceptedReviewEvidence, MutationError> {
+        let ReviewResultResponse::Available(result) = response else {
+            return Err(MutationError::PreconditionFailed);
+        };
+        if acceptance.available_until != Some(result.value.available_until)
+            || result.value.completed_at < acceptance.created_at
+            || result.value.available_until <= chrono::Utc::now()
+        {
+            return Err(MutationError::PreconditionFailed);
+        }
+        crate::review_integration::AcceptedReviewEvidence::from_checked_result(
+            authority,
+            &acceptance.accepted,
+            &result.value,
+        )
+        .map_err(|_| MutationError::PreconditionFailed)
+    }
+
     pub(crate) fn recovery_days(&self, authority: &str) -> Option<u32> {
         self.authorities
             .get(authority)

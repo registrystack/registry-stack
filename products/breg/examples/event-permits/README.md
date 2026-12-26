@@ -58,7 +58,9 @@ verified level at the register. A missing level cannot authorise issuance.
 After approval, use `permit_issuer` with `registry:events:issue`. Supply
 `applicationId`, `band`, `approvalRequestId`, `approvalResultId` and
 `approvalSubmission` to `issue_permit`. The last input is the original
-review creation request serialised as a JSON string. Keep it protected.
+review creation request serialised as a JSON string. For a timed review,
+keep the entire wrapper including `request` and `expiresAfterSeconds`.
+Protect the original input and the creation receipt.
 The register reads the result from the configured authority and checks
 the binding again under the application lock. Issuance updates the
 application and creates a permit with unique application and approval

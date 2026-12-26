@@ -5,10 +5,10 @@
 use super::*;
 use crate::contract::SystemValueSource;
 use crate::review_integration::AcceptedReviewEvidence;
-use crate::review_store::ReviewResultSource;
 use registry_review_protocol::{
-    canonical_bytes, submission_digest, ContentDigest, HumanIdentity, PolicyBinding, ReviewContext,
-    ReviewCreateRequest, ReviewRequestAccepted, SubjectBinding,
+    canonical_bytes, submission_digest, timed_submission_digest, ContentDigest, HumanIdentity,
+    PolicyBinding, ReviewContext, ReviewCreateRequest, ReviewRequestAccepted, SubjectBinding,
+    SubmissionDigest, TimedReviewCreateRequest,
 };
 use std::borrow::Cow;
 
@@ -95,6 +95,37 @@ pub(super) struct ExpectedApproval {
     authority: String,
     accepted: ReviewRequestAccepted,
     result_id: Uuid,
+    expires_after_seconds: Option<u32>,
+}
+
+/// Keep the original typed envelope in the digest. A timed request and its
+/// inner request have different identities, even for the same subject.
+fn submission(
+    bytes: &[u8],
+    producer: &str,
+    namespace: &str,
+) -> Result<(ReviewCreateRequest, SubmissionDigest, Option<u32>), MutationError> {
+    let raw = registry_platform_canonical_json::parse_json_strict(bytes)
+        .map_err(|_| MutationError::InvalidRequest)?;
+    if raw.get("request").is_some() {
+        let timed: TimedReviewCreateRequest =
+            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+        if serde_json::to_value(&timed).map_err(|_| MutationError::InvalidRequest)? != raw {
+            return Err(MutationError::InvalidRequest);
+        }
+        let digest = timed_submission_digest(producer, namespace, &timed)
+            .map_err(|_| MutationError::InvalidRequest)?;
+        Ok((timed.request, digest, Some(timed.expires_after_seconds)))
+    } else {
+        let request: ReviewCreateRequest =
+            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+        if serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)? != raw {
+            return Err(MutationError::InvalidRequest);
+        }
+        let digest = submission_digest(producer, namespace, &request)
+            .map_err(|_| MutationError::InvalidRequest)?;
+        Ok((request, digest, None))
+    }
 }
 
 pub(super) struct Decision {
@@ -128,9 +159,14 @@ impl MutationTransaction {
             .review_authorities
             .as_deref()
             .ok_or(MutationError::Unavailable)?;
+        let expected = &decision.expected;
         decision.evidence = Some(
             authorities
-                .approved_evidence(&decision.expected.authority, &decision.expected.accepted)
+                .approved_action_evidence(
+                    &expected.authority,
+                    &expected.accepted,
+                    expected.expires_after_seconds,
+                )
                 .await?,
         );
         decision.verify_fresh()
@@ -172,15 +208,11 @@ impl MutationTransaction {
         if uuid(&guard.target)? != row.record_uuid {
             return Err(MutationError::PreconditionFailed);
         }
-        let raw = registry_platform_canonical_json::parse_json_strict(
+        let (request, submission_digest, expires_after_seconds) = submission(
             input(&guard.submission)?.as_bytes(),
-        )
-        .map_err(|_| MutationError::InvalidRequest)?;
-        let request: ReviewCreateRequest =
-            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
-        if serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)? != raw {
-            return Err(MutationError::InvalidRequest);
-        }
+            producer,
+            registry.registry_id(),
+        )?;
         let policy = PolicyBinding {
             id: guard.policy.id.clone(),
             version: guard
@@ -260,8 +292,7 @@ impl MutationTransaction {
         }
         let accepted = ReviewRequestAccepted {
             request_id: uuid(&guard.request)?,
-            submission_digest: submission_digest(producer, &subject.source, &request)
-                .map_err(|_| MutationError::InvalidRequest)?,
+            submission_digest,
             subject,
             policy,
         };
@@ -269,6 +300,41 @@ impl MutationTransaction {
             authority: guard.authority.clone(),
             accepted,
             result_id: uuid(&guard.result)?,
+            expires_after_seconds,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_original_envelope_and_interval_determine_approval_identity() {
+        let original = json!({
+            "policy": {"id": "check", "version": "1", "digest": ContentDigest::for_bytes(b"check")},
+            "subject": {"source": "source", "type": "item", "id": "one", "version": "9", "digest": ContentDigest::for_bytes(b"item")},
+            "requesterReference": "case-4",
+            "initiator": {"issuer": "https://issuer.example.test", "principalClaim": "sub", "subject": "clerk"},
+            "context": {"mode": "submitted", "snapshot": {"field":"value"}}
+        });
+        let parse =
+            |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source");
+        let (plain, direct, interval) = parse(&original).unwrap();
+        assert_eq!(interval, None);
+        let mut wrapper = json!({"request":original, "expiresAfterSeconds": 600});
+        let (request, timed, interval) = parse(&wrapper).unwrap();
+        assert_eq!(plain, request);
+        assert_eq!(interval, Some(600));
+        assert_ne!(direct, timed);
+        wrapper["expiresAfterSeconds"] = json!(601);
+        assert_ne!(parse(&wrapper).unwrap().1, timed);
+        wrapper["expiresAfterSeconds"] = json!(0);
+        assert!(parse(&wrapper).is_err());
+        wrapper["expiresAfterSeconds"] = json!(600);
+        wrapper["dueAt"] = json!("2028-01-02T00:00:00Z");
+        assert!(parse(&wrapper).is_err());
+        assert!(submission(br#"{"request":{},"request":{}}"#, "sender", "source").is_err());
     }
 }
