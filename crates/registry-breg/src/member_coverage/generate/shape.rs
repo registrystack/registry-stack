@@ -36,6 +36,7 @@ impl JsonSchema for NotDescribed {
 /// Keywords that bound or explain a value and do not change its form. A member
 /// that only a condition declares stays unknown.
 const IGNORED: &[&str] = &[
+    "$comment",
     "default",
     "dependentRequired",
     "deprecated",
@@ -330,5 +331,25 @@ fn one_of(shapes: Vec<Shape>) -> Shape {
         kept.remove(0)
     } else {
         Shape::OneOf(kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_comments_leave_the_shape_and_unknown_keywords_are_refused() {
+        let reader = Reader {
+            definitions: &Map::new(),
+        };
+        let plain = reader.shape("id", &json!({"type":"string"})).unwrap();
+        let explained = reader
+            .shape("id", &json!({"type":"string","$comment":"An identifier."}))
+            .unwrap();
+        assert_eq!(plain, explained);
+        assert!(reader
+            .shape("id", &json!({"type":"string","unrecognised":true}))
+            .is_err());
     }
 }
