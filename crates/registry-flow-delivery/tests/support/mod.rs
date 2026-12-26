@@ -29,7 +29,9 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 mod gateway;
+mod verifier;
 pub use gateway::Gateway;
+pub use verifier::Verifier;
 
 const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
 const ISSUER: &str = "https://issuer.example.test";
@@ -156,6 +158,19 @@ pub struct Deployment {
 
 impl Deployment {
     pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
+        Self::install(name, issuer, gateway, None).await
+    }
+
+    pub async fn verified_documents(issuer: &Issuer, verifier: &Verifier) -> Self {
+        Self::install("documents", issuer, None, Some(verifier)).await
+    }
+
+    async fn install(
+        name: &str,
+        issuer: &Issuer,
+        gateway: Option<&Gateway>,
+        verifier: Option<&Verifier>,
+    ) -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let home = root.path();
         fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
@@ -221,33 +236,7 @@ impl Deployment {
                 json!(["certificate-worker"]);
             None
         } else {
-            let base = std::env::var("FLOW_DELIVERY_TEST_DATABASE_URL")
-                .expect("supply a disposable loopback PostgreSQL database");
-            let schema = format!("delivery_{name}_{}", Uuid::new_v4().simple());
-            let mut url = url::Url::parse(&base).expect("a PostgreSQL URL");
-            assert!(
-                url.query().is_none(),
-                "supply a local test URL without options"
-            );
-            url.query_pairs_mut()
-                .append_pair("options", &format!("-csearch_path={schema}"));
-            let config = registry_platform_postgres::loopback_postgres_connection(
-                url.as_str()
-                    .parse()
-                    .expect("parse PostgreSQL configuration"),
-                &registry_platform_config::resolve_database_host,
-            )
-            .expect("disposable loopback database");
-            let (db, driver) = config
-                .connect(tokio_postgres::NoTls)
-                .await
-                .expect("connect disposable database");
-            tokio::spawn(async move {
-                let _ = driver.await;
-            });
-            db.batch_execute(&format!("CREATE SCHEMA {schema}"))
-                .await
-                .unwrap();
+            let (db, schema, url) = database(name).await;
             private_file(&secrets.join("database"), url.as_str().as_bytes());
             runtime["identity"] = json!({"databaseId":format!("{name}-test")});
             runtime["listener"]["tlsTermination"] = json!("loopback-plaintext");
@@ -256,7 +245,12 @@ impl Deployment {
             runtime["audit"]["hashKeyRef"] = json!("secret:file/audit-key");
             if name == "documents" {
                 runtime["storage"] = json!({"type":"database"});
-                runtime["contentVerification"] = json!({"type":"disabled"});
+                runtime["contentVerification"] = if let Some(verifier) = verifier {
+                    private_file(&secrets.join("verifier"), verifier.token.as_bytes());
+                    json!({"type":"http","url":verifier.url,"authorizationRef":"secret:file/verifier","policyId":"documents-default"})
+                } else {
+                    json!({"type":"disabled"})
+                };
                 runtime["cleanup"] = json!({"erasure":"active"});
             } else {
                 let gateway = gateway.expect("isolated SMS gateway");
@@ -384,4 +378,45 @@ async fn wait_for_bind(addr: SocketAddr, service: &mut Service) {
         sleep(Duration::from_millis(100)).await;
     }
     panic!("service did not bind")
+}
+
+async fn database(name: &str) -> (tokio_postgres::Client, String, url::Url) {
+    assert!(matches!(name, "flow" | "documents" | "messaging"));
+    let base = std::env::var("FLOW_DELIVERY_TEST_DATABASE_URL")
+        .expect("supply a disposable loopback PostgreSQL database");
+    let schema = format!("delivery_{name}_{}", Uuid::new_v4().simple());
+    let mut url = url::Url::parse(&base).expect("a PostgreSQL URL");
+    assert!(
+        url.query().is_none(),
+        "supply a local test URL without options"
+    );
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let config = registry_platform_postgres::loopback_postgres_connection(
+        url.as_str()
+            .parse()
+            .expect("parse PostgreSQL configuration"),
+        &registry_platform_config::resolve_database_host,
+    )
+    .expect("disposable loopback database");
+    let (db, driver) = config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connect disposable database");
+    tokio::spawn(async move {
+        let _ = driver.await;
+    });
+    db.batch_execute(&format!("CREATE SCHEMA {schema}"))
+        .await
+        .unwrap();
+
+    (db, schema, url)
+}
+
+pub async fn flow_database() -> (tokio_postgres::Client, String) {
+    let (db, schema, _) = database("flow").await;
+    db.batch_execute(registry_flow_delivery::handoff::MIGRATION)
+        .await
+        .unwrap();
+    (db, schema)
 }
