@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: residents
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://residents.example.test
+  label: Residents
+package:
+  sourceRevision: residents-1
+datasets:
+  residents: {}
+recordTypes:
+  resident:
+    route: residents
+    primaryDataset: residents
+    mutationMode: mutable
+    classification: restricted
+    fields:
+      - id: street
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: restricted
+    hooks:
+      - id: address_changed
+        phase: after
+        trigger: patched
+        when:
+          changed: [street]
+        projection: []
+        handler:
+          type: url
+          destinationId: change-notices
+accessProfiles:
+  counter:
+    default: true
+    actorKind: human
+    principalClaim: sub
+    requiredScopes: [registry:residents:write]
+    permissions:
+      records:
+        - recordType: resident
+          operations: [create, get, patch]
+          readableFields: [street]
+          writableFields: [street]
+          rowBoundaries: unrestricted

@@ -910,3 +910,22 @@ fn the_compiled_payload_proof_measures_envelope_bytes_not_data_bytes() {
         "breg.event.hook-projection-too-large",
     );
 }
+
+#[test]
+fn restricted_move_reports_only_a_changed_record_reference() {
+    let source = include_bytes!("../../../products/breg/examples/residents/registry.yaml");
+    let project = parse_project_yaml(source).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let [delivery] = registry.event_deliveries().deliveries.as_slice() else {
+        panic!("one delivery for a committed move");
+    };
+    assert_eq!(delivery.event_id, "address_changed");
+    assert_eq!(delivery.destination_id.as_deref(), Some("change-notices"));
+    assert_eq!(delivery.classification_ceiling, Classification::Restricted);
+    assert!(delivery.principal.is_none());
+    assert!(delivery.projection_fields.is_empty());
+    assert_eq!(
+        serde_json::to_value(delivery.when.as_ref().unwrap()).unwrap(),
+        json!({"changed":["street"]})
+    );
+}
