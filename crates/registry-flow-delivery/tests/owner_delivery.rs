@@ -247,6 +247,73 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(issued.id(), recovered.id());
+    // A freshly minted credential for another principal cannot recover the
+    // operation, even if it supplies the exact body, digest and original key.
+    assert!(matches!(
+        protected
+            .grant(
+                &request,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Lookup,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    assert!(matches!(
+        protected
+            .store(
+                &command,
+                &reserve,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Lookup,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    // Simulate loss after the owner committed but before the local journal
+    // saw the response. Only the protected test schema loses the receipt.
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_delivery_attempts SET receipt=NULL WHERE operation_key=$1",
+            &[&request.key()],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        protected
+            .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+            .await,
+        Err(Failure::Unknown)
+    ));
+    assert!(matches!(
+        protected
+            .grant(&request, &store, &issuer.store(), Mode::First, budget)
+            .await,
+        Err(Failure::UnsafeRepeat)
+    ));
+    assert!(matches!(
+        protected
+            .grant(
+                &request,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Repeat,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    let replay = protected
+        .grant(&request, &store, &issuer.store(), Mode::Repeat, budget)
+        .await
+        .unwrap();
+    assert_eq!(replay.id(), issued.id());
     assert!(recovered.covers(&ready));
     let mut unrelated = serde_json::to_value(&ready).unwrap();
     unrelated["version"] = json!(uuid::Uuid::new_v4());

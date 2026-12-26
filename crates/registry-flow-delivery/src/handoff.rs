@@ -32,6 +32,13 @@ fn unavailable(_: tokio_postgres::Error) -> Failure {
     Failure::Unavailable
 }
 
+// Document Store spends a key under the caller's issuer and subject.
+// Bind the journal to that same pair. This comparison grants no authority:
+// Document Store still verifies the credential and checks custody on use.
+fn custody_binding(request: &str, token: &BearerToken) -> Result<String, Failure> {
+    digest(&(request, token.caller_digest().ok_or(Failure::Binding)?))
+}
+
 impl<'a> Handoff<'a> {
     pub fn new(db: &'a Client) -> Self {
         Self { db }
@@ -205,7 +212,7 @@ impl<'a> Handoff<'a> {
     ) -> Result<Status, Failure> {
         command.validate_reference(&request.content)?;
         let key = request.key();
-        let binding = request.digest();
+        let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
         let reserved = match self.receipt::<Reserved>(key, binding).await? {
             Some(reserved) => reserved,
@@ -286,7 +293,7 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Grant, Failure> {
         let key = request.key();
-        let binding = request.digest();
+        let binding = &custody_binding(request.digest(), token)?;
         let grant = match self.receipt::<Grant>(key, binding).await? {
             Some(grant) => grant,
             None if mode == Mode::Lookup => return Err(Failure::Unknown),
