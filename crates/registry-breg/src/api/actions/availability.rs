@@ -560,7 +560,7 @@ fn action_has_identifiers(
 }
 
 fn action_has_evidence(action: &CompiledAction) -> bool {
-    !action.evidence.is_empty() || !action.commit_evidence.is_empty()
+    action.approval.is_some() || !action.evidence.is_empty() || !action.commit_evidence.is_empty()
 }
 
 fn target_membership<'a>(
@@ -1915,6 +1915,13 @@ fn apply_effect_mutations(
             }
             CompiledPlanMutation::Set { field, value } => {
                 let resolved = match value {
+                    CompiledPlanValue::FromSystem { .. } => {
+                        has_unresolved_from_effect = true;
+                        None
+                    }
+                    CompiledPlanValue::FromInputOrClear { input } => {
+                        Some(inputs.get(input).cloned().unwrap_or(Value::Null))
+                    }
                     CompiledPlanValue::Literal { value } => Some(value.clone()),
                     CompiledPlanValue::FromInput { input } => inputs.get(input).cloned(),
                     CompiledPlanValue::FromEffect { .. } => {

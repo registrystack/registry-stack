@@ -1127,3 +1127,85 @@ fn current_revision_refuses_a_function_plan_that_writes_an_existing_record() {
         "{failure:?}"
     );
 }
+
+fn submitted_record_source() -> serde_json::Value {
+    let source = include_bytes!("../../../products/breg/examples/event-permits/registry.yaml");
+    serde_json::to_value(registry_breg::parse_project_yaml(source).unwrap()).unwrap()
+}
+
+#[test]
+fn submission_values_are_host_owned_and_restricted() {
+    let mut source = submitted_record_source();
+    let compiled = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let deliveries = &compiled.event_deliveries().deliveries;
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].event_id, "application_submitted");
+    assert_eq!(deliveries[0].projection_fields, ["replaces-revision"]);
+    for id in ["submit_application", "resubmit_application"] {
+        let action = compiled
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == id)
+            .unwrap();
+        assert!(action
+            .inputs
+            .iter()
+            .all(|input| !input.id.starts_with("submitter")));
+        assert!(action.condition_route.is_some());
+    }
+    source["actions"]["submit_application"]["plan"]["effects"][0]["set"]["submitter-issuer"]
+        ["fromInput"] = serde_json::json!("venue");
+    let err = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert!(err
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == "breg.action.system-value-invalid"));
+}
+
+#[test]
+fn approval_requires_a_pinned_policy_and_a_conditional_patch() {
+    for (pointer, replacement) in [
+        ("/commitGuards/approval/target", serde_json::json!("band")),
+        (
+            "/commitGuards/approval/authority",
+            serde_json::json!("unknown"),
+        ),
+        (
+            "/commitGuards/approval/policy",
+            serde_json::json!({"id":"street_event"}),
+        ),
+        (
+            "/commitGuards/approval/contextFields",
+            serde_json::json!(["unknown"]),
+        ),
+        (
+            "/commitGuards/approval/contextInputs",
+            serde_json::json!(["approval-submission"]),
+        ),
+        (
+            "/commitGuards/approval/initiator/subject",
+            serde_json::json!("venue"),
+        ),
+        (
+            "/execution/concurrency",
+            serde_json::json!("current-revision"),
+        ),
+    ] {
+        let mut source = submitted_record_source();
+        let action = &mut source["actions"]["issue_permit"];
+        if pointer == "/execution/concurrency" {
+            action["execution"]["concurrency"] = replacement;
+        } else {
+            *action.pointer_mut(pointer).unwrap() = replacement;
+        }
+        let failure = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "breg.action.approval-invalid"),
+            "{pointer}: {failure:?}"
+        );
+    }
+}

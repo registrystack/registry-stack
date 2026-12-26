@@ -47,7 +47,11 @@ impl ActionMembership {
                     if let CompiledPlanMutation::Set { field, value } = mutation {
                         if target_fields.iter().any(|candidate| *candidate == field) {
                             let key = match value {
-                                CompiledPlanValue::FromInput { input } => {
+                                CompiledPlanValue::FromSystem { .. } => {
+                                    return Err(MutationError::PreconditionFailed)
+                                }
+                                CompiledPlanValue::FromInput { input }
+                                | CompiledPlanValue::FromInputOrClear { input } => {
                                     json_key(inputs.get(input))
                                 }
                                 CompiledPlanValue::FromEffect { effect, .. } => {

@@ -206,6 +206,20 @@ impl AcceptedReviewEvidence {
         })
     }
 
+    pub(crate) fn fresh_at(&self, commit_time: &str) -> bool {
+        (|| {
+            let observed = chrono::DateTime::parse_from_rfc3339(&self.observed_at).ok()?;
+            let available = chrono::DateTime::parse_from_rfc3339(&self.available_until).ok()?;
+            let commit = chrono::DateTime::parse_from_rfc3339(commit_time).ok()?;
+            Some(
+                commit >= observed
+                    && commit < available
+                    && commit.signed_duration_since(observed) <= chrono::Duration::seconds(30),
+            )
+        })()
+        .unwrap_or(false)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn matches_proposal(
         &self,
@@ -217,17 +231,7 @@ impl AcceptedReviewEvidence {
         proposal_digest: &str,
         commit_time: &str,
     ) -> bool {
-        let fresh = (|| {
-            let observed = chrono::DateTime::parse_from_rfc3339(&self.observed_at).ok()?;
-            let available = chrono::DateTime::parse_from_rfc3339(&self.available_until).ok()?;
-            let commit = chrono::DateTime::parse_from_rfc3339(commit_time).ok()?;
-            Some(
-                commit >= observed
-                    && commit < available
-                    && commit.signed_duration_since(observed) <= chrono::Duration::seconds(30),
-            )
-        })()
-        .unwrap_or(false);
+        let fresh = self.fresh_at(commit_time);
         let policy_matches = registry_review_protocol::ContentDigest::parse(&self.policy.digest)
             .is_ok_and(|digest| {
                 policy.matches(&registry_review_protocol::PolicyBinding {

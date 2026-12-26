@@ -373,7 +373,9 @@ impl PostgresRecordMutationService {
             .iter()
             .find(|action| action.id == input.action_id)
             .is_some_and(|action| {
-                !action.evidence.is_empty() || !action.commit_evidence.is_empty()
+                action.approval.is_some()
+                    || !action.evidence.is_empty()
+                    || !action.commit_evidence.is_empty()
             });
         let deadline = started
             + if is_evidence {
@@ -477,6 +479,12 @@ impl PostgresRecordMutationService {
             self.evidence_evaluator.as_ref(),
             prepared.request_plan.take(),
         ) {
+            (_, Some(outcome)) if prepared.action.approval.is_some() => {
+                crate::action_evidence::FrozenEvidenceEvaluation {
+                    outcome,
+                    acquisitions: Vec::new(),
+                }
+            }
             (Some(_), Some(outcome)) => crate::action_evidence::FrozenEvidenceEvaluation {
                 outcome,
                 acquisitions: Vec::new(),
@@ -502,6 +510,15 @@ impl PostgresRecordMutationService {
                 acquisitions: Vec::new(),
             },
         };
+        if frozen.outcome.is_ok() && prepared.action.approval.is_some() {
+            if let Err(error) = self
+                .coordinator
+                .acquire_action_approval(&mut prepared)
+                .await
+            {
+                frozen.outcome = Err(error);
+            }
+        }
         if frozen.outcome.is_ok() && !prepared.commit_requests.is_empty() {
             if let Some(evaluator) = self.evidence_evaluator.as_ref() {
                 match evaluator
@@ -2697,6 +2714,7 @@ fn strict_action_context(
     .map(|claims| {
         claims
             .with_target_memberships(context.target_memberships().clone())
+            .with_human_identity(context.human_identity().cloned())
             .with_audit_context(context.audit_context().cloned())
             .with_party_binding(context.party_binding().cloned())
             .with_write_attribution(context.write_attribution().cloned())

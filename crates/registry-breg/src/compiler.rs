@@ -806,6 +806,7 @@ fn compile_timers(
             }
             if !action.evidence.is_empty()
                 || !action.commit_evidence.is_empty()
+                || action.approval.is_some()
                 || action.consent_issuer.is_some()
                 || action
                     .handler

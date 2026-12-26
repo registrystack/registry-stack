@@ -64,6 +64,7 @@ pub(crate) struct ActionClaimContext {
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
+    human_identity: Option<registry_review_client::HumanIdentity>,
     caller_issuer: Option<String>,
     acting_for: Option<PartyBinding>,
     write_attribution: Option<crate::subject_access_log::WriteAttribution>,
@@ -86,6 +87,7 @@ impl ActionClaimContext {
             result_effects,
             audit_context: None,
             task_grant: None,
+            human_identity: None,
             caller_issuer: None,
             acting_for: None,
             write_attribution: None,
@@ -94,6 +96,13 @@ impl ActionClaimContext {
         Ok(context)
     }
 
+    pub(crate) fn with_human_identity(
+        mut self,
+        identity: Option<registry_review_client::HumanIdentity>,
+    ) -> Self {
+        self.human_identity = identity;
+        self
+    }
     pub(crate) fn with_write_attribution(
         mut self,
         attribution: Option<crate::subject_access_log::WriteAttribution>,
@@ -102,6 +111,9 @@ impl ActionClaimContext {
         self
     }
 
+    pub(crate) fn human_identity(&self) -> Option<&registry_review_client::HumanIdentity> {
+        self.human_identity.as_ref()
+    }
     pub(crate) fn bind_write_attribution(
         &mut self,
         attribution: crate::subject_access_log::WriteAttribution,
