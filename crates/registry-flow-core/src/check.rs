@@ -121,6 +121,36 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
 }
 
 impl Plan {
+    /// Compare each imported export to a provider digest from the installation,
+    /// keyed by provider identity, not by the draft's mutable alias. The caller
+    /// must obtain these independently of project bytes.
+    pub fn check_installation(&self, roles: &ServiceRoles, trusted: &Index<String>) -> Checked<()> {
+        self.check_roles(roles)?;
+        for (alias, contract) in &self.contracts {
+            if trusted
+                .get(&contract.provider)
+                .is_none_or(|trusted| Some(trusted) != self.provider_digests.get(alias))
+            {
+                return Err(problem(
+                    "provider.untrusted",
+                    alias,
+                    "An installed provider is missing or its approved contract differs.",
+                    "Match the original provider identity and digest or review a new package.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The caller must first verify the authenticated machine's issuer,
+    /// audience, role assignment and scope. No event start accepts a role.
+    pub fn admits_machine_role(&self, process: &str, role: &str) -> bool {
+        self.processes
+            .get(process)
+            .and_then(|p| p.definition.callers.as_ref())
+            .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role))
+    }
+
     /// Resolve an exact installed selection. Neither aliases nor settings
     /// are looked up against a mutable global catalogue during replay.
     pub fn operation(&self, step: &Step) -> Option<&Operation> {
@@ -218,21 +248,25 @@ impl Plan {
             (None, None, Some(d), false) => {
                 producer.kind == Kind::Decide && producer.reference == d.as_str()
             }
-            (Some(provider), Some(op), None, false) => producer
-                .reference
-                .split_once('.')
-                .is_some_and(|(alias, key)| {
-                    key == op.as_str()
-                        && self
-                            .contracts
-                            .get(alias)
-                            .is_some_and(|c| &c.provider == provider)
-                        && self.operation(producer).is_some_and(|o| {
-                            o.outputs
-                                .get(field)
-                                .is_some_and(|f| f.basis != Basis::Proposed)
-                        })
-                }),
+            (Some(provider), Some(op), None, false)
+                if matches!(producer.kind, Kind::Service | Kind::User) =>
+            {
+                producer
+                    .reference
+                    .split_once('.')
+                    .is_some_and(|(alias, key)| {
+                        key == op.as_str()
+                            && self
+                                .contracts
+                                .get(alias)
+                                .is_some_and(|c| &c.provider == provider)
+                            && self.operation(producer).is_some_and(|o| {
+                                o.outputs
+                                    .get(field)
+                                    .is_some_and(|f| f.basis != Basis::Proposed)
+                            })
+                    })
+            }
             _ => false,
         };
         if !matches
@@ -371,6 +405,73 @@ impl Plan {
         Ok(Index::from([(d.output.clone(), output)]))
     }
 
+    // Check candidate substitutions with the actual origin groups from the
+    // other mappings. A second equally typed read does not by itself qualify.
+    fn eligible(
+        &self,
+        p: &Process,
+        step: &Step,
+        state: &Fields,
+        budget: &mut usize,
+    ) -> Checked<Index<Vec<String>>> {
+        let mut choices = Index::new();
+        let mut add = |name: &str, key: &str| -> Checked<()> {
+            *budget = budget.checked_sub(1).ok_or_else(|| graph(&step.id))?;
+            choices
+                .entry(name.to_string())
+                .or_insert_with(Vec::new)
+                .push(key.to_string());
+            Ok(())
+        };
+        for key in state.keys() {
+            let Some(from) = available(state, key) else {
+                continue;
+            };
+            match step.kind {
+                Kind::User | Kind::Service => {
+                    let op = self.operation(step).ok_or_else(|| missing(&step.id))?;
+                    for (name, field) in &op.inputs {
+                        if !field.accepts_type(from)
+                            || op.origins.get(name).is_some_and(|o| {
+                                key.split_once('.').is_none_or(|(_, f)| f != o.field)
+                            })
+                        {
+                            continue;
+                        }
+                        let mut candidate = step.clone();
+                        candidate
+                            .inputs
+                            .insert(name.clone(), Mapping::From(key.clone()));
+                        if self.check_call(p, &candidate, state).is_ok() {
+                            add(name, key)?
+                        }
+                    }
+                }
+                Kind::Decide if from.basis != Basis::Proposed => {
+                    for (name, kind) in &self.decisions[&step.reference].inputs {
+                        if kind != &from.kind {
+                            continue;
+                        }
+                        // A change of domain needs a new proof. Restrict the
+                        // picker to proven subdomains without re-running it.
+                        let bound = step.inputs[name].source().and_then(|k| available(state, k));
+                        if bound.is_some_and(|f| f.accepts_type(from)) {
+                            add(name, key)?
+                        }
+                    }
+                }
+                Kind::End if from.publish && !from.optional => add("output", key)?,
+                Kind::Split
+                    if from.kind == Type::Code && !from.optional && from.codes.len() > 1 =>
+                {
+                    add("condition", key)?
+                }
+                _ => {}
+            }
+        }
+        Ok(choices)
+    }
+
     pub(crate) fn check_process(&self, p: &mut Process) -> Checked<()> {
         p.input = self.trigger(p)?;
         if let Some(s) = &p.definition.as_service {
@@ -397,6 +498,7 @@ impl Plan {
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
+        let mut eligibility_budget = 16_384;
         while let Some((id, mut state)) = queue.pop_front() {
             let step = &p.steps[&id];
             if !seen.insert(id.clone()) {
@@ -453,6 +555,7 @@ impl Plan {
                 }
                 _ => Fields::new(),
             };
+            let eligible_inputs = self.eligible(p, step, &state, &mut eligibility_budget)?;
             for (name, f) in outputs {
                 state.insert(format!("{id}.{name}"), f);
             }
@@ -480,7 +583,9 @@ impl Plan {
                 }
                 queue.push_back((route.target.clone(), next));
             }
-            p.steps.get_mut(&id).unwrap().initiator = hidden;
+            let step = p.steps.get_mut(&id).unwrap();
+            step.initiator = hidden;
+            step.eligible_inputs = eligible_inputs;
         }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));

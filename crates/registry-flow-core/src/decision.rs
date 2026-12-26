@@ -73,7 +73,12 @@ fn unary(s: &str, ty: Type) -> Option<Test> {
         "null" => return Some(Test::Missing),
         _ => {}
     }
+    let equality = s.starts_with('=');
     let s = s.strip_prefix('=').unwrap_or(s).trim();
+    if equality && ty == Type::Integer {
+        let n = integer(s)?;
+        return Some(Test::Interval(n, n));
+    }
     match ty {
         Type::Code => Some(Test::Code(quoted(s)?)),
         Type::Boolean => Some(Test::Bool(s.parse().ok()?)),

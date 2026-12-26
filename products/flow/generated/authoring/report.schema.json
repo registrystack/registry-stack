@@ -806,6 +806,15 @@
           },
           "type": "array"
         },
+        "disclosures": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "end": {
           "type": "string"
         },
@@ -844,6 +853,7 @@
         "output",
         "route",
         "calls",
+        "disclosures",
         "rule",
         "values",
         "clock"
@@ -965,6 +975,15 @@
     "Review": {
       "additionalProperties": false,
       "properties": {
+        "changes": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "contracts": {
           "items": {
             "type": "string"
@@ -1011,7 +1030,8 @@
         "processes",
         "contracts",
         "examples",
-        "copies"
+        "copies",
+        "changes"
       ],
       "type": "object"
     },
@@ -1276,6 +1296,15 @@
     "kind": {
       "const": "FlowReport",
       "type": "string"
+    },
+    "objects": {
+      "additionalProperties": {
+        "x-registry-passthrough": "Projected values are checked against the referenced contract."
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
     },
     "ok": {
       "type": "boolean"

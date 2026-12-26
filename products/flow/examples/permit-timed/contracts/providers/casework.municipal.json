@@ -15,7 +15,7 @@
           },
           "venue": {
             "type": "string",
-            "maximumLength": 128
+            "maximumLength": 80
           },
           "day": {
             "type": "date"

@@ -46,11 +46,12 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
             }
             Ok(errors)
         }
-        Action::Check { project } | Action::Test { project } => {
+        Action::Check { project } | Action::Inspect { project } | Action::Test { project } => {
             let p = load(project)?;
             let r = p.test();
             body["digest"] = json!(p.digest()?);
             body["plan"] = json!(p.plan);
+            body["objects"] = json!(p.objects());
             body["examples"] = json!(r.examples);
             body["simulated"] = json!(true);
             Ok(r.diagnostics)
@@ -147,6 +148,7 @@ fn main() -> ExitCode {
     let name = match args.action {
         Action::Init { .. } => "init",
         Action::Check { .. } => "check",
+        Action::Inspect { .. } => "inspect",
         Action::Test { .. } => "test",
         Action::Build { .. } => "build",
         Action::Verify { .. } => "verify",

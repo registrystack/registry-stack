@@ -61,7 +61,7 @@
           },
           "venue": {
             "type": "string",
-            "maximumLength": 128,
+            "maximumLength": 80,
             "on": [
               "current"
             ],

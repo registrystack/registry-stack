@@ -18,6 +18,7 @@ struct FlowReport {
     simulated: Option<bool>,
     plan: Option<Plan>,
     examples: Option<Index<Progress>>,
+    objects: Option<Index<Value>>,
     review: Option<Review>,
     diagnostics: Vec<Diagnostic>,
 }

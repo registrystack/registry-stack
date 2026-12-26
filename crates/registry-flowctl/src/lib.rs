@@ -36,6 +36,11 @@ pub enum Action {
         #[arg(default_value = ".")]
         project: PathBuf,
     },
+    /// Inspect checked operations, eligible inputs, recipients and consumers.
+    Inspect {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
     /// Compare simulated decisions, calls and endings with invented examples.
     Test {
         #[arg(default_value = ".")]

@@ -486,6 +486,7 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
             incoming: Vec::new(),
             outgoing: Vec::new(),
             initiator: None,
+            eligible_inputs: Index::new(),
         };
         if !matches!(kind, Kind::Merge | Kind::Split | Kind::Timer)
             && (kind != Kind::End

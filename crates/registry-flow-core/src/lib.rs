@@ -8,6 +8,7 @@ mod check;
 mod decision;
 mod execute;
 mod fields;
+mod inspect;
 mod model;
 mod native;
 mod package;

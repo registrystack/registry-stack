@@ -343,6 +343,10 @@ pub struct Step {
     pub incoming: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) initiator: Option<String>,
+    /// Authoring assistance computed from the same route state as validation.
+    /// No role in the executable plan or in package identity.
+    #[serde(skip)]
+    pub(crate) eligible_inputs: Index<Vec<String>>,
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

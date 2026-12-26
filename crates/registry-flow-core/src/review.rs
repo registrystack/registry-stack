@@ -13,6 +13,7 @@ pub struct Review {
     pub contracts: Vec<String>,
     pub examples: Index<Value>,
     pub copies: Value,
+    pub changes: Index<Value>,
 }
 impl Project {
     pub fn review(&self, previous: &Project) -> Review {
@@ -75,7 +76,22 @@ impl Project {
                 examples.insert(id.clone(), changed(&a, &b));
             }
         }
+        let previous_objects = previous.objects();
+        let objects = self.objects();
+        let mut changes = Index::new();
+        for key in previous_objects
+            .keys()
+            .chain(objects.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let before = previous_objects.get(key);
+            let after = objects.get(key);
+            if before != after {
+                changes.insert(key.clone(), changed(&json!(before), &json!(after)));
+            }
+        }
         Review {
+            changes,
             scope: "project",
             decisions,
             processes,
