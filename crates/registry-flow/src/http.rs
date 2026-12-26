@@ -93,9 +93,25 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         || source.object_type.is_empty()
         || !match (&source.subject, &e.subject) {
             (HookSubject::Record, EventSubject::Record { .. }) => true,
-            (HookSubject::Proposal { action_id }, EventSubject::Proposal { .. }) => {
+            (
+                HookSubject::Proposal { action_id },
+                EventSubject::Proposal {
+                    proposal_reference,
+                    proposal_revision,
+                },
+            ) => {
                 !action_id.is_empty()
                     && e.data.get("actionId").and_then(Value::as_str) == Some(action_id)
+                    && e.data.get("revision").and_then(Value::as_i64) == Some(*proposal_revision)
+                    && e.data
+                        .get("submissionVersion")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|v| v > 0)
+                    && e.data
+                        .get("proposalId")
+                        .and_then(Value::as_str)
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                        .is_some_and(|id| *proposal_reference == format!("/v1/proposals/{id}"))
             }
             _ => false,
         }

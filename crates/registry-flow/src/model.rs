@@ -133,7 +133,7 @@ impl Binding {
 }
 
 /// Installed and independently verified project, containing no credentials.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Package {
     pub institution: String,
     pub project: String,

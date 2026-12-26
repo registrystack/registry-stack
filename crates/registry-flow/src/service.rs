@@ -7,7 +7,10 @@ use crate::{
 };
 use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -19,6 +22,7 @@ pub struct Flow {
     pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
     pub(crate) owner: Arc<dyn Owner>,
     active: Uuid,
+    scopes: BTreeMap<String, String>,
     journal: AuditWriter,
     hasher: AuditKeyHasher,
 }
@@ -36,6 +40,7 @@ impl Flow {
         hasher: AuditKeyHasher,
     ) -> Result<Self> {
         let active = db.verify(current.package(), database_id).await?;
+        let scopes = ownership::read(&db, active, current.package()).await?;
         let mut plans = HashMap::from([(active, current.clone())]);
         let client = db.client().await?;
         let open = client
@@ -75,6 +80,7 @@ impl Flow {
             plans: Arc::new(plans),
             owner,
             active,
+            scopes,
             journal,
             hasher,
         })
@@ -163,9 +169,10 @@ impl Flow {
         self.before("admit", &actor).await?;
         let current = &self.plans[&self.active];
         let p = current.package();
+        let stable = self.scopes.get(trigger).map_or(trigger, String::as_str);
         let scoped = identity(
             b"flow-admission-v1",
-            &[&p.institution, &p.project, trigger, &actor, key],
+            &[&p.institution, &p.project, stable, &actor, key],
         );
         let request = match &producer {
             Some(admission::Producer::Hook { event }) => event.digest.clone(),

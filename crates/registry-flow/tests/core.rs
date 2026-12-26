@@ -151,3 +151,15 @@ fn product_host_can_use_the_single_verified_configuration() {
     takes_roles(registry_flow::runtime::Runtime::service_roles);
     let _ = registry_flow::cli::run_loaded;
 }
+
+mod support;
+
+#[test]
+fn two_subscribers_for_the_same_installed_target_are_rejected() {
+    support::permit("1", "event_permits", "permit_issue", "register", false).unwrap();
+    support::permit("2", "event_permits", "replacement", "renamed", false).unwrap();
+    assert!(matches!(
+        support::permit("1", "event_permits", "permit_issue", "register", true),
+        Err(Error::Incompatible)
+    ));
+}

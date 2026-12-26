@@ -26,7 +26,7 @@ roles:
     accessProfiles: {flow: [operations]}
 ```
 
-Keep the audit key private and stable. The runtime uses it to protect identifiers. Supply a static public JWKS for an access token issuer. The local development listener and single-role deployment require explicit development posture. For verified PostgreSQL TLS, choose `verified-tls` and provide an optional `caBundleRef` pointing to a PEM root document. The single role must own both schemas.
+Keep the audit key private and stable. The runtime uses it to protect identifiers. Supply a static public JWKS under `authentication.jwksSource` and the exact token issuer URL under `authentication.issuer`. The local development listener and single-role deployment require explicit development posture. For verified PostgreSQL TLS, choose `verified-tls` and provide an optional `caBundleRef` pointing to a PEM root document. The single role must own both schemas.
 
 ```sh
 flow-runtime --posture development --runtime "$FLOW_RUNTIME" migrate
@@ -35,7 +35,13 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" apply --approved-pl
 flow-runtime --posture development --runtime "$FLOW_RUNTIME" serve
 ```
 
-Review the plan's ledger identity, project version, package digest, deployment bindings, active predecessor and incompatible runs before approving the plan digest. Use `serve --prior /absolute/path/to/previous-runtime.yaml` for each still-needed standalone deployment. Keep the corresponding approved artifact and role definitions intact. The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`.
+Inspect the plan's ledger identity, project version, package digest, deployment bindings, active predecessor and `inventory.open` before approving its digest. Open runs retain their original bindings. If the old policy may no longer issue, stop and settle those runs with their owners before approving a replacement. Incompatible executions block activation.
+
+The operator plan lists each exclusive action, its owner and its business key. A ledger reserves each provider action and destination action for one process. The activation transaction retires its predecessor and preserves its original admission scope across trigger and connection renames. The ledger cannot arbitrate another database. Enable a second deployment only where the target owner also enforces exclusive issuance and durable business uniqueness across all callers.
+
+Use `serve --prior /absolute/path/to/previous-runtime.yaml` for each still-needed standalone deployment. Keep the corresponding approved artifact and role definitions intact. The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`. A host which initializes adapters from `Runtime::service_roles` and `InstalledPlan::checked` can call `registry_flow::cli::run_loaded` with that same runtime.
+
+For a signed record or proposal delivery, `HookField::Revision` selects the resource's actual version from `recordRevision` or `proposalRevision`. A proposal must match the installed action, exact proposal reference and data revision. The worker retains the verified source and subject in the private ledger. An authenticated document start uses the original token issuer and subject and opaque recipient and contact references. Only the authorized contact resolver turns those references into an address. Neither receipt lookup nor a retry may select a new recipient.
 
 ## Call the service
 

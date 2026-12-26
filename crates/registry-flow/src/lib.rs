@@ -9,6 +9,7 @@ mod engine;
 pub mod http;
 mod model;
 mod owner;
+mod ownership;
 mod service;
 mod worker;
 
@@ -22,7 +23,7 @@ pub use service::Flow;
 pub const ENGINE_VERSION: &str = "duroxide-0.2.1/pg-0.2.0";
 pub const INTERPRETER_VERSION: &str = "1.0.0";
 mod installed;
-pub use installed::{Deployment, InstalledPlan, Standalone};
+pub use installed::{Deployment, ExclusiveTarget, InstalledPlan, Standalone};
 pub mod cli;
 pub mod client;
 pub mod runtime;

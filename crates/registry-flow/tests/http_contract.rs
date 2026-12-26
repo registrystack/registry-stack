@@ -60,8 +60,8 @@ fn signed_proposals_require_the_selected_action_and_subject() {
     let time = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let id = "00000000-0000-4000-8000-000000000002";
     let envelope = json!({"id":id,"type":"proposal.submitted","source":"source-a","time":time,
-        "subject":{"proposalReference":"submission","proposalRevision":4},"dataschema":"urn:test",
-        "data":{"proposalId":"id","actionId":"apply-licence","submissionVersion":1},"causation":{"root":id,"hop":0}});
+        "subject":{"proposalReference":"/v1/proposals/00000000-0000-4000-8000-000000000007","proposalRevision":4},"dataschema":"urn:test",
+        "data":{"proposalId":"00000000-0000-4000-8000-000000000007","revision":4,"actionId":"apply-licence","submissionVersion":1},"causation":{"root":id,"hop":0}});
     let raw = registry_platform_canonical_json::canonicalize_json(&envelope).unwrap();
     let keys = DeliveryKeys::new(DeliveryKey::new(&[5; 32]).unwrap(), None).unwrap();
     let signature = sign(&keys, id, now.timestamp() as u64, &raw).unwrap();
@@ -102,7 +102,31 @@ fn signed_proposals_require_the_selected_action_and_subject() {
         action_id: "apply-licence".into(),
     };
     let event = verify_event(&source, &headers, &raw).unwrap();
-    assert_eq!(event.input, json!({"reference":"submission","revision":4}));
+    assert_eq!(
+        event.input,
+        json!({"reference":envelope["subject"]["proposalReference"],"revision":4})
+    );
+    assert_eq!(event.producer.revision, 4);
+    assert_eq!(event.producer.action_id.as_deref(), Some("apply-licence"));
+    for (path, wrong) in [
+        ("/data/revision", json!(3)),
+        (
+            "/data/proposalId",
+            json!("00000000-0000-4000-8000-000000000009"),
+        ),
+        ("/data/submissionVersion", json!(0)),
+        (
+            "/subject",
+            json!({"proposalReference":envelope["subject"]["proposalReference"],"revision":4}),
+        ),
+    ] {
+        let mut changed = envelope.clone();
+        *changed.pointer_mut(path).unwrap() = wrong;
+        let body = registry_platform_canonical_json::canonicalize_json(&changed).unwrap();
+        let signed = sign(&source.keys, id, now.timestamp() as u64, &body).unwrap();
+        headers.insert("webhook-signature", signed.parse().unwrap());
+        assert!(verify_event(&source, &headers, &body).is_err(), "{path}");
+    }
 }
 
 #[test]

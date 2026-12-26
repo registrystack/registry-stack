@@ -316,6 +316,9 @@ impl Runtime {
         let inventory = db.inspect().await?;
         let mut value = self.capabilities()?;
         value["inventory"] = json!(inventory);
+        value["exclusiveScope"] = json!("one-ledger");
+        value["exclusiveTargets"] = json!(self.plan.exclusive_targets());
+        value["openRunPolicy"] = json!("retain-original-bindings");
         value["databaseId"] = json!(self.loaded.config.database_id);
         value["planDigest"] = json!(model::digest(&value)?);
         Ok((inventory, value))

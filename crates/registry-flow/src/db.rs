@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Error, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION};
+use crate::{
+    ownership, Error, InstalledPlan, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION,
+};
 use deadpool_postgres::{Client, Manager, Pool};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
 use registry_platform_activation as activation;
@@ -28,6 +30,7 @@ impl Migration {
     }
 }
 
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -239,10 +242,10 @@ impl Database {
 
     pub async fn verify_migrations(&self, migrations: &[Migration]) -> Result<()> {
         let client = self.client().await?;
-        let state = activation::schema_state(&**client, &layout(), &[1, 2])
+        let state = activation::schema_state(&**client, &layout(), SCHEMA_VERSIONS)
             .await
             .map_err(|_| Error::Incompatible)?;
-        if state.applied != [1, 2] {
+        if state.applied != SCHEMA_VERSIONS {
             return Err(Error::Incompatible);
         }
         for migration in migrations {
@@ -273,9 +276,12 @@ impl Database {
             REVOKE ALL ON SCHEMA registry_flow_engine FROM PUBLIC;",
         )
         .await?;
-        let schema = activation::schema_state(&*tx, &layout(), &[1, 2])
+        let schema = activation::schema_state(&*tx, &layout(), SCHEMA_VERSIONS)
             .await
             .map_err(|_| Error::Incompatible)?;
+        if !SCHEMA_VERSIONS.starts_with(&schema.applied) {
+            return Err(Error::Incompatible);
+        }
         if schema.applied.is_empty() {
             tx.batch_execute(include_str!("../migrations/001.sql"))
                 .await?;
@@ -286,8 +292,11 @@ impl Database {
         if schema.applied.is_empty() || schema.applied == [1] {
             tx.batch_execute(include_str!("../migrations/002.sql"))
                 .await?;
-        } else if schema.applied != [1, 2] {
-            return Err(Error::Incompatible);
+        }
+        if schema.applied.len() < SCHEMA_VERSIONS.len() {
+            tx.batch_execute(include_str!("../migrations/003.sql"))
+                .await?;
+            ownership::backfill(&tx).await?;
         }
         for migration in migrations {
             let expected = migration.digest()?;
@@ -324,12 +333,29 @@ impl Database {
         let active = activation::active_activation(&**client, &layout())
             .await
             .map_err(|_| Error::Incompatible)?;
-        let incompatible=client.query("SELECT run_id FROM flow_runs WHERE ended_at IS NULL AND (engine_version <> $1 OR interpreter_version <> $2) ORDER BY run_id",&[&ENGINE_VERSION,&INTERPRETER_VERSION]).await?
-            .into_iter().map(|r|r.get(0)).collect();
+        let mut open = Vec::new();
+        let mut incompatible = Vec::new();
+        for run in client
+            .query(
+                "SELECT run_id,engine_version,interpreter_version FROM flow_runs
+            WHERE ended_at IS NULL ORDER BY run_id",
+                &[],
+            )
+            .await?
+        {
+            let id: Uuid = run.get(0);
+            open.push(id);
+            if run.get::<_, String>(1) != ENGINE_VERSION
+                || run.get::<_, String>(2) != INTERPRETER_VERSION
+            {
+                incompatible.push(id);
+            }
+        }
         Ok(Inventory {
             ledger: row.get(0),
             role: row.get(1),
             active: active.map(|a| a.activation_id),
+            open,
             incompatible,
         })
     }
@@ -352,9 +378,7 @@ impl Database {
         {
             return Err(Error::Incompatible);
         }
-        for binding in package.bindings.values() {
-            binding.policy()?;
-        }
+        let verified = InstalledPlan::restore(package)?;
         self.provider(false).await?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
@@ -407,6 +431,12 @@ impl Database {
             {
                 return Err(Error::Incompatible);
             }
+            tx.execute(
+                "UPDATE flow_exclusive_targets SET released_at=clock_timestamp()
+                WHERE activation_id=$1 AND released_at IS NULL",
+                &[&previous],
+            )
+            .await?;
         }
         let id = Uuid::new_v4();
         let record = activation::NewActivation {
@@ -437,6 +467,7 @@ impl Database {
             ],
         )
         .await?;
+        ownership::reserve(&tx, id, &verified, false).await?;
         if tx.commit().await.is_err() {
             drop(client);
             let fresh = self.client().await?;
@@ -491,5 +522,6 @@ pub struct Inventory {
     pub ledger: Uuid,
     pub role: String,
     pub active: Option<Uuid>,
+    pub open: Vec<Uuid>,
     pub incompatible: Vec<Uuid>,
 }
