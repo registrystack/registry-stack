@@ -1111,7 +1111,7 @@ jobs:
           cargo test --locked -p registry-flow-delivery --features receiver-test --test receiver
           cargo fmt --manifest-path crates/registry-flow/Cargo.toml --all --check
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --workspace
+          cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --features registry-flow/schema
 
       # These plan checks read the reports of the bregctl and documentsctl
       # built above, so the package run leaves them out.

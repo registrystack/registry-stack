@@ -2858,6 +2858,50 @@ formats:
     restrictingMembers: []
 
   # flow
+  - id: flow/runtime
+    product: flow
+    title: Registry Flow runtime configuration
+    files: [runtime.yaml]
+    syntax: yaml
+    audience: operator
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/runtime/v1alpha1
+      kind: FlowRuntimeConfig
+      checkedBy:
+        file: crates/registry-flow/src/runtime.rs
+        symbol: ENVELOPE
+    target:
+      apiVersion: id.registrystack.org/formats/flow/runtime/v1alpha1
+      kind: FlowRuntimeConfig
+    schema:
+      path: products/flow/generated/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/flow/runtime/runtime.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml --features schema --example flow-contracts -- --output products/flow/generated
+      driftCheck: crates/registry-flow/tests/contracts.rs
+    reader:
+      crate: registry-flow
+      file: crates/registry-flow/src/runtime.rs
+      function: load
+      type: RuntimeConfig
+    check: flow-runtime --posture development --runtime {file} capabilities
+    example: products/flow/examples/runtime/runtime.yaml
+    conformance:
+      requiredText: /institution
+      optionalText: none
+      integer: /sweepSeconds
+      boolean: none
+    securityMembers:
+      - pointer: /listener/bind
+        whenOmitted: refused
+      - pointer: /package/expectedDigest
+        whenOmitted: refused
+      - pointer: /clients/*/role
+        whenOmitted: refused
+      - pointer: /clients/*/scopes
+        whenOmitted: refused
+    restrictingMembers: [/clients/*/scopes]
   - id: flow/project
     product: flow
     title: Registry Flow project
