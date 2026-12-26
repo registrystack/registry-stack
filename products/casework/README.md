@@ -25,6 +25,8 @@ The [laboratory report example](examples/laboratory-report/README.md) also
 returns the report file, which needs a Document Store.
 The [office question example](examples/office-question/README.md) is one general
 policy for every question a procedure asks an office.
+The [permit review example](examples/municipal-review-cross-office/README.md)
+requires two independent office answers before approval.
 
 ## Start a development run
 

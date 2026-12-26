@@ -3491,6 +3491,41 @@
         ],
         "type": "object"
       },
+      "RequiredReviewAnswer": {
+        "additionalProperties": false,
+        "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/ContentDigest"
+          },
+          "expiresAfterSeconds": {
+            "description": "Accepted elapsed intervals, measured by the answer owner.",
+            "items": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "digest",
+          "outcome",
+          "expiresAfterSeconds"
+        ],
+        "type": "object"
+      },
       "ReviewAcceptance": {
         "additionalProperties": false,
         "description": "Admission metadata for either submission route. The recovery deadline\nbelongs to the creation receipt. Terminal retention starts at settlement.",
@@ -4877,6 +4912,18 @@
           "purpose": {
             "$ref": "#/components/schemas/ReviewPurpose"
           },
+          "requiredAnswers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RequiredReviewAnswer"
+            },
+            "description": "Independent answer policy IDs and exact result constraints.",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "type": "object"
+          },
           "resubmission": {
             "$ref": "#/components/schemas/ReviewResubmissionPolicy"
           },
@@ -4960,6 +5007,18 @@
           "purpose": {
             "$ref": "#/components/schemas/ReviewPurpose"
           },
+          "requiredAnswers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RequiredReviewAnswer"
+            },
+            "description": "Independent answer policy IDs and exact result constraints.",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "type": "object"
+          },
           "resubmission": {
             "$ref": "#/components/schemas/ReviewResubmissionPolicy"
           },
@@ -5002,6 +5061,11 @@
           {
             "const": "registry-casework-review-policy/v2",
             "description": "Holds only the queues, teams and access profiles the policy uses, and\nno work list settings.",
+            "type": "string"
+          },
+          {
+            "const": "registry-casework-review-policy/v3",
+            "description": "Binds the approval to independently authenticated answer policies.",
             "type": "string"
           }
         ]

@@ -960,6 +960,12 @@
           },
           "type": "array"
         },
+        "requiredAnswers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RequiredReviewAnswer"
+          },
+          "type": "object"
+        },
         "resubmission": {
           "$ref": "#/$defs/ExplainResubmission"
         },
@@ -1733,6 +1739,41 @@
         "operational-failure"
       ],
       "type": "string"
+    },
+    "RequiredReviewAnswer": {
+      "additionalProperties": false,
+      "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/ContentDigest"
+        },
+        "expiresAfterSeconds": {
+          "description": "Accepted elapsed intervals, measured by the answer owner.",
+          "items": {
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "outcome": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "digest",
+        "outcome",
+        "expiresAfterSeconds"
+      ],
+      "type": "object"
     },
     "ReviewCompletionDestinationPolicy": {
       "additionalProperties": false,

@@ -71,7 +71,7 @@ reviewPolicies:
       additionalProperties: false
       required: [site]
       properties:
-        site: {type: string, title: Is the site free?, enum: [free, occupied]}
+        site: {type: string, title: "Is the site free?", enum: [free, occupied]}
     outcomes:
       found:
         label: Send availability

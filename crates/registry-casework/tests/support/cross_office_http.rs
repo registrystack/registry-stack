@@ -364,3 +364,121 @@ async fn required_answers_check_owner_facts_before_review_and_keep_references_pr
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn an_ordinary_decision_rechecks_answer_retention_and_bounds_the_public_explanation() {
+    let idp = MockIdp::start().await;
+    let project = offices();
+    let (app, db) = municipal_router(&idp, &project).await;
+    let (client, server) = native_review_client(app).await;
+    let producer = worker(&idp);
+    let office = Offices {
+        idp,
+        client,
+        project,
+        producer,
+    };
+    let client = &office.client;
+    let auth = || CaseworkAuth::new(&office.producer, "producer");
+    let reviewer = officer(&office.idp, "permit-office");
+    let staff = || CaseworkAuth::new(&reviewer, "staff");
+    let mut request = office.request(&application(240), 345600, "found").await;
+    let fire: Uuid = serde_json::from_value(
+        snapshot(&mut request)["answers"]["fire_safety"]["requestId"].clone(),
+    )
+    .unwrap();
+    let request = request.request;
+    let digest = submission_digest("registry", "events", &request).unwrap();
+    let create = || {
+        client.create_or_recover_review_request(
+            auth(),
+            &request.requester_reference,
+            &request,
+            &digest,
+        )
+    };
+    let accepted = create().await.unwrap().value;
+    assert_eq!(create().await.unwrap().value, accepted);
+    let read = client
+        .review_acceptance(auth(), &accepted)
+        .await
+        .unwrap()
+        .value;
+    assert!(read.timed_binding().is_none());
+    let page = client
+        .review_tasks(staff(), &ReviewStaffingQuery::default())
+        .await
+        .unwrap()
+        .value;
+    let task = page
+        .items
+        .iter()
+        .find(|item| item.request_id == accepted.request_id)
+        .unwrap();
+    let held = client
+        .claim_review_task(staff(), task.task_id, task.revision, "claim")
+        .await
+        .unwrap()
+        .value;
+    // Inject retention loss only in this disposable schema. Both authorities
+    // actually answered, and the approval was already admitted and claimed.
+    let affected = db
+        .execute(
+            "WITH lost AS (UPDATE casework_review_results SET available_until=clock_timestamp()
+           WHERE request_id=$1 RETURNING available_until)
+         UPDATE casework_review_requests SET result_available_until=lost.available_until
+           FROM lost WHERE request_id=$1",
+            &[&fire],
+        )
+        .await
+        .unwrap();
+    assert_eq!(affected, 1);
+    let blocked = client
+        .decide_review_task(staff(), held.task_id, held.revision, "approve", &approve())
+        .await;
+    assert!(
+        matches!(
+            blocked,
+            Err(CaseworkClientError::Problem { status: 409, .. })
+        ),
+        "{blocked:?}"
+    );
+    assert!(matches!(
+        client.review_result(auth(), &accepted).await.unwrap(),
+        ReviewResultResponse::Pending { .. }
+    ));
+    let refuse = |n| ReviewTaskDecisionRequest {
+        decision: DecisionKind::Reject {
+            outcome: "rejected".into(),
+            reason: Some("Staff explanation".into()),
+            public_reason: Some("🟢".repeat(n)),
+            result: None,
+        },
+    };
+    assert!(client
+        .decide_review_task(
+            staff(),
+            held.task_id,
+            held.revision,
+            "too-long",
+            &refuse(129)
+        )
+        .await
+        .is_err());
+    client
+        .decide_review_task(staff(), held.task_id, held.revision, "refuse", &refuse(128))
+        .await
+        .unwrap();
+    let ReviewResultResponse::Available(result) =
+        client.review_result(auth(), &accepted).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.value.status, ReviewResultStatus::Rejected);
+    assert_eq!(result.value.public_reason, Some("🟢".repeat(128)));
+    assert!(!serde_json::to_string(&result.value)
+        .unwrap()
+        .contains("Staff explanation"));
+    assert_eq!(result.value.submission_digest, digest);
+    server.abort();
+}
