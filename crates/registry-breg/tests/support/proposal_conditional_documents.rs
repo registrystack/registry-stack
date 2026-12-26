@@ -679,7 +679,6 @@ async fn an_activation_judges_drafts_again_and_carries_what_was_submitted() {
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims("author", "zone-a"),
-        "submissions",
         |mutations| mutations,
         None,
     )
