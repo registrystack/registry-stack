@@ -81,7 +81,7 @@ pub const HUMAN_SOURCE_CREDENTIAL_CONTRACT: &str =
     registry_casework_core::HUMAN_SOURCE_CREDENTIAL_CONTRACT;
 
 pub use registry_casework_core::{
-    timed_submission_digest, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    timed_submission_digest, ReviewAcceptance, TimedReviewCancelResponse, TimedReviewCreateRequest,
     TimedReviewRequestAccepted, TimedReviewResult, TimedReviewResultStatus, REVIEW_EXPIRY_CONTRACT,
 };
 

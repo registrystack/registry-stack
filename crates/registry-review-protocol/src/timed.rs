@@ -128,3 +128,52 @@ impl TimedReviewResult {
         Ok(())
     }
 }
+
+#[must_use]
+pub fn review_acceptance_path(request_id: Uuid) -> String {
+    format!("{REVIEW_REQUESTS_PATH}/{request_id}/acceptance")
+}
+
+/// Admission metadata for either submission route. The recovery deadline
+/// belongs to the creation receipt. Terminal retention starts at settlement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewAcceptance {
+    pub accepted: ReviewRequestAccepted,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<DateTime<Utc>>,
+    pub recovery_deadline: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_until: Option<DateTime<Utc>>,
+}
+
+impl ReviewAcceptance {
+    pub fn timed_binding(&self) -> Option<TimedReviewRequestAccepted> {
+        Some(TimedReviewRequestAccepted {
+            accepted: self.accepted.clone(),
+            created_at: self.created_at,
+            due_at: self.due_at?,
+        })
+    }
+
+    pub fn check(&self) -> Result<(), ProtocolError> {
+        self.accepted.subject.check()?;
+        self.accepted.policy.check()?;
+        if self.accepted.request_id.is_nil() {
+            return Err(ProtocolError::Identifier);
+        }
+        if self.recovery_deadline <= self.created_at
+            || self
+                .available_until
+                .is_some_and(|until| until <= self.created_at)
+        {
+            return Err(ProtocolError::Availability);
+        }
+        if let Some(binding) = self.timed_binding() {
+            binding.check()?;
+        }
+        Ok(())
+    }
+}

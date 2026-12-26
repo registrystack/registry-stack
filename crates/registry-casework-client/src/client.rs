@@ -272,6 +272,23 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Read the creation receipt window separately from terminal retention.
+    pub async fn review_acceptance(
+        &self,
+        auth: CaseworkAuth<'_>,
+        expected: &ReviewRequestAccepted,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .acceptance(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                expected,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     pub async fn review_request(
         &self,
         auth: CaseworkAuth<'_>,

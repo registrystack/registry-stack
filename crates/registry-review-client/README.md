@@ -23,6 +23,16 @@ An initiator identity includes the claim name that supplied its value. The
 client validates that member as part of the request and submission digest; the
 provider decides whether it matches the producer's trusted binding.
 
+For a timed review call `create_or_recover_timed_request` with
+`timed_submission_digest` of the complete envelope and store the returned
+`TimedReviewRequestAccepted`. The client checks the producer header, interval,
+policy, subject and digest. `acceptance` reads an ordinary or timed creation
+receipt and any terminal availability bound. `timed_result` reads the retained
+winner. `settle_expiry` repeats the original timed acceptance so the provider
+can check its own clock. A returned result must match the binding and finish
+on the correct side of the deadline. A 410 means the evidence is unavailable.
+Use `cancel_timed_request` for a separately authorized withdrawal.
+
 `request_progress` performs one `GET` with `include=progress` and returns the
 optional bounded `ReviewProgressCode`. It refuses a response unless the full
 accepted request, subject, policy and submission digest match exactly, and it

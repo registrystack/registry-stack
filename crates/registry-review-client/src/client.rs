@@ -1,9 +1,9 @@
 use crate::PeerPolicy;
 use crate::TimedReviewResultResponse;
 use registry_review_protocol::{
-    review_expiry_path, timed_submission_digest, TimedReviewCancelResponse,
-    TimedReviewCreateRequest, TimedReviewRequestAccepted, TimedReviewResult,
-    TimedReviewResultStatus, TIMED_REVIEW_REQUESTS_PATH,
+    review_acceptance_path, review_expiry_path, timed_submission_digest, ReviewAcceptance,
+    TimedReviewCancelResponse, TimedReviewCreateRequest, TimedReviewRequestAccepted,
+    TimedReviewResult, TimedReviewResultStatus, TIMED_REVIEW_REQUESTS_PATH,
 };
 use std::fmt;
 use std::time::Duration;
@@ -118,6 +118,25 @@ struct TimedReviewRequestAcceptedWire {
     accepted: ResponseObject<ReviewRequestAcceptedWire>,
     created_at: String,
     due_at: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewAcceptanceWire {
+    accepted: ResponseObject<ReviewRequestAcceptedWire>,
+    created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    due_at: Option<String>,
+    recovery_deadline: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    available_until: Option<String>,
+}
+
+impl ClientResponse for ReviewAcceptance {
+    type Wire = ReviewAcceptanceWire;
+    fn from_wire(wire: Self::Wire) -> Result<Self, serde_json::Error> {
+        validate_wire(wire)
+    }
 }
 
 impl ClientResponse for TimedReviewRequestAccepted {
@@ -591,6 +610,28 @@ impl ReviewClient {
             ));
         }
         Ok(ReviewComplete { value, trace_id })
+    }
+
+    /// Read the provider's original clock and receipt bounds for either
+    /// submission route. Verify every element of the accepted binding.
+    pub async fn acceptance(
+        &self,
+        auth: ReviewAuth<'_>,
+        expected: &ReviewRequestAccepted,
+    ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
+        check_expected_request(expected)?;
+        let url = self.url_from_constant(&review_acceptance_path(expected.request_id))?;
+        let complete: ReviewComplete<ReviewAcceptance> = self
+            .send_json(self.authorized(self.http.get(url), &auth)?, StatusCode::OK)
+            .await?;
+        if complete.value.accepted != *expected || complete.value.check().is_err() {
+            return Err(protocol(
+                StatusCode::OK,
+                ReviewProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
     }
 
     pub async fn request(

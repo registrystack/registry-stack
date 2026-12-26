@@ -296,6 +296,10 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
             "/v1/review-policies/requested-kind",
             get(review_policy_fixture_response),
         )
+        .route(
+            "/v1/review-policies/returned-kind",
+            get(review_policy_fixture_response),
+        )
         .with_state(serde_json::to_value(snapshot).expect("snapshot JSON"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -314,6 +318,18 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
         client
             .review_policy(CaseworkAuth::new(&token, "staff"), "requested-kind")
             .await,
+        Err(CaseworkClientError::Protocol {
+            status: 200,
+            failure: CaseworkProtocolFailure::Body,
+            ..
+        })
+    ));
+    // A valid older policy can be used without a timer. It cannot certify
+    // an owner-enforced interval by itself.
+    let auth = || CaseworkAuth::new(&token, "staff");
+    client.review_policy(auth(), "returned-kind").await.unwrap();
+    assert!(matches!(
+        client.timed_review_policy(auth(), "returned-kind").await,
         Err(CaseworkClientError::Protocol {
             status: 200,
             failure: CaseworkProtocolFailure::Body,

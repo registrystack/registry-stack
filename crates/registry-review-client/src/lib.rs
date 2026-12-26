@@ -36,7 +36,7 @@ pub use registry_review_protocol::{
 pub use uuid::Uuid;
 
 pub use registry_review_protocol::{
-    timed_submission_digest, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    timed_submission_digest, ReviewAcceptance, TimedReviewCancelResponse, TimedReviewCreateRequest,
     TimedReviewRequestAccepted, TimedReviewResult, TimedReviewResultStatus, REVIEW_EXPIRY_CONTRACT,
 };
 

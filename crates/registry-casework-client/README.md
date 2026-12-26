@@ -8,6 +8,18 @@ A ReviewResult records the review outcome and grants no authority to mutate
 another product. It does not contain Base Registry
 Engine routes or policy authority.
 
+For a deadline, `timed_review_policy` verifies the provider capability and the
+policy closure. Check the exact approved pin. Submit the full interval and
+request via `create_or_recover_timed_review_request` and persist its
+`TimedReviewRequestAccepted` before consuming a result. `review_acceptance`
+reads the creation receipt window and any terminal retention date for timed
+and ordinary requests. `timed_review_result` reads evidence. A repeated
+`settle_review_expiry` asks the owner to check its clock under lock.
+Only `ReviewResultResponse::Available` with `TimedReviewResultStatus::Expired`
+proves a deadline ended the work. `ReviewResultResponse::Expired` means the
+evidence is gone. For a withdrawal use `cancel_timed_review_request` and
+check whether it won.
+
 Reviewer discovery accepts the optional `ReviewTaskOwnership::AssignedToMe`
 or `Unclaimed` filter. `supervisory_review_tasks` is a separate bounded view
 for current supervisors of served queues; its rows contain only task and

@@ -3461,3 +3461,34 @@ async fn timed_review_refuses_unbound_deadlines_and_misclassified_evidence() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn acceptance_requires_exact_id_and_separates_recovery_from_result_retention() {
+    let token = BearerToken::new("one-call-secret").unwrap();
+    let expected = expected_binding(Uuid::from_u128(7));
+    let now = "2026-09-18T23:59:00Z";
+    for (id, due, valid) in [
+        (7, None, true),
+        (7, Some("2026-09-19T00:00:00Z"), true),
+        (8, None, false),
+        (7, Some(now), false),
+    ] {
+        let wire = json!({"accepted":accepted_json(Uuid::from_u128(id)),"createdAt":now,
+            "dueAt":due,"recoveryDeadline":"2026-10-19T00:00:00Z"});
+        let app = Router::new().route(
+            "/v1/review-requests/{id}/acceptance",
+            get(move || async move { json_response(StatusCode::OK, wire) }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .acceptance(ReviewAuth::new(&token, "producer"), &expected)
+            .await;
+        assert_eq!(response.is_ok(), valid);
+        if let Ok(receipt) = response {
+            assert_eq!(receipt.value.due_at.is_some(), due.is_some());
+            assert!(receipt.value.available_until.is_none());
+            assert!(receipt.value.recovery_deadline > receipt.value.created_at);
+        }
+        server.abort();
+    }
+}
