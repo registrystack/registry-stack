@@ -1,0 +1,49 @@
+# Registry Flow offline checker
+
+The `flow` binary reads the native sources, checks the process and decision tables, simulates invented examples and writes a package for review. It can run with an empty home directory, without service credentials, a database or a network connection. A passing example is a simulation. Only the owning product can confirm an external effect.
+
+## Try a project
+
+From the repository root with Rust 1.95 and the locked dependencies available, run the following commands in a directory with room for new project and package directories.
+
+```sh
+cargo build --locked -p registry-flowctl
+FLOW="$(pwd)/target/debug/flow"
+"$FLOW" init quote --template quote
+"$FLOW" check quote --deny-warnings
+"$FLOW" test quote --format json
+"$FLOW" init permits --template permit
+"$FLOW" inspect permits
+"$FLOW" test permits
+"$FLOW" build permits --output reviewed
+```
+
+Record the returned `sha256:` digest with the independent approval. Use `flow verify reviewed --digest "$APPROVED_DIGEST"` to check the file inventory, recompile the native sources, compare the canonical plan and rerun the examples. The package includes its example inputs and provider exports. Use synthetic data only. Saving or building a draft has no live effect.
+
+The bundled projects in `products/flow/examples` include `blank`, `quote`, `notify`, `documents`, `permit`, `office` and `shared`. The additional `permit-timed` fixture intentionally fails with `flow.timer.capability` until the independently approved policy can enforce and confirm expiry.
+
+## Review a change
+
+Copy `permits` into a separate directory called `draft`. In `draft/decisions/fee_band.dmn`, change only the output of the rule with ID `standard` from `"higher"` to `"lower"`. Run `flow review draft --against permits`. The refusal still ends at `refused`, but both `fee.band` and `review.band` differ. Approval also changes `issue.band`. Review the changes before editing any expectations. A build with failed examples is refused.
+
+Run `flow inspect shared --format json` after creating the shared template. The `usedBy` list for `decision/fee_band` contains issuance and amendment tasks. The exception references `decision/frozen_fee` independently. Copy metadata records its source and version.
+
+Use `--format json` for machine output. Check, inspect and test share the checked plan, dependency objects, source diagnostics and simulated routes. The reader reports errors with exit code 1, command usage errors with 2 and output failures with 3. Generated schemas are in `products/flow/generated/authoring`.
+
+## Authoring and runtime boundaries
+
+- `flow.yaml` contains the project, process files, decisions, connection aliases, allowed machine callers and the service role. Request starts use a closed local JSON Schema under `contracts/requests` or a request from an installed provider. Event starts require authenticated source evidence from the host.
+- `processes/*.bpmn` contains one executable process per file. Use one start, typed tasks, exclusive splits and explicit merges, and named ends. Conditions require the definitions language `urn:registry:flow:condition:1` and BPMN formal expressions such as `review.status = "approved"`. The extension namespace is `urn:registry:flow:1`. The checked graph is acyclic. A single interrupting user-task timer accepts whole elapsed days, hours, minutes and seconds from one second to 365 days. Only verified terminal expiry takes the timer exit.
+- `decisions/*.dmn` contains UNIQUE tables. Each row combines tests by conjunction. Bounded integers, booleans and codes support exact literals, missing values and wildcards. Integers also support comparisons and intervals. Explicit null on the wire fails. Omit an optional field to test a missing value. Use canonical base-10 strings for integer domains extending beyond the interoperable JSON range and strings for fixed-scale decimals.
+- `contracts/providers/*.json` contains the exact reviewed exports. The installer must compare the original bytes with independently trusted digests. An origin group binds one actual producer. Nested origins follow its selected inputs. An optional origin trigger pin names the provider, version and exactly one event or request. An attached reference never grants access.
+- `examples/*.json` supplies input, simulated responses, optional clock advances and independent expectations. Every call, field, named end and public output is checked. Assert intermediate values by qualified name in `expect.values`. Optional `expect.disclosures` compares all recipients, purposes, settings, field names and verified initiator requirements. A simulated clock advance leaves the pending operation outstanding.
+- The worker verifies the package and calls `Plan::advance` with the admitted projection and confirmed observations. `Plan::invocation` formats the next business call. The host retains verified actors, destinations and evidence separately and rechecks authority at each dispatch or lookup. Never publish full replay state, example payloads or credentials in logs or progress responses.
+
+## Bounds and tests
+
+The reader accepts up to 512 files, 1 MiB per source and 24 MiB in total, with at most 64 processes. XML allows 16,384 nodes and depth 32. DTDs, external entities, processing instructions, unknown executable extensions and symbolic links are refused. Each process permits up to 256 steps, 512 routes, 1,024 available fields and 16,384 eligible source choices. A table permits one to eight input columns, up to 256 rows and 128 output codes. Proof checks at most 16,384 domain partitions and one million comparisons per table use. Exact interval boundaries and missing-value cases supply witnesses for a gap or overlap.
+
+```sh
+cargo test --locked --all-features -p registry-flow-core -p registry-flowctl
+cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+```

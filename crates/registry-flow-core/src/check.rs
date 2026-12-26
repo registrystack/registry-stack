@@ -123,6 +123,18 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             {
                 return Err(problem("operation.recovery",name,"The retry policy lacks a sufficient recovery guarantee.","Keep the attempt budget within the evidence window and require owner-side late arrival protection before replay."));
             }
+            if let Some((field, _)) = op
+                .outputs
+                .iter()
+                .find(|(k, f)| field_name(k) && !f.well_formed())
+            {
+                return Err(problem(
+                    "provider.field",
+                    &format!("{name}.{field}"),
+                    "The exported output type and its constraints disagree.",
+                    "Refresh the provider export and check the consuming mappings.",
+                ));
+            }
             if !valid_settings(&op.settings)
                 || !op
                     .origins
@@ -178,6 +190,12 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         }
     }
     Ok(())
+}
+
+struct CheckedCall<'a> {
+    fields: &'a Fields,
+    initiator: Option<String>,
+    evidence: Vec<String>,
 }
 
 impl Plan {
@@ -407,12 +425,12 @@ impl Plan {
         Ok(())
     }
 
-    fn check_call(
-        &self,
+    fn check_call<'a>(
+        &'a self,
         p: &Process,
         step: &Step,
         fields: &Fields,
-    ) -> Checked<(Fields, Option<String>)> {
+    ) -> Checked<CheckedCall<'a>> {
         let id = &step.id;
         let op = self.operation(step).ok_or_else(|| missing(id))?;
         let alias = step.reference.split_once('.').unwrap().0;
@@ -493,7 +511,16 @@ impl Plan {
         } else {
             None
         };
-        Ok((op.outputs.clone(), initiator))
+        let evidence = op
+            .requires
+            .iter()
+            .map(|o| format!("{}.{}", groups[o.group.as_str()], o.field))
+            .collect();
+        Ok(CheckedCall {
+            fields: &op.outputs,
+            initiator,
+            evidence,
+        })
     }
 
     fn check_decision(&self, step: &Step, fields: &Fields) -> Checked<Fields> {
@@ -634,12 +661,15 @@ impl Plan {
                 return Err(graph(&id));
             }
             let mut hidden = None;
+            let mut evidence = Vec::new();
             let outputs = match step.kind {
                 Kind::Event | Kind::Request => p.input.clone(),
                 Kind::Decide => self.check_decision(step, &state)?,
                 Kind::Service | Kind::User => {
-                    let (fields, initiator) = self.check_call(p, step, &state)?;
-                    hidden = initiator;
+                    let checked = self.check_call(p, step, &state)?;
+                    hidden = checked.initiator;
+                    evidence = checked.evidence;
+                    let fields = checked.fields;
                     if let Some(timer) = p.timers.get(&id) {
                         queue.push_back((timer.id.clone(), state.clone()));
                     }
@@ -656,7 +686,7 @@ impl Plan {
                             return Err(graph(&id));
                         }
                     }
-                    fields
+                    fields.clone()
                 }
                 Kind::End => {
                     for (name, map) in &step.inputs {
@@ -703,6 +733,11 @@ impl Plan {
             let step = p.steps.get_mut(&id).unwrap();
             step.initiator = hidden;
             step.eligible_inputs = eligible_inputs;
+            step.evidence_sources = evidence;
+            step.exit_codes = exits
+                .into_iter()
+                .map(|(edge, (_, codes))| (edge, codes))
+                .collect();
         }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));

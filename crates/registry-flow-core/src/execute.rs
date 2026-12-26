@@ -299,6 +299,16 @@ impl FlowExample {
     fn simulate(&self, plan: &Plan) -> Checked<Progress> {
         let mut p = plan.advance(&self.process, &self.input, &self.responses)?;
         let process = &plan.processes[self.process.as_str()];
+        // Only project explicitly asserted simulated observations. The live
+        // replay API never copies arbitrary receipts into its value report.
+        for key in self.expect.values.keys() {
+            if let Some(value) = key
+                .split_once('.')
+                .and_then(|(id, field)| self.responses.get(id)?.get(field))
+            {
+                p.values.insert(key.clone(), value.clone());
+            }
+        }
         let mut previous = 0;
         let mut seconds = 0u32;
         if self.clock.len() > 64 {
@@ -377,7 +387,31 @@ impl FlowExample {
         }
         for (k, v) in &expect.values {
             if p.values.get(k) != Some(v) {
-                errors.push(difference(k, Some(v), p.values.get(k), true))
+                let derived = k
+                    .split_once('.')
+                    .is_some_and(|(id, _)| p.rule.contains_key(id));
+                errors.push(difference(k, Some(v), p.values.get(k), derived))
+            }
+        }
+        if let Some(disclosures) = &expect.disclosures {
+            for id in disclosures
+                .keys()
+                .chain(p.disclosures.keys())
+                .collect::<BTreeSet<_>>()
+            {
+                let a = disclosures.get(id).map(|d| json!(d));
+                let b = p.disclosures.get(id);
+                match (a.as_ref(), b) {
+                    (Some(expected), Some(actual)) => {
+                        compare_map(id, expected, actual, &BTreeSet::new(), &mut errors)
+                    }
+                    _ => errors.push(difference(
+                        &format!("{id}.disclosure"),
+                        a.as_ref(),
+                        b,
+                        false,
+                    )),
+                }
             }
         }
         compare_map(
@@ -414,7 +448,12 @@ impl FlowExample {
             let codes = process.steps[at]
                 .inputs
                 .iter()
-                .filter(|(_, mapping)| mapping.source().is_some_and(|s| p.values.contains_key(s)))
+                .filter(|(_, mapping)| {
+                    mapping
+                        .source()
+                        .and_then(|s| s.split_once('.'))
+                        .is_some_and(|(id, _)| p.rule.contains_key(id))
+                })
                 .map(|(name, _)| format!("{at}.{name}"))
                 .collect();
             compare_map(at, &a.values, &b.values, &codes, &mut errors);

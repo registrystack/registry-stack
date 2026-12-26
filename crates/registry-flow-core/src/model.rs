@@ -305,6 +305,20 @@ pub enum Pending {
     Waiting,
     Queued,
 }
+/// Independent disclosure assertion in an example. Field order is stable
+/// because the checked projection is built from ordered mapping keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Disclosure {
+    pub operation: String,
+    pub recipient: LocalId,
+    pub purpose: LocalId,
+    pub settings: Settings,
+    pub fields: UniqueList<String>,
+    pub verified_initiator: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -314,6 +328,8 @@ pub struct Expectation {
     #[serde(default)]
     pub values: Index<Value>,
     pub calls: Vec<Call>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disclosures: Option<Index<Disclosure>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<Vec<String>>,
     pub end: LocalId,
@@ -383,6 +399,10 @@ pub struct Step {
     /// No role in the executable plan or in package identity.
     #[serde(skip)]
     pub(crate) eligible_inputs: Index<Vec<String>>,
+    #[serde(skip)]
+    pub(crate) evidence_sources: Vec<String>,
+    #[serde(skip)]
+    pub(crate) exit_codes: Index<UniqueList<LocalId>>,
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

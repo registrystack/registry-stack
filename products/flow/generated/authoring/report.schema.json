@@ -1021,6 +1021,15 @@
           },
           "type": "object"
         },
+        "expectations": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "processes": {
           "additionalProperties": {
             "x-registry-passthrough": "Projected values are checked against the referenced contract."
@@ -1040,6 +1049,7 @@
         "processes",
         "contracts",
         "examples",
+        "expectations",
         "copies",
         "changes"
       ],

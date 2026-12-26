@@ -6,6 +6,29 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 impl Process {
+    pub(crate) fn invalid_consumers<'a>(
+        &'a self,
+        alias: &'a str,
+        contract: &'a crate::FlowProvider,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.steps.values().flat_map(move |step| {
+            step.inputs.iter().filter_map(move |(port, mapping)| {
+                let (id, field) = mapping.source()?.split_once('.')?;
+                let producer = self.steps.get(id)?;
+                let (owner, operation) = producer.reference.split_once('.')?;
+                if alias != owner || !matches!(producer.kind, Kind::Service | Kind::User) {
+                    return None;
+                }
+                let op = contract
+                    .operations
+                    .get(operation)?
+                    .iter()
+                    .find(|op| op.settings == producer.settings)?;
+                (!op.outputs.get(field)?.well_formed()).then_some((step.id.as_str(), port.as_str()))
+            })
+        })
+    }
+
     fn producers<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a str> {
         let tests = step.outgoing.iter().filter_map(|edge| {
             self.routes[edge]
@@ -17,6 +40,7 @@ impl Process {
             .values()
             .filter_map(Mapping::source)
             .chain(step.initiator.as_deref())
+            .chain(step.evidence_sources.iter().map(String::as_str))
             .chain(tests)
             .filter_map(|s| s.split_once('.').map(|(producer, _)| producer))
     }
@@ -62,8 +86,8 @@ impl Process {
 
 impl Project {
     /// Project-scoped dependency graph. Each key is stable across a relabel.
-    /// Field references use the producer ID, excluding grants and copied-from
-    /// metadata, which do not make an independent copy a live consumer.
+    /// Field and evidence references use the checked producer. Copy metadata
+    /// does not make an independent copy a live consumer.
     pub fn objects(&self) -> Index<Value> {
         let mut objects = Index::new();
         for (alias, c) in &self.plan.contracts {
@@ -135,12 +159,16 @@ impl Project {
                         item["origins"] = json!(op.origins);
                         item["outputs"] = json!(op.outputs);
                         item["evidence"] = json!(op.requires);
+                        item["evidenceSources"] = json!(step.evidence_sources);
                         item["recovery"] = json!(op.recovery);
                     }
                 }
                 let mut exits = Index::new();
                 for edge in &step.outgoing {
-                    let route = &p.routes[edge];
+                    let mut route = json!(p.routes[edge]);
+                    if let Some(codes) = step.exit_codes.get(edge) {
+                        route["covers"] = json!(codes);
+                    }
                     exits.insert(edge.clone(), route);
                 }
                 item["exits"] = json!(exits);
