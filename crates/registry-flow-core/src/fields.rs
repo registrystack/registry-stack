@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+use crate::{problem, Basis, Checked, Field, Fields, Index, Type};
+use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
+use serde::Deserialize;
+use serde_json::Value;
+use time::{
+    format_description::well_known::Rfc3339, macros::format_description, Date, OffsetDateTime,
+};
+
+const EXACT: i64 = 9_007_199_254_740_991;
+
+pub(crate) fn field_name(s: &str) -> bool {
+    s.len() <= 64
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+pub(crate) fn local(s: &str) -> bool {
+    LocalId::new(s).is_ok()
+}
+
+pub(crate) fn qualified(s: &str) -> bool {
+    s.split_once('.').is_some_and(|(a, b)| local(a) && local(b))
+}
+
+pub(crate) fn integer(s: &str) -> Option<i64> {
+    s.parse::<i64>().ok().filter(|x| x.to_string() == s)
+}
+
+fn decimal(s: &str, scale: u32) -> bool {
+    let v = s.strip_prefix('-').unwrap_or(s);
+    let (a, b) = v.split_once('.').unwrap_or((v, ""));
+    !a.is_empty()
+        && s.len() <= 64
+        && (a == "0" || !a.starts_with('0'))
+        && (scale > 0) == v.contains('.')
+        && b.len() == scale as usize
+        && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+}
+
+impl Field {
+    pub(crate) fn bounds(&self) -> Option<(i64, i64)> {
+        match (
+            self.minimum,
+            self.maximum,
+            &self.minimum_text,
+            &self.maximum_text,
+        ) {
+            (Some(a), Some(b), None, None) if a >= -EXACT && b <= EXACT && a <= b => Some((a, b)),
+            (None, None, Some(a), Some(b)) => {
+                let (a, b) = (integer(a)?, integer(b)?);
+                (a <= b && (a < -EXACT || b > EXACT)).then_some((a, b))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn well_formed(&self) -> bool {
+        let numeric = self.minimum.is_some()
+            || self.maximum.is_some()
+            || self.minimum_text.is_some()
+            || self.maximum_text.is_some();
+        let k = self.kind;
+        (k == Type::Integer) == numeric
+            && (!numeric || self.bounds().is_some())
+            && (k == Type::String) == self.maximum_length.is_some()
+            && (!self.allow_empty || k == Type::String)
+            && (k == Type::Decimal) == self.scale.is_some()
+            && (k == Type::Code) != self.codes.is_empty()
+            && self.codes.len() <= 128
+    }
+
+    pub(crate) fn number(&self, v: &Value) -> Option<i64> {
+        if self.minimum_text.is_some() {
+            integer(v.as_str()?)
+        } else {
+            v.as_i64()
+        }
+    }
+
+    pub fn accepts(&self, v: &Value) -> bool {
+        let string = v.as_str().unwrap_or_default();
+        match self.kind {
+            Type::Integer => self
+                .bounds()
+                .zip(self.number(v))
+                .is_some_and(|((a, b), i)| (a..=b).contains(&i)),
+            Type::Boolean => v.is_boolean(),
+            Type::Reference => {
+                !string.trim().is_empty()
+                    && string.len() <= 512
+                    && !string.chars().any(char::is_control)
+            }
+            Type::String => {
+                v.is_string()
+                    && (!string.is_empty() || self.allow_empty)
+                    && self
+                        .maximum_length
+                        .is_some_and(|m| string.chars().count() <= m.get() as usize)
+            }
+            Type::Code => self.codes.iter().any(|c| c.as_str() == string),
+            Type::Decimal => self.scale.is_some_and(|scale| decimal(string, scale.get())),
+            Type::Date => {
+                string.len() == 10
+                    && Date::parse(string, format_description!("[year]-[month]-[day]")).is_ok()
+            }
+            Type::Instant => {
+                string.ends_with('Z') && OffsetDateTime::parse(string, &Rfc3339).is_ok()
+            }
+        }
+    }
+
+    pub(crate) fn accepts_type(&self, source: &Field) -> bool {
+        self.kind == source.kind
+            && (self.optional || !source.optional)
+            && (source.basis != Basis::Proposed || self.basis == Basis::Proposed)
+            && match self.kind {
+                Type::String => {
+                    source.maximum_length <= self.maximum_length
+                        && (self.allow_empty || !source.allow_empty)
+                }
+                Type::Integer => {
+                    self.minimum_text.is_some() == source.minimum_text.is_some()
+                        && self
+                            .bounds()
+                            .zip(source.bounds())
+                            .is_some_and(|((a, b), (x, y))| a <= x && y <= b)
+                }
+                Type::Decimal => self.scale == source.scale,
+                Type::Code => source.codes.iter().all(|code| self.codes.contains(code)),
+                _ => true,
+            }
+    }
+    pub(crate) fn literal(&self, s: &str) -> Option<Value> {
+        let v = match self.kind {
+            Type::Integer if self.minimum_text.is_none() => Value::from(integer(s)?),
+            Type::Boolean => Value::Bool(s.parse().ok()?),
+            _ => Value::from(s),
+        };
+        (self.constant && self.accepts(&v)).then_some(v)
+    }
+}
+
+/// Validate the complete projection, including the absence of fields restricted
+/// to another result. Never return response values in a diagnostic.
+pub(crate) fn validate(fields: &Fields, v: &Value, step: &str) -> Checked<()> {
+    let error = |field: &str| {
+        problem(
+            "value.invalid",
+            field,
+            "A field is missing, unexpected or outside its declared type.",
+            "Supply exactly the fields permitted by this result and their declared types.",
+        )
+    };
+    let obj = v.as_object().ok_or_else(|| error(step))?;
+    if obj.keys().any(|k| !fields.contains_key(k)) {
+        return Err(error(step));
+    }
+    for (name, field) in fields {
+        let active = field.on.is_empty()
+            || field
+                .on
+                .iter()
+                .any(|c| v.get("status").and_then(Value::as_str) == Some(c.as_str()));
+        if !match obj.get(name) {
+            None => !active || field.optional,
+            Some(v) => active && field.accepts(v),
+        } {
+            return Err(error(&format!("{step}.{name}")));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct RequestSchema {
+    #[serde(rename = "$schema")]
+    schema: String,
+    #[serde(rename = "type")]
+    kind: String,
+    properties: Index<Property>,
+    #[serde(default)]
+    required: UniqueList<String>,
+    additional_properties: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Property {
+    #[serde(rename = "type")]
+    kind: String,
+    minimum: Option<i64>,
+    maximum: Option<i64>,
+    min_length: Option<BoundedU32<0, 1>>,
+    max_length: Option<BoundedU32<1, 65536>>,
+    format: Option<String>,
+    #[serde(rename = "enum", default)]
+    codes: UniqueList<LocalId>,
+}
+
+impl RequestSchema {
+    pub(crate) fn into_fields(self) -> Checked<Fields> {
+        let invalid = || {
+            problem(
+                "request.schema",
+                "",
+                "The request is outside the supported closed JSON Schema profile.",
+                "Declare a closed object with bounded typed properties.",
+            )
+        };
+        if self.schema != "https://json-schema.org/draft/2020-12/schema"
+            || self.kind != "object"
+            || self.additional_properties
+            || self
+                .required
+                .iter()
+                .any(|k| !self.properties.contains_key(k))
+            || self.properties.len() > 128
+        {
+            return Err(invalid());
+        }
+        let mut fields = Fields::new();
+        for (k, v) in self.properties {
+            let kind = match (v.kind.as_str(), v.format.as_deref(), v.codes.is_empty()) {
+                ("string", None, true) => Type::String,
+                ("string", None, false) => Type::Code,
+                ("integer", None, true) => Type::Integer,
+                ("boolean", None, true) => Type::Boolean,
+                ("string", Some("date"), true) => Type::Date,
+                ("string", Some("date-time"), true) => Type::Instant,
+                _ => return Err(invalid()),
+            };
+            let field = Field {
+                kind,
+                minimum: v.minimum,
+                maximum: v.maximum,
+                maximum_length: v.max_length,
+                allow_empty: kind == Type::String && v.min_length.is_none_or(|m| m.get() == 0),
+                optional: !self.required.contains(&k),
+                codes: v.codes,
+                ..Default::default()
+            };
+            if !field_name(&k)
+                || !field.well_formed()
+                || kind != Type::String && v.min_length.is_some()
+            {
+                return Err(invalid());
+            }
+            fields.insert(k, field);
+        }
+        Ok(fields)
+    }
+}

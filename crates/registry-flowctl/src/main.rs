@@ -1,1 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+use clap::{error::ErrorKind, Parser};
+use registry_cli_report::{install_panic_hook, json_requested, Identity, Report};
+use registry_flow_core::{load, load_sources, verify, Diagnostic};
+use registry_flowctl::{command, Action, Cli, Format};
+use registry_platform_buildinfo::DISPLAY_VERSION;
+use registry_platform_yaml::Diagnostic as Finding;
+use serde_json::{json, Value};
+use std::process::ExitCode;
 
+const ID: Identity = Identity {
+    binary: "flow",
+    api_version: "id.registrystack.org/formats/flow/report/v1alpha1",
+    kind: "FlowReport",
+    version: DISPLAY_VERSION,
+};
+const STARTERS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/starters.rs"));
+
+fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    match action {
+        Action::Init {
+            directory,
+            template,
+        } => {
+            let prefix = format!("{template}/");
+            let files = STARTERS
+                .iter()
+                .filter_map(|(name, data)| {
+                    name.strip_prefix(&prefix)
+                        .map(|name| (name.to_string(), data.to_vec()))
+                })
+                .collect();
+            let p = load_sources(files)?;
+            let errors = p.test().diagnostics;
+            if errors.is_empty() {
+                p.save_sources(&directory).map_err(|_| {
+                    vec![Finding::error(
+                        "flow.init.destination",
+                        "",
+                        "The destination could not be created.",
+                        "Choose a new or empty writable directory.",
+                    )
+                    .into()]
+                })?;
+                body["digest"] = json!(p.digest()?);
+            }
+            Ok(errors)
+        }
+        Action::Check { project } | Action::Test { project } => {
+            let p = load(project)?;
+            let r = p.test();
+            body["digest"] = json!(p.digest()?);
+            body["plan"] = json!(p.plan);
+            body["examples"] = json!(r.examples);
+            body["simulated"] = json!(true);
+            Ok(r.diagnostics)
+        }
+        Action::Build { project, output } => {
+            body["digest"] = json!(load(project)?.build(output)?);
+            Ok(Vec::new())
+        }
+        Action::Verify { directory, digest } => {
+            body["digest"] = json!(verify(directory, &digest)?.digest()?);
+            Ok(Vec::new())
+        }
+        Action::Review { project, against } => {
+            let p = load(project)?;
+            body["review"] = json!(p.review(&load(against)?));
+            Ok(p.test().diagnostics)
+        }
+    }
+}
+
+fn output(
+    json_output: bool,
+    command: &str,
+    mut body: Value,
+    diagnostics: Vec<Diagnostic>,
+    exit: u8,
+) -> ExitCode {
+    if json_output {
+        body["command"] = json!(command);
+        body["ok"] = json!(exit == 0);
+        body["status"] = json!(match exit {
+            0 => "complete",
+            1 => "domain-refusal",
+            2 => "usage-error",
+            _ => "operational-failure",
+        });
+        body["apiVersion"] = json!(ID.api_version);
+        body["kind"] = json!(ID.kind);
+        body["diagnostics"] = json!(diagnostics);
+        let report = Report::new(&body, DISPLAY_VERSION).expect("flow report");
+        if serde_json::to_writer(std::io::stdout().lock(), &report).is_err() {
+            return ExitCode::from(3);
+        }
+        println!();
+    } else {
+        if let Some(review) = body.get("review") {
+            println!("{}", serde_json::to_string_pretty(review).unwrap())
+        }
+        if let Some(examples) = body["examples"].as_object() {
+            for (file, p) in examples {
+                println!(
+                    "{file} (simulated) → {}",
+                    p["end"].as_str().unwrap_or("waiting")
+                )
+            }
+        }
+        if let Some(digest) = body["digest"].as_str() {
+            println!("{digest}")
+        }
+        for d in &diagnostics {
+            eprint!("{}", d.render_human())
+        }
+        println!("{} errors, 0 warnings", diagnostics.len());
+    }
+    ExitCode::from(exit)
+}
+fn main() -> ExitCode {
+    let json_output = json_requested(std::env::args_os());
+    install_panic_hook(ID, json_output);
+    let args = match Cli::try_parse() {
+        Ok(args) => args,
+        Err(e) if json_output && e.kind() == ErrorKind::DisplayHelp => {
+            let catalog = registry_cli_reference::binary_catalog(command(), DISPLAY_VERSION, None);
+            println!("{}", serde_json::to_string(&catalog).unwrap());
+            return ExitCode::SUCCESS;
+        }
+        Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => e.exit(),
+        Err(_) => {
+            return output(
+                true,
+                "flow",
+                json!({}),
+                vec![Finding::error(
+                    "flow.cli.usage",
+                    "",
+                    "The command is incomplete or invalid.",
+                    "Run flow help and check the arguments.",
+                )
+                .into()],
+                2,
+            )
+        }
+    };
+    let name = match args.action {
+        Action::Init { .. } => "init",
+        Action::Check { .. } => "check",
+        Action::Test { .. } => "test",
+        Action::Build { .. } => "build",
+        Action::Verify { .. } => "verify",
+        Action::Review { .. } => "review",
+    };
+    let mut body = json!({});
+    let diagnostics = run(args.action, &mut body).unwrap_or_else(|d| d);
+    let exit = u8::from(!diagnostics.is_empty());
+    output(args.format == Format::Json, name, body, diagnostics, exit)
+}

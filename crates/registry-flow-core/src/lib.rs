@@ -1,1 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Native Registry Flow sources and deterministic execution.
+//!
+//! The only input to an execution is a checked plan, an admitted start projection,
+//! and authoritative replies for this run. Neither timers nor an empty response
+//! imply an outcome. The caller owns identity, persistence and dispatch.
+mod check;
+mod decision;
+mod execute;
+mod fields;
+mod model;
+mod native;
+mod package;
+mod review;
+mod xml;
 
+pub use decision::{Decision, Rule};
+pub use execute::{Progress, TestReport};
+pub use model::*;
+pub use native::{load, load_sources, Project};
+pub use package::verify;
+pub use review::Review;
+
+use registry_platform_yaml::{Diagnostic as Finding, Source};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    #[serde(flatten)]
+    pub finding: Box<Finding>,
+    pub object_id: String,
+    pub field: String,
+    pub file: String,
+    pub examples: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<serde_json::Value>,
+}
+
+impl std::ops::Deref for Diagnostic {
+    type Target = Finding;
+    fn deref(&self) -> &Finding {
+        &self.finding
+    }
+}
+
+impl From<Finding> for Diagnostic {
+    fn from(finding: Finding) -> Self {
+        Self {
+            object_id: finding.artifact.clone().unwrap_or_default(),
+            file: finding
+                .source
+                .as_ref()
+                .map(|s| s.file.clone())
+                .unwrap_or_default(),
+            field: finding.path.clone(),
+            finding: Box::new(finding),
+            examples: Vec::new(),
+            counterexample: None,
+        }
+    }
+}
+
+impl Diagnostic {
+    fn at(mut self, file: &str) -> Self {
+        self.file = file.into();
+        self.finding.source = Some(Source {
+            file: file.into(),
+            line: None,
+            column: None,
+        });
+        self.finding.artifact = Some(
+            match file.rsplit('.').next() {
+                Some("bpmn") => "BPMN",
+                Some("dmn") => "DMN",
+                Some("json") if file.starts_with("examples/") => "FlowExample",
+                Some("json") => "FlowProvider",
+                _ => "FlowProject",
+            }
+            .into(),
+        );
+        self
+    }
+}
+
+fn problem(code: &str, field: &str, message: &str, fix: &str) -> Diagnostic {
+    let path = if field.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", field.replace('.', "/"))
+    };
+    let mut d = Diagnostic::from(Finding::error(format!("flow.{code}"), path, message, fix));
+    d.object_id = field.split('.').next().unwrap_or_default().into();
+    d.field = field.into();
+    d
+}
+type Checked<T> = Result<T, Diagnostic>;
+type Errors = Vec<Diagnostic>;

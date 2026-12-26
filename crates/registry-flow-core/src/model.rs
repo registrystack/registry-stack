@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+use crate::Decision;
+use registry_platform_yaml::{BoundedU32, LocalId, ProjectIdentity, UniqueList};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub type Index<T> = BTreeMap<String, T>;
+pub type Fields = Index<Field>;
+pub type Settings = Index<String>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlowProject {
+    pub project: ProjectIdentity,
+    pub processes: BTreeMap<LocalId, ProcessFile>,
+    #[serde(default)]
+    pub decisions: UniqueList<String>,
+    #[serde(default)]
+    pub connections: BTreeMap<LocalId, String>,
+    #[serde(default)]
+    pub copies: BTreeMap<LocalId, CopyOrigin>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CopyOrigin {
+    pub source: LocalId,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessFile {
+    /// Relative BPMN file in the project's processes directory.
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callers: Option<Callers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_service: Option<Service>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Callers {
+    pub machine: Machine,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub roles: UniqueList<LocalId>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub role: LocalId,
+    pub products: UniqueList<LocalId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlowProvider {
+    pub provider: String,
+    pub version: String,
+    #[serde(default)]
+    pub requests: Index<Trigger>,
+    #[serde(default)]
+    pub events: Index<Trigger>,
+    #[serde(default)]
+    pub operations: Index<Vec<Operation>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Trigger {
+    pub version: String,
+    pub fields: Fields,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Activity {
+    ReadRecord,
+    AskAnOffice,
+    RequestDecision,
+    RunRegistryAction,
+    NotifyASystem,
+    RenderDocument,
+    StoreDocument,
+    GrantDocumentAccess,
+    SendMessage,
+}
+impl Activity {
+    pub fn human(self) -> bool {
+        matches!(self, Self::AskAnOffice | Self::RequestDecision)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Operation {
+    pub activity: Activity,
+    pub recipient: LocalId,
+    pub purpose: LocalId,
+    #[serde(default)]
+    pub settings: Settings,
+    pub inputs: Fields,
+    pub outputs: Fields,
+    pub origins: Index<Origin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<Origin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_key: Option<String>,
+    #[serde(default)]
+    pub enforces_expiry: bool,
+    pub recovery: Recovery,
+}
+
+/// Repeated group names must bind the same task occurrence. A nested constraint
+/// follows a producer's actual input, not a value or a user-selected label.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub group: LocalId,
+    pub field: String,
+    #[serde(default)]
+    pub start: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<LocalId>,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub inputs: Index<Origin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Recovery {
+    pub method: Method,
+    pub protection: Protection,
+    pub maximum_attempts: BoundedU32<1, 100>,
+    pub retry_delay_seconds: BoundedU32<1, 86400>,
+    pub window_seconds: BoundedU32<1, 31536000>,
+    pub evidence_seconds: BoundedU32<1, 31536000>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Method {
+    Read,
+    Lookup,
+    Reconcile,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Protection {
+    None,
+    BusinessKey,
+    AcceptanceDeadline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+#[derive(Default)]
+pub enum Type {
+    #[default]
+    String,
+    Integer,
+    Boolean,
+    Decimal,
+    Code,
+    Date,
+    Instant,
+    Reference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Basis {
+    #[default]
+    Confirmed,
+    Derived,
+    Proposed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Field {
+    #[serde(rename = "type")]
+    pub kind: Type,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_length: Option<BoundedU32<1, 65536>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<BoundedU32<0, 18>>,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub allow_empty: bool,
+    #[serde(default)]
+    pub constant: bool,
+    #[serde(default)]
+    pub publish: bool,
+    #[serde(default)]
+    pub basis: Basis,
+    #[serde(default)]
+    pub codes: UniqueList<LocalId>,
+    #[serde(default)]
+    pub on: UniqueList<LocalId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FlowExample {
+    pub process: LocalId,
+    pub input: Value,
+    pub responses: Index<Value>,
+    pub expect: Expectation,
+    #[serde(default)]
+    pub clock: Vec<BoundedU32<1, 31536000>>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Expectation {
+    #[serde(default)]
+    pub rule: Index<String>,
+    #[serde(default)]
+    pub values: Index<Value>,
+    pub calls: Vec<Call>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<Vec<String>>,
+    pub end: LocalId,
+    pub output: Value,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Call {
+    pub step: String,
+    pub operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<String>,
+    pub values: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub profile: &'static str,
+    pub project: ProjectIdentity,
+    pub processes: Index<Process>,
+    pub decisions: Index<Decision>,
+    pub contracts: Index<FlowProvider>,
+    pub copies: Index<CopyOrigin>,
+    pub provider_digests: Index<String>,
+    pub(crate) local: Index<Fields>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Process {
+    pub id: String,
+    pub definition: ProcessFile,
+    pub start: String,
+    pub steps: Index<Step>,
+    pub routes: Index<Route>,
+    pub timers: Index<Timer>,
+    pub input: Fields,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: String,
+    pub label: String,
+    pub kind: Kind,
+    pub reference: String,
+    pub settings: Settings,
+    pub inputs: Index<Mapping>,
+    pub default: Option<String>,
+    pub outgoing: Vec<String>,
+    pub incoming: Vec<String>,
+    pub(crate) initiator: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Event,
+    Request,
+    User,
+    Service,
+    Decide,
+    Split,
+    Merge,
+    End,
+    Timer,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timer {
+    pub id: String,
+    pub seconds: u64,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Route {
+    pub id: String,
+    pub source: String,
+    pub target: String,
+    pub label: String,
+    pub condition: Option<Condition>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Condition {
+    pub field: String,
+    pub code: String,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mapping {
+    From(String),
+    Value(String),
+}
+impl Mapping {
+    pub(crate) fn source(&self) -> Option<&str> {
+        match self {
+            Self::From(f) => Some(f),
+            _ => None,
+        }
+    }
+}

@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: Apache-2.0
+use crate::{
+    check::check_provider,
+    decision,
+    fields::{local, qualified, RequestSchema},
+    problem, xml, Diagnostic, Errors, FlowExample, FlowProject, FlowProvider, Index, Kind, Plan,
+};
+use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
+use registry_platform_config::{read_project_check_acceptances, sha256_uri, AuthoredExpressions};
+use registry_platform_yaml::{
+    local_id_collision_diagnostics, ApiVersion, AuthoredId, Decoded, EnvelopeRule, Expect,
+    FormatSpec, Reader, Report, CHECK_ACCEPTANCES_FILE, MAXIMUM_DOCUMENT_BYTES,
+};
+use serde::de::DeserializeOwned;
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+macro_rules! format_spec {
+    ($kind:literal,$name:literal) => {
+        FormatSpec {
+            kind: $kind,
+            envelope: EnvelopeRule::ApiVersionKind {
+                api_versions: &[ApiVersion::current(concat!(
+                    "id.registrystack.org/formats/flow/",
+                    $name,
+                    "/v1alpha1"
+                ))],
+                retired_api_versions: &[],
+            },
+            removed_keys: &[],
+        }
+    };
+}
+pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project");
+pub const EXAMPLE_FORMAT: FormatSpec = format_spec!("FlowExample", "example");
+pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
+const JSON_SCHEMA: FormatSpec = FormatSpec {
+    kind: "JSONSchema",
+    envelope: EnvelopeRule::Exempt {
+        reason: "JSON Schema 2020-12",
+    },
+    removed_keys: &[],
+};
+const ROOT: &str = "flow.yaml";
+
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub plan: Plan,
+    pub examples: Index<FlowExample>,
+    pub(crate) sources: Index<Vec<u8>>,
+}
+
+impl Project {
+    pub fn sources(&self) -> &Index<Vec<u8>> {
+        &self.sources
+    }
+    /// Copy an inspected project only to a new or empty directory. No source
+    /// path is taken directly from a project reference during writing.
+    pub fn save_sources(&self, dir: &Path) -> std::io::Result<()> {
+        if dir.exists() {
+            if !fs::symlink_metadata(dir)?.is_dir() || fs::read_dir(dir)?.next().is_some() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+        } else {
+            fs::create_dir(dir)?
+        }
+        for (name, data) in &self.sources {
+            let target = dir.join(name);
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::File::create_new(target)?.write_all(data)?;
+        }
+        Ok(())
+    }
+}
+
+fn file_error(file: &str) -> Diagnostic {
+    problem("project.file","","The project contains an unreadable, missing, unreferenced or unsafe file.","Use regular files inside the project with their declared names and remove unrelated files.").at(file)
+}
+
+pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, Errors> {
+    let error = || vec![file_error(ROOT)];
+    if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return Err(error());
+    }
+    let mut files = Index::new();
+    let mut remaining = 32 * MAXIMUM_DOCUMENT_BYTES;
+    let mut todo = vec![root.to_path_buf()];
+    let mut entries = 0;
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(dir).map_err(|_| error())? {
+            entries += 1;
+            if entries > 512 {
+                return Err(error());
+            }
+            let e = e.map_err(|_| error())?;
+            let path = e.path();
+            let relative = path.strip_prefix(root).unwrap();
+            let name = relative.to_str().ok_or_else(error)?;
+            if relative.components().count() > 3 || name.len() > 256 || name.contains('\\') {
+                return Err(error());
+            }
+            let ty = e.file_type().map_err(|_| error())?;
+            if ty.is_dir() {
+                todo.push(path);
+                continue;
+            }
+            if !ty.is_file() {
+                return Err(error());
+            }
+            if package && registry_platform_config::package::is_envelope_file(name) {
+                continue;
+            }
+            let mut data = Vec::new();
+            let limit = if package && name == "plan.json" {
+                8 * MAXIMUM_DOCUMENT_BYTES
+            } else {
+                MAXIMUM_DOCUMENT_BYTES
+            };
+            fs::File::open(&path)
+                .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
+                .map_err(|_| error())?;
+            if data.len() > limit {
+                return Err(vec![Diagnostic::from(
+                    registry_platform_yaml::Diagnostic::error(
+                        "yaml.too-large",
+                        "",
+                        "This source exceeds the file size bound.",
+                        "Keep each project source within 1 MiB.",
+                    ),
+                )
+                .at(name)]);
+            }
+            remaining = remaining.checked_sub(data.len()).ok_or_else(error)?;
+            files.insert(name.to_owned(), data);
+        }
+    }
+    Ok(files)
+}
+
+pub fn load(path: impl AsRef<Path>) -> Result<Project, Errors> {
+    let path = path.as_ref();
+    let root = if path.file_name().is_some_and(|s| s == ROOT) {
+        path.parent()
+            .filter(|v| !v.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    } else {
+        path
+    };
+    let files = read_files(root, false)?;
+    load_sources(files).map_err(|mut errors| {
+        for d in &mut errors {
+            if let Some(source) = &mut d.finding.source {
+                source.file = root.join(&source.file).display().to_string()
+            }
+        }
+        errors
+    })
+}
+
+fn report(r: Report) -> Errors {
+    r.into_diagnostics()
+        .into_iter()
+        .map(Diagnostic::from)
+        .collect()
+}
+
+fn decode<T: DeserializeOwned>(
+    file: &str,
+    bytes: &[u8],
+    spec: &FormatSpec,
+) -> Result<Decoded<T>, Errors> {
+    let decoded = Reader::new(file)
+        .with_hook(&mut AuthoredExpressions)
+        .decode::<T>(bytes, &Expect::one(spec))
+        .map_err(report)?;
+    if file.ends_with(".json") {
+        parse_json_strict_within(
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
+            ParseLimits {
+                memory: 16 * MAXIMUM_DOCUMENT_BYTES,
+                depth: 128,
+            },
+        )
+        .map_err(|_| {
+            vec![problem(
+                "project.json",
+                "",
+                "The document is not bounded strict JSON.",
+                "Use a single JSON object with unique keys and exact numbers.",
+            )
+            .at(file)]
+        })?;
+    }
+    Ok(decoded)
+}
+fn named(file: &str, folder: &str, suffix: &str) -> bool {
+    file.strip_prefix(folder)
+        .and_then(|s| s.strip_suffix(suffix))
+        .is_some_and(local)
+}
+fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
+    files
+        .get(name)
+        .and_then(|data| std::str::from_utf8(data).ok())
+        .ok_or_else(|| vec![file_error(name)])
+}
+
+/// Check an in-memory editor snapshot. File names are project relative and all
+/// references resolve against these bytes alone. No filesystem access occurs.
+pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
+    let fail = || vec![file_error(ROOT)];
+    if files.len() > 512
+        || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
+        || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
+    {
+        return Err(fail());
+    }
+    let decoded = decode::<FlowProject>(ROOT, files.get(ROOT).ok_or_else(fail)?, &PROJECT_FORMAT)?;
+    let manifest = decoded.value;
+    if manifest.project.version.is_empty()
+        || manifest.project.version.len() > 128
+        || manifest.processes.is_empty()
+        || manifest.processes.len() > 64
+    {
+        return Err(fail());
+    }
+    for (group, ids) in [
+        ("processes", manifest.processes.keys().collect::<Vec<_>>()),
+        (
+            "connections",
+            manifest.connections.keys().collect::<Vec<_>>(),
+        ),
+    ] {
+        let keys: Vec<_> = ids.iter().map(|id| format!("/{group}/{id}")).collect();
+        let authored: Vec<_> = ids
+            .iter()
+            .zip(&keys)
+            .map(|(id, k)| AuthoredId::at_key(id, k))
+            .collect();
+        let collisions =
+            local_id_collision_diagnostics(&decoded.document, "flow.project.collision", &authored);
+        if !collisions.is_empty() {
+            return Err(collisions.into_iter().map(Diagnostic::from).collect());
+        }
+    }
+    let mut consumed = BTreeSet::from([ROOT.to_string()]);
+    let mut plan = Plan {
+        profile: "registry-flow/v1alpha1",
+        project: manifest.project,
+        processes: Index::new(),
+        decisions: Index::new(),
+        contracts: Index::new(),
+        local: Index::new(),
+        provider_digests: Index::new(),
+        copies: manifest
+            .copies
+            .into_iter()
+            .map(|(id, c)| (id.to_string(), c))
+            .collect(),
+    };
+    let mut examples = Index::new();
+    for (name, bytes) in &files {
+        if named(name, "examples/", ".json") {
+            let e = decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value;
+            if !manifest.processes.contains_key(&e.process) {
+                return Err(vec![file_error(name)]);
+            }
+            examples.insert(name.clone(), e);
+            consumed.insert(name.clone());
+        } else if name == CHECK_ACCEPTANCES_FILE {
+            read_project_check_acceptances(name, bytes).map_err(report)?;
+            consumed.insert(name.clone());
+        }
+    }
+    for (alias, provider) in manifest.connections {
+        if !qualified(&provider) || alias.as_str() == "local" {
+            return Err(fail());
+        }
+        let name = format!("contracts/providers/{provider}.json");
+        if !consumed.insert(name.clone()) {
+            return Err(fail());
+        }
+        let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
+        let contract = decode::<FlowProvider>(&name, bytes, &PROVIDER_FORMAT)?.value;
+        if contract.provider != provider || contract.version.is_empty() {
+            return Err(vec![file_error(&name)]);
+        }
+        check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+        plan.provider_digests
+            .insert(alias.to_string(), sha256_uri(bytes));
+        plan.contracts.insert(alias.to_string(), contract);
+    }
+    for name in manifest.decisions {
+        if !named(&name, "decisions/", ".dmn") {
+            return Err(fail());
+        }
+        consumed.insert(name.clone());
+        let d = decision::read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
+        if plan.decisions.insert(d.id.clone(), d).is_some() {
+            return Err(vec![file_error(&name)]);
+        }
+    }
+    for (key, origin) in &plan.copies {
+        if !plan.decisions.contains_key(key)
+            || key == origin.source.as_str()
+            || origin.version.is_empty()
+        {
+            return Err(fail());
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut diagnostics = Vec::new();
+    for (key, decl) in manifest.processes {
+        if !named(&decl.file, "processes/", ".bpmn") || !consumed.insert(decl.file.clone()) {
+            return Err(fail());
+        }
+        let mut p =
+            xml::process(text(&files, &decl.file)?, &decl).map_err(|d| vec![d.at(&decl.file)])?;
+        if p.id != key.as_str() {
+            return Err(vec![file_error(&decl.file)]);
+        }
+        if let Some(request) = p.steps[&p.start].reference.strip_prefix("local.") {
+            let name = format!("contracts/requests/{request}.schema.json");
+            if consumed.insert(name.clone()) {
+                let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
+                let fields = decode::<RequestSchema>(&name, bytes, &JSON_SCHEMA)?
+                    .value
+                    .into_fields()
+                    .map_err(|d| vec![d.at(&name)])?;
+                plan.local.insert(request.into(), fields);
+            }
+        }
+        for step in p.steps.values().filter(|s| s.kind == Kind::Decide) {
+            used.insert(step.reference.clone());
+        }
+        if let Err(mut d) = plan.check_process(&mut p) {
+            if d.file.is_empty() {
+                d = d.at(&decl.file)
+            }
+            d.examples = examples
+                .iter()
+                .filter(|(_, e)| e.process == key)
+                .map(|(name, _)| name.clone())
+                .collect();
+            diagnostics.push(d);
+        }
+        plan.processes.insert(p.id.clone(), p);
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    if plan.decisions.keys().any(|id| !used.contains(id)) || consumed.len() != files.len() {
+        return Err(fail());
+    }
+    Ok(Project {
+        plan,
+        examples,
+        sources: files,
+    })
+}

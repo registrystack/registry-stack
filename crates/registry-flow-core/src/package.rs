@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+use crate::{load_sources, native::read_files, problem, Diagnostic, Errors, Index, Project};
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::package::{
+    plan_package, verify_package, write_package, PackageLimits,
+};
+use std::path::Path;
+
+const FIX:&str="Rebuild the approved Flow project with flow build and verify its independently approved digest.";
+fn error() -> Diagnostic {
+    problem(
+        "package.invalid",
+        "",
+        "Package inventory, compiled plan or approved digest mismatch.",
+        FIX,
+    )
+}
+fn limits() -> PackageLimits {
+    PackageLimits {
+        max_files: 515,
+        max_file_bytes: 8 * 1_048_576,
+        max_total_bytes: 32 * 1_048_576,
+        max_depth: 3,
+        max_path_bytes: 256,
+    }
+}
+impl Project {
+    fn files(&self) -> Result<Index<Vec<u8>>, Errors> {
+        let mut files = self.sources.clone();
+        let plan = serde_json::to_value(&self.plan).map_err(|_| vec![error()])?;
+        files.insert(
+            "plan.json".into(),
+            canonicalize_json(&plan).map_err(|_| vec![error()])?,
+        );
+        Ok(files)
+    }
+    pub fn digest(&self) -> Result<String, Errors> {
+        plan_package(
+            Path::new("."),
+            &self.files()?,
+            Some(&self.plan.project.version),
+            &limits(),
+            FIX,
+        )
+        .map_err(|_| vec![error()])
+    }
+    pub fn build(&self, directory: impl AsRef<Path>) -> Result<String, Errors> {
+        let failures = self.test().diagnostics;
+        if !failures.is_empty() {
+            return Err(failures);
+        }
+        let result = write_package(
+            directory.as_ref(),
+            &self.files()?,
+            Some(&self.plan.project.version),
+            &limits(),
+            FIX,
+        )
+        .map_err(|_| vec![error()])?;
+        Ok(result.digest().into())
+    }
+}
+
+/// Check the disk inventory, then separately compare the plan and all bytes
+/// consumed by the reader. A caller must supply the approval independently.
+pub fn verify(directory: impl AsRef<Path>, approved_digest: &str) -> Result<Project, Errors> {
+    let dir = directory.as_ref();
+    let fail = || vec![error()];
+    let verified = verify_package(dir, &limits(), FIX).map_err(|_| fail())?;
+    if verified.digest() != approved_digest {
+        return Err(fail());
+    }
+    let mut files = read_files(dir, true)?;
+    let plan = files.remove("plan.json").ok_or_else(fail)?;
+    let project = load_sources(files)?;
+    if project.files()?.get("plan.json") != Some(&plan) || project.digest()? != approved_digest {
+        return Err(fail());
+    }
+    let findings = project.test().diagnostics;
+    if !findings.is_empty() {
+        return Err(findings);
+    }
+    Ok(project)
+}

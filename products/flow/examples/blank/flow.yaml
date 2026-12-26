@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: blank, version: "1"}
+processes:
+  request:
+    file: processes/request.bpmn
+    callers: {machine: {roles: [intake]}}

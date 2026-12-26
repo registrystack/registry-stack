@@ -1,0 +1,10 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:request">
+  <process id="request" isExecutable="true">
+    <startEvent id="start" name="Request received">
+      <extensionElements><flow:request ref="local.request"/></extensionElements>
+    </startEvent>
+    <endEvent id="received" name="Received"/>
+    <sequenceFlow id="finish" sourceRef="start" targetRef="received"/>
+  </process>
+</definitions>

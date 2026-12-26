@@ -29,7 +29,7 @@ fn replay_the_native_refusal_and_stop_for_real_observations() {
     let project = load(starter("permit")).unwrap();
     let example = &project.examples["examples/refused.json"];
     let mut replies = std::collections::BTreeMap::new();
-    let replay = |r| {
+    let replay = |r: &std::collections::BTreeMap<String, Value>| {
         project
             .plan
             .advance("permit_issue", &example.input, r)
