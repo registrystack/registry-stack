@@ -162,7 +162,7 @@ actions:
         policy:
           id: street_event
           version: "1"
-          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          digest: sha256:3067e92c531d802f720cc874a8e503bb8db7f2ec2f2f14ea6f135a7c2979cfd8
         target: application
         request: approval-request
         result: approval-result
