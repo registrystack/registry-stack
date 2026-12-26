@@ -1,5 +1,7 @@
 mod ask_clocks;
 mod asks;
+mod expiry;
+use expiry::{expire_review, owner_time};
 pub(crate) mod files;
 mod inbox;
 mod maintenance;
@@ -139,9 +141,9 @@ struct ReviewTaskScanContext<'a> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewCreateOutcome {
+pub struct ReviewCreateOutcome<T = ReviewRequestAccepted> {
     pub producer_id: String,
-    pub accepted: ReviewRequestAccepted,
+    pub accepted: T,
     pub recovered: bool,
 }
 
@@ -153,7 +155,7 @@ enum ReviewRecovery {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewResultRead {
-    Available(Box<ReviewResult>),
+    Available(Box<TimedReviewResult>),
     Pending,
     Expired,
 }
@@ -355,6 +357,7 @@ struct ReviewRequestRecord {
     lifecycle: ReviewRequestLifecycle,
     active_stage: Option<u16>,
     created_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
     first_submitted_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
     result_available_until: Option<DateTime<Utc>>,
@@ -626,6 +629,26 @@ impl CaseworkService {
         let admission = self.producer_for_create(actor, &request)?;
         let digest = submission_digest(&admission.producer.id, &request.subject.source, &request)
             .map_err(|_| ReviewRuntimeError::Invalid)?;
+        self.create_bound_review(
+            actor,
+            &admission.producer,
+            request,
+            digest,
+            None,
+            idempotency_key,
+        )
+        .await
+    }
+
+    async fn create_bound_review(
+        &self,
+        actor: &ActorContext,
+        producer: &ReviewProducerPolicy,
+        request: ReviewCreateRequest,
+        digest: ContentDigest,
+        expires_after_seconds: Option<u32>,
+        idempotency_key: &str,
+    ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
         let audit = self
             .store
             .begin_audit(crate::audit::request_record(
@@ -637,14 +660,7 @@ impl CaseworkService {
             .await?;
         let audit = match self
             .store
-            .recover_review(
-                &admission.producer,
-                actor,
-                &request,
-                &digest,
-                idempotency_key,
-                audit,
-            )
+            .recover_review(producer, actor, &request, &digest, idempotency_key, audit)
             .await?
         {
             ReviewRecovery::Recovered(recovered) => return Ok(*recovered),
@@ -652,11 +668,12 @@ impl CaseworkService {
         };
         self.store
             .create_review(
-                &admission.producer,
+                producer,
                 actor,
                 request,
                 &self.project,
                 digest,
+                expires_after_seconds,
                 idempotency_key,
                 audit,
             )
@@ -1534,7 +1551,7 @@ impl CaseworkService {
         request_id: Uuid,
         request: ReviewCancelRequest,
         idempotency_key: &str,
-    ) -> Result<ReviewCancelResponse, ReviewRuntimeError> {
+    ) -> Result<TimedReviewCancelResponse, ReviewRuntimeError> {
         request.check().map_err(|_| ReviewRuntimeError::Invalid)?;
         let admission = self.producer_for_actor(actor)?;
         if !admission
@@ -3131,12 +3148,10 @@ impl PostgresStore {
         request: ReviewCreateRequest,
         project: &CaseworkProject,
         digest: ContentDigest,
+        expires_after_seconds: Option<u32>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
-        let now = Utc::now();
-        let recovery_deadline =
-            now + TimeDelta::days(i64::from(producer.retention.receipt_retention_days));
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
@@ -3156,6 +3171,9 @@ impl PostgresStore {
                 &[&subject_lock],
             )
             .await?;
+        let now = owner_time(&transaction).await?;
+        let recovery_deadline =
+            now + TimeDelta::days(i64::from(producer.retention.receipt_retention_days));
         if let Some(response) = review_idempotent_response(
             &transaction,
             actor,
@@ -3528,10 +3546,16 @@ impl PostgresStore {
             let prior_id: Uuid = row.get(0);
             touched_requests.push(prior_id);
             let prior = load_request(&transaction, producer, prior_id, true).await?;
+            let now = owner_time(&transaction).await?;
+            let due = prior.is_due(now);
             settle_review(
                 &transaction,
                 &prior,
-                ReviewResultStatus::Superseded,
+                if due {
+                    TimedReviewResultStatus::Expired
+                } else {
+                    ReviewResultStatus::Superseded.into()
+                },
                 None,
                 None,
                 None,
@@ -3542,14 +3566,28 @@ impl PostgresStore {
                 .execute(
                     "INSERT INTO casework_review_history(
                         event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
-                     VALUES($1,$2,NULL,'review-superseded',NULL,'{}'::jsonb,$3)",
-                    &[&Uuid::new_v4(), &prior_id, &now],
+                     VALUES($1,$2,NULL,$4,NULL,'{}'::jsonb,$3)",
+                    &[
+                        &Uuid::new_v4(),
+                        &prior_id,
+                        &now,
+                        &if due {
+                            "review-expired"
+                        } else {
+                            "review-superseded"
+                        },
+                    ],
                 )
                 .await?;
         }
 
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
+        // Start after any wait on the previous round, never at the producer's
+        // first submission or the start of this transaction.
+        let now = owner_time(&transaction).await?;
+        let expires_at =
+            expires_after_seconds.map(|seconds| now + TimeDelta::seconds(i64::from(seconds)));
         let first_submitted_at = first_submission(request.first_submitted_at, now);
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
@@ -3582,10 +3620,10 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round)
+                    work_procedure,work_step,work_round,expires_at)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30)",
+                        $28,$29,$30,$31)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3617,6 +3655,7 @@ impl PostgresStore {
                     &work_procedure,
                     &work_step,
                     &work_round,
+                    &expires_at,
                 ],
             )
             .await?;
@@ -3902,8 +3941,7 @@ impl PostgresStore {
         request_id: Uuid,
         request: ReviewCancelRequest,
         idempotency_key: &str,
-    ) -> Result<ReviewCancelResponse, ReviewRuntimeError> {
-        let now = Utc::now();
+    ) -> Result<TimedReviewCancelResponse, ReviewRuntimeError> {
         let mut audit = self
             .begin_audit(crate::audit::request_record(
                 "review-cancelled",
@@ -3934,14 +3972,15 @@ impl PostgresStore {
         if record.subject != request.subject {
             return Err(ReviewRuntimeError::NotFound);
         }
-        if record.lifecycle != ReviewRequestLifecycle::Reviewing {
-            if record
-                .result_available_until
-                .is_none_or(|available_until| available_until <= now)
-            {
-                return Err(ReviewRuntimeError::ResultExpired);
-            }
-            let result = load_result(&transaction, &record).await?;
+        let now = owner_time(&transaction).await?;
+        if record.lifecycle != ReviewRequestLifecycle::Reviewing || record.is_due(now) {
+            let result = if record.lifecycle == ReviewRequestLifecycle::Reviewing {
+                expire_review(&transaction, &record, now, &mut audit).await?
+            } else {
+                ensure_review_result_retained(&record)?;
+                audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
+                load_result(&transaction, &record).await?
+            };
             let response = ReviewCancelResponse::AlreadyTerminal { result };
             insert_review_idempotency(
                 &transaction,
@@ -3954,7 +3993,6 @@ impl PostgresStore {
                 &serde_json::to_value(&response)?,
             )
             .await?;
-            audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
             audit.commit(transaction).await?.settle(client).await?;
             return Ok(response);
         }
@@ -4022,7 +4060,6 @@ impl PostgresStore {
         expected_revision: i64,
         idempotency_key: &str,
     ) -> Result<ReviewTask, ReviewRuntimeError> {
-        let now = Utc::now();
         let mut audit = self
             .begin_audit(crate::audit::request_record(
                 "task-claimed",
@@ -4118,6 +4155,12 @@ impl PostgresStore {
             } else {
                 ReviewRuntimeError::Forbidden(FailedCheck::SeparationOfDuties)
             });
+        }
+        let now = owner_time(&transaction).await?;
+        if record.is_due(now) {
+            expire_review(&transaction, &record, now, &mut audit).await?;
+            audit.commit(transaction).await?.settle(client).await?;
+            return Err(ReviewRuntimeError::NotFound);
         }
         if !active_review_absences(&transaction, &actor.principal, now)
             .await?
@@ -4276,7 +4319,6 @@ impl PostgresStore {
         }) {
             return Err(ReviewRuntimeError::Invalid);
         }
-        let now = Utc::now();
         let mut audit = self
             .begin_audit(crate::audit::request_record(
                 if delegate {
@@ -4415,6 +4457,12 @@ impl PostgresStore {
             membership_kinds,
         )
         .await?;
+        let now = owner_time(&transaction).await?;
+        if record.is_due(now) {
+            expire_review(&transaction, &record, now, &mut audit).await?;
+            audit.commit(transaction).await?.settle(client).await?;
+            return Err(ReviewRuntimeError::NotFound);
+        }
         let absences = active_review_absences(&transaction, target, now).await?;
         let cover = resolve_absence_cover(target, now, &absences)
             .map_err(|_| ReviewRuntimeError::Corrupt)?;
@@ -5470,7 +5518,6 @@ impl PostgresStore {
         expected_revision: i64,
         idempotency_key: &str,
     ) -> Result<ReviewTransition, ReviewRuntimeError> {
-        let now = Utc::now();
         let mut audit = self
             .begin_audit(crate::audit::request_record(
                 "review-decided",
@@ -5603,6 +5650,12 @@ impl PostgresStore {
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
         files::ensure_named_file(&transaction, &record, task_id, result.as_ref(), file).await?;
+        let now = owner_time(&transaction).await?;
+        if record.is_due(now) {
+            expire_review(&transaction, &record, now, &mut audit).await?;
+            audit.commit(transaction).await?.settle(client).await?;
+            return Err(ReviewRuntimeError::NotFound);
+        }
         let decision_id = Uuid::new_v4();
         transaction
             .execute(
@@ -6211,7 +6264,7 @@ impl PostgresStore {
         &self,
         request_id: Uuid,
         now: DateTime<Utc>,
-    ) -> Result<ReviewResult, ReviewRuntimeError> {
+    ) -> Result<TimedReviewResult, ReviewRuntimeError> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let record = load_request_by_id(&transaction, request_id, true).await?;
@@ -6233,12 +6286,12 @@ impl PostgresStore {
 async fn settle_review(
     transaction: &Transaction<'_>,
     record: &ReviewRequestRecord,
-    status: ReviewResultStatus,
+    status: impl Into<TimedReviewResultStatus>,
     outcome: Option<String>,
     public_reason: Option<String>,
     result: Option<Value>,
     now: DateTime<Utc>,
-) -> Result<ReviewResult, ReviewRuntimeError> {
+) -> Result<TimedReviewResult, ReviewRuntimeError> {
     transaction
         .query_one(
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -6257,6 +6310,7 @@ async fn settle_review(
     let available_until = now + TimeDelta::days(i64::from(terminal_days));
     let accountability_until = now + TimeDelta::days(i64::from(accountability_days));
     let retained_until = available_until;
+    let status = status.into();
     let status_name = result_status_name(status);
     files::release_unnamed_files(transaction, record, result.as_ref()).await?;
     transaction
@@ -6376,7 +6430,10 @@ async fn settle_review(
         .await?;
     let clock_state = if matches!(
         status,
-        ReviewResultStatus::Cancelled | ReviewResultStatus::Superseded
+        TimedReviewResultStatus::Expired
+            | TimedReviewResultStatus::Review(
+                ReviewResultStatus::Cancelled | ReviewResultStatus::Superseded
+            )
     ) {
         "cancelled"
     } else {
@@ -6384,7 +6441,7 @@ async fn settle_review(
     };
     transaction.execute("UPDATE casework_review_clock_occurrences SET state=$2,completed_at=CASE WHEN $2='completed' THEN $3::timestamptz ELSE NULL END,next_action_at=NULL,updated_at=$3 WHERE request_id=$1 AND state NOT IN('completed','cancelled')",&[&record.request_id,&clock_state,&now]).await?;
 
-    let response = ReviewResult {
+    let response = TimedReviewResult {
         result_id,
         request_id: record.request_id,
         subject: record.subject.clone(),
@@ -6397,7 +6454,7 @@ async fn settle_review(
         completed_at: now,
         available_until,
     };
-    response.check().map_err(|_| ReviewRuntimeError::Corrupt)?;
+    record.check_result(&response)?;
     Ok(response)
 }
 
@@ -6479,7 +6536,7 @@ fn request_query(predicate: &str) -> String {
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
                 result_erased_at,producer_issuer,producer_subject,title,source_namespace,
-                policy_id,policy_version,policy_digest,first_submitted_at
+                policy_id,policy_version,policy_digest,first_submitted_at,expires_at
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6546,6 +6603,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
             .map_err(|_| ReviewRuntimeError::Corrupt)?,
         created_at: row.get(12),
         first_submitted_at: row.get("first_submitted_at"),
+        expires_at: row.get("expires_at"),
         updated_at: row.get(13),
         result_available_until,
         result_erased_at,
@@ -6606,7 +6664,13 @@ fn ensure_review_producer_access(
     } else {
         record.producer_issuer == producer.issuer && record.producer_subject == producer.subject
     };
-    if record.producer_id == producer.id && identity_matches {
+    let allowed = record.expires_at.is_none()
+        || record.result_erased_at.is_some()
+        || (producer
+            .source_namespaces
+            .contains(&record.source_namespace)
+            && producer.review_policies.contains(&record.policy.binding.id));
+    if record.producer_id == producer.id && identity_matches && allowed {
         Ok(())
     } else {
         Err(ReviewRuntimeError::NotFound)
@@ -6736,7 +6800,7 @@ fn reviewer_task_from_row(
 async fn load_result(
     transaction: &Transaction<'_>,
     record: &ReviewRequestRecord,
-) -> Result<ReviewResult, ReviewRuntimeError> {
+) -> Result<TimedReviewResult, ReviewRuntimeError> {
     let row = transaction
         .query_opt(
             "SELECT result_id,status,outcome,result,completed_at,available_until,public_reason
@@ -6751,8 +6815,8 @@ async fn load_result(
 fn result_from_row(
     row: &Row,
     record: &ReviewRequestRecord,
-) -> Result<ReviewResult, ReviewRuntimeError> {
-    let result = ReviewResult {
+) -> Result<TimedReviewResult, ReviewRuntimeError> {
+    let result = TimedReviewResult {
         result_id: row.get(0),
         request_id: record.request_id,
         subject: record.subject.clone(),
@@ -6765,7 +6829,7 @@ fn result_from_row(
         completed_at: row.get(4),
         available_until: row.get(5),
     };
-    result.check().map_err(|_| ReviewRuntimeError::Corrupt)?;
+    record.check_result(&result)?;
     Ok(result)
 }
 
@@ -7153,23 +7217,28 @@ fn parse_lifecycle(value: &str) -> Result<ReviewRequestLifecycle, ReviewRuntimeE
         "answered" => Ok(ReviewRequestLifecycle::Answered),
         "cancelled" => Ok(ReviewRequestLifecycle::Cancelled),
         "superseded" => Ok(ReviewRequestLifecycle::Superseded),
+        "expired" => Ok(ReviewRequestLifecycle::Expired),
         _ => Err(ReviewRuntimeError::Corrupt),
     }
 }
 
-fn parse_result_status(value: &str) -> Result<ReviewResultStatus, ReviewRuntimeError> {
+fn parse_result_status(value: &str) -> Result<TimedReviewResultStatus, ReviewRuntimeError> {
     match value {
-        "approved" => Ok(ReviewResultStatus::Approved),
-        "rejected" => Ok(ReviewResultStatus::Rejected),
-        "changes-requested" => Ok(ReviewResultStatus::ChangesRequested),
-        "answered" => Ok(ReviewResultStatus::Answered),
-        "cancelled" => Ok(ReviewResultStatus::Cancelled),
-        "superseded" => Ok(ReviewResultStatus::Superseded),
+        "approved" => Ok(ReviewResultStatus::Approved.into()),
+        "rejected" => Ok(ReviewResultStatus::Rejected.into()),
+        "changes-requested" => Ok(ReviewResultStatus::ChangesRequested.into()),
+        "answered" => Ok(ReviewResultStatus::Answered.into()),
+        "cancelled" => Ok(ReviewResultStatus::Cancelled.into()),
+        "superseded" => Ok(ReviewResultStatus::Superseded.into()),
+        "expired" => Ok(TimedReviewResultStatus::Expired),
         _ => Err(ReviewRuntimeError::Corrupt),
     }
 }
 
-fn result_status_name(value: ReviewResultStatus) -> &'static str {
+fn result_status_name(value: TimedReviewResultStatus) -> &'static str {
+    let TimedReviewResultStatus::Review(value) = value else {
+        return "expired";
+    };
     match value {
         ReviewResultStatus::Approved => "approved",
         ReviewResultStatus::Rejected => "rejected",
@@ -7736,7 +7805,16 @@ async fn refresh_review_deadlines(
     tx: &impl GenericClient,
     request_id: Uuid,
 ) -> Result<(), ReviewRuntimeError> {
-    tx.execute("UPDATE casework_review_tasks t SET deadline_at=(SELECT min(c.due_at) FROM casework_review_clock_occurrences c WHERE c.request_id=t.request_id AND (c.task_id=t.task_id OR c.scope='subject') AND c.state IN('running','source-facts-missing')) WHERE t.request_id=$1 AND t.state IN('open','claimed')",&[&request_id]).await?;
+    tx.execute(
+        "UPDATE casework_review_tasks t SET deadline_at=LEAST(r.expires_at,
+            (SELECT min(c.due_at) FROM casework_review_clock_occurrences c
+             WHERE c.request_id=t.request_id AND (c.task_id=t.task_id OR c.scope='subject')
+               AND c.state IN('running','source-facts-missing')))
+         FROM casework_review_requests r WHERE r.request_id=t.request_id
+           AND t.request_id=$1 AND t.state IN('open','claimed')",
+        &[&request_id],
+    )
+    .await?;
     Ok(())
 }
 

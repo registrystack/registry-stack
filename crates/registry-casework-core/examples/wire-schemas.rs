@@ -55,6 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     macro_rules! output {($($ty:ty),* $(,)?)=>{$(add::<$ty>(&mut schemas,stringify!($ty),Contract::Serialize);)*};}
     input!(
         ReviewCreateRequest,
+        TimedReviewCreateRequest,
+        TimedReviewRequestAccepted,
         ReviewCancelRequest,
         CompletionRedeliveryRequest,
         ReviewTaskDecisionRequest,
@@ -80,17 +82,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     output!(
         ReviewRequestAccepted,
+        ReviewAcceptance,
         ReviewRequestView,
         OperatorReviewRequest,
         OperatorReviewRequestPage,
         CompletionDelivery,
         CompletionDeliveryPage,
-        ReviewResult,
         ReviewResultFeedPage,
         ReviewAskFeedPage,
         ReviewAsk,
         ReviewTaskAsked,
-        ReviewCancelResponse,
         ReviewTask,
         ReviewTaskPage,
         ReviewTaskContext,
@@ -122,6 +123,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Decision,
         ReviewValidationReason
     );
+    // These routes answer both ordinary and timed requests. Keep their public
+    // names while documenting the full closed set of terminal statuses.
+    add::<TimedReviewResult>(&mut schemas, "ReviewResult", Contract::Serialize);
+    add::<TimedReviewCancelResponse>(&mut schemas, "ReviewCancelResponse", Contract::Serialize);
     add::<Vec<ReviewPolicyClosure>>(&mut schemas, "ReviewPolicyClosureList", Contract::Serialize);
     add::<Vec<ReviewClockOccurrence>>(
         &mut schemas,

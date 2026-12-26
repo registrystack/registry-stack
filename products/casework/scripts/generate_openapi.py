@@ -57,8 +57,11 @@ ENDPOINTS = [
     Endpoint("POST","/v1/operator/completion-deliveries/{event_id}/redeliver","redeliverCompletion",body="CompletionRedeliveryRequest",revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-policies","listReviewPolicies","ReviewPolicyClosureList"),
     Endpoint("GET","/v1/review-policies/{policy_id}","getReviewPolicy","ReviewPolicyClosure"),
+    Endpoint("POST","/v1/review-requests/timed","createOrRecoverTimedReviewRequest","TimedReviewRequestAccepted","TimedReviewCreateRequest",idempotency=True,review=True),
+    Endpoint("POST","/v1/review-requests/{request_id}/expire","settleReviewExpiry","ReviewResult","TimedReviewRequestAccepted",review=True),
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
     Endpoint("GET","/v1/review-requests/{request_id}","getReviewRequest","ReviewRequestView",query="ReviewRequestQuery",review=True),
+    Endpoint("GET","/v1/review-requests/{request_id}/acceptance","getReviewAcceptance","ReviewAcceptance",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result","getReviewResult","ReviewResult",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result/file","openReviewResultFile",download=True),
     Endpoint("POST","/v1/review-requests/{request_id}/cancel","cancelReviewRequest","ReviewCancelResponse","ReviewCancelRequest",idempotency=True,review=True),
@@ -117,10 +120,15 @@ ENDPOINTS = [
 ROUTES = {endpoint.path for endpoint in ENDPOINTS}
 FILE_BYTES = {"type": "string", "contentMediaType": "application/octet-stream"}
 EMPTY_RESPONSE_DESCRIPTIONS = {
+    "settleReviewExpiry": {
+        "202": "The review is open and its deadline has not arrived.",
+        "404": "The exact timed binding is concealed or unknown.",
+        "410": "The result is no longer retained. This cannot establish the outcome.",
+    },
     "getReviewResult": {
         "202": "The review result is pending.",
         "404": "The review request is concealed or unknown.",
-        "410": "The review result has expired.",
+        "410": "The result is no longer retained. This cannot establish the outcome.",
     },
     "getReviewAsk": {"404": "The review request or ask is concealed or unknown."},
     "answerReviewAsk": {"404": "The review request or ask is concealed or unknown."},
@@ -358,10 +366,19 @@ def document(contract: dict, wire: dict) -> dict:
         for status in op["successStatuses"]:
             if status in (404,410):
                 responses[str(status)]["x-registry-empty-answer"] = True
-        if endpoint.body == "ReviewCreateRequest":
+        if endpoint.operation_id == "getReviewPolicy":
+            responses["200"]["headers"]["Registry-Review-Expiry"] = {
+                "description":"The provider accepts immutable elapsed deadlines on this policy.",
+                "required":True, "schema":{"const":"registry.review.expiry.v1"},
+            }
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest"):
             for status in ("200", "201"):
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
+                    if endpoint.body == "TimedReviewCreateRequest":
+                        header = responses[status]["headers"]["Registry-Review-Producer"]
+                        header["required"] = True
+                        header["description"] = "Authenticated producer identity used to verify the timed submission digest."
         codes=operation_problem_codes(op, contract["frameworkProblems"])
         for status,value in problem_responses(codes,catalog,endpoint).items():
             if status not in responses:responses[status]=value
@@ -383,7 +400,13 @@ def document(contract: dict, wire: dict) -> dict:
                 "A 204 confirms that Casework accepted the request to queue the original wake. "
                 "It does not confirm delivery or producer action. " + operation["description"]
             )
-        if endpoint.body in ("ReviewCreateRequest","ReviewTaskDecisionRequest","TaskApprovalRequest"):
+        if endpoint.operation_id == "settleReviewExpiry":
+            operation["description"] = (
+                "Submit the entire original acceptance. Casework checks its clock under the request lock "
+                "and returns the retained winner on every repeat. Only a 200 result with status expired "
+                "proves timeout. The producer supplies no current time or status."
+            )
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewTaskDecisionRequest","TaskApprovalRequest"):
             headers=responses.get("400",{}).get("headers",{})
             prefix="Registry-Review" if endpoint.review else "Registry-Casework"
             headers[prefix+"-Validation-Path"]={"description":"Bounded value-free JSON path; present together with the validation reason.","schema":{"type":"string","maxLength":256}}

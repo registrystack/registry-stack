@@ -757,7 +757,12 @@ impl CaseworkService {
             record.ensure_continues(&self.store.current_configuration()?)?;
             let plans = calculate_review_clocks(&tx, &record, task_id).await?;
             let subject_due:Option<DateTime<Utc>>=tx.query_one("SELECT min(due_at) FROM casework_review_clock_occurrences WHERE request_id=$1 AND scope='subject' AND state='running'",&[&request_id]).await?.get(0);
-            let deadline_at = plans.iter().map(|p| p.due_at).chain(subject_due).min();
+            let deadline_at = plans
+                .iter()
+                .map(|p| p.due_at)
+                .chain(subject_due)
+                .chain(record.expires_at)
+                .min();
             tasks.push(ReviewClockRecomputeTask {
                 task_id,
                 revision: row.get(1),

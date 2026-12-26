@@ -275,8 +275,20 @@ pub fn router(state: HttpState) -> Router {
 pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) -> Router {
     let review = Router::new()
         .route("/v1/review-requests", post(create_review_request))
+        .route(
+            "/v1/review-requests/timed",
+            post(create_timed_review_request),
+        )
+        .route(
+            "/v1/review-requests/{request_id}/expire",
+            post(settle_review_expiry),
+        )
         .route("/v1/review-results", get(review_result_feed))
         .route("/v1/review-requests/{request_id}", get(get_review_request))
+        .route(
+            "/v1/review-requests/{request_id}/acceptance",
+            get(get_review_acceptance),
+        )
         .route(
             "/v1/review-requests/{request_id}/result",
             get(get_review_result),
@@ -655,15 +667,20 @@ where
     }
 }
 
-struct ReviewCreateJson(ReviewCreateRequest);
+struct ReviewCreateJson<T = ReviewCreateRequest>(T);
 
-impl<S: Send + Sync> FromRequest<S> for ReviewCreateJson {
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for ReviewCreateJson<T> {
     type Rejection = Response;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         let StrictJson(body) =
             StrictJson::<serde_json::Value>::from_request(request, state).await?;
-        if body.get("title").is_some_and(|title| !title.is_string()) {
+        if body
+            .get("request")
+            .unwrap_or(&body)
+            .get("title")
+            .is_some_and(|title| !title.is_string())
+        {
             return Err(problem_response(ProblemCode::RequestInvalid, None, None));
         }
         serde_path_to_error::deserialize(body)
@@ -883,17 +900,36 @@ async fn create_review_request(
         .create_review_request(&actor, request, idempotency_key(&headers)?)
         .await
         .map_err(HttpError::from)?;
+    Ok(review_acceptance(outcome))
+}
+
+async fn create_timed_review_request(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    ReviewCreateJson(request): ReviewCreateJson<TimedReviewCreateRequest>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    let outcome = state
+        .service
+        .create_timed_review_request(&actor, request, idempotency_key(&headers)?)
+        .await?;
+    Ok(review_acceptance(outcome))
+}
+
+fn review_acceptance(outcome: crate::ReviewCreateOutcome<impl serde::Serialize>) -> Response {
     let status = if outcome.recovered {
         StatusCode::OK
     } else {
         StatusCode::CREATED
     };
-    Ok((
+    (
         status,
         [(REVIEW_PRODUCER_HEADER, outcome.producer_id)],
         Json(outcome.accepted),
     )
-        .into_response())
+        .into_response()
 }
 
 async fn review_policy_descriptions(
@@ -911,14 +947,17 @@ async fn review_policy_description(
     headers: HeaderMap,
     OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(policy_id): Path<String>,
-) -> Result<Json<ReviewPolicyClosure>, HttpError> {
+) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), PROJECT_ROLES).await?;
-    Ok(Json(
-        state
-            .service
-            .review_policy_description(&actor, &policy_id)?,
-    ))
+    let policy = state
+        .service
+        .review_policy_description(&actor, &policy_id)?;
+    Ok((
+        [(REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT)],
+        Json(policy),
+    )
+        .into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -1245,6 +1284,19 @@ async fn get_review_request(
     Ok(Json(view))
 }
 
+async fn get_review_acceptance(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(request_id): Path<Uuid>,
+) -> Result<Json<ReviewAcceptance>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    Ok(Json(
+        state.service.review_acceptance(&actor, request_id).await?,
+    ))
+}
+
 async fn get_review_result(
     RequestState(state): RequestState,
     headers: HeaderMap,
@@ -1253,7 +1305,30 @@ async fn get_review_result(
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
-    match state.service.review_result(&actor, request_id).await {
+    review_result_response(state.service.review_result(&actor, request_id).await)
+}
+
+async fn settle_review_expiry(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(request_id): Path<Uuid>,
+    StrictJson(expected): StrictJson<TimedReviewRequestAccepted>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    review_result_response(
+        state
+            .service
+            .settle_review_expiry(&actor, request_id, expected)
+            .await,
+    )
+}
+
+fn review_result_response(
+    result: Result<ReviewResultRead, ReviewRuntimeError>,
+) -> Result<Response, HttpError> {
+    match result {
         Ok(ReviewResultRead::Available(result)) => Ok(Json(result).into_response()),
         Ok(ReviewResultRead::Pending) => Ok(StatusCode::ACCEPTED.into_response()),
         Ok(ReviewResultRead::Expired) => Ok(StatusCode::GONE.into_response()),
