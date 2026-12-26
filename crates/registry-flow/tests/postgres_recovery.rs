@@ -111,6 +111,7 @@ struct Faults {
     revoked: bool,
     reviews: usize,
     closures: usize,
+    preparations: Vec<String>,
     writes: Vec<String>,
     lookups: Vec<String>,
 }
@@ -125,6 +126,20 @@ impl Owner for Receiver {
             && r.service_role == "worker"
             && !self.0.lock().unwrap().revoked
     }
+    async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
+        if r.operation == "register.action" {
+            assert_eq!(r.protected["steps"]["review"]["operation"], "office.review");
+            self.0
+                .lock()
+                .unwrap()
+                .preparations
+                .push(r.operation_key.clone());
+            return Ok(Some(
+                json!({"condition": "if-match-original", "key":r.operation_key}),
+            ));
+        }
+        Ok(None)
+    }
     async fn observe(
         &self,
         r: &Invocation,
@@ -133,6 +148,12 @@ impl Owner for Receiver {
     ) -> Observation {
         let mut f = self.0.lock().unwrap();
         let case = r.call["values"]["case"].as_str().unwrap();
+        if r.step == "write" {
+            assert_eq!(
+                r.protected["prepared"],
+                json!({"condition": "if-match-original","key":r.operation_key})
+            );
+        }
         match (r.step.as_str(), mode) {
             ("review", Mode::Dispatch) => {
                 f.reviews += 1;
@@ -431,7 +452,55 @@ async fn durable_admission_wait_recovery_and_finalization() {
         let f = receiver.0.lock().unwrap();
         assert_eq!(f.writes.len(), 1);
         assert_eq!(f.writes, f.lookups);
+        assert_eq!(f.preparations, f.writes);
     }
+    // Stop delivery of all scheduled checks. Silence for less than the
+    // installation margin must never choose the timer branch.
+    receiver.0.lock().unwrap().ready = false;
+    let overdue = flow
+        .admit(&user, "test", "overdue", json!({"case":"overdue"}), None)
+        .await
+        .unwrap();
+    let pending = wait(&flow, &engine, overdue.run, "waiting").await;
+    assert!(pending.check_expected_at.is_some());
+    engine.stop().await.unwrap();
+    let before = receiver.0.lock().unwrap().reviews;
+    assert_eq!(engine.sweep().await.unwrap().interrupted, 0);
+    tokio::time::sleep(delay + Duration::from_secs(2)).await;
+    assert_eq!(engine.sweep().await.unwrap().interrupted, 1);
+    let interrupted = flow.status(&user, overdue.run).await.unwrap();
+    assert_eq!(interrupted.reason.as_deref(), Some("execution-interrupted"));
+    assert!(interrupted.outcome.is_none());
+    assert!(matches!(
+        flow.command(&user, overdue.run, &command(Action::Reconcile, &pending))
+            .await,
+        Err(Error::Conflict)
+    ));
+    flow.command(
+        &user,
+        overdue.run,
+        &command(Action::Reconcile, &interrupted),
+    )
+    .await
+    .unwrap();
+    receiver.0.lock().unwrap().ready = true;
+    let engine = Engine::start(flow.clone(), delay).await.unwrap();
+    assert_eq!(
+        wait(&flow, &engine, overdue.run, "completed")
+            .await
+            .outcome
+            .as_deref(),
+        Some("committed")
+    );
+    assert_eq!(receiver.0.lock().unwrap().reviews, before);
+    let fence = inspect
+        .query_one(
+            "SELECT generation FROM registry_flow.flow_runs WHERE run_id=$1",
+            &[&overdue.run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fence.get::<_, i64>(0), 2);
     engine.stop().await.unwrap();
     let journal = std::fs::read_to_string(path).unwrap();
     assert!(!journal.contains("synthetic-clerk") && !journal.contains("protected-only"));

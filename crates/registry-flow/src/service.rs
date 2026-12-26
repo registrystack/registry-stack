@@ -256,7 +256,7 @@ impl Flow {
             .await?
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
-        Ok(status(&row))
+        Ok(visible_status(&row, caller))
     }
 
     pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
@@ -274,7 +274,7 @@ impl Flow {
         Ok(rows
             .iter()
             .filter(|row| self.visible(caller, &actor, row).is_ok())
-            .map(status)
+            .map(|row| visible_status(row, caller))
             .collect())
     }
 
@@ -413,7 +413,7 @@ impl Flow {
             let part = if start {
                 format!("start:{generation}")
             } else {
-                format!("wake:{generation}:{}", command.command_id)
+                format!("wake:{generation}:{}", Uuid::new_v4())
             };
             intent(&tx, run, &part).await?;
         }
@@ -455,7 +455,18 @@ fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
 
 const SELECT:&str="SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.stopping,p.version,p.closed FROM flow_runs r JOIN flow_packages p USING (activation_id)";
+    r.stopping,p.version,p.closed,r.output,
+    (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
+    (SELECT kind FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed') LIMIT 1) AS pending
+    FROM flow_runs r JOIN flow_packages p USING (activation_id)";
+
+fn visible_status(row: &Row, caller: &Principal) -> Status {
+    let mut result = status(row);
+    if caller.require(Permission::ReadResult).is_ok() {
+        result.output = row.get("output")
+    }
+    result
+}
 
 fn status(row: &Row) -> Status {
     let state: String = row.get("state");
@@ -466,6 +477,20 @@ fn status(row: &Row) -> Status {
     };
     Status {
         run: row.get("run_id"),
+        status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
+        output: None,
+        waiting_for: match state.as_str() {
+            "waiting" => Some(
+                match row.get::<_, Option<String>>("pending").as_deref() {
+                    Some("review" | "answer") => "office",
+                    _ => "owner",
+                }
+                .to_string(),
+            ),
+            "blocked" => Some("operator".into()),
+            _ => None,
+        },
+        last_confirmed_at: row.get("last_confirmed_at"),
         revision: row.get("revision"),
         version: row.get("version"),
         state,

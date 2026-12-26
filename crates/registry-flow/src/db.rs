@@ -8,7 +8,7 @@ use registry_platform_dispatch::postgres::{enqueue, JobKey, JobTable};
 use registry_platform_postgres as pg;
 use registry_platform_posture::Posture;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{io::Write, sync::Arc, time::Duration};
 use tokio_postgres::{NoTls, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -20,6 +20,8 @@ pub struct Database {
     pool: Pool,
     url: Arc<Zeroizing<String>>,
     database: String,
+    _ca: Option<Arc<tempfile::NamedTempFile>>,
+    verified: bool,
 }
 
 fn layout() -> activation::Layout {
@@ -58,21 +60,58 @@ impl Database {
     /// Explicit local development transport. Both database drivers must use
     /// the identical numeric loopback host, role and named database.
     pub async fn local(url: &str) -> Result<Self> {
-        let endpoint = url::Url::parse(url).map_err(|_| Error::Invalid)?;
-        if !matches!(endpoint.scheme(), "postgres" | "postgresql")
-            || !matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"))
-            || endpoint.username().is_empty()
-            || endpoint.fragment().is_some()
+        let mut endpoint = Self::endpoint(url)?;
+        if !matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"))
             || endpoint.query().is_some_and(|s| s != "sslmode=disable")
         {
             return Err(Error::Invalid);
         }
-        let config = pg::parse_database_url(url, false).map_err(|_| Error::Invalid)?;
-        let mut config = pg::loopback_postgres_connection(
+        endpoint.set_query(Some("sslmode=disable"));
+        let config =
+            pg::parse_database_url(endpoint.as_str(), false).map_err(|_| Error::Invalid)?;
+        let config = pg::loopback_postgres_connection(
             config,
             &registry_platform_config::resolve_database_host,
         )
         .map_err(|_| Error::Invalid)?;
+        Self::connect(config, endpoint, false, None)
+    }
+
+    fn endpoint(url: &str) -> Result<url::Url> {
+        let endpoint = url::Url::parse(url).map_err(|_| Error::Invalid)?;
+        if !matches!(endpoint.scheme(), "postgres" | "postgresql")
+            || endpoint.host_str().is_none()
+            || endpoint.username().is_empty()
+            || endpoint.fragment().is_some()
+            || endpoint.path().trim_start_matches('/').is_empty()
+            || endpoint.path().trim_start_matches('/').contains('/')
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(endpoint)
+    }
+
+    /// Require chain and hostname verification in *both* drivers. Supplying
+    /// only a CA path to one of them would permit a different engine store.
+    pub async fn verified(url: &str, ca: Option<&[u8]>) -> Result<Self> {
+        let mut endpoint = Self::endpoint(url)?;
+        if endpoint
+            .query()
+            .is_some_and(|q| q != "sslmode=verify-full" && q != "sslmode=require")
+        {
+            return Err(Error::Invalid);
+        }
+        endpoint.set_query(Some("sslmode=verify-full"));
+        let config = pg::parse_database_url(endpoint.as_str(), true).map_err(|_| Error::Invalid)?;
+        Self::connect(config, endpoint, true, ca)
+    }
+
+    fn connect(
+        mut config: tokio_postgres::Config,
+        mut endpoint: url::Url,
+        verified: bool,
+        ca: Option<&[u8]>,
+    ) -> Result<Self> {
         let database = config
             .get_dbname()
             .filter(|s| !s.is_empty())
@@ -80,7 +119,38 @@ impl Database {
             .to_string();
         config.options("-c search_path=registry_flow,pg_catalog");
         pg::set_runtime_session_defaults(&mut config);
-        let pool = Pool::builder(Manager::new(config, NoTls))
+        let mut certificate = None;
+        let manager = if verified {
+            use tokio_postgres_rustls::MakeRustlsConnect;
+            let tls = if let Some(ca) = ca {
+                let roots = pg::pem_root_store(ca).map_err(|_| Error::Invalid)?;
+                // SQLx accepts a path in its connection URL. Use exactly
+                // the checked document, never reread a mutable alias.
+                let mut file = tempfile::NamedTempFile::new().map_err(|_| Error::Unavailable)?;
+                file.write_all(ca).map_err(|_| Error::Unavailable)?;
+                endpoint
+                    .query_pairs_mut()
+                    .append_pair("sslrootcert", file.path().to_str().ok_or(Error::Invalid)?);
+                certificate = Some(Arc::new(file));
+                MakeRustlsConnect::new(
+                    rustls::ClientConfig::builder_with_provider(Arc::new(
+                        rustls::crypto::aws_lc_rs::default_provider(),
+                    ))
+                    .with_safe_default_protocol_versions()
+                    .map_err(|_| Error::Invalid)?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+                )
+            } else {
+                MakeRustlsConnect::with_native_certs()
+                    .map_err(|_| Error::Invalid)?
+                    .0
+            };
+            Manager::new(config, tls)
+        } else {
+            Manager::new(config, NoTls)
+        };
+        let pool = Pool::builder(manager)
             .max_size(8)
             .wait_timeout(Some(Duration::from_secs(5)))
             .runtime(deadpool_postgres::Runtime::Tokio1)
@@ -88,8 +158,10 @@ impl Database {
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             pool,
-            url: Arc::new(Zeroizing::new(url.to_owned())),
+            url: Arc::new(Zeroizing::new(endpoint.into())),
             database,
+            _ca: certificate,
+            verified,
         })
     }
 
@@ -111,14 +183,14 @@ impl Database {
             .await?
             .query_one(
                 "SELECT current_user::text, current_database(), pg_has_role(nspowner,'USAGE'),
-             has_schema_privilege(oid,'USAGE') FROM pg_namespace WHERE nspname=$1",
+             has_schema_privilege(oid,'USAGE'),(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) FROM pg_namespace WHERE nspname=$1",
                 &[&ENGINE_SCHEMA],
             )
             .await?;
-        let (user, database, usage): (String, String, bool) = sqlx::query_as(
+        let (user, database, usage, ssl): (String, String, bool,bool) = sqlx::query_as(
             "SELECT current_user::text,current_database()::text,
              has_schema_privilege('registry_flow_engine','USAGE') AND
-             has_table_privilege('registry_flow_engine.instances','SELECT,INSERT,UPDATE')",
+             has_table_privilege('registry_flow_engine.instances','SELECT,INSERT,UPDATE'),(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())",
         )
         .fetch_one(provider.pool())
         .await
@@ -129,6 +201,8 @@ impl Database {
             || !role.get::<_, bool>(2)
             || !role.get::<_, bool>(3)
             || !usage
+            || ssl != self.verified
+            || role.get::<_, bool>(4) != self.verified
             || provider.schema_name() != ENGINE_SCHEMA
         {
             return Err(Error::Incompatible);
@@ -165,6 +239,25 @@ impl Database {
         tx.commit().await?;
         self.provider(true).await?;
         Ok(())
+    }
+
+    pub async fn inspect(&self) -> Result<Inventory> {
+        self.provider(false).await?;
+        let client = self.client().await?;
+        let row = client
+            .query_one("SELECT ledger_id,current_user::text FROM flow_ledger", &[])
+            .await?;
+        let active = activation::active_activation(&**client, &layout())
+            .await
+            .map_err(|_| Error::Incompatible)?;
+        let incompatible=client.query("SELECT run_id FROM flow_runs WHERE ended_at IS NULL AND (engine_version <> $1 OR interpreter_version <> $2) ORDER BY run_id",&[&ENGINE_VERSION,&INTERPRETER_VERSION]).await?
+            .into_iter().map(|r|r.get(0)).collect();
+        Ok(Inventory {
+            ledger: row.get(0),
+            role: row.get(1),
+            active: active.map(|a| a.activation_id),
+            incompatible,
+        })
     }
 
     /// Refuse a stale plan, wrong database, changed role, or incompatible
@@ -317,4 +410,12 @@ impl Database {
         }
         Ok(a.activation_id)
     }
+}
+
+#[derive(serde::Serialize)]
+pub struct Inventory {
+    pub ledger: Uuid,
+    pub role: String,
+    pub active: Option<Uuid>,
+    pub incompatible: Vec<Uuid>,
 }

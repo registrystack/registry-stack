@@ -145,7 +145,9 @@ pub struct Package {
 
 impl Package {
     pub fn binding_revision(&self) -> Result<String> {
-        digest(&serde_json::to_value(&self.bindings)?)
+        let verified =
+            registry_platform_dispatch::idempotency_key(b"flow-deployment-v1", &[&self.bytes]);
+        digest(&serde_json::json!([verified, self.bindings]))
     }
 }
 
@@ -192,10 +194,12 @@ pub struct Principal {
     pub permissions: Vec<Permission>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Permission {
     Start,
     ReadOwn,
+    ReadResult,
     ReadAll,
     Withdraw,
     Reconcile,
@@ -227,6 +231,11 @@ pub struct Admission {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    pub status_link: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    pub waiting_for: Option<String>,
+    pub last_confirmed_at: Option<DateTime<Utc>>,
     pub run: Uuid,
     pub revision: i64,
     pub version: String,

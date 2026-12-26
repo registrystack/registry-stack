@@ -166,10 +166,23 @@ impl Flow {
             .query("SELECT * FROM flow_effects WHERE run_id=$1", &[&run])
             .await?;
         let mut replies = BTreeMap::new();
+        let mut proofs = json!({});
         let mut pending = None;
         for effect in &effects {
             let phase: String = effect.get("phase");
             if phase == "confirmed" {
+                let prior: Invocation = serde_json::from_value(effect.get("request"))?;
+                if prior.run != run
+                    || prior.step != effect.get::<_, String>("step")
+                    || digest(&serde_json::to_value(&prior)?)?
+                        != effect.get::<_, String>("request_digest")
+                    || prior.operation_key != effect.get::<_, String>("operation_key")
+                {
+                    return block(tx, ticket, "request-mismatch").await;
+                }
+                proofs[&prior.step] = json!({"operation":prior.operation,
+                    "acceptance":effect.get::<_,Option<Value>>("acceptance"),
+                    "evidence":effect.get::<_,Value>("evidence")});
                 replies.insert(
                     effect.get::<_, String>("step"),
                     effect.get::<_, Value>("output"),
@@ -227,7 +240,7 @@ impl Flow {
                 &binding.destination,
             ],
         );
-        let request = Invocation {
+        let mut request = Invocation {
             run,
             step: call.step,
             operation: call.operation,
@@ -240,7 +253,18 @@ impl Flow {
             protected: call.protected,
             deadline_seconds: call.deadline_seconds,
         };
-        let hash = digest(&serde_json::to_value(&request)?)?;
+        if !request.protected.is_object() || request.protected.get("prepared").is_some() {
+            return block(tx, ticket, "invalid-protection").await;
+        }
+        request.protected["steps"] = proofs;
+        if let Some(e) = pending {
+            let original: Invocation = serde_json::from_value(e.get("request"))?;
+            if let Some(prepared) = original.protected.get("prepared") {
+                request.protected["prepared"] = prepared.clone();
+            } else if binding.kind == Kind::Exclusive {
+                return block(tx, ticket, "missing-preparation").await;
+            }
+        }
         let now: DateTime<Utc> = row.get("observed");
         let mut a = Attempt {
             request,
@@ -253,7 +277,7 @@ impl Flow {
             recovery_until: now + chrono::Duration::seconds(binding.recovery_seconds),
         };
         if let Some(e) = pending {
-            if e.get::<_, String>("request_digest") != hash
+            if e.get::<_, String>("request_digest") != digest(&serde_json::to_value(&a.request)?)?
                 || e.get::<_, Value>("request") != serde_json::to_value(&a.request)?
             {
                 return block(tx, ticket, "request-mismatch").await;
@@ -276,7 +300,7 @@ impl Flow {
                 && matches!(binding.kind, Kind::Review | Kind::Answer)
             {
                 Mode::Close
-            } else if phase == "unsent" && stopping.is_none() {
+            } else if matches!(phase.as_str(), "unsent" | "retryable") && stopping.is_none() {
                 if a.attempts >= policy.maximum_attempts {
                     return block(tx, ticket, "attempts-exhausted").await;
                 }
@@ -303,6 +327,13 @@ impl Flow {
             && tokio::time::timeout(policy.attempt_timeout, self.owner.permits(&a.request))
                 .await
                 .unwrap_or(false);
+        let prepared = if allowed && a.first {
+            tokio::time::timeout(policy.attempt_timeout, self.owner.prepare(&a.request))
+                .await
+                .unwrap_or(Err(Error::Unavailable))
+        } else {
+            Ok(None)
+        };
         let mut client = self.db.client().await?;
         let tx = client.transaction().await?;
         let row = lock(&tx, ticket).await?;
@@ -322,6 +353,12 @@ impl Flow {
             return block(tx, ticket, "authority-denied").await;
         }
         if a.first {
+            match prepared {
+                Ok(Some(value)) if value.is_object() => a.request.protected["prepared"] = value,
+                Ok(None) if binding.kind != Kind::Exclusive => {}
+                _ => return block(tx, ticket, "missing-preparation").await,
+            }
+            let hash = digest(&serde_json::to_value(&a.request)?)?;
             let kind = serde_json::to_value(binding.kind)?;
             tx.execute("INSERT INTO flow_effects (run_id,step,operation_key,request_digest,request,kind,phase,recovery_until)
               VALUES ($1,$2,$3,$4,$5,$6,'reserved',$7)",&[&run,&a.request.step,&a.request.operation_key,&hash,
@@ -354,7 +391,12 @@ impl Flow {
         self.record(ticket, a, observation).await
     }
 
-    async fn record(&self, ticket: Ticket, a: Attempt, observation: Observation) -> Result<Turn> {
+    async fn record(
+        &self,
+        ticket: Ticket,
+        mut a: Attempt,
+        observation: Observation,
+    ) -> Result<Turn> {
         let run = ticket.run;
         let step = &a.request.step;
         let mut client = self.db.client().await?;
@@ -367,6 +409,11 @@ impl Flow {
             return Ok(t);
         }
         let stopping = row.get::<_, Option<String>>("stopping").is_some();
+        if row.get::<_, i64>("revision") != a.revision + 1 && !stopping {
+            // A newer command superseded this observation. Recovery must
+            // read the original reservation; it cannot clear a newer wait.
+            return commit(tx, ticket, Turn::Continue).await;
+        }
         let now: DateTime<Utc> = row.get("observed");
         let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
         let policy = a.binding.policy()?;
@@ -388,7 +435,7 @@ impl Flow {
                     .deadline_seconds
                     .and_then(|s| chrono::Duration::try_seconds(s))
                     .and_then(|d| acceptance.created_at.checked_add_signed(d));
-                if acceptance.binding.is_null()
+                if !acceptance.binding.is_object()
                     || acceptance.available_until <= now
                     || acceptance.due_at != expected_due
                     || (a.request.deadline_seconds.is_some() && expected_due.is_none())
@@ -398,8 +445,13 @@ impl Flow {
                     return block(tx, ticket, "acceptance-mismatch").await;
                 }
                 due = acceptance.due_at;
-                tx.execute("UPDATE flow_effects SET acceptance=$3,phase='accepted' WHERE run_id=$1 AND step=$2",
-                    &[&run,&step,&serde_json::to_value(&acceptance)?]).await?;
+                if human {
+                    // After acceptance the human wait uses the owner's
+                    // recovery deadline, not the creation retry budget.
+                    a.recovery_until = acceptance.available_until;
+                }
+                tx.execute("UPDATE flow_effects SET acceptance=$3,phase='accepted',recovery_until=$4 WHERE run_id=$1 AND step=$2",
+                    &[&run,&step,&serde_json::to_value(&acceptance)?,&a.recovery_until]).await?;
                 if a.acceptance.is_none() {
                     delay = 0;
                 }
@@ -409,7 +461,7 @@ impl Flow {
                 evidence,
                 completed_at,
             } => {
-                if evidence.is_null()
+                if !evidence.is_object()
                     || !output.is_object()
                     || (human
                         && (a.acceptance.is_none()
@@ -428,13 +480,13 @@ impl Flow {
                 evidence,
                 expired_at,
             } => {
-                if !human || evidence.is_null() || due.is_none_or(|d| expired_at < d) {
+                if !human || !evidence.is_object() || due.is_none_or(|d| expired_at < d) {
                     return block(tx, ticket, "expiry-mismatch").await;
                 }
                 confirmed = Some((evidence, json!({"status":"expired"})));
             }
             Observation::Closed { evidence }
-                if stopping && a.mode == Mode::Close && !evidence.is_null() =>
+                if stopping && a.mode == Mode::Close && evidence.is_object() =>
             {
                 closed = true;
                 confirmed = Some((evidence, json!({})));
@@ -467,7 +519,7 @@ impl Flow {
                         && !stopping
                         && a.attempts < policy.maximum_attempts
                         && policy.on_uncertain == UncertainOutcome::RetryThenHold;
-                    let phase = if repeat { "unsent" } else { "unknown" };
+                    let phase = if repeat { "retryable" } else { "unknown" };
                     tx.execute(
                         "UPDATE flow_effects SET phase=$3 WHERE run_id=$1 AND step=$2",
                         &[&run, &step, &phase],

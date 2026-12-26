@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Operator entry point for a single institution and ledger.
+
+use crate::*;
+use jsonwebtoken::Algorithm;
+use registry_platform_audit::{
+    AuditDestination, AuditEntry, AuditKeyHasher, AuditProfile, AuditWriter, FileDestination,
+};
+use registry_platform_config as cfg;
+use registry_platform_oidc::{
+    parse_static_jwks, JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
+};
+use registry_platform_posture::{declared, Posture};
+use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
+    api_version: "id.registrystack.org/formats/flow/runtime/v1alpha1",
+    kind: "FlowRuntimeConfig",
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RuntimeConfig {
+    secret_providers: cfg::SecretProvidersConfig,
+    database: cfg::DatabaseConfig,
+    database_id: LocalId,
+    institution: LocalId,
+    package: cfg::PackageConfig,
+    service: PathBuf,
+    listener: cfg::PrivateListenerConfig,
+    issuer: cfg::OidcIssuerConfig,
+    clients: BTreeMap<ExternalId, ClientAccess>,
+    audit: cfg::AuditKeyConfig,
+    audit_file: PathBuf,
+    sweep_seconds: BoundedU32<1, 3600>,
+    maximum_delay_seconds: BoundedU32<1, 86400>,
+    retention: Retention,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ClientAccess {
+    role: LocalId,
+    scopes: BTreeMap<ExternalId, Permission>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Retention {
+    pub payload_seconds: BoundedU32<60, 315360000>,
+    pub history_seconds: BoundedU32<60, 315360000>,
+    pub audit_seconds: BoundedU32<60, 315360000>,
+    pub backup_seconds: BoundedU32<60, 315360000>,
+}
+
+impl Retention {
+    fn check(&self, bindings: &BTreeMap<String, Binding>) -> Result<()> {
+        let minimum = bindings
+            .values()
+            .map(|b| b.recovery_seconds)
+            .max()
+            .unwrap_or(0);
+        if [
+            self.payload_seconds,
+            self.history_seconds,
+            self.audit_seconds,
+            self.backup_seconds,
+        ]
+        .into_iter()
+        .any(|t| i64::from(t.get()) < minimum)
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+}
+
+/// Supplied by a host after checking the live provider exports, original
+/// destinations and service grants. These are never taken from the package.
+pub struct Providers {
+    pub owner: Arc<dyn Owner>,
+    pub bindings: BTreeMap<String, Binding>,
+    pub digests: BTreeMap<String, String>,
+    pub hooks: BTreeMap<String, HookSource>,
+    pub revision: String,
+}
+
+impl Providers {
+    pub fn standalone() -> Self {
+        Self {
+            owner: Arc::new(Standalone),
+            bindings: BTreeMap::new(),
+            digests: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+            revision: "standalone-v1".into(),
+        }
+    }
+}
+
+pub struct Runtime {
+    loaded: cfg::LoadedRuntimeConfig<RuntimeConfig>,
+    pub plan: Arc<InstalledPlan>,
+    hasher: AuditKeyHasher,
+    verifier: TokenVerifier,
+    machines: BTreeMap<String, Machine>,
+    owner: Arc<dyn Owner>,
+    hooks: BTreeMap<String, HookSource>,
+}
+
+fn invalid<T>(_: T) -> Error {
+    Error::Invalid
+}
+
+impl Runtime {
+    pub fn load(path: &Path, posture: Option<&str>, providers: Providers) -> Result<Self> {
+        registry_platform_crypto::tls::install_default_provider().map_err(invalid)?;
+        let posture = declared(posture).map_err(invalid)?;
+        let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
+            .require_trusted_ownership()
+            .load::<RuntimeConfig>(path)
+            .map_err(invalid)?;
+        let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
+        let c = &loaded.config;
+        c.secret_providers.check().map_err(invalid)?;
+        c.audit.check(&c.secret_providers).map_err(invalid)?;
+        c.package.check().map_err(invalid)?;
+        c.issuer.check("issuer").map_err(invalid)?;
+        c.retention.check(&providers.bindings)?;
+        cfg::require_trusted_runtime_path(&c.service, Posture::Development).map_err(invalid)?;
+        if !c.listener.is_valid()
+            || !c.listener.bind.ip().is_loopback()
+            || !c.audit_file.is_absolute()
+            || c.clients.is_empty()
+            || providers.revision.is_empty()
+            || c.maximum_delay_seconds.get() <= c.sweep_seconds.get()
+        {
+            return Err(Error::Invalid);
+        }
+        let resolver = c
+            .secret_providers
+            .resolver(Some(witness))
+            .map_err(invalid)?;
+        let raw = resolver
+            .resolve_reference(&c.audit.hash_key_ref)
+            .map_err(invalid)?;
+        let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(
+            raw.expose_secret().to_vec(),
+        ))
+        .map_err(invalid)?
+        .key_hasher();
+        let roles = cfg::service_roles::read_service_roles(&c.service).map_err(invalid)?;
+        let mut machines = BTreeMap::new();
+        for (client, grant) in &c.clients {
+            let assignment = cfg::service_roles::assign_roles(&roles, &[grant.role.to_string()])
+                .map_err(invalid)?;
+            if grant.scopes.is_empty()
+                || assignment.actor_kind != cfg::identity_facts::ActorKind::Service
+                || !assignment.profiles.contains_key("flow")
+                || grant
+                    .scopes
+                    .keys()
+                    .any(|scope| scope.as_str().chars().any(char::is_whitespace))
+            {
+                return Err(Error::Denied);
+            }
+            machines.insert(
+                client.to_string(),
+                Machine {
+                    role: grant.role.to_string(),
+                    scopes: grant
+                        .scopes
+                        .iter()
+                        .map(|(scope, permission)| (scope.to_string(), *permission))
+                        .collect(),
+                },
+            );
+        }
+        let cfg::JwksSource::Static { document_ref } = &c.issuer.jwks_source else {
+            return Err(Error::Incompatible);
+        };
+        let public = resolver
+            .resolve_public_document(document_ref)
+            .map_err(invalid)?;
+        let jwks = parse_static_jwks(public.expose_secret()).map_err(invalid)?;
+        let fetcher = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
+        let policy = TokenVerifierConfig::access_token_profile(
+            c.issuer.issuer.as_str(),
+            vec![c.issuer.audience.clone()],
+            vec![Algorithm::ES256, Algorithm::RS256, Algorithm::RS384],
+            vec!["at+jwt".into()],
+        )
+        .with_allowed_clients(machines.keys().cloned().collect())
+        .with_max_token_lifetime(Some(Duration::from_secs(3600)));
+        let verifier = TokenVerifier::new(policy, fetcher);
+        let fingerprint = hasher
+            .audit_reference_hash("deployment", "flow", "identity-index")
+            .map_err(invalid)?;
+        let policy_revision = model::identity(
+            b"flow-access-v1",
+            &[
+                &loaded.effective_digest,
+                &providers.revision,
+                &fingerprint,
+                &model::digest(&decode(public.expose_secret())?)?,
+            ],
+        );
+        let plan = InstalledPlan::verify(
+            &c.package.root,
+            c.package.expected_digest.as_deref().ok_or(Error::Invalid)?,
+            Deployment {
+                institution: c.institution.to_string(),
+                roles,
+                policy_revision,
+                bindings: providers.bindings,
+                providers: providers.digests,
+                event_sources: providers
+                    .hooks
+                    .iter()
+                    .map(|(k, h)| (k.clone(), h.source.clone()))
+                    .collect(),
+            },
+        )?;
+        Ok(Self {
+            loaded,
+            plan: Arc::new(plan),
+            hasher,
+            verifier,
+            machines,
+            owner: providers.owner,
+            hooks: providers.hooks,
+        })
+    }
+
+    pub async fn database(&self, migration: bool) -> Result<Database> {
+        let c = &self.loaded.config;
+        let witness = self.loaded.development.as_ref();
+        let resolver = c.secret_providers.resolver(witness).map_err(invalid)?;
+        let reference = if migration {
+            &c.database.migration_url_ref
+        } else {
+            &c.database.runtime_url_ref
+        };
+        let raw = resolver.resolve(reference).map_err(invalid)?;
+        let url = std::str::from_utf8(raw.expose_secret()).map_err(invalid)?;
+        match c.database.declared_transport(witness).map_err(invalid)? {
+            cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
+                Database::local(url).await
+            }
+            cfg::DatabaseTransport::VerifiedTls => {
+                let ca = c
+                    .database
+                    .ca_bundle_ref
+                    .as_ref()
+                    .map(|r| resolver.resolve_public_document(r))
+                    .transpose()
+                    .map_err(invalid)?;
+                Database::verified(url, ca.as_ref().map(|v| v.expose_secret())).await
+            }
+            _ => Err(Error::Incompatible),
+        }
+    }
+
+    pub fn capabilities(&self) -> Result<Value> {
+        let p = self.plan.package();
+        Ok(
+            json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
+            "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
+            "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+            "eventTriggers":self.hooks.keys().collect::<Vec<_>>() }),
+        )
+    }
+
+    async fn journal(&self) -> Result<AuditWriter> {
+        AuditWriter::open(
+            AuditDestination::File(
+                FileDestination::new(&self.loaded.config.audit_file).map_err(invalid)?,
+            ),
+            Posture::Development,
+        )
+        .await
+        .map_err(|_| Error::Unavailable)
+    }
+
+    pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
+        let inventory = db.inspect().await?;
+        let mut value = self.capabilities()?;
+        value["inventory"] = json!(inventory);
+        value["databaseId"] = json!(self.loaded.config.database_id);
+        value["planDigest"] = json!(model::digest(&value)?);
+        Ok((inventory, value))
+    }
+
+    pub async fn apply(&self, db: &Database, approved: &str, operator: &str) -> Result<Value> {
+        let (inventory, report) = self.activation_plan(db).await?;
+        if report["planDigest"] != approved || !inventory.incompatible.is_empty() {
+            return Err(Error::Conflict);
+        }
+        let c = &self.loaded.config;
+        let actor = self
+            .hasher
+            .audit_reference_hash("operator", c.institution.as_str(), operator)
+            .map_err(invalid)?;
+        self.journal()
+            .await?
+            .append(AuditEntry::request(
+                "registry.flow.audit/v1",
+                uuid::Uuid::new_v4().to_string(),
+                json!({"actor":actor,"action":"apply","approval":approved}),
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let p = self.plan.package();
+        let id = db
+            .activate(
+                p,
+                &p.binding_revision()?,
+                c.database_id.as_str(),
+                inventory.active,
+                &actor,
+            )
+            .await?;
+        Ok(json!({"activation":id,"version":p.version}))
+    }
+
+    pub async fn api(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<Arc<Api>> {
+        let journal = self.journal().await?;
+        let flow = Flow::open(
+            db,
+            self.loaded.config.database_id.as_str(),
+            self.plan,
+            prior,
+            self.owner,
+            journal,
+            self.hasher,
+        )
+        .await?;
+        Ok(Arc::new(Api {
+            flow,
+            verifier: self.verifier,
+            machines: self.machines,
+            hooks: self.hooks,
+        }))
+    }
+
+    pub async fn serve(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
+        let c = &self.loaded.config;
+        let listener = tokio::net::TcpListener::bind(c.listener.bind.socket_addr())
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let interval = Duration::from_secs(c.sweep_seconds.get().into());
+        let margin = Duration::from_secs(c.maximum_delay_seconds.get().into());
+        self.api(db, prior)
+            .await?
+            .serve(listener, interval, margin)
+            .await
+    }
+}

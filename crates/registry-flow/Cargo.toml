@@ -22,6 +22,12 @@ default = []
 postgres-test = []
 
 [dependencies]
+registry-platform-crypto = { path = "../registry-platform-crypto" }
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false, features = ["aws-lc-rs", "native-certs"] }
+tempfile = "3"
+registry-flow-core = { path = "../registry-flow-core" }
 async-trait = { version = "0.1" }
 axum = { version = "0.8" }
 chrono = { version = "0.4", features = ["serde"] }
@@ -53,8 +59,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-registry-platform-crypto = { path = "../registry-platform-crypto" }
-tempfile = { version = "3" }
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tower = { version = "0.5" }
 
 [[test]]
@@ -65,3 +71,9 @@ required-features = ["postgres-test"]
 # for its build-time diagnostics.
 [build-dependencies]
 syn = { version = "2", features = ["extra-traits"] }
+[[test]]
+name = "http_runtime"
+required-features = ["postgres-test"]
+[[bin]]
+name = "flow-runtime"
+path = "src/main.rs"

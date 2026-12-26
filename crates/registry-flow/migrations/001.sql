@@ -1,6 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 CREATE TABLE flow_migrations (version bigint PRIMARY KEY);
 INSERT INTO flow_migrations VALUES (1);
+CREATE TABLE flow_ledger (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    ledger_id uuid NOT NULL DEFAULT gen_random_uuid()
+);
+INSERT INTO flow_ledger DEFAULT VALUES;
 CREATE TABLE flow_activations (
     activation_id uuid PRIMARY KEY,
     apply_order bigint NOT NULL UNIQUE,
@@ -80,7 +85,7 @@ CREATE TABLE flow_effects (
     request_digest text NOT NULL,
     request jsonb NOT NULL,
     kind text NOT NULL,
-    phase text NOT NULL CHECK (phase IN ('reserved','accepted','unknown','unsent','confirmed','closed')),
+    phase text NOT NULL CHECK (phase IN ('reserved','accepted','unknown','retryable','unsent','confirmed','closed')),
     attempts smallint NOT NULL DEFAULT 1,
     reserved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     recovery_until timestamptz NOT NULL,

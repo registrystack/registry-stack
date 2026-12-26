@@ -78,6 +78,13 @@ pub trait Owner: Send + Sync {
     /// Compare the pinned binding against the live permissions. Fail closed
     /// on a missing operation, revoked role or changed destination.
     async fn permits(&self, request: &Invocation) -> bool;
+    /// Construct a non-sending owner request. Exclusive writes require
+    /// preparation. The runtime persists the exact returned value before
+    /// dispatch and supplies it to every observe in protected.prepared.
+    async fn prepare(&self, _request: &Invocation) -> crate::Result<Option<Value>> {
+        Ok(None)
+    }
+
     /// Each invocation performs at most one attempt. Network uncertainty
     /// must return Unknown, never NotDispatched or a business outcome.
     async fn observe(
