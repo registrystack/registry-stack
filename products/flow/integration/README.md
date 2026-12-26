@@ -150,7 +150,8 @@ Use `python3 hosted.py permits --review-recovery` with an installation
 supporting read-only recovery of a review admission. Add `--timed` for the
 720-hour variant. The test drops the real creation reply before the host
 sees the request ID. The officer decides the task through Casework.
-Recovery must match that exact subject, policy and submission digest and
+Recovery must use a bodyless acceptance GET with the original operation
+key and digest, match that exact subject, policy and submission digest and
 issue one permit against the original result. Another creation attempt
 fails the check even if the owner deduplicates it. A host that remains
 uncertain cannot pass this exercise.

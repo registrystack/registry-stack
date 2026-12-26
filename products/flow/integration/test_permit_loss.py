@@ -35,3 +35,17 @@ class PermitRecovery(unittest.TestCase):
         for field in accepted:
             with self.assertRaises(AssertionError):
                 check_review_recovery([accepted], dict(result, **{field: "other"}))
+
+    def test_only_a_bodyless_read_recovers_the_creation(self):
+        from permit_loss import check_lookup
+        accepted = dict(requestId="one", submissionDigest="digest")
+        lookup = ("GET", 200, "key", "digest", False, accepted)
+        check_lookup(["key"], [lookup], accepted)
+        for keys, attempts in [([], [lookup]), (["key", "key"], [lookup]), (["key"], [])]:
+            with self.assertRaises(AssertionError):
+                check_lookup(keys, attempts, accepted)
+        for i, bad in enumerate(("POST", 410, "other", "wrong", True, dict(accepted, requestId="two"))):
+            changed = list(lookup)
+            changed[i] = bad
+            with self.assertRaises(AssertionError):
+                check_lookup(["key"], [changed], accepted)

@@ -38,6 +38,7 @@ def lose_replies(service, *, review_ack=False):
     owner = loopback(service.origins["casework" if review_ack else "breg"])
     creates = ("/v1/review-requests", "/v1/review-requests/timed")
     seen = []
+    keys, lookups = [], []
     release = threading.Event()
 
     class Transport(BaseHTTPRequestHandler):
@@ -64,10 +65,16 @@ def lose_replies(service, *, review_ack=False):
                 data = response.read()
             finally:
                 connection.close()
+            if review_ack and path.path == "/v1/review-submissions/acceptance":
+                reply = json.loads(data) if response.status == 200 else {}
+                lookups.append((self.command, response.status, self.headers.get("Idempotency-Key"),
+                                self.headers.get("Registry-Review-Submission-Digest"), bool(raw),
+                                reply.get("accepted")))
             if review_ack and self.command == "POST" and path.path in creates:
                 # A create replay would hide an unsafe recovery path, even if
                 # the provider returned the first receipt for a duplicate.
                 value = json.loads(data) if response.status == 201 else {}
+                keys.append(self.headers.get("Idempotency-Key"))
                 seen.append(value.get("accepted", value))
                 self.close_connection = True
                 return
@@ -96,7 +103,7 @@ def lose_replies(service, *, review_ack=False):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}", seen, release
+            yield f"http://127.0.0.1:{server.server_port}", seen, (keys, lookups) if review_ack else release
         finally:
             release.set()
             server.shutdown()
@@ -124,6 +131,14 @@ def submit(service, host, committed_record, index):
     return record, reference, host.admitted(reference)
 
 
+def check_lookup(keys, lookups, accepted):
+    assert len(keys) == 1 and keys[0] and lookups
+    for method, code, key, submission, body, recovered in lookups:
+        assert method == "GET" and code == 200 and not body
+        assert key == keys[0] and submission == accepted["submissionDigest"]
+        assert recovered == accepted
+
+
 def check_review_recovery(observations, result):
     assert len(observations) == 1
     accepted = observations[0]
@@ -133,7 +148,7 @@ def check_review_recovery(observations, result):
 
 def exercise_review_loss(host, service, loss, committed_record, policy, *, timed):
     staff_queue(service, "permits", "permit-office", ["staff"])
-    _, seen, _ = loss
+    _, seen, (keys, lookups) = loss
     record, reference, admission = submit(service, host, committed_record, 0)
     wait_for(lambda: seen, 90)
     assert len(seen) == 1 and seen[0]["subject"]["id"] == record
@@ -142,6 +157,7 @@ def exercise_review_loss(host, service, loss, committed_record, policy, *, timed
     check_review_recovery(seen, result)
     status = host.completed(admission, "issued", reference)
     check_review_recovery(seen, result)
+    check_lookup(keys, lookups, seen[0])
     rows = inspection(service)
     assert len(rows) == 1 and not pending(service)
     check_issued(rows, record, "higher", result, host.output(status)["permit"])
