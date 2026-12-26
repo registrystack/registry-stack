@@ -5,6 +5,9 @@
 use registry_platform_httputil::client::TokenProvider;
 use std::sync::Arc;
 
+mod owner;
+pub use owner::{NotificationInstallation, ProductOwner};
+
 pub struct PermitInstallation {
     pub register_url: url::Url,
     pub office_url: url::Url,
