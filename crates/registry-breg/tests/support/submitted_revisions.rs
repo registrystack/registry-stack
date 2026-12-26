@@ -360,3 +360,52 @@ async fn an_unbound_review_cannot_authorize_an_immediate_action() {
     assert_eq!(service.fixture.committed_events().await.len(), 1);
     service.finish().await;
 }
+
+#[tokio::test]
+async fn startup_accepts_the_immediate_approval_authority_and_rejects_unknown_bindings() {
+    use registry_breg::review_store::{
+        verify_retained_bindings, RetainedReviewBindingError, ReviewAuthorityClient,
+        ReviewAuthorityRegistry,
+    };
+    use registry_platform_httputil::StaticToken;
+    use registry_review_client::{ReviewClient, ReviewClientConfig};
+
+    let service = Submission::start(EVENTS, "submissions", |service| service).await;
+    let fixture = &service.fixture;
+    let binding = |name: &str| {
+        let client = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
+            "http://127.0.0.1:9/".parse().unwrap(),
+        ))
+        .unwrap();
+        let authority = ReviewAuthorityClient::new(
+            name.to_owned(),
+            client,
+            Arc::new(StaticToken::new("unused".to_owned()).unwrap()),
+            "producer".into(),
+            "registry".into(),
+            90,
+            None,
+            None,
+        )
+        .unwrap();
+        ReviewAuthorityRegistry::new(BTreeMap::from([(name.to_owned(), Arc::new(authority))]))
+            .unwrap()
+    };
+    verify_retained_bindings(
+        &fixture.pool,
+        &fixture.registry,
+        Some(&binding("municipal")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        verify_retained_bindings(
+            &fixture.pool,
+            &fixture.registry,
+            Some(&binding("unrelated"))
+        )
+        .await,
+        Err(RetainedReviewBindingError::Refused),
+    );
+    service.finish().await;
+}

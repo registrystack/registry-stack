@@ -406,7 +406,10 @@ pub async fn verify_retained_bindings(
                     CompiledProposalReview::Required { authority, .. } => Some(authority.as_str()),
                     CompiledProposalReview::None => None,
                 },
-                _ => None,
+                crate::model::CompiledActionExecution::Immediate => action
+                    .approval
+                    .as_ref()
+                    .map(|guard| guard.authority.as_str()),
             })
             .collect::<std::collections::BTreeSet<_>>();
         if configured.authorities.keys().any(|authority| {
