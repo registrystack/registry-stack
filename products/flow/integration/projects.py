@@ -36,29 +36,55 @@ def closed(**fields):
                 properties=deepcopy(fields))
 
 
-def move(root, origin):
-    source = PRODUCTS / "breg/examples/minimal"
+def submission(root, origin):
+    """Use the exact installed proposal contract, including its native hook."""
+    source = PRODUCTS / "breg/examples/conditional-documents"
     shutil.copytree(source, root / "breg")
-    registry = read(source / "registry.yaml")
-    contact = registry["recordTypes"]["contact"]
-    for field in ("street", "reference"):
-        contact["fields"].append({
-            "id": field, "type": "string", "maximumLength": 120,
-            "classification": "restricted" if field == "street" else "internal",
-        })
-        grant = registry["accessProfiles"]["directory-editor"]["permissions"]["records"][0]
-        for permission in ("readableFields", "writableFields"):
-            grant[permission].append(field)
-    contact["hooks"] = [{
-        "id": "address-changed", "phase": "after", "trigger": "patched",
-        "projection": ["reference"], "handler": {"type": "url", "destinationId": "moves"},
-    }]
-    write(root / "breg/registry.yaml", registry)
-    dev = read(source / "dev.yaml")
-    bind_hook(root, dev, "moves", origin, "address-changed")
-    service = read(source / "service.yaml")
+    role = "clerk"
+    starter = PRODUCTS / "breg/examples/minimal"
+    service = read(starter / "service.yaml")
     service["products"]["breg"]["projects"]["breg"]["path"] = "breg"
-    return service, dev, ("breg", "editor", "/v1/records/contacts")
+    service["roles"] = {role: dict(actorKind="human", claims=["jurisdiction"],
+                                  accessProfiles={"breg": [role]})}
+    dev = read(starter / "dev.yaml")
+    dev["issuer"] = "https://identity.licences.example.test"
+    dev["audiences"]["breg"] = "urn:example:licences"
+    dev["people"] = {role: dict(subject="synthetic-clerk", client="licence-desk", roles=[role],
+                                claims={"breg": {"jurisdiction": "zone-a"}},
+                                purposes={"breg": "registry-administration"})}
+    bind_hook(root, dev, "submissions", origin, "conditional_submit")
+    tests = read(starter / "tests/journeys.yaml")
+    tests["journeys"] = [dict(id="empty-licences", steps=[dict(
+        id="list", actor=role, recordType="licence", accessProfile=role,
+        claims=dict(principal="synthetic-clerk", scopes=["proposal:manage"],
+                    purpose="registry-administration", directClaims={"jurisdiction": "zone-a"}),
+        request={"type": "list"}, expect=dict(outcome="success", status=200, count=0)
+    )])]
+    write(root / "breg/tests/journeys.yaml", tests)
+    return service, dev, ("breg", role, "/v1/records/licences")
+
+
+def move(root, origin):
+    """The resident registry deliberately has no projected street values."""
+    starter = PRODUCTS / "breg/examples/minimal"
+    shutil.copytree(PRODUCTS / "breg/examples/residents", root / "breg")
+    service = read(starter / "service.yaml")
+    service["products"]["breg"]["projects"]["breg"]["path"] = "breg"
+    service["roles"] = {"counter": dict(actorKind="human", accessProfiles={"breg": ["counter"]})}
+    dev = read(starter / "dev.yaml")
+    dev["issuer"] = "https://identity.residents.example.test"
+    dev["audiences"]["breg"] = "urn:example:residents"
+    dev["people"] = {"clerk": dict(subject="synthetic-clerk", client="counter", roles=["counter"])}
+    bind_hook(root, dev, "change-notices", origin, "notify")
+    tests = read(starter / "tests/journeys.yaml")
+    tests["journeys"] = [dict(id="create-resident", steps=[dict(
+        id="create", actor="clerk", recordType="resident", accessProfile="counter",
+        claims=dict(principal="synthetic-clerk", scopes=["registry:residents:write"]),
+        request={"type": "create", "data": {"street": "First Way"}},
+        expect=dict(outcome="success", status=201, fields={"street": "First Way"})
+    )])]
+    write(root / "breg/tests/journeys.yaml", tests)
+    return service, dev, ("breg", "clerk", "/v1/records/residents")
 
 
 def bind_hook(root, dev, destination, origin, trigger):
@@ -195,7 +221,9 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
     """Write one new fixture in a private directory. Start with a read-only journey."""
     root = root / "service"
     root.mkdir(mode=0o700)
-    if variant == "move":
+    if variant == "submission":
+        service, dev, probe = submission(root, hook_origin)
+    elif variant == "move":
         service, dev, probe = move(root, hook_origin)
     else:
         service, dev = offices(root, variant)
@@ -231,6 +259,13 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
         "id": "read", "product": product, "as": person, "method": "GET",
         "path": path, "expect": {"status": 200},
     }])]
+    if variant == "move":
+        # The maintained residents profile intentionally has no list permission.
+        journeys["journeys"] = [dict(id="create", steps=[dict(
+            id="create", product="breg", **{"as": "clerk"}, method="POST", path=path,
+            headers={"Idempotency-Key": "journey-resident"}, body={"data": {"street": "Test Way"}},
+            expect={"status": 201}
+        )])]
     for file, value in (("dev.yaml", dev), ("service.yaml", service), ("dev-journeys.yaml", journeys)):
         write(root / file, value)
     return root

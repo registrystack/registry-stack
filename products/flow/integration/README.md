@@ -8,8 +8,9 @@ runtime must be able to verify ownership of all parent directories.
 ```sh
 cd products/flow/integration
 ./build.sh
-python3 -m unittest -v test_projects test_fixtures test_receiver test_postgres
+python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_submission test_postgres
 python3 smoke.py move
+python3 smoke.py submission
 python3 smoke.py documents
 ```
 
@@ -25,3 +26,18 @@ These checks establish service readiness and owner behavior. They do not
 establish admission, orchestration or execution by a Flow worker. All data,
 test credentials and receivers are local to the test. No production service
 URL or existing database is needed.
+
+The move and submission checks require the native residents and
+conditional-documents projects, including their committed URL hooks. The
+loopback listener checks Standard Webhooks signatures and drops the first
+reply to provoke a real retry. It prints only the synthetic event contract.
+Use the same checkout for the product projects and the binaries.
+
+An installed Flow host can be checked in the same test process. Launch the
+owner fixture with `services.launch`, bind the host to its source, hook key
+and reviewed schema, then run `move.exercise` or `submission.exercise`.
+Call `admission.check_admission(service, origin, operator_headers, object_type)`
+while the deliveries are fresh. Use a dedicated local read-all operator and
+the installed object type. This sends a damaged request, the original signed
+request and the actual redelivery. It requires a single matching run on the
+operator lookup and the same admission receipt for each replay.

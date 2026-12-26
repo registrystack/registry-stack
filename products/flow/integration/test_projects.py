@@ -28,12 +28,12 @@ class Projects(unittest.TestCase):
     def test_move_has_no_address_in_hook(self):
         root = self.make("move")
         registry = self.read(root, "breg/registry.yaml")
-        record = registry["recordTypes"]["contact"]
-        self.assertEqual(record["hooks"][0]["projection"], ["reference"])
+        record = registry["recordTypes"]["resident"]
+        self.assertEqual(record["hooks"][0]["projection"], [])
         self.assertIn("street", {f["id"] for f in record["fields"] if f["classification"] == "restricted"})
-        self.assertEqual(self.read(root, "dev.yaml")["externalBreg"]["hooks"]["moves"]["path"],
-                         "/v1/triggers/address-changed/events")
-        self.assertEqual((root / "fixture/moves-key").stat().st_mode & 0o077, 0)
+        self.assertEqual(self.read(root, "dev.yaml")["externalBreg"]["hooks"]["change-notices"]["path"],
+                         "/v1/triggers/notify/events")
+        self.assertEqual((root / "fixture/change-notices-key").stat().st_mode & 0o077, 0)
 
     def test_approval_and_fact_requests_are_distinct(self):
         root = self.make("offices")

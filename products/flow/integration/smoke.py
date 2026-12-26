@@ -12,6 +12,7 @@ def smoke(variant, args):
     with launch(variant, args.bin_dir, args.postgres_bin_dir) as service:
         expected = {
             "move": {"breg"},
+            "submission": {"breg"},
             "documents": {"casework", "documents", "messaging", "render"},
             "permits": {"casework", "breg"},
             "offices": {"breg", "casework", "documents", "messaging", "render"},
@@ -32,15 +33,19 @@ def smoke(variant, args):
                 from delivery import exercise
                 exercise(service)
         if "breg" in service.origins:
-            if variant == "move":
-                service.request("breg", "/v1/records/contacts", "editor")
+            if variant == "submission":
+                from submission import exercise
+                exercise(service)
+            elif variant == "move":
+                from move import exercise
+                exercise(service)
             else:
                 service.request("breg", "/v1/records/permit-applications?accessProfile=permit-reader", "officer")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("variant", choices=["move", "documents", "permits", "offices"])
+    parser.add_argument("variant", choices=["submission", "move", "documents", "permits", "offices"])
     parser.add_argument("--bin-dir", type=Path, default=STACK / "target/debug")
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
