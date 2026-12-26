@@ -1393,7 +1393,10 @@ async fn render_route(
                 renderer_version: crate::display_version(),
                 typst_pin: crate::TYPST_PIN.to_owned(),
             };
-            Ok((event, respond_rendered(&headers, rendered)?))
+            Ok((
+                event,
+                respond_rendered(&headers, rendered, &crate::hash::sha256_digest(&body))?,
+            ))
         });
     let (event, outcome) = match outcome {
         Ok((event, response)) => (event, Ok(response)),
@@ -1940,12 +1943,14 @@ fn sanitize_document_type(raw: &str) -> String {
 }
 
 /// The rendered document in the representation the caller accepts, with
-/// the labelled `pdfDigest` and `dataDigest`; the PDF representation carries
-/// them in headers.
+/// labelled digests for the PDF, template data, served package and exact
+/// request body. The PDF representation carries them in headers.
 fn respond_rendered(
     headers: &HeaderMap,
     rendered: WorkerRendered,
+    request_digest: &str,
 ) -> Result<Response, RenderProblem> {
+    let package_digest = sha256_label(&rendered.bundle_hash);
     let pdf_digest = sha256_label(&rendered.pdf_sha256);
     let data_digest = sha256_label(&rendered.data_sha256);
     let accepts_json = headers
@@ -1959,6 +1964,8 @@ fn respond_rendered(
             "pdfBase64": rendered.pdf_base64,
             "pdfDigest": pdf_digest,
             "dataDigest": data_digest,
+            "packageDigest": package_digest,
+            "requestDigest": request_digest,
             "documentVersion": format!("{} v{}", rendered.document_id, rendered.document_version),
             "warnings": rendered.warnings,
         });
@@ -1983,6 +1990,8 @@ fn respond_rendered(
     let map = response.headers_mut();
     insert_header(map, "X-Registry-Pdf-Digest", &pdf_digest);
     insert_header(map, "X-Registry-Data-Digest", &data_digest);
+    insert_header(map, "X-Registry-Package-Digest", &package_digest);
+    insert_header(map, "X-Registry-Request-Digest", request_digest);
     insert_header(
         map,
         "X-Registry-Warning-Count",
@@ -2131,7 +2140,12 @@ pub(crate) mod tests {
                 deps: vec![],
                 warnings,
             };
-            let response = respond_rendered(&HeaderMap::new(), rendered).unwrap();
+            let response = respond_rendered(
+                &HeaderMap::new(),
+                rendered,
+                &crate::hash::sha256_digest(b"{}"),
+            )
+            .unwrap();
             assert_eq!(response.headers()["x-registry-warning-count"], count);
             assert!(!format!("{:?}", response.headers()).contains("canary"));
         }

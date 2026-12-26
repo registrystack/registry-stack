@@ -1043,6 +1043,11 @@ fn render_returns_pdf_with_hash_headers_matching_golden() {
         header("x-registry-pdf-digest"),
         format!("sha256:{}", golden_receipt_sha())
     );
+    assert_eq!(
+        header("x-registry-request-digest"),
+        format!("sha256:{}", sha256_hex(body.as_bytes()))
+    );
+    assert!(header("x-registry-package-digest").starts_with("sha256:"));
     assert!(header("x-registry-data-digest")
         .strip_prefix("sha256:")
         .is_some_and(|hex| hex.len() == 64));
@@ -1092,6 +1097,14 @@ fn json_variant_serves_openfn_clients() {
         json["pdfDigest"].as_str().unwrap(),
         format!("sha256:{}", golden_receipt_sha())
     );
+    assert_eq!(
+        json["requestDigest"],
+        format!("sha256:{}", sha256_hex(body.as_bytes()))
+    );
+    assert!(json["packageDigest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
     assert!(json["dataDigest"]
         .as_str()
         .unwrap()

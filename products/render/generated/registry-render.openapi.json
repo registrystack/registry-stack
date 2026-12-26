@@ -83,6 +83,14 @@
                 "description": "SHA-256 over the canonical request envelope the template read.",
                 "schema": { "$ref": "#/components/schemas/Digest" }
               },
+              "X-Registry-Package-Digest": {
+                "description": "SHA-256 of the verified package used for this render.",
+                "schema": { "$ref": "#/components/schemas/Digest" }
+              },
+              "X-Registry-Request-Digest": {
+                "description": "SHA-256 over the exact request body bytes.",
+                "schema": { "$ref": "#/components/schemas/Digest" }
+              },
               "X-Registry-Document-Version": {
                 "description": "The document type and its version, as <id> v<version>.",
                 "schema": { "type": "string" }
@@ -97,11 +105,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["pdfBase64", "pdfDigest", "dataDigest", "documentVersion", "warnings"],
+                  "required": ["pdfBase64", "pdfDigest", "dataDigest", "packageDigest", "requestDigest", "documentVersion", "warnings"],
                   "properties": {
                     "pdfBase64": { "type": "string", "contentEncoding": "base64" },
                     "pdfDigest": { "$ref": "#/components/schemas/Digest" },
                     "dataDigest": { "$ref": "#/components/schemas/Digest" },
+                    "packageDigest": { "$ref": "#/components/schemas/Digest" },
+                    "requestDigest": { "$ref": "#/components/schemas/Digest" },
                     "documentVersion": { "type": "string" },
                     "warnings": { "type": "array", "items": { "type": "string" } }
                   }
