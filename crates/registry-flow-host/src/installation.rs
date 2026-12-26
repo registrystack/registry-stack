@@ -15,6 +15,7 @@ pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
 };
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Installation {
     pub secret_providers: cfg::SecretProvidersConfig,
@@ -24,18 +25,20 @@ pub struct Installation {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Provider {
-    pub id: ExternalId,
+    pub provider: ExternalId,
     pub contract_ref: cfg::SecretReference,
     pub expected_digest: Digest,
     pub endpoint: Option<Url>,
     pub audience: Option<ExternalId>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "operations")]
     pub operations: BTreeMap<LocalId, Grant>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Grant {
     pub role: LocalId,
@@ -45,6 +48,7 @@ pub struct Grant {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Hook {
     pub provider: LocalId,
@@ -60,15 +64,48 @@ pub struct Hook {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Permit {
     pub producer_id: LocalId,
     pub source: LocalId,
     pub record_type: LocalId,
     pub record_route: LocalId,
-    pub policy: registry_review_protocol::PolicyBinding,
+    pub policy: Policy,
     pub initiator_issuer: Url,
     pub initiator_claim: LocalId,
+}
+
+fn operations<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<LocalId, Grant>, D::Error> {
+    let configured = BTreeMap::deserialize(deserializer)?;
+    if configured.is_empty() {
+        return Err(serde::de::Error::custom(
+            "omit operations for a source-only provider",
+        ));
+    }
+    Ok(configured)
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub id: LocalId,
+    pub version: ExternalId,
+    pub digest: Digest,
+}
+
+impl Policy {
+    pub(crate) fn binding(&self) -> Result<registry_review_protocol::PolicyBinding> {
+        Ok(registry_review_protocol::PolicyBinding {
+            id: self.id.to_string(),
+            version: self.version.to_string(),
+            digest: registry_review_protocol::ContentDigest::parse(self.digest.as_str())
+                .map_err(|_| Error::Invalid)?,
+        })
+    }
 }
 
 /// Verify the installed export before interpreting its operations. Approval
@@ -97,7 +134,7 @@ impl Installation {
             .ok_or(Error::Incompatible)?;
         let export = decode_export(
             installed_bytes,
-            provider.id.as_str(),
+            provider.provider.as_str(),
             provider.expected_digest.as_str(),
         )?;
         provider.binding(name, &export)
@@ -137,7 +174,7 @@ impl Provider {
             _ => Kind::Other,
         };
         Ok(Binding {
-            destination: self.id.to_string(),
+            destination: self.provider.to_string(),
             audience: self
                 .audience
                 .as_ref()
@@ -174,7 +211,7 @@ impl Installation {
                 .contracts
                 .get(alias.as_str())
                 .ok_or(Error::Incompatible)?;
-            let id = provider.id.as_str();
+            let id = provider.provider.as_str();
             let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
             if contract.provider != id
                 || trusted
@@ -226,4 +263,31 @@ impl Installation {
         }
         Ok(())
     }
+}
+
+/// Emit the envelope consumed by RuntimeConfigLoader and the typed fields it passes on.
+#[cfg(feature = "schema")]
+pub fn schema() -> serde_json::Result<Vec<u8>> {
+    use serde_json::json;
+    let mut doc = serde_json::to_value(schemars::schema_for!(Installation))?;
+    doc["$id"] = json!(
+        "https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json"
+    );
+    doc["properties"]["apiVersion"] = json!({"type":"string","const":ENVELOPE.api_version});
+    doc["properties"]["kind"] = json!({"type":"string","const":ENVELOPE.kind});
+    doc["required"]
+        .as_array_mut()
+        .expect("required fields")
+        .extend([json!("apiVersion"), json!("kind")]);
+    for key in ["providers", "hooks"] {
+        doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
+    }
+    doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
+    doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
+    doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"] =
+        json!({"$ref":"#/$defs/ExternalId"});
+    let mut bytes = serde_json::to_vec_pretty(&doc)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }

@@ -146,7 +146,7 @@ impl Site {
                 .map_err(|_| Error::Unavailable)?;
             let export = decode_export(
                 raw.expose_secret(),
-                provider.id.as_str(),
+                provider.provider.as_str(),
                 provider.expected_digest.as_str(),
             )?;
             if digests
@@ -247,8 +247,9 @@ impl Site {
         if let Some(c) = &self.config.permit {
             if checked.contracts.get("offices").is_none_or(|office| {
                 office.operations.get("review").is_none_or(|ops| {
-                    !ops.iter()
-                        .any(|op| op.settings.get("policy") == Some(&c.policy.id))
+                    !ops.iter().any(|op| {
+                        op.settings.get("policy").map(String::as_str) == Some(c.policy.id.as_str())
+                    })
                 })
             }) {
                 return Err(Error::Incompatible);
@@ -264,7 +265,7 @@ impl Site {
                     producer_id: c.producer_id.to_string(),
                     record_type: c.record_type.to_string(),
                     record_route: c.record_route.to_string(),
-                    policy: c.policy.clone(),
+                    policy: c.policy.binding()?,
                     initiator_issuer: c.initiator_issuer.to_string(),
                     initiator_claim: c.initiator_claim.to_string(),
                     read_token: self.token("register.read")?,

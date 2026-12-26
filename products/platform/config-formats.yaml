@@ -2858,6 +2858,52 @@ formats:
     restrictingMembers: []
 
   # flow
+  - id: flow/installation
+    product: flow
+    title: Registry Flow product connections
+    files: [installation.yaml]
+    syntax: yaml
+    audience: operator
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+      kind: FlowInstallation
+      checkedBy:
+        file: crates/registry-flow-host/src/installation.rs
+        symbol: ENVELOPE
+    target:
+      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+      kind: FlowInstallation
+    schema:
+      path: products/flow/generated/installation/installation.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --example flow-installation-schema > products/flow/generated/installation/installation.v1alpha1.schema.json
+      driftCheck: crates/registry-flow-host/tests/contracts.rs
+    reader:
+      crate: registry-flow-host
+      file: crates/registry-flow-host/src/bootstrap.rs
+      function: load
+      type: Installation
+    check: flow-host --posture development --runtime runtime.yaml --installation {file} capabilities
+    example: products/flow/examples/installation/installation.yaml
+    conformance:
+      requiredText: /providers/source/provider
+      optionalText: /providers/receiver/audience
+      integer: /hooks/notify/replaySeconds
+      boolean: none
+    securityMembers:
+      - pointer: /providers/*/expectedDigest
+        whenOmitted: refused
+      - pointer: /providers/*/contractRef
+        whenOmitted: refused
+      - pointer: /providers/*/operations/*/tokenRef
+        whenOmitted: refused
+      - pointer: /providers/*/operations/*/role
+        whenOmitted: refused
+      - pointer: /hooks/*/hmacSha256KeyRef
+        whenOmitted: refused
+    restrictingMembers: [/providers/*/operations]
   - id: flow/runtime
     product: flow
     title: Registry Flow runtime configuration

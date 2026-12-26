@@ -32,7 +32,7 @@ fn install() -> Value {
     json!({
         "secretProviders":{"environment":{}},
         "providers":{"receiver":{
-            "id":"partner.local_office", "contractRef":"secret:env/OFFICE",
+            "provider":"partner.local_office", "contractRef":"secret:env/OFFICE",
             "expectedDigest":sha256_uri(PARTNER), "endpoint":"http://127.0.0.1:8809",
             "audience":"urn:example:office",
             "operations":{"notify":{"profile":"notify","role":"address-notifier",
@@ -114,7 +114,7 @@ fn a_signed_credential_requires_the_approved_product_profile_and_trigger() {
     let residents = include_bytes!(
         "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
     );
-    doc["providers"]["source"] = json!({"id":"breg.residents","contractRef":"secret:env/RESIDENTS","expectedDigest":sha256_uri(residents)});
+    doc["providers"]["source"] = json!({"provider":"breg.residents","contractRef":"secret:env/RESIDENTS","expectedDigest":sha256_uri(residents)});
     doc["hooks"]["notify"] = json!({
         "provider":"source", "source":"residents", "eventType":"address_changed",
         "schema":"urn:example:change", "replaySeconds":3600,
@@ -132,11 +132,18 @@ fn a_signed_credential_requires_the_approved_product_profile_and_trigger() {
         ("/hooks/notify/provider", "receiver"),
         ("/hooks/notify/eventType", "address_deleted"),
         ("/providers/receiver/operations/notify/profile", "admin"),
-        ("/providers/receiver/id", "partner.another"),
+        ("/providers/receiver/provider", "partner.another"),
         ("/providers/receiver/operations/notify/role", "unknown"),
     ] {
         let mut bad = doc.clone();
         *bad.pointer_mut(pointer).unwrap() = json!(replacement);
         assert!(check(bad).is_err());
     }
+}
+
+#[test]
+fn explicit_empty_operation_ceiling_is_refused() {
+    let mut doc = install();
+    doc["providers"]["receiver"]["operations"] = json!({});
+    assert!(serde_json::from_value::<Installation>(doc).is_err());
 }
