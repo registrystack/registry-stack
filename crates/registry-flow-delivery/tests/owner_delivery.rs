@@ -192,6 +192,22 @@ async fn exercise_approval(revoke_pending: bool) {
         )
         .await
         .unwrap();
+    // A recovered reservation is never a fresh authorisation to upload.
+    // Lookup is read-only. Even if the first upload was delayed, repeating
+    // that mutation would require a separate, bounded recovery decision.
+    assert!(matches!(
+        protected
+            .store(
+                &command,
+                &reserve,
+                &store,
+                &issuer.store(),
+                Mode::First,
+                budget
+            )
+            .await,
+        Err(Failure::UnsafeRepeat)
+    ));
     // Repeat creation under the original key and unchanged caller. No second resource may appear.
     let reserved = store
         .reserve(&reserve, &issuer.store(), window)

@@ -215,6 +215,9 @@ impl<'a> Handoff<'a> {
         let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
         let reserved = match self.receipt::<Reserved>(key, binding).await? {
+            // A reservation on record means an earlier exchange may still
+            // be uploading. A second First must never take its place.
+            Some(_) if mode == Mode::First => return Err(Failure::UnsafeRepeat),
             Some(reserved) => reserved,
             None if mode == Mode::Lookup => return Err(Failure::Unknown),
             None => {
