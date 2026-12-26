@@ -38,6 +38,11 @@ def submission(root, origin):
     """Use the exact installed proposal contract, including its native hook."""
     source = PRODUCTS / "breg/examples/conditional-documents"
     shutil.copytree(source, root / "breg")
+    registry = root / "breg/registry.yaml"
+    model = read(registry)
+    if "package" not in model:
+        model["package"] = {"sourceRevision": "conditional-documents-1"}
+        write(registry, model)
     role = "clerk"
     starter = PRODUCTS / "breg/examples/minimal"
     service = read(starter / "service.yaml")
@@ -77,7 +82,7 @@ def move(root, origin):
     tests = read(starter / "tests/journeys.yaml")
     tests["journeys"] = [dict(id="create-resident", steps=[dict(
         id="create", actor="clerk", recordType="resident", accessProfile="counter",
-        claims=dict(principal="synthetic-clerk", scopes=["registry:residents:write"]),
+        claims=dict(principal="synthetic-clerk", actorKind="human", scopes=["registry:residents:write"]),
         request={"type": "create", "data": {"street": "First Way"}},
         expect=dict(outcome="success", status=201, fields={"street": "First Way"})
     )])]

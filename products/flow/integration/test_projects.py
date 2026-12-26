@@ -25,6 +25,17 @@ class Projects(unittest.TestCase):
             self.assertFalse(any(isinstance(token, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken))
                                  for token in yaml.scan(path.read_text())), path.name)
 
+    def test_native_breg_inputs_have_package_and_matching_actor(self):
+        for variant in ("submission", "move", "permits"):
+            with self.subTest(variant=variant):
+                root = self.make(variant)
+                model = self.read(root, "breg/registry.yaml")
+                self.assertTrue(model["package"]["sourceRevision"])
+                step = self.read(root, "breg/tests/journeys.yaml")["journeys"][0]["steps"][0]
+                access = model["accessProfiles"][step["accessProfile"]]
+                if "actorKind" in access:
+                    self.assertEqual(step["claims"]["actorKind"], access["actorKind"])
+
     def test_move_has_no_address_in_hook(self):
         root = self.make("move")
         registry = self.read(root, "breg/registry.yaml")
