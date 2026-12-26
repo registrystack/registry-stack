@@ -203,6 +203,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                                 }))
                     })
                 || op.enforces_expiry && !op.activity.human()
+                || op.deadline_required && !op.enforces_expiry
                 || op.permitted_deadline_seconds.as_ref().is_some_and(|times| {
                     !op.enforces_expiry || times.is_empty() || times.len() > 128
                 })
@@ -518,6 +519,13 @@ impl Plan {
                     "Choose a duration listed by this operation.",
                 ));
             }
+        } else if op.deadline_required {
+            return Err(problem(
+                "timer.required",
+                id,
+                "This operation requires an owner-enforced deadline.",
+                "Attach an interrupting timer and route the confirmed expiry to its own exit.",
+            ));
         }
         let mut groups = Index::new();
         for (k, f) in &op.inputs {

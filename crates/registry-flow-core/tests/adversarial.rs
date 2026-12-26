@@ -1261,6 +1261,32 @@ fn a_provider_can_restrict_elapsed_time_to_a_finite_set() {
 }
 
 #[test]
+fn required_deadlines_cannot_be_removed_or_simulated_by_an_untimed_operation() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["deadlineRequired"] = json!(true);
+    });
+    assert_eq!(
+        load_sources(files.clone()).unwrap_err()[0].code,
+        "flow.operation.unavailable"
+    );
+    let mut timed = timed_fixture();
+    update(&mut timed, OFFICES, |v| {
+        v["operations"]["review"][0]["deadlineRequired"] = json!(true);
+    });
+    assert!(load_sources(timed.clone())
+        .unwrap()
+        .test()
+        .diagnostics
+        .is_empty());
+    files.insert(OFFICES.to_string(), timed[OFFICES].clone());
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.timer.required"
+    );
+}
+
+#[test]
 fn an_alternative_render_binding_is_an_exact_tuple() {
     const RENDER: &str = "contracts/providers/render.certificates.json";
     const STORE: &str = "contracts/providers/documents.municipal.json";

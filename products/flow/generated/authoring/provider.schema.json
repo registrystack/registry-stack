@@ -149,6 +149,10 @@
           },
           "type": "object"
         },
+        "deadlineRequired": {
+          "description": "This binding needs an owner-enforced deadline on every use.",
+          "type": "boolean"
+        },
         "enforcesExpiry": {
           "default": false,
           "type": "boolean"

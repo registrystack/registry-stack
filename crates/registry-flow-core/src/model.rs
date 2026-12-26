@@ -148,6 +148,9 @@ pub struct Operation {
     pub exclusive_key: Option<String>,
     #[serde(default)]
     pub enforces_expiry: bool,
+    /// This binding needs an owner-enforced deadline on every use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deadline_required: bool,
     /// When a deadline is present, restrict it to these elapsed durations.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
