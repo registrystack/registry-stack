@@ -1901,6 +1901,13 @@
         "label": {
           "$ref": "#/$defs/DisplayText"
         },
+        "maximumPublicReasonLength": {
+          "description": "Optional cap on the number of Unicode scalar values in a\npublic reason. The protocol byte limit also applies.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "publicReason": {
           "$ref": "#/$defs/ReviewPublicReasonRule",
           "description": "Whether a decision with this outcome gives text for release to the\nsubject's owner. There is no default: the policy author decides what\nan applicant is told."
