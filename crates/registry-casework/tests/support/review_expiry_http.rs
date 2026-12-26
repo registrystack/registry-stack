@@ -4,6 +4,9 @@
 use super::*;
 use chrono::{TimeDelta, Utc};
 
+#[path = "cross_office_http.rs"]
+mod cross_office_http;
+
 fn municipal_project() -> CaseworkProject {
     CaseworkProject::read(
         "casework.yaml",

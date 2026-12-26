@@ -1,0 +1,132 @@
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: municipal
+  version: "2"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  producer:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  fire:
+    label: Fire safety questions
+  places:
+    label: Public places questions
+teams:
+  fire-office:
+    label: Fire safety office
+    serves: [fire]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+  places-office:
+    label: Public places office
+    serves: [places]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+reviewPolicies:
+  public_places:
+    version: "1"
+    label: Public places availability
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        queue: places
+        decidingProfiles: [staff]
+        excludeInitiator: true
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [venue, day]
+      properties:
+        venue: {type: string, maxLength: 80}
+        day: {type: string, format: date}
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [site]
+      properties:
+        site: {type: string, title: Is the site free?, enum: [free, occupied]}
+    outcomes:
+      found:
+        label: Send availability
+        settlement: answered
+        reasonRequired: false
+        publicReason: optional
+        resultRequired: true
+      unable:
+        label: Unable to assess
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+  fire_safety:
+    version: "1"
+    label: Fire safety assessment
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        queue: fire
+        decidingProfiles: [staff]
+        excludeInitiator: true
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [venue, day]
+      properties:
+        venue: {type: string, maxLength: 80}
+        day: {type: string, format: date}
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [access, capacity, conditions]
+      properties:
+        access: {type: string, title: "Is access clear?", enum: [clear, blocked]}
+        capacity: {type: integer, title: Safe capacity, minimum: 0, maximum: 10000}
+        conditions: {type: string, title: Conditions, maxLength: 200}
+    outcomes:
+      found:
+        label: Send assessment
+        settlement: answered
+        reasonRequired: false
+        publicReason: optional
+        resultRequired: true
+      unable:
+        label: Unable to assess
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+trustedProducers:
+  registry:
+    profile: producer
+    issuer: https://identity.municipal.example.test
+    subject: permit-worker
+    trustedInitiatorIssuer: https://identity.municipal.example.test
+    trustedInitiatorPrincipalClaim: sub
+    sourceNamespaces: [events]
+    reviewPolicies: [public_places, fire_safety]
+    retention:
+      receiptRetentionDays: 90
