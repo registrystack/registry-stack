@@ -27,7 +27,7 @@ recordTypes:
     classification: restricted
     fields:
       - {id: status, type: vocabulary-code, vocabulary: application-state, required: true, classification: restricted}
-      - {id: venue, type: string, minimumLength: 1, maximumLength: 160, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
       - {id: day, type: date, required: true, classification: restricted}
       - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
       - {id: first-submitted-at, apiName: firstSubmittedAt, type: timestamp, classification: restricted}
@@ -62,7 +62,7 @@ actions:
   save_draft:
     execution: {mode: immediate}
     inputs:
-      - {id: venue, type: string, minimumLength: 1, maximumLength: 160, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
       - {id: day, type: date, required: true, classification: restricted}
     plan:
       type: fixed
@@ -78,7 +78,7 @@ actions:
     execution: {mode: immediate}
     inputs:
       - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
-      - {id: venue, type: string, minimumLength: 1, maximumLength: 160, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
       - {id: day, type: date, required: true, classification: restricted}
       - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
     commitGuards:
@@ -104,7 +104,7 @@ actions:
     execution: {mode: immediate}
     inputs:
       - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
-      - {id: venue, type: string, minimumLength: 1, maximumLength: 160, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
       - {id: day, type: date, required: true, classification: restricted}
       - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
     commitGuards:

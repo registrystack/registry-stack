@@ -21,3 +21,22 @@ From the repository root:
 cargo run --locked -p registry-bregctl -- check products/breg/examples/conditional-documents
 cargo run --locked -p registry-bregctl -- explain proposals products/breg/examples/conditional-documents
 ```
+
+## Notify a service on submission
+
+For a deployment with a receiving service, place the following list under
+`actions.apply-licence.execution.proposal` and bind `submissions` to an
+authenticated URL in the runtime settings.
+
+```yaml
+hooks:
+  - id: notify-submitted
+    transitions: [submitted]
+    handler: {type: url, destinationId: submissions}
+```
+
+Upload and edit requests leave the Proposal in draft. A successful Submit
+commits one `proposal.submitted` event with the Proposal ID and submission
+version. Replay the same Submit link, condition, body and idempotency key
+after a lost response. Receivers verify the signed envelope and deduplicate
+by source and event ID. The event carries no attachment contents.

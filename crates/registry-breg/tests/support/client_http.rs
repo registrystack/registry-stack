@@ -8,7 +8,11 @@
 
 use axum::{Extension, Router};
 use registry_breg::api::VerifiedRequestClaims;
+use registry_breg::event_destination::ActivatedEventDestinationRegistry;
+use registry_breg::CompiledRegistry;
 use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig};
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_hooks::{EnvelopeLimits, HookEnvelope};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -32,11 +36,14 @@ pub struct ClientHttp {
 
 impl ClientHttp {
     pub async fn start(router: Router, claims: VerifiedRequestClaims) -> Self {
+        Self::listen(router.layer(Extension(claims))).await
+    }
+
+    pub async fn listen(app: Router) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("SDK fixture binds a private loopback listener");
         let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let app = router.layer(Extension(claims));
         let task = tokio::spawn(async move {
             axum::serve(listener, app)
                 .await
@@ -103,7 +110,7 @@ impl ClientFixture {
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
         let mutation_storage = storage.clone();
-        Self::start_with_services(registry, claims, 8, storage, move |mutations| {
+        Self::start_with_services(registry, claims, 8, storage, None, move |mutations| {
             configure(mutations.with_attachment_storage(mutation_storage))
         })
         .await
@@ -122,6 +129,7 @@ impl ClientFixture {
             claims,
             pool_size,
             registry_breg::attachment_storage::AttachmentStorage::Database,
+            None,
             configure,
         )
         .await
@@ -141,6 +149,7 @@ impl ClientFixture {
             identity,
             claims,
             registry_breg::attachment_storage::AttachmentStorage::Database,
+            None,
             |mutations| mutations,
         )
         .await
@@ -160,16 +169,57 @@ impl ClientFixture {
             identity,
             claims,
             registry_breg::attachment_storage::AttachmentStorage::Database,
+            None,
             configure,
         )
         .await
     }
 
+    pub async fn observing(
+        registry: CompiledRegistry,
+        claims: VerifiedRequestClaims,
+        name: &str,
+        configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+    ) -> Self {
+        let destinations = Arc::new(destination(&registry, name));
+        Self::start_with_services(
+            registry,
+            claims,
+            8,
+            registry_breg::attachment_storage::AttachmentStorage::Database,
+            Some(destinations),
+            configure,
+        )
+        .await
+    }
+
+    pub async fn committed_events(&self) -> Vec<HookEnvelope> {
+        self.database
+            .admin
+            .query(
+                "SELECT o.payload FROM registry_internal.registry_outbox AS o
+            JOIN registry_internal.registry_webhook_deliveries AS d ON d.event_id=o.event_id
+            ORDER BY o.outbox_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                HookEnvelope::from_canonical_bytes(
+                    &row.get::<_, Vec<u8>>(0),
+                    &EnvelopeLimits::default(),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
     async fn start_with_services(
         registry: registry_breg::CompiledRegistry,
         claims: VerifiedRequestClaims,
         pool_size: usize,
         read_storage: registry_breg::attachment_storage::AttachmentStorage,
+        destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
         assert!(
@@ -212,6 +262,7 @@ impl ClientFixture {
             identity,
             claims,
             read_storage,
+            destinations,
             configure,
         )
         .await
@@ -223,6 +274,7 @@ impl ClientFixture {
         identity: ExpectedRegistryIdentity,
         claims: VerifiedRequestClaims,
         read_storage: registry_breg::attachment_storage::AttachmentStorage,
+        destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
         let pool = database.runtime_config.build_pool().unwrap();
@@ -243,15 +295,18 @@ impl ClientFixture {
             cursors.clone(),
         )
         .with_attachment_storage(read_storage);
-        let mutations = Arc::new(configure(PostgresRecordMutationService::new(
-            pool.clone(),
-            registry.clone(),
-            identity.clone(),
-            "client-capability-test",
-            lock_key,
-            Duration::from_secs(2),
-            audit.clone(),
-        )));
+        let mutations = Arc::new(configure(
+            PostgresRecordMutationService::new_with_event_destinations(
+                pool.clone(),
+                registry.clone(),
+                identity.clone(),
+                "client-capability-test",
+                lock_key,
+                Duration::from_secs(2),
+                audit.clone(),
+                destinations,
+            ),
+        ));
         let revisions = PostgresRevisionReadService::new(
             pool.clone(),
             registry.clone(),
@@ -344,4 +399,41 @@ impl ReadinessProbe for Ready {
     fn is_ready(&self) -> ServiceFuture<'_, bool> {
         Box::pin(async { true })
     }
+}
+
+fn destination(registry: &CompiledRegistry, name: &str) -> ActivatedEventDestinationRegistry {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let key = directory.path().join("notices");
+    std::fs::write(&key, hex::encode([0x4bu8; 32])).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let config = include_str!("../../../../products/breg/examples/minimal/runtime.example.yaml")
+        .replace("/var/lib/breg/secrets", directory.path().to_str().unwrap());
+    let config = format!(
+        "{config}
+destinations:
+  hooks:
+    {name}:
+      origin: https://events.example.test/
+      path: /records
+      networkProfile: production-https
+      dnsFamily: dual-stack-strict
+      allowedPrivateCidrs: []
+      hmacSha256KeyRef: secret:file/notices
+      classificationCeiling: restricted
+      deliveryCeilings:
+        attemptTimeoutMilliseconds: 2000
+        maximumAttempts: 2
+"
+    );
+    registry_breg::runtime_config::parse_runtime_config(
+        &config,
+        DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        },
+    )
+    .unwrap()
+    .activate_event_destinations(registry)
+    .unwrap()
 }

@@ -10,6 +10,9 @@ mod postgres_harness;
 #[allow(dead_code)]
 mod client_http;
 
+#[path = "support/submitted_revisions.rs"]
+mod submitted_revisions;
+
 #[path = "support/immediate_action_review_regressions.rs"]
 mod review_regressions;
 

@@ -83,6 +83,11 @@ impl Applicant {
     async fn follow(&mut self, operation: &str, body: Value) -> (u16, Value) {
         let current = self.read().await;
         let link = &current["links"][operation];
+        let key = self.next_key();
+        self.exchange(link, body, &key).await
+    }
+
+    async fn exchange(&self, link: &Value, body: Value, key: &str) -> (u16, Value) {
         let response = self
             .http
             .request(
@@ -94,7 +99,7 @@ impl Applicant {
                 ),
             )
             .header("if-match", link["ifMatch"].as_str().unwrap())
-            .header("idempotency-key", self.next_key())
+            .header("idempotency-key", key)
             .json(&body)
             .send()
             .await
@@ -725,5 +730,48 @@ async fn an_activation_judges_drafts_again_and_carries_what_was_submitted() {
     );
     let (status, applied) = applicant.apply().await;
     assert_eq!(status, 200, "{applied}");
+    applicant.fixture.finish().await;
+}
+
+#[tokio::test]
+async fn one_committed_submission_after_conditional_upload_and_retry() {
+    let mut project = source();
+    project["actions"]["apply-licence"]["execution"]["proposal"]["hooks"] = json!([{
+        "id":"notify-submitted","transitions":["submitted"],
+        "handler":{"type":"url","destinationId":"submissions"}
+    }]);
+    let fixture = client_http::ClientFixture::observing(
+        compile(project),
+        claims("author", "zone-a"),
+        "submissions",
+        |service| service,
+    )
+    .await;
+    let mut applicant = Applicant::start_over(fixture, foreign()).await;
+    applicant.upload("proof-of-identity", &["passport"]).await;
+    applicant
+        .refused("attachment.required", "residence-permit")
+        .await;
+    applicant.upload("residence-permit", &[]).await;
+    assert!(applicant.fixture.committed_events().await.is_empty());
+    let current = applicant.read().await;
+    let link = &current["links"]["submit"];
+    let key = applicant.next_key();
+    let first = applicant.exchange(link, json!({}), &key).await;
+    assert_eq!(first.0, 200);
+    let replay = applicant.exchange(link, json!({}), &key).await;
+    assert_eq!(replay, first);
+    let events = applicant.fixture.committed_events().await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "proposal.submitted");
+    assert_eq!(event.data["actionId"], "apply-licence");
+    assert_eq!(event.data["proposalId"], applicant.id);
+    assert_eq!(
+        event.data["submissionVersion"],
+        first.1["submissionVersion"]
+    );
+    assert!(!event.data.to_string().contains("passport"));
+    assert!(!event.data.to_string().contains("P-1"));
     applicant.fixture.finish().await;
 }
