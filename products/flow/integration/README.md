@@ -128,3 +128,18 @@ with exactly that interval. An early attempt to settle must stay pending.
 After the decision, repeating settlement must preserve the result, subject,
 policy, request and original submission digest. This test completes the
 decisions before the deadline. It does not demonstrate expiry.
+
+For an outage and late decision on Linux, use the trusted `libfaketime.so.1`
+from the distribution package. Pass its absolute path explicitly.
+
+```sh
+python3 hosted.py permits --timed --expiry-clock /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+```
+
+The clock library is loaded only when starting the disposable owner
+PostgreSQL cluster. Flow and its database, product clients and the machine
+keep their ordinary clocks. The test stops Flow after a pending review,
+advances the owner cluster clock by 30 days and one second, and attempts
+a late decision. It requires a matching authenticated Casework expiry
+before restarting Flow. The timed route must end without a permit. No
+deadline, history or owner record is edited by the test.

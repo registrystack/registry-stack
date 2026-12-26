@@ -20,12 +20,21 @@ PLATFORM = runpy.run_path(str(STACK / "products/platform/scripts/test-rstack-dev
 
 
 @contextmanager
-def database(root, pg):
+def database(root, pg, *, test_clock=None):
     """Reuse the platform's fresh CA, loopback-only cluster and random credentials."""
     cluster, ca, url, _ = PLATFORM["prepare_postgres"](root, pg)
     ctl = (pg / "pg_ctl", "-D", cluster, "-w")
     try:
-        PLATFORM["checked"](*ctl, "-l", root / "postgres.log", "start")
+        clock_env = None
+        if test_clock:
+            # Apply a test clock only to the new local PostgreSQL process.
+            # Never change the system clock or pass this environment to products.
+            library, stamp = test_clock
+            stamp.write_text("+0\n")
+            clock_env = dict(os.environ, LD_PRELOAD=str(library.resolve(strict=True)),
+                             FAKETIME_TIMESTAMP_FILE=str(stamp), FAKETIME_NO_CACHE="1",
+                             FAKETIME_DONT_FAKE_MONOTONIC="1", FAKETIME_DONT_FAKE_STAT="1")
+        PLATFORM["checked"](*ctl, "-l", root / "postgres.log", "start", env=clock_env)
         yield {"RSTACK_DEV_DATABASE_URL": url, "RSTACK_DEV_DATABASE_CA": str(ca)}
     finally:
         if (cluster / "postmaster.pid").exists():
@@ -146,7 +155,7 @@ class Capture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def launch(variant, bin_dir, pg, *, hook_origin=None):
+def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None):
     from projects import project, read
 
     if not __debug__:
@@ -183,7 +192,7 @@ def launch(variant, bin_dir, pg, *, hook_origin=None):
             else:
                 loopback(hook_origin)
                 source = project(root, variant, hook_origin, bin_dir)
-            env.update(resources.enter_context(database(root, pg)))
+            env.update(resources.enter_context(database(root, pg, test_clock=test_clock)))
             try:
                 owners = Owners(source, bin_dir, env)
                 owners.events = events

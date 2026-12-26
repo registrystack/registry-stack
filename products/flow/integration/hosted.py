@@ -357,7 +357,8 @@ def exercise(args):
         pg.mkdir(mode=0o700)
         box.mkdir(mode=0o700)
         db = stack.enter_context(database(pg, args.postgres_bin_dir))
-        service = stack.enter_context(launch(variant, args.bin_dir, args.postgres_bin_dir,
+        clock = (args.expiry_clock, root / "owner-clock") if args.expiry_clock else None
+        service = stack.enter_context(launch(variant, args.bin_dir, args.postgres_bin_dir, test_clock=clock,
                                              hook_origin=None if args.replay else origin))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
@@ -413,8 +414,13 @@ def exercise(args):
         print("Plan", plan["planDigest"], flush=True)
         host.cli("apply", "--approved-plan", "different", "--operator", "supervisor", denied=True)
         host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
-        stack.enter_context(serving(command, env, origin))
-        if args.recovery:
+        if not clock:
+            stack.enter_context(serving(command, env, origin))
+        if clock:
+            from permit_expiry import exercise_expiry
+            exercise_expiry(host, service, committed_record, POLICY,
+                            lambda: serving(command, env, origin), clock[1])
+        elif args.recovery:
             from permit_loss import exercise_loss
             exercise_loss(host, service, db, loss, committed_record, POLICY)
         elif variant == "permits":
@@ -423,7 +429,7 @@ def exercise(args):
         elif variant == "documents":
             from certificate_runs import exercise_documents
             exercise_documents(host, service, ISSUER, verdicts)
-        else:
+        elif variant in ("submission", "move"):
             notify_or_submit(variant, host, service, box, args.replay)
     print("Flow, owners and database teardown passed")
 
@@ -439,7 +445,11 @@ if __name__ == "__main__":
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
     parser.add_argument("--recovery", action="store_true", help="Lose two permit responses and race withdrawal")
     parser.add_argument("--timed", action="store_true", help="Require the 720-hour permit package")
+    parser.add_argument("--expiry-clock", type=Path, metavar="LIBFAKETIME",
+                        help="Advance only the disposable owners' PostgreSQL clock after a timed filing")
     arguments = parser.parse_args()
+    if arguments.expiry_clock and not arguments.timed:
+        parser.error("expiry-clock requires timed")
     if arguments.timed and (arguments.variant != "permits" or arguments.recovery):
         parser.error("timed requires permits without recovery")
     if arguments.recovery and arguments.variant != "permits":
