@@ -190,8 +190,13 @@ impl Owner for Receiver {
                 } else {
                     a.created_at + chrono::Duration::seconds(1)
                 };
+                let projected = if case == "changed-time" {
+                    a.due_at.unwrap()
+                } else {
+                    at
+                };
                 Observation::Confirmed {
-                    output: json!({"status":"approved","completedAt":at,"receipt":"fixture:approval"}),
+                    output: json!({"status":"approved","completedAt":projected,"receipt":"fixture:approval"}),
                     evidence: a.binding.clone(),
                     completed_at: Some(at),
                 }
@@ -522,17 +527,19 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .receipt,
         result.receipt
     );
-    let late = flow
-        .admit(&user, "replacement", "late", submission("late"), None)
-        .await
-        .unwrap();
-    assert_eq!(
-        wait(&flow, &engine, late.run, "blocked")
+    for case in ["late", "changed-time"] {
+        let late = flow
+            .admit(&user, "replacement", case, submission(case), None)
             .await
-            .reason
-            .as_deref(),
-        Some("evidence-mismatch")
-    );
+            .unwrap();
+        assert_eq!(
+            wait(&flow, &engine, late.run, "blocked")
+                .await
+                .reason
+                .as_deref(),
+            Some("evidence-mismatch")
+        );
+    }
     let expires = flow
         .admit(&user, "replacement", "expires", submission("expires"), None)
         .await
@@ -633,6 +640,37 @@ async fn durable_admission_wait_recovery_and_finalization() {
             i64::from(case == "after")
         );
     }
+    // Re-check current authority at the original binding, including
+    // after the engine has resumed. A revoked operation cannot prepare.
+    let denied = flow
+        .admit(&user, "replacement", "revoked", submission("revoked"), None)
+        .await
+        .unwrap();
+    receiver.0.lock().unwrap().revoked = true;
+    let blocked = wait(&flow, &engine, denied.run, "blocked").await;
+    assert_eq!(blocked.reason.as_deref(), Some("authority-denied"));
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT count(*) FROM registry_flow.flow_effects WHERE run_id=$1",
+                &[&denied.run]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    receiver.0.lock().unwrap().revoked = false;
+    flow.command(&user, denied.run, &command(Action::Reconcile, &blocked))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait(&flow, &engine, denied.run, "completed")
+            .await
+            .outcome
+            .as_deref(),
+        Some("issued")
+    );
     let ambiguous = flow
         .admit(
             &user,

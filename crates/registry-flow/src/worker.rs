@@ -510,10 +510,17 @@ impl Flow {
                 evidence,
                 completed_at,
             } => {
+                // A projected business date cannot replace the timestamp
+                // authenticated by the owner for this accepted request.
+                let conflicting_time = output.get("completedAt").is_some_and(|projected| {
+                    serde_json::from_value::<DateTime<Utc>>(projected.clone())
+                        .map_or(true, |time| Some(time) != completed_at)
+                });
                 if !evidence.is_object()
                     || !output.is_object()
                     || (human
                         && (a.acceptance.is_none()
+                            || conflicting_time
                             || completed_at.is_none_or(|t| {
                                 t < a.acceptance.as_ref().unwrap().created_at
                                     || due.is_some_and(|d| t >= d)
