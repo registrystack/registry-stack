@@ -394,7 +394,8 @@ The pause ends by itself with the first clear answer, and all cases go on. After
 - **What happens to the cases that wait**: they use no attempt, and most of them were not sent. A case with `uncertain: true` was sent before and waits for its repeat. `coordinatorctl list --current --uncertain true` shows these cases.
   - Do not start a case with `uncertain: true` again as a new case. A new case has a new key, so the service can do the work twice. If you cancel it, it waits in `attention` for a person.
   - The run deadline goes on. A case that was not sent can end as `expired`. A case in doubt is [held for you before its limit](#held-before-the-limit), so that you can still send it again.
-- **What still needs a person**: a command in doubt on a connection without [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands), or when no repeat is left. At most three failures start a pause, together with the calls that were out at the same time, and then each try can add one. A case that is alone makes all the tries: its ten attempts last about 22 minutes, and then it needs a person.
+- **When to intervene.** Check a command in doubt once no automatic repeat is left. Coordinator can repeat [five BReg and Casework commands](#lost-answers-from-breg-or-casework), a [review withdrawal](#unconfirmed-withdrawals) or a command to a service with [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands).
+  At most three failures start a pause, together with the calls that were out at the same time, and then each try can add one. With only one case waiting, ten attempts can take about 22 minutes. A withdrawal can keep trying after that.
 - **What counts as a failure**: no answer in time, a refused or lost connection, a server error, an answer that Coordinator or your interpretation function cannot use, and an issuer of tokens that cannot be reached or asks for a pause. A refusal by the service is an answer. So is its "too many requests".
 - **What goes on during a pause**: waits, because their time limit must take effect, and steps with `onFailure`, because they need their attempts to reach that route. Reads and commands are counted apart. If only commands failed, reads go on, and their answers do not end the pause. If reads failed, both wait.
 - **If the content of cases is the reason**: `inspect` shows the same `failureCode` for the cases that tried. Find them with `coordinatorctl list --failure-code`, see what is wrong with them, and cancel the waiting cases of the same kind that have `uncertain: false`. A cancelled case does not try. A restart only begins the count again.
@@ -422,7 +423,7 @@ After the limit of a case, nobody can send its command again. So Coordinator hol
 
 Look at the receiver. If the effect is there, [end the run](#end-a-run-that-stays-in-doubt), or use `reconcile` where the receiver supports it. If nothing arrived, use `retry-same` before the limit (`deadlineAt`), and first check that the service is back. If more time has passed than the receiver keeps the key, the case then waits with `repeat-too-late`, and you have to [name that code](#send-a-held-command-again). Ask the service itself: `paused` can stay `true` until a step tries it. The step is not held a second time before it was tried: if the pause goes on until the limit, you can only end the run. After the limit the code stays, and only the end of the run is left.
 
-A step that waits in a long queue, or that was due while Coordinator was off, is not held. It goes out by itself.
+A queue or a stop of Coordinator alone does not trigger `held-before-limit`. The [time limit on automatic repeats](#lost-answers-from-breg-or-casework) still applies after a restart.
 
 A case that was never in doubt is not held. It goes on waiting and ends as `expired` at its limit. The withdrawal of a review request is not held either, because it repeats until the limit.
 
@@ -662,6 +663,7 @@ No label carries a workflow, run, or caller identifier. Every label is closed, e
 | `coordinator_runs_admitted_total` | counter | none |
 | `coordinator_runs_finished_total` | counter | `state`: `finished`, `failed`, `cancelled`, `cancelled-after-effect`, `expired` |
 | `coordinator_step_attempts_total` | counter | `outcome`: `accepted`, `transient`, `permanent`, `maybe-sent`, `unavailable`, `crashed` |
+| `coordinator_automatic_repeats_total` | counter | `product` (`breg` or `casework`) |
 | `coordinator_authentication_refusals_total` | counter | `reason`: `refused`, `policy`, `unavailable` |
 | `coordinator_request_refusals_total` | counter | `check`: 45 closed check names |
 | `coordinator_metrics_sample_failures_total` | counter | `sample`: `dispatch-queue`, `run-holds`, `connections` |
@@ -685,10 +687,11 @@ When a database query fails or times out, those gauges are omitted rather than z
 `coordinator_connection_paused` is 1 while this process holds back the steps of a connection, because [its service is down](#a-service-that-is-down). It is read from memory, so it is there also when the database does not answer.
 
 `coordinator_replies_missing_declared_field_total` counts the replies of a connection that lacked a field that the workflow declares and [keeps](../../configure/coordinator/#keep-only-a-part-of-a-large-reply). A connection appears with its first such reply. If the number begins to rise, ask the service whether it renamed a field. No name of a field is shown.
+`coordinator_automatic_repeats_total` counts each automatic repeat of [one of five commands](#lost-answers-from-breg-or-casework) when Coordinator marks it as sent. It cannot tell you whether the command arrived or had an effect.
 `coordinator_withdrawals_unconfirmed` counts review withdrawals that failed ten times and are still sent again. These runs are not held, so alert when it stays above zero ([Unconfirmed withdrawals](#unconfirmed-withdrawals)).
 
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,
-    coordinator_step_attempts_total, coordinator_authentication_refusals_total, coordinator_request_refusals_total,
+    coordinator_step_attempts_total, coordinator_automatic_repeats_total, coordinator_authentication_refusals_total, coordinator_request_refusals_total,
     coordinator_metrics_sample_failures_total, coordinator_dispatch_jobs, coordinator_runs_attention,
     coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_sending_held, coordinator_oldest_due_age_seconds,
     coordinator_withdrawals_unconfirmed, coordinator_connection_oldest_due_age_seconds, coordinator_connection_running_steps;
@@ -1027,7 +1030,8 @@ Coordinator cannot make that decision.
 
 ## Recover a run
 
-Coordinator retries eligible calls automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
+Coordinator normally allows up to ten attempts within the run deadline. Delays vary from 1 to 256 seconds and respect `Retry-After` up to five minutes.
+For [lost answers from BReg or Casework](#lost-answers-from-breg-or-casework) the first repeat waits at least 30 seconds.
 A step that was claimed at the moment of an `apply` can lose one of these attempts without being sent.
 While [a service is down](#a-service-that-is-down), its steps wait without using their attempts.
 A withdrawal of a review request is the exception: see [Unconfirmed withdrawals](#unconfirmed-withdrawals).
@@ -1119,14 +1123,14 @@ Never infer success or absence from an ordinary record read.
   - If the limit of the case passed meanwhile, a call or a wait ends `expired` and the office gets its work. A choice or an ending still goes on.
   - A step has ten attempts, and a lapse uses one, like an answer to try again later. If the worker stops during the tenth attempt, the run is in `attention` with the code `lease-lapsed`, also after the limit of the case.
   - `inspect` tells two stops with this code apart. With `uncertain: true` a command may have been sent, so check the receiver first. Do not cancel the run while something can still settle the result, unless the step is an evaluation: its result cannot be checked. If nothing can, [end the run](#end-a-run-that-stays-in-doubt) after a look at the receiver. If the register changed meanwhile, [Held by the register](#held-by-the-register) says what can still settle the result. With `uncertain: false` no command is in doubt, but this step may be what stops the service. Look for the cause of the restarts first, then use `retry-same`, which gives the step ten more attempts. After the limit of the case only `cancel` is left.
-  - A mutation or evaluation that may have been sent holds `unknown` in `attention`. Only two kinds are sent again: a review withdrawal, and a command to an outside service whose connection declares [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands).
+  - Coordinator can repeat [five BReg and Casework commands](#lost-answers-from-breg-or-casework), a [review withdrawal](#unconfirmed-withdrawals) or a command to an outside service whose connection declares [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands). Other mutations and evaluations that may have gone out stay `unknown` in `attention`.
   - After a crash, look for lines with `reminder-unconfirmed` in the service log and run `coordinatorctl list --unknown-reminders`. A wait goes on even when nobody knows whether its reminder went out.
   - Under a restore hold or restore review only a lapsed read stays due. Every other lapsed step holds.
   - A late answer to the step from the stopped worker is refused. A late receipt for a reminder still counts.
 - A command that must not go again: before Coordinator repeats a command that may have arrived, it compares the repeat with the first send. If one of these codes appears, nothing was sent again. The run waits in `attention`. Check the receiver before you do anything else. If nothing arrived there, [send the command again by name](#send-a-held-command-again).
   - `caller-changed`: the service now signs in with another issuer or subject than at the first send. The receiver would take the repeat for a new command.
   - `database-changed`: the first send was marked in another database: PostgreSQL was switched to a standby, a backup was loaded, the database was copied with `TEMPLATE`, or somebody started PostgreSQL with `recovery.signal`. The last one can be a false alarm. The database may lack what happened after that. After a switch or a restore, look at each receiver, also for runs without this code.
-  - `repeat-too-late`: the first send was more than one day ago, so the receiver may have forgotten the key. Look for the result at the receiver. Use `reconcile` where the receiver supports it. For an outside service with `repeatedCommand` it means that nine tenths of the declared hours are over, that the setting was added or removed after the first send, or that the clock of the database went back.
+  - `repeat-too-late` can mean that the first send was more than one day ago and the receiver may have forgotten the key. For an automatic repeat of a [BReg or Casework command](#lost-answers-from-breg-or-casework), the attempt must fit within one hour of the first send. For an outside service with `repeatedCommand`, it must fit within nine tenths of the declared hours and the declaration must have covered every send. A database clock behind the last send also stops an automatic repeat. Look for the result at the receiver. Use `reconcile` where the receiver supports it.
   - `send-record-missing`: Coordinator can't tell when or as whom it sent the command.
   - `send-record-unreadable`: somebody changed the row, or another build wrote it. Look at the receiver. The command can't be sent again. When you know how the receiver stands, [end the run](#end-a-run-that-stays-in-doubt).
   - `database-unread`: PostgreSQL did not say which database this is. Nothing was sent, the run stays `running`, and Coordinator tries again by itself. After the last attempt it waits for a person. Check the three functions in [What you provide](#what-you-provide) with `deployment-status`.
@@ -1188,7 +1192,7 @@ In the API the code is `expected.code`. It has to be the `failureCode` that the 
 - The command goes out at most once for this name, with its first content and key, under the identity that the service has now. If the receiver did get the first one, it can do the work twice.
 - The name counts only for this retry. If the retry ends before it sends, for example with `credential-refused`, the next one is held under the same code. Look at the receiver again before you name it again.
 - The audit journal and the history keep the code that you named, with your reference. The journal also has a keyed reference to you.
-- The time of the first send stays. If the answer is lost again more than a day after it, the run waits for you again.
+- The time of the first send stays. A manual retry does not restart the one hour available for [automatic repeats](#lost-answers-from-breg-or-casework). If the answer is lost again more than a day after the first send, the run waits for you again.
 - Coordinator checks the caller first, then the database and then the time. A name also covers the checks after it: `caller-changed` covers all three, but `database-changed` doesn't cover another caller.
 - Under a restore hold or a restore review this is refused. Use `reconcile`, or look at the receiver and end the run.
 
@@ -1424,6 +1428,37 @@ An operator can also cancel before the run deadline, while the withdrawal repeat
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs MAXIMUM_RETRY_AFTER_SECONDS, external-unusable-retry-after;
     crates/registry-coordinator/tests/external_command_postgres.rs. */}
+
+### Lost answers from BReg or Casework
+
+If a BReg or Casework reply is lost, check the run before you intervene.
+A run can stay `running` with `uncertain: true` while Coordinator tries one of five commands again.
+It can invoke a BReg Action, start, submit or cancel a BReg Proposal, or submit a Casework review request.
+For a [linked late decision](#handle-a-late-permit-decision), only the original receipt can settle an uncertain Action.
+[Review withdrawals](#unconfirmed-withdrawals) have their own rules.
+
+Look for `attempt-timeout`, `transport-uncertain` or `lease-lapsed` in `failureCode`.
+The receiver may already have done the work. Coordinator uses the same key and content under the same caller.
+The product can return the original result or, if nothing arrived, do the work under its current rules.
+For a Proposal cancellation, Coordinator first reads the Proposal. If it is already cancelled, the read settles the step.
+If the first send did not record the caller's issuer and subject, the command waits for a person. The same applies if an earlier version marked the command without recording a repeat limit.
+
+- Use `coordinatorctl inspect` to see the attempt, `nextDueAt` and the time limit in `recovery.repeatableUntil`.
+  The first repeat waits at least 30 seconds. Later delays vary and can reach five minutes. A step has ten attempts in all.
+  Even with a [paused connection](#a-service-that-is-down), an automatic repeat must fit within one hour of the first send and before the run deadline.
+  `coordinatorctl doctor` shows `3600` in `automaticRepeatSeconds` on BReg connections and Casework review producer connections. This limit is fixed.
+- If the run stops in `attention`, an operator in the workflow's `recoveryProfiles` checks the Record or Proposal in BReg or the request in Casework.
+  A [refusal after a lost answer](#refused-after-an-unclear-attempt) leaves the first result in doubt. Only Casework's `question-changed` proves that this run has no open request there.
+  Use `retry-same` only if the receiver still recognises the key and [recovery is allowed](#recover-a-run).
+  If nothing can settle the result, [end the run with `cancel --checked receiver`](#end-a-run-that-stays-in-doubt).
+- Before restoring BReg or Casework, [stop Coordinator and use the restore holds](#back-up-and-restore). A restored receiver may have lost the key.
+
+{/* Evidence: crates/registry-coordinator/src/{worker,store,lanes,breg_proposal}.rs repeat_command, lapsed_policy, ConnectionLimits, ready_cancel,
+    crates/registry-coordinator/tests/deployment_postgres.rs automaticRepeatSeconds,
+    crates/registry-coordinator/src/store/sent.rs repeatable_until,
+    crates/registry-coordinator/tests/worker_kill.rs a_killed_action_with_a_known_caller_goes_again_with_the_same_key,
+    crates/registry-coordinator/tests/read_lease_recovery.rs a_lapse_repeats_only_the_five_product_commands_and_a_withdrawal,
+    a_register_command_goes_again_only_within_the_first_hour. */}
 
 ### BReg, Casework, and Payment recovery
 
@@ -1661,9 +1696,19 @@ An ordinary `coordinator` resumes dispatch immediately and can resend commands t
 Fence or stop the old deployment and all replicas externally first, and run only `coordinator --recovery-only` or `registry-compact --restore-hold coordinator` until the restore hold stands in the database (step 3).
 :::
 
+:::danger[Before restoring BReg or Casework]
+Stop every Coordinator that calls the product, even if its own database is intact.
+A backup can lack the key for work the product already did. An ordinary restart can repeat that work without asking you.
+BReg can emit a new event for the same change. A procedure that starts from it can run twice, sending a second email or making a second payment.
+If you restore only the product, leave Coordinator's database intact. Restore the product, then start at step 2 below.
+:::
+
 A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you.
 
 Coordinator holds a command in doubt with `database-changed` when another database marked it. An ordinary start also writes a warning that begins with "The last command was sent from another database". While the restore hold stands, the warning is about the hold, and the other database is only noted as expected. `coordinatorctl doctor` shows `state.lastSendFromAnotherDatabase`. After a planned switch without a loss, `true` is expected until the next command goes out, and again when an older run changes. `null` means that Coordinator could not tell. `false` proves nothing: a snapshot or a copy of the files, also one from `pg_basebackup`, looks like the same database when it is started as it is. A loaded backup can also lack the last sends. So these signs never replace the holds. [The table of copies](../../security/coordinator/#which-copies-coordinator-notices) says what is noticed. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
+
+For the `coordinatorctl` commands below, supply `--url` and `--token-file` for the maintenance instance, then for the ordinary service after restart.
+Use a profile in `deployment.recoveryProfiles` for the holds and attestations. Workflow operators need their own inspection and recovery rights. Replace `<ref>` with your recovery ticket reference.
 
 1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages. Restore the same identity, with the issuer and the subject that every connection signed in with. If that is impossible, expect steps in doubt to be held with `caller-changed`, and look at each receiver.
    For a copy of the files you can make the change of the database visible. Before any Coordinator starts on it, start PostgreSQL once with an empty file `recovery.signal` in the data folder and a `restore_command` (`'/bin/false'` if there is no archive). Coordinator then holds commands in doubt with `database-changed`. This does not bring back a send that the copy does not know, so you still need the holds. With a lower `max_connections` than on the original, PostgreSQL stops with "recovery aborted because of insufficient parameter settings".
@@ -1671,8 +1716,11 @@ Coordinator holds a command in doubt with `database-changed` when another databa
 2. Start a maintenance instance with `coordinator --runtime-config <file> --recovery-only` (serves recovery endpoints, admits nothing, dispatches nothing).
    First make sure that `deployment.recoveryProfiles` in this file names a profile. With an empty list a start can still place the hold, and nobody can release it until you change the file.
    With `registry-compact`, use [`--restore-hold coordinator`](../one-process/#start-after-a-restore) instead. It does the same and places the holds of step 3 before it listens, so go on with step 4. If the backup was taken while a restore hold stood, do step 3 as well: the start leaves that hold as it is, and cases whose review had ended would get no new one.
-3. Place both execution and admission holds: `coordinatorctl restore-hold --reason-code database-restore --operator-reference <ref> ...`.
-4. Ask every outside service what arrived since the backup. Then inspect every held run and `reconcile` commands that may have executed after the backup using receiver receipt APIs (never infer absence from an expired receipt, and never cancel a run to erase unresolved history). If a command stays in doubt because nothing can settle it, look at its receiver, write down what you found, and [end the run](#end-a-run-that-stays-in-doubt). This works under the hold and sends nothing.
+3. Place both execution and admission holds with `coordinatorctl restore-hold --reason-code database-restore --operator-reference <ref>`.
+4. Confirm that `coordinatorctl doctor` shows both `state.restoreHold` and `state.admissionsHold` as `true`. Recovery-only mode alone does not set them.
+   Check every page of `coordinatorctl list --current --uncertain true` with inspection access to all affected workflows.
+   Use `coordinatorctl inspect --run <run-id>` with each listed run ID. Check the original Record, Proposal or review request with the responsible office, including any events, messages or payments since the backup. The restored product alone cannot tell you what happened after the backup.
+   Ask every outside service what arrived since the backup. Then inspect every held run and `reconcile` commands that may have executed after the backup using receiver receipt APIs (never infer absence from an expired receipt, and never cancel a run to erase unresolved history). If nothing can settle a command, check its receiver, record what you found and [end the run](#end-a-run-that-stays-in-doubt). You can do this under the hold without repeating the command.
    Then [erase the ended payloads](#erase-ended-payloads) again that you had erased after the backup, with the same `--before`. The hold does not stop this.
 5. When complete PITR/WAL or separately retained authoritative evidence establishes execution history and prior fencing, run `coordinatorctl complete-execution-recovery --reason-code database-restore --operator-reference <ref> --execution-history-complete --prior-deployment-fenced ...`. This clears resolved review marks and converts safe pre-dispatch, local, or wait work into held failed work without starting anything automatically. Active leases, unknown mutations, and expired receipts stay protected. Cancelled uncertain `hold-after-dispatch` evaluations whose lease has lapsed may clear review while remaining permanently cancelled. Repeat if an active lease later lapses or returns a definite retryable answer.
    A case that was repeating a read, or that waits for a correction and was checked at least once, is not held as failed work. It goes on by itself after step 6, and its next step can be a command. `coordinatorctl list --state running` shows these cases now. A message with an unknown result about a correction can then also be sent again: look at `coordinatorctl list --unknown-reminders`.
@@ -1686,7 +1734,8 @@ The attestation flags are audited operator statements, not automated proof.
 Retain supporting fencing and history evidence under institutional custody.
 To rehearse older-backup fencing on disposable local databases, run `products/coordinator/scripts/test-restore.sh` (for a full-stack local rehearsal behind Envoy and Session, see `deploy/examples/business-registration/reviewed-notice`).
 
-{/* Evidence: crates/registry-coordinator/src/cli.rs RestoreHold, CompleteExecutionRecovery, ReleaseRestoreHold, ReleaseAdmissionHold, admission_history_complete;
+{/* Evidence: crates/registry-breg/src/outbox.rs insert_configured_events,
+    crates/registry-coordinator/src/cli.rs RestoreHold, CompleteExecutionRecovery, ReleaseRestoreHold, ReleaseAdmissionHold, admission_history_complete,
     crates/registry-coordinator/src/service.rs recovery_only, without_sending;
     crates/registry-coordinator/src/store/recovery.rs restore_hold, place_restore_hold_at_start, admissions_hold, complete_execution_recovery, restore_review_required, hold-after-dispatch;
     products/coordinator/scripts/test-restore.sh COORDINATOR_TEST_DATABASE_URL;

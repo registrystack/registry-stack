@@ -865,14 +865,12 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
 
     coordinator.check_now(run, "wait-work-2").await;
 
-    // First disposition POST commits at BReg (200 OK), then the proxy drops the
-    // response -> Coordinator stops in `attention` with `uncertain == true`.
-    let attention = coordinator
-        .wait_for_state(run, "attention", Duration::from_secs(60))
+    // The proxy loses the committed reply. Restart while the repeat is pending.
+    let pending = coordinator
+        .wait_for_lost_response(run, Duration::from_secs(60))
         .await;
-    assert_eq!(attention["step"].as_str(), Some("work-3"));
-    assert_eq!(attention["uncertain"], json!(true));
-    let workflow_revision_before_restart = attention["workflowRevision"]
+    assert_eq!(pending["step"].as_str(), Some("work-3"));
+    let workflow_revision_before_restart = pending["workflowRevision"]
         .as_str()
         .filter(|rev| !rev.is_empty())
         .expect("run status must expose non-empty workflowRevision before restart")
@@ -894,7 +892,7 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
     assert_eq!(
         before_commands.len(),
         1,
-        "no implicit client retry before operator recovery, got {}",
+        "no implicit client retry before the scheduled repeat, got {}",
         before_commands.len()
     );
     assert_eq!(before_commands[0]["responseStatus"].as_u64(), Some(200));
@@ -917,9 +915,10 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
     coordinator.verify_pinned_package(&project.package_dir, &project.package_digest);
 
     let after_restart = coordinator.status(run).await;
-    assert_eq!(after_restart["state"].as_str(), Some("attention"));
+    assert_eq!(after_restart["state"].as_str(), Some("running"));
     assert_eq!(after_restart["step"].as_str(), Some("work-3"));
     assert_eq!(after_restart["uncertain"], json!(true));
+    assert_eq!(after_restart["nextDueAt"], pending["nextDueAt"]);
     assert!(
         after_restart["workflowRevision"].as_str()
             == Some(workflow_revision_before_restart.as_str()),
@@ -931,16 +930,11 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
             .expect("commands after restart")
             .len(),
         1,
-        "restart must not automatically replay an uncertain mutation"
+        "restart must preserve the delay before the repeat"
     );
 
-    // Operator explicitly recovers with `retry-same` over public HTTP API.
-    coordinator
-        .retry_same(run, "response-lost", "DISP-RECOVERY-1")
-        .await;
-
     let finished = coordinator
-        .wait_for_state(run, "finished", Duration::from_secs(30))
+        .wait_for_state(run, "finished", Duration::from_secs(60))
         .await;
     let inspect = coordinator.inspect(run).await;
     assert_no_canary("recovered status", &finished);
@@ -957,7 +951,7 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
     let effect_count = after_recovery.revision_number() - seeded.revision_number();
     assert_eq!(
         effect_count, 1,
-        "lost response + Coordinator restart + retry-same must produce exactly 1 logical change at BReg"
+        "automatic recovery after restart must produce exactly 1 logical change at BReg"
     );
     assert_eq!(after_recovery.disposition, APPROVED_DISPOSITION);
     assert_eq!(
@@ -984,6 +978,10 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
         "recovery must send the exact same frozen prepared body and preconditions"
     );
     assert_eq!(commands[1]["responseStatus"].as_u64(), Some(200));
+    for command in commands {
+        assert_eq!(command["issuer"], issuer.issuer());
+        assert_eq!(command["subject"], CASEWORK_PRODUCER_SUBJECT);
+    }
 
     let target_conditions_path = format!(
         "/v1/actions/{COPY_APPROVAL_ACTION_ID}/target-conditions?accessProfile={BREG_APPROVER_PROFILE}"

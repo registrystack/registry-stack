@@ -37,7 +37,9 @@ use office_answer::{
     coordinator::NativeCoordinator,
     fixture::{assert_shared_answer_join_refused, AuthoredProject, ExpectedDuty, ExpectedOutcomes},
     require_distinct_databases,
-    services::{CaseworkProxy, OfficeAnswerServices, ResultTamper, SelectionFixture},
+    services::{
+        CaseworkProxy, FirstCreateReply, OfficeAnswerServices, ResultTamper, SelectionFixture,
+    },
     LocalDistrictIssuer, CASEWORK_SOURCE_NAMESPACE, PRIVATE_CANARY,
 };
 use registry_casework_client::{
@@ -346,7 +348,7 @@ async fn proxy_retains_dropped_create_id_sent_before_subscribe() {
     });
 
     let proxy = CaseworkProxy::start(format!("http://{addr}")).await;
-    proxy.arm_drop_first_create_response();
+    proxy.first_create_reply(FirstCreateReply::GatewayError);
 
     let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
@@ -879,6 +881,60 @@ async fn served_branch_reaches_seat_review_with_zero_casework_requests() {
     stack.stop().await;
 }
 
+/// Casework committed the first request. Let Coordinator's scheduled repeat
+/// recover that acceptance and open the wait without operator intervention.
+async fn assert_automatic_review_retry(
+    proxy: &CaseworkProxy,
+    coordinator: &NativeCoordinator,
+    casework: &NativeCasework,
+    run: uuid::Uuid,
+    wait_step: &str,
+) -> uuid::Uuid {
+    let committed = proxy.wait_for_dropped_create(Duration::from_secs(20)).await;
+    coordinator
+        .wait_for_lost_response(run, Duration::from_secs(20))
+        .await;
+    assert_eq!(proxy.create_calls().len(), 1);
+    assert_eq!(casework.supervisory_tasks(None).await.len(), 1);
+
+    let (waiting, _) = coordinator
+        .wait_for_active_wait(run, wait_step, Duration::from_secs(60))
+        .await;
+    assert_no_canary("waiting status", &waiting);
+    assert_eq!(waiting["uncertain"], false);
+    let calls = proxy.create_calls();
+    let [first, repeated] = calls.as_slice() else {
+        panic!(
+            "expected exactly two Casework submissions, got {}",
+            calls.len()
+        );
+    };
+    assert!(first
+        .idempotency_key
+        .as_ref()
+        .is_some_and(|key| !key.is_empty()));
+    assert_eq!(first.idempotency_key, repeated.idempotency_key);
+    assert!(
+        first.caller.is_some(),
+        "the credential must name the caller"
+    );
+    assert_eq!(first.caller, repeated.caller);
+    assert!(
+        first.body == repeated.body,
+        "retry must resend the exact frozen request body"
+    );
+    assert!(
+        !String::from_utf8_lossy(&first.body).contains(PRIVATE_CANARY),
+        "raw Casework create request must never disclose private event fields"
+    );
+    assert_eq!(first.accepted_request, Some(committed));
+    assert_eq!(repeated.accepted_request, Some(committed));
+    // The reservation also recognises this subject version under another key.
+    casework.check_reservation(committed, &first.body).await;
+    assert_eq!(casework.supervisory_tasks(None).await.len(), 1);
+    committed
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires built Casework binaries and disposable databases; run products/coordinator/scripts/test-office-answer.sh"]
 async fn conditional_branch_proves_retry_disclosure_validation_no_authority_natural_poll_downstream_use_and_same_seat_review(
@@ -904,52 +960,22 @@ async fn conditional_branch_proves_retry_disclosure_validation_no_authority_natu
         "refused",
     );
 
-    // Visit 1: drop first create response AFTER real Casework commits.
-    stack.proxy.arm_drop_first_create_response();
+    // Casework commits before the first reply times out.
+    stack
+        .proxy
+        .first_create_reply(FirstCreateReply::AfterTimeout);
     let run_one = stack
         .coordinator
         .admit_signed_event("evt-cond-1", "app-conditional-1", 1)
         .await;
-    let committed_request_id = stack
-        .proxy
-        .wait_for_dropped_create(Duration::from_secs(20))
-        .await;
-    let held = stack
-        .coordinator
-        .wait_for_state(run_one, "attention", Duration::from_secs(20))
-        .await;
-    assert_eq!(held["uncertain"], true);
-    assert_eq!(stack.casework.supervisory_tasks(None).await.len(), 1);
-
-    // Same-key retry replays the frozen request and opens the durable wait.
-    stack
-        .coordinator
-        .retry_same(run_one, "response-lost", "office-answer-retry-1")
-        .await;
-    let (waiting, _) = stack
-        .coordinator
-        .wait_for_active_wait(
-            run_one,
-            &stack.expected.question_wait_step,
-            Duration::from_secs(20),
-        )
-        .await;
-    assert_no_canary("waiting status", &waiting);
-
-    let create_calls = stack.proxy.create_calls();
-    assert_eq!(create_calls.len(), 2, "retry must resend create once");
-    assert_eq!(
-        create_calls[0].idempotency_key, create_calls[1].idempotency_key,
-        "retry must preserve exact Idempotency-Key"
-    );
-    assert_eq!(
-        create_calls[0].body, create_calls[1].body,
-        "retry must resend exact frozen request body"
-    );
-    assert!(
-        !String::from_utf8_lossy(&create_calls[0].body).contains(PRIVATE_CANARY),
-        "raw Casework create request must never contain PRIVATE_CANARY"
-    );
+    let committed_request_id = assert_automatic_review_retry(
+        &stack.proxy,
+        &stack.coordinator,
+        &stack.casework,
+        run_one,
+        &stack.expected.question_wait_step,
+    )
+    .await;
 
     // Chosen answering office receives 1 task despite retry; unchosen office
     // receives 0. Chosen answering office is independent of followUp.office.
@@ -2192,7 +2218,9 @@ async fn decision_approval_refusal_correction_and_wrong_office_isolation() {
     // enforcement, status-based routing, and exact downstream fee query.
     let digest_paid = digest('a');
     stack.fee.set_fee_state("app-dec-paid-1", "paid");
-    stack.proxy.arm_drop_first_create_response();
+    stack
+        .proxy
+        .first_create_reply(FirstCreateReply::GatewayError);
     let run_paid = stack
         .coordinator
         .admit_signed_event_with_data(
@@ -2202,44 +2230,14 @@ async fn decision_approval_refusal_correction_and_wrong_office_isolation() {
             decision_event_data("1", &digest_paid, "street-market", "harbour-square"),
         )
         .await;
-    let committed_request_id = stack
-        .proxy
-        .wait_for_dropped_create(Duration::from_secs(20))
-        .await;
-    let held = stack
-        .coordinator
-        .wait_for_state(run_paid, "attention", Duration::from_secs(20))
-        .await;
-    assert_eq!(held["uncertain"], true);
-    assert_eq!(stack.casework.supervisory_tasks(None).await.len(), 1);
-
-    stack
-        .coordinator
-        .retry_same(run_paid, "response-lost", "decision-retry-1")
-        .await;
-    stack
-        .coordinator
-        .wait_for_active_wait(
-            run_paid,
-            &stack.expected.decision_wait_step,
-            Duration::from_secs(20),
-        )
-        .await;
-
-    let create_calls = stack.proxy.create_calls();
-    assert_eq!(create_calls.len(), 2, "retry must resend create once");
-    assert_eq!(
-        create_calls[0].idempotency_key, create_calls[1].idempotency_key,
-        "retry must preserve exact Idempotency-Key"
-    );
-    assert_eq!(
-        create_calls[0].body, create_calls[1].body,
-        "retry must resend exact frozen request body"
-    );
-    assert!(
-        !String::from_utf8_lossy(&create_calls[0].body).contains(PRIVATE_CANARY),
-        "raw Casework create request must never disclose private event fields"
-    );
+    let committed_request_id = assert_automatic_review_retry(
+        &stack.proxy,
+        &stack.coordinator,
+        &stack.casework,
+        run_paid,
+        &stack.expected.decision_wait_step,
+    )
+    .await;
 
     assert_eq!(
         stack

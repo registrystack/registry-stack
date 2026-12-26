@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! After a lapsed lease a step goes on by itself while no command of it is in
-//! doubt. A step whose command may have reached a product holds.
+//! doubt. A command in doubt holds unless its specific recovery rule permits it.
 #![cfg(feature = "postgres-test")]
 
 use async_trait::async_trait;
@@ -8,7 +8,7 @@ use registry_coordinator::{
     definition::Definition,
     operations::descriptors,
     protected_state::StateKeys,
-    protocol::{AdapterSet, CallOutcome, CallRequest, Operation},
+    protocol::{AdapterSet, AttemptCaller, CallOutcome, CallRequest, Operation, ReadyCall},
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{Actor, Job, Store, StoreSecurity, JOB_COLUMNS},
     worker::Worker,
@@ -41,6 +41,8 @@ mod database_clock;
 mod every_command;
 #[path = "support/payout_receipt_answers.rs"]
 mod payout_receipt_answers;
+#[path = "support/sent_record.rs"]
+mod sent_record;
 #[path = "support/story.rs"]
 mod story;
 
@@ -488,6 +490,19 @@ impl AdapterSet for BlockingAdapter {
         Ok(Some(b"synthetic".to_vec()))
     }
 
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        _: Option<&'a [u8]>,
+        _: bool,
+        _: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        Ok(
+            ReadyCall::new(request.operation, Duration::ZERO, self.call(request))
+                .signed_in_as(Some([1; 32])),
+        )
+    }
+
     async fn call(&self, request: &CallRequest) -> CallOutcome {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
@@ -886,11 +901,10 @@ async fn a_cancel_during_a_pass_over_two_lapses_leaves_both_right_after_the_next
     assert!(counted(&harness.store).contains(&format!("{ended} 1")));
 }
 
-/// The mark that a command goes out is what keeps a lapse from repeating it,
-/// whatever the operation is. The one exception is the withdrawal of a review
-/// request: it has no receipt to look up, and repeating it opens nothing.
+/// A withdrawal opens nothing. Only five other commands can pass their first
+/// mark without a person when no outside service has a repeat declaration.
 #[tokio::test]
-async fn a_lapse_after_any_command_was_marked_as_sent_holds_and_calls_nothing() {
+async fn a_lapse_repeats_only_the_five_product_commands_and_a_withdrawal() {
     let mut sent = 0;
     for descriptor in descriptors() {
         let name = descriptor.id;
@@ -925,7 +939,15 @@ async fn a_lapse_after_any_command_was_marked_as_sent_holds_and_calls_nothing() 
         let replacement = ImmediateAdapter::new("replacement");
         let worker = Worker::new(harness.store.clone(), replacement.clone());
         harness.drain(&worker).await;
-        let (job, state) = if operation == Operation::CancelReviewRequest {
+        let (job, state) = if matches!(
+            operation,
+            Operation::CancelReviewRequest
+                | Operation::SubmitReviewRequest
+                | Operation::InvokeBregAction
+                | Operation::StartProposal
+                | Operation::SubmitProposal
+                | Operation::CancelProposal
+        ) {
             ("pending", "running")
         } else {
             ("unknown", "attention")
@@ -943,7 +965,89 @@ async fn a_lapse_after_any_command_was_marked_as_sent_holds_and_calls_nothing() 
         }
         sent += 1;
     }
-    assert!(sent >= 20, "the catalogue has {sent} such operations");
+    assert_eq!(sent, 21, "the catalogue has {sent} such operations");
+}
+
+/// The first worker is still waiting for a reply when another recovers the
+/// marked command. The first worker no longer owns the result.
+#[tokio::test]
+async fn a_late_proposal_reply_cannot_replace_the_recovered_result() {
+    let (project, input) = project_that_sends("breg.start-proposal/v1");
+    let h = Harness::load(project.path()).await;
+    let run = h.admit_with(input).await;
+    let logs = CapturedDiagnosticLogs::default();
+    let captured = tracing::dispatcher::set_default(&logs.subscriber());
+    let stale = BlockingAdapter::new("stale");
+    let stalled = stall_attempt(&h, stale.clone()).await;
+    h.lapse(run).await;
+    let adapter = Arc::new(AnswersInOrder(Mutex::new(vec![response(
+        Operation::StartProposal,
+        "recovered",
+    )])));
+    let worker = Worker::new(h.store.clone(), adapter.clone());
+    assert!(!worker.tick().await.unwrap());
+    let waiting = h.store.status(run).await.unwrap();
+    assert!(waiting.uncertain);
+    assert_eq!(waiting.state, "running");
+    assert!(waiting.next_due_at.unwrap() > chrono::Utc::now() + chrono::TimeDelta::seconds(25));
+    h.make_retry_due(run).await;
+    assert!(worker.tick().await.unwrap());
+    let recovered = h.job(run, "send").await;
+    assert_eq!(recovered.0, "delivered");
+    assert_eq!(recovered.1, 2);
+    assert!(adapter.0.lock().unwrap().is_empty());
+    stale.release.add_permits(1);
+    assert!(stalled.await.unwrap().is_err());
+    assert_eq!(h.job(run, "send").await, recovered);
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(h.store.status(run).await.unwrap().state, "finished");
+    drop(captured);
+    assert!(needs_a_person(&logs).is_empty(), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn a_lapsed_product_command_stops_at_a_cancel_restore_or_spent_attempts() {
+    for stop in ["cancel", "restore", "exhausted", "expired"] {
+        let (project, input) = project_that_sends("breg.invoke-action/v1");
+        let h = Harness::load(project.path()).await;
+        let run = h.admit_with(input).await;
+        let stalled = stall_attempt(&h, BlockingAdapter::new("stale")).await;
+        match stop {
+            "cancel" => {
+                h.client()
+                    .await
+                    .execute(
+                        &format!(
+                            "UPDATE {}.runs SET cancel_requested=true WHERE run_id=$1",
+                            h.namespace
+                        ),
+                        &[&run],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "restore" => {
+                h.store
+                    .set_restore_hold(&operator(), &reason(CoordinatorReasonCode::DatabaseRestore))
+                    .await
+                    .unwrap();
+            }
+            "exhausted" => h.spend_attempts(run).await,
+            "expired" => h.expire_run(run).await,
+            _ => unreachable!(),
+        }
+        h.lapse(run).await;
+        let replacement = ImmediateAdapter::new("unused");
+        let worker = Worker::new(h.store.clone(), replacement.clone());
+        h.drain(&worker).await;
+        let held = h.store.status(run).await.unwrap();
+        assert_eq!(held.state, "attention", "{stop}");
+        assert!(held.uncertain, "{stop}");
+        assert_eq!(h.job(run, "send").await.0, "unknown", "{stop}");
+        assert_eq!(replacement.calls.load(Ordering::SeqCst), 0);
+        stalled.abort();
+        assert!(stalled.await.unwrap_err().is_cancelled());
+    }
 }
 
 /// Gives its answers in order, for a command that is already saved.
@@ -959,8 +1063,100 @@ impl AdapterSet for AnswersInOrder {
         Ok(Some(b"synthetic".to_vec()))
     }
 
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        _: Option<&'a [u8]>,
+        _: bool,
+        _: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        Ok(
+            ReadyCall::new(request.operation, Duration::ZERO, self.call(request))
+                .signed_in_as(Some([1; 32])),
+        )
+    }
+
     async fn call(&self, _: &CallRequest) -> CallOutcome {
         self.0.lock().expect("answers").remove(0)
+    }
+}
+
+/// A lost response schedules a repeat. The limit belongs to the first mark,
+/// even if a long pause took no attempts. An old mark gives no permission.
+#[tokio::test]
+async fn a_register_command_goes_again_only_within_the_first_hour() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use sent_record::{replace_sent_record, sent_record};
+    for (change, held, sends) in [
+        ("same", "refused-after-doubt", 2),
+        ("late", "repeat-too-late", 1),
+        ("near deadline", "deadline-reached", 1),
+        ("old", "repeat-too-late", 1),
+        ("clock", "repeat-too-late", 1),
+        ("caller", "caller-changed", 1),
+        ("database", "database-changed", 1),
+    ] {
+        let (project, input) = project_that_sends("breg.invoke-action/v1");
+        let h = Harness::load(project.path()).await;
+        let run = h.admit_with(input).await;
+        let adapter = Arc::new(AnswersInOrder(Mutex::new(vec![
+            CallOutcome::Uncertain {
+                code: "attempt-timeout".into(),
+            },
+            CallOutcome::Refused {
+                code: "product-refused".into(),
+            },
+        ])));
+        let worker = Worker::new(h.store.clone(), adapter.clone());
+        assert!(worker.tick().await.unwrap());
+        let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(inspection.run.state, "running");
+        assert!(inspection.run.uncertain);
+        let client = h.client().await;
+        let mut mark = sent_record(&client, &h.namespace, run, "send")
+            .await
+            .unwrap();
+        let first: DateTime<Utc> = serde_json::from_value(mark["firstSentAt"].clone()).unwrap();
+        assert!(inspection.run.next_due_at.unwrap() >= first + TimeDelta::seconds(29));
+        assert_eq!(
+            json!(inspection)["recovery"]["repeatableUntil"],
+            json!(first + TimeDelta::hours(1))
+        );
+        match change {
+            "same" => {}
+            "late" => mark["firstSentAt"] = json!(first - TimeDelta::hours(1)),
+            "near deadline" => {
+                client.execute(
+                    &format!("UPDATE {}.runs SET deadline_at=clock_timestamp()+interval '5 seconds' WHERE run_id=$1", h.namespace),
+                    &[&run],
+                ).await.unwrap();
+            }
+            "old" => {
+                mark.as_object_mut().unwrap().remove("recognized");
+            }
+            "clock" => mark["recognized"]["lastSentAt"] = json!(first + TimeDelta::minutes(1)),
+            "caller" => mark["caller"] = json!(hex::encode([2; 32])),
+            "database" => mark["database"] = json!("another"),
+            _ => unreachable!(),
+        }
+        replace_sent_record(&client, &h.namespace, run, "send", &mark).await;
+        h.make_retry_due(run).await;
+        assert!(worker.tick().await.unwrap());
+        let status = h.store.status(run).await.unwrap();
+        assert_eq!(status.state, "attention", "{change}");
+        assert_eq!(status.failure_code.as_deref(), Some(held), "{change}");
+        assert!(status.uncertain);
+        assert_eq!(adapter.0.lock().unwrap().len(), 2 - sends, "{change}");
+        assert!(
+            h.store
+                .metrics()
+                .render(None, None, None)
+                .contains(&format!(
+                    "coordinator_automatic_repeats_total{{product=\"breg\"}} {}",
+                    sends - 1
+                )),
+            "{change}"
+        );
     }
 }
 

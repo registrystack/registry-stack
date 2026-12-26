@@ -12,7 +12,8 @@ use office_answer::{
     casework::{CaseworkOfficeProfile, NativeCasework},
     require_distinct_databases,
     services::CaseworkProxy,
-    LocalDistrictIssuer, CASEWORK_AUDIENCE,
+    LocalDistrictIssuer, CASEWORK_AUDIENCE, COORDINATOR_RECOVERY_CLIENT,
+    COORDINATOR_RECOVERY_SUBJECT,
 };
 use registry_casework_client::{
     DecisionKind, ReviewRequestLifecycle, ReviewResultResponse, ReviewTask,
@@ -21,8 +22,9 @@ use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters},
     definition::Definition,
     protocol::AdapterSet,
+    reason::{CoordinatorReason, CoordinatorReasonCode},
     runtime::CaseworkConnectionConfig,
-    store::{RunStatus, Store},
+    store::{Actor, RunStatus, Store},
     worker::Worker,
 };
 use serde_json::{json, Value};
@@ -76,6 +78,15 @@ fn definition(root: &std::path::Path, policy: &str, digest: &str) -> Definition 
     let workflow = &mut project["workflow"];
     workflow["steps"]["decide"]["cases"]["approved"] = json!("granted");
     workflow["steps"]["withdraw"]["next"] = json!("withdrawn");
+    // An operator cancellation must not resume the case from an earlier answer.
+    workflow["steps"]["await-review"]["onCancel"] = json!("withdraw-operator");
+    let mut cancel = workflow["steps"]["withdraw"].clone();
+    cancel["input"]["fields"]["reason"]["value"] = json!("The operator cancelled the run.");
+    cancel["next"] = json!("operator-withdrawn");
+    workflow["steps"]["withdraw-operator"] = cancel;
+    let mut ending = workflow["steps"]["withdrawn"].clone();
+    ending["output"]["fields"]["resultId"]["step"] = json!("withdraw-operator");
+    workflow["steps"]["operator-withdrawn"] = ending;
     workflow["steps"]["withdraw"]["resultOf"] = json!("await-review");
     workflow["steps"]["granted"] = json!({"type":"finish","outcome":"granted","output":{
         "type":"fields","fields":{
@@ -249,7 +260,7 @@ impl Stack {
     }
 
     async fn withdraw_again(&self, run: Uuid) {
-        self.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND step='withdraw' AND state='pending'", run).await;
+        self.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND step IN ('withdraw', 'withdraw-operator') AND state='pending'", run).await;
         self.drain().await;
     }
 
@@ -370,6 +381,53 @@ async fn one_approval_of_two_is_not_an_answer() {
             assert!(!stack.approve(FINANCE, &second).await);
         }
     }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built Casework binaries and a Casework test database"]
+async fn an_operator_cancel_repeats_its_authored_withdrawal_after_a_lost_reply() {
+    let stack = Stack::start(ONE_OFFICE).await;
+    let (run, task) = stack.ask().await;
+    let operator = Actor {
+        issuer: stack.issuer.issuer().into(),
+        subject: COORDINATOR_RECOVERY_SUBJECT.into(),
+        client_id: COORDINATOR_RECOVERY_CLIENT.into(),
+        operator: true,
+    };
+    let reason = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::RequestWithdrawn,
+        operator_reference: None,
+    };
+    stack
+        .store
+        .cancel_owned(run, &operator, &reason)
+        .await
+        .unwrap();
+    stack.proxy.arm_drop_next_cancel_response();
+    assert!(stack.worker().tick().await.unwrap());
+    let pending = stack.store.status(run).await.unwrap();
+    assert_eq!(pending.state, "running");
+    assert_eq!(pending.step, "withdraw-operator");
+    assert!(pending.authored_cancel_requested);
+    assert!(pending.uncertain);
+    assert!(pending.next_due_at.is_some());
+    assert_eq!(pending.failure_code.as_deref(), Some("transport-uncertain"));
+    assert_eq!(stack.proxy.cancel_calls().len(), 1);
+    assert_eq!(
+        stack
+            .casework
+            .review_request(task.request_id)
+            .await
+            .lifecycle,
+        ReviewRequestLifecycle::Cancelled
+    );
+
+    stack.withdraw_again(run).await;
+    stack.assert_withdrawn(run, &task).await;
+    let sent = stack.proxy.cancel_calls();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "the same withdrawal with the same key");
     stack.stop().await;
 }
 

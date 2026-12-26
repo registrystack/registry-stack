@@ -10,11 +10,6 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use crate::brake::Asks;
 use crate::store::{CallPermit, Sending};
 
-/// An operation resolved from the reviewed binding catalog. An identifier alone
-/// grants no product authority and cannot register an arbitrary HTTP operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Operation(&'static str);
-
 /// Recovery distinguishes repeatable calls from effects that cannot be repeated.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -27,31 +22,93 @@ pub enum RecoverySemantics {
     HoldAfterDispatch,
 }
 
-macro_rules! operation_constants {
+macro_rules! registered_operations {
     ($($name:ident => $id:literal, $metadata:expr, $schema:ident;)+) => {
-        #[allow(non_upper_case_globals)]
+        /// An operation resolved from the reviewed binding catalog. An identifier alone
+        /// grants no product authority and cannot register an arbitrary HTTP operation.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[non_exhaustive]
+        pub enum Operation {
+            $($name,)+
+        }
+
         impl Operation {
-            $(pub const $name: Self = Self($id);)+
+            pub fn parse(identifier: &str) -> Option<Self> {
+                match identifier {
+                    $($id => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$name => $id,)+
+                }
+            }
         }
     };
 }
-crate::operations::operation_catalog!(operation_constants);
+crate::operations::operation_catalog!(registered_operations);
+
+/// A product limit is fixed from the first send. A service declaration is
+/// the number of hours its operator says the key will be recognised.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RepeatWindow {
+    Product,
+    Declared(u32),
+}
+
+pub(crate) const PRODUCT_REPEAT_HOURS: u32 = 1;
 
 impl Operation {
     pub fn from_catalog_id(identifier: &str) -> Option<Self> {
         Self::parse(identifier)
     }
 
-    pub fn parse(identifier: &str) -> Option<Self> {
-        crate::operations::descriptor(identifier).map(|descriptor| Self(descriptor.id))
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-
     pub fn descriptor(self) -> &'static crate::operations::OperationDescriptor {
-        crate::operations::descriptor(self.0).expect("Operation is constructed from the catalog")
+        crate::operations::descriptor(self.as_str())
+            .expect("Operation is constructed from the catalog")
+    }
+
+    /// Decide for every registered operation. Remembering a spent key alone
+    /// does not allow an unattended repeat. Withdrawals have their own rule.
+    pub(crate) fn repeat_window(self, declared_hours: Option<u32>) -> Option<RepeatWindow> {
+        match self {
+            Self::InvokeBregAction
+            | Self::StartProposal
+            | Self::SubmitProposal
+            | Self::CancelProposal
+            | Self::SubmitReviewRequest => Some(RepeatWindow::Product),
+            Self::ExternalCommand | Self::InvokeServiceFunction => {
+                declared_hours.map(RepeatWindow::Declared)
+            }
+            Self::ReadRecord
+            | Self::ReadRecordV2
+            | Self::ReadInForce
+            | Self::LookupRecord
+            | Self::ReadProposal
+            | Self::SubmitMessage
+            | Self::ReadScheduling
+            | Self::ReadAvailability
+            | Self::PreviewAvailability
+            | Self::ReadAppointment
+            | Self::CreateAppointment
+            | Self::CreateHold
+            | Self::ReleaseHold
+            | Self::ConfirmHold
+            | Self::RescheduleAppointment
+            | Self::CancelAppointment
+            | Self::ExternalGet
+            | Self::EvaluateDecision
+            | Self::CancelReviewRequest
+            | Self::RequestCollection
+            | Self::ReadCollection
+            | Self::RecordReceipt
+            | Self::RequestDisbursement
+            | Self::ReadDisbursement
+            | Self::RecordProviderConfirmation
+            | Self::RequestEvidence => None,
+        }
     }
 
     pub fn identity(self) -> crate::operations::OperationIdentity {
@@ -223,7 +280,7 @@ impl Operation {
 
 impl Serialize for Operation {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 

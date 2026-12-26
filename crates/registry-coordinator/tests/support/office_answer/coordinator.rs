@@ -665,6 +665,25 @@ impl NativeCoordinator {
         self.wait_for_wait_observations(run, step, 1, timeout).await
     }
 
+    /// Wait for the worker to schedule the repeat. A call in flight is also
+    /// uncertain, but has no next due time until the worker records the loss.
+    pub async fn wait_for_lost_response(&self, run: Uuid, timeout: Duration) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let current = self.status(run).await;
+            assert_eq!(current["state"], "running", "{current}");
+            if current["uncertain"] == true && current["nextDueAt"].is_string() {
+                assert_eq!(current["failureCode"], "transport-uncertain", "{current}");
+                return current;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "run {run} did not schedule a repeat after losing the reply: {current}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     pub async fn wait_for_state(
         &self,
         run: Uuid,

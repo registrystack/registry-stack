@@ -6314,6 +6314,8 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     );
     let limits = baseline["connections"].as_object().unwrap();
     assert!(limits.keys().eq(runtime.connections.keys()));
+    assert_eq!(limits["applications"]["automaticRepeatSeconds"], 3600);
+    assert!(limits["notices"].get("automaticRepeatSeconds").is_none());
     assert!(limits
         .values()
         .all(|limits| limits["maximumConcurrentCalls"].as_u64() >= Some(1)));

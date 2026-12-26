@@ -160,6 +160,8 @@ pub(crate) struct ConnectionLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
     maximum_response_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    automatic_repeat_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     key_recognized_hours: Option<u32>,
 }
 
@@ -178,6 +180,11 @@ pub(crate) fn limits<'a>(
                 paused: metrics.connection_paused(name),
                 attempt_timeout_milliseconds: time,
                 maximum_response_bytes: bytes,
+                automatic_repeat_seconds: matches!(
+                    connection,
+                    ConnectionConfig::Breg(_) | ConnectionConfig::CaseworkReviewProducer(_)
+                )
+                .then_some(crate::protocol::PRODUCT_REPEAT_HOURS * 3600),
                 key_recognized_hours: connection.key_recognized_hours(),
             };
             (name.as_str(), limits)

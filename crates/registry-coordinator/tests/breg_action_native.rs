@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "postgres-test")]
+#[path = "support/breg_lost_proposals.rs"]
+mod breg_lost_proposals;
 #[path = "support/breg_service.rs"]
 mod breg_service;
 mod support;
@@ -13,7 +15,8 @@ use registry_coordinator::{
     adapters::HttpAdapters,
     breg_action,
     protocol::{
-        AdapterSet, AttemptCaller, CallOutcome, CallRequest, Operation, ReconciliationOutcome,
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, Operation, ReadyCall,
+        ReconciliationOutcome,
     },
     runtime::RuntimeConfig,
 };
@@ -80,12 +83,23 @@ impl AdapterSet for ObservedAdapters {
     async fn call(&self, request: &CallRequest) -> CallOutcome {
         self.native.call(request).await
     }
-    async fn call_prepared(&self, request: &CallRequest, prepared: Option<&[u8]>) -> CallOutcome {
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        // Keep the native sign-in and the caller the worker saves before sending.
+        let ready = self
+            .native
+            .ready_call(request, prepared, final_attempt, caller)
+            .await?;
         self.dispatched
             .lock()
             .unwrap()
             .push((request.clone(), prepared.map(<[u8]>::to_vec)));
-        self.native.call_prepared(request, prepared).await
+        Ok(ready)
     }
     async fn reconcile(
         &self,
@@ -731,6 +745,20 @@ async fn reviewed_update_stays_bound_to_its_target(
     assert_eq!(current().await, (json!("Reviewed"), "4".into()));
 }
 
+async fn make_retry_due(url: &str, namespace: &str, run: uuid::Uuid) {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let task = tokio::spawn(connection);
+    let count = client.execute(
+        &format!("UPDATE {namespace}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND state='pending'"),
+        &[&run],
+    ).await.unwrap();
+    assert_eq!(count, 1, "the worker scheduled the repeat");
+    drop(client);
+    task.await.unwrap().unwrap();
+}
+
 /// Real Worker checkpoints cross two separately served products. Recreating
 /// Worker, Store and adapters here is object reconstruction, not a process
 /// crash/restart. The existing process_restart target covers process behavior.
@@ -928,7 +956,12 @@ fn result(args) {
     let adapters = observe();
     let binding = adapters.binding_digest_for(&definition.workflow);
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
-    let store = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
+    let store = Arc::new(
+        Store::connect(&url, &runtime.namespace)
+            .await
+            .unwrap()
+            .with_connections(&runtime.connections),
+    );
     store.migrate().await.unwrap();
     let owner = Actor {
         issuer: "https://institution.example.invalid".into(),
@@ -952,11 +985,16 @@ fn result(args) {
     assert!(worker.tick().await.unwrap(), "action step executes");
     let lost = store.inspect_owned(run, &binding, &owner).await.unwrap();
     assert_eq!(lost.run.step, "act");
-    assert_eq!(lost.run.state, "attention");
+    assert_eq!(lost.run.state, "running");
+    assert!(lost.run.next_due_at.is_some());
+    assert_eq!(
+        lost.run.failure_code.as_deref(),
+        Some("transport-uncertain")
+    );
     assert!(lost.run.uncertain);
     assert!(
         !worker.tick().await.unwrap(),
-        "uncertain action is not retried automatically"
+        "the action waits until its scheduled repeat"
     );
     assert_eq!(messaging.count().await, 0, "no notice before the receipt");
     assert_eq!(
@@ -985,7 +1023,12 @@ fn result(args) {
     drop(worker);
     drop(store);
     drop(adapters);
-    let store = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
+    let store = Arc::new(
+        Store::connect(&url, &runtime.namespace)
+            .await
+            .unwrap()
+            .with_connections(&runtime.connections),
+    );
     let adapters = observe();
     let observe_reason = registry_coordinator::reason::CoordinatorReason {
         reason_code: registry_coordinator::reason::CoordinatorReasonCode::ResponseLost,
@@ -994,10 +1037,7 @@ fn result(args) {
                 .unwrap(),
         ),
     };
-    store
-        .retry_same_owned(run, &binding, &owner, &observe_reason)
-        .await
-        .unwrap();
+    make_retry_due(&url, &runtime.namespace, run).await;
     let worker = Worker::new(store.clone(), adapters.clone());
     assert!(worker.tick().await.unwrap(), "frozen action recovers");
     assert_eq!(
@@ -1106,7 +1146,12 @@ fn result(args) {
     drop(worker);
     drop(store);
     drop(adapters);
-    let reopened = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
+    let reopened = Arc::new(
+        Store::connect(&url, &runtime.namespace)
+            .await
+            .unwrap()
+            .with_connections(&runtime.connections),
+    );
     let adapters = observe();
     assert_eq!(adapters.binding_digest_for(&definition.workflow), binding);
     let observed = reopened

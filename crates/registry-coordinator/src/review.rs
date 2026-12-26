@@ -254,12 +254,6 @@ fn read_failure(error: CaseworkClientError) -> CallOutcome {
 /// whose result Casework no longer keeps: nothing can tell who came first.
 fn withdrawal_failure(error: CaseworkClientError) -> CallOutcome {
     match error {
-        // An intermediary answered instead of Casework.
-        CaseworkClientError::Protocol { status, .. }
-            if status == 408 || status == 429 || status >= 500 =>
-        {
-            unclear("transport-uncertain")
-        }
         CaseworkClientError::Problem {
             code: CaseworkProblemCode::ReviewResultExpired,
             ..
@@ -313,11 +307,17 @@ fn own_work_refusal(
     }
 }
 
-/// Both review calls are keyed mutations: an answer that does not match the
-/// request, or an exchange whose outcome is unknown, holds the step for the
-/// same-key recovery an operator chooses.
+/// Both review calls are keyed mutations. A gateway response leaves the
+/// exchange open. A mismatched reply needs a person.
 fn failure(error: CaseworkClientError) -> CallOutcome {
     match error {
+        CaseworkClientError::Protocol { status, .. }
+            if status == 408 || status == 429 || status >= 500 =>
+        {
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            }
+        }
         CaseworkClientError::Protocol { .. } | CaseworkClientError::DevelopmentPeer => {
             CallOutcome::Uncertain {
                 code: "invalid-response".into(),
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unclear_reply_to_a_withdrawal_is_sent_again() {
+    fn gateway_failures_leave_both_review_commands_in_doubt() {
         let protocol = |status| CaseworkClientError::Protocol {
             status,
             failure: CaseworkProtocolFailure::Status,
@@ -390,7 +390,7 @@ mod tests {
                 "{status}"
             );
             assert!(
-                matches!(failure(protocol(status)), CallOutcome::Uncertain { .. }),
+                matches!(failure(protocol(status)), CallOutcome::Uncertain { code } if code == "transport-uncertain"),
                 "sending a request keeps its own rule: {status}"
             );
         }

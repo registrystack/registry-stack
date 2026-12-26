@@ -328,6 +328,11 @@ async fn review_refusals_are_value_free_and_ambiguous_submissions_are_held() {
             "transport-uncertain",
         ),
         (
+            ResponseTemplate::new(502).set_body_raw(CANARY, "text/html"),
+            "uncertain",
+            "transport-uncertain",
+        ),
+        (
             ResponseTemplate::new(200)
                 .insert_header("traceparent", support::TRACE)
                 .set_body_raw(CANARY, "application/json"),

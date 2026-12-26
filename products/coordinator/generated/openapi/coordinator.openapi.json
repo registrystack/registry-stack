@@ -225,6 +225,11 @@
             "minimum": 1,
             "type": "integer"
           },
+          "automaticRepeatSeconds": {
+            "const": 3600,
+            "description": "Time from the first send for automatic repeats of a BReg Action, Proposal start, submission or cancellation, or a Casework review request.",
+            "type": "integer"
+          },
           "keyRecognizedHours": {
             "description": "Only when the operator declared repeatedCommand: how long the service recognises the key of a command. Until nine tenths of it are over, a command in doubt goes again by itself.",
             "maximum": 8760,
@@ -2019,7 +2024,7 @@
                 ]
               },
               "repeatableUntil": {
-                "description": "Until when the same command can go again without a second effect, by what the operator declared about the service with repeatedCommand. It is there only for a step in doubt whose sends all had that declaration, and not while failureCode says that the command was not allowed to go again, such as caller-changed or repeat-too-late.",
+                "description": "The time limit for automatic repeats of a command in doubt. A BReg Action, Proposal start, submission or cancellation, or Casework review request has one hour from the first send with a known caller. A service with repeatedCommand has nine tenths of the shortest declared interval. Every send must have been covered. Omitted when failureCode rules out a repeat, for example caller-changed or repeat-too-late.",
                 "format": "date-time",
                 "type": "string"
               },
