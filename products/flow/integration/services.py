@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Launch only disposable loopback services owned by this test invocation."""
 
+import http.client
+import json
+import os
+import re
 import runpy
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -20,3 +28,133 @@ def database(root, pg):
     finally:
         if (cluster / "postmaster.pid").exists():
             PLATFORM["checked"](*ctl, "-m", "fast", "stop")
+
+
+def loopback(origin):
+    address = urlsplit(origin)
+    if (address.scheme != "http" or address.hostname != "127.0.0.1" or not address.port
+            or address.username or address.password or address.fragment):
+        raise ValueError("expected a disposable loopback HTTP listener")
+    return address
+
+
+def exchange(origin, path, headers=None, method="GET", body=None, expected=(200,)):
+    """HTTP test probe. Never redirect a credential or include a body in a failure."""
+    address = loopback(origin)
+    if not path.startswith("/") or path.startswith("//"):
+        raise ValueError("unexpected path")
+    conn = http.client.HTTPConnection(address.hostname, address.port, timeout=30)
+    headers = dict(headers or {})
+    if body is not None and not isinstance(body, bytes):
+        body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        data = response.read(4 * 1024 * 1024 + 1)
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("response too large")
+        if data and "json" in response.headers.get_content_type():
+            data = json.loads(data)
+        if response.status not in expected:
+            code = data.get("code") if isinstance(data, dict) else None
+            safe = code if isinstance(code, str) and re.fullmatch(r"[a-z.-]{1,80}", code) else ""
+            raise AssertionError(f"expected {expected}, got HTTP {response.status} {safe}")
+        return response.status, data, response.headers
+    finally:
+        conn.close()
+
+
+class Owners:
+    def __init__(self, source, bin_dir, env):
+        self.source, self.bin_dir, self.env = source, bin_dir, env
+        self.report = self.dev("start", ".", "--ttl", "30m", "--no-watch")
+        self.origins = self.report["products"]
+        self.run = self.report["run_id"]
+        self.roles = {}
+        for origin in self.origins.values():
+            loopback(origin)
+        if any(s["result"] != "passed" for s in self.report["scenarios"]):
+            raise RuntimeError("an owner startup journey failed")
+
+    def dev(self, *args):
+        try:
+            return PLATFORM["dev"](self.bin_dir, self.env, self.source, *args)
+        except (RuntimeError, AssertionError) as error:
+            codes = re.findall(r"'code': '([a-z0-9._-]{1,90})'", str(error))
+            raise RuntimeError(f"rstack dev {args[0]} failed {codes}") from None
+
+    def token(self, person):
+        if person not in self.roles:
+            [item] = self.dev("token", self.run, "--as", person)["credentials"]
+            path = Path(item["header_file"])
+            if path.stat().st_mode & 0o077:
+                raise RuntimeError("expected a private credential file")
+            self.roles[person] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
+        return self.roles[person]
+
+    def request(self, product, path, person=None, *, key=None, revision=None, headers=None, **options):
+        request = dict(self.token(person)) if person else {}
+        request.update(headers or {})
+        if key:
+            request["Idempotency-Key"] = key
+        if revision is not None:
+            request["If-Match"] = f'"{revision}"'
+        return exchange(self.origins[product], path, request, **options)
+
+
+class Capture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 1024 * 1024:
+            self.send_error(400)
+            return
+        raw = self.rfile.read(size)
+        self.server.events.append((self.path, raw, self.headers))
+        # Deliberately lose the first acknowledgement after recording the bytes.
+        if len(self.server.events) > 1:
+            self.send_response(204)
+            self.end_headers()
+
+
+@contextmanager
+def launch(variant, bin_dir, pg):
+    from projects import project
+
+    if not __debug__:
+        raise RuntimeError("tests require Python assertions")
+    bin_dir, pg = bin_dir.resolve(), pg.resolve()
+    with tempfile.TemporaryDirectory(prefix="owners-") as private:
+        root = Path(private)
+        state = root / "runs"
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("RSTACK_", "PG", "REGISTRY_STACK_"))}
+        env["RSTACK_DEV_STATE_DIR"] = str(state)
+        env["RSTACK_DEV_MESSAGING_MOCK_LATENCY_MS"] = "1500"
+        for name in ("breg", "bregctl", "casework", "caseworkctl", "documents", "documentsctl",
+                     "messaging", "messagingctl", "render"):
+            env[f"RSTACK_{name.upper()}_BIN"] = str(
+                bin_dir / ("registry-render" if name == "render" else name))
+        with ThreadingHTTPServer(("127.0.0.1", 0), Capture) as listener:
+            listener.events = []
+            origin = f"http://127.0.0.1:{listener.server_port}"
+            source = project(root, variant, origin, bin_dir)
+            thread = threading.Thread(target=listener.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with database(root, pg) as settings:
+                    env.update(settings)
+                    try:
+                        owners = Owners(source, bin_dir, env)
+                        owners.events = listener.events
+                        yield owners
+                    finally:
+                        for run in PLATFORM["live_runs"](state):
+                            PLATFORM["dev"](bin_dir, env, source, "stop", run.name)
+                        PLATFORM["nothing_left_behind"](state)
+            finally:
+                listener.shutdown()
+                thread.join(timeout=5)

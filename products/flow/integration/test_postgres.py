@@ -23,9 +23,15 @@ class PostgresTests(unittest.TestCase):
                 with psycopg.connect(url, sslmode="verify-full",
                                      sslrootcert=env["RSTACK_DEV_DATABASE_CA"]) as db:
                     self.assertTrue(db.pgconn.ssl_in_use)
-                    self.assertGreaterEqual(db.info.server_version, 170000)
+                    self.assertEqual(db.info.server_version // 10000, 17)
                     self.assertEqual(db.execute("SELECT 1").fetchone(), (1,))
-                    print(f"PostgreSQL {db.info.server_version} verified over TLS")
+                    with db.transaction(force_rollback=True):
+                        db.execute("CREATE EXTENSION postgis")
+                        version, point = db.execute(
+                            "SELECT postgis_lib_version(), ST_AsText(ST_Point(1, 2))"
+                        ).fetchone()
+                        self.assertEqual(point, "POINT(1 2)")
+                        print(f"PostgreSQL {db.info.server_version} PostGIS {version} verified over TLS")
             with self.assertRaises(ConnectionRefusedError):
                 socket.create_connection((address.hostname, address.port), timeout=1)
 
