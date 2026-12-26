@@ -73,6 +73,9 @@ pub struct Permit {
     pub record_type: LocalId,
     pub record_route: LocalId,
     pub policy: Policy,
+    /// Each office is independently pinned. Omit this map when only
+    /// the officer's decision is installed.
+    pub answers: Option<BTreeMap<LocalId, Policy>>,
     pub initiator_issuer: Url,
     pub initiator_claim: LocalId,
 }

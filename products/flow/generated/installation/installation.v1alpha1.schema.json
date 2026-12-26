@@ -194,6 +194,19 @@
     "Permit": {
       "additionalProperties": false,
       "properties": {
+        "answers": {
+          "additionalProperties": false,
+          "description": "Each office is independently pinned. Omit this map when only\nthe officer's decision is installed.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/Policy"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "initiatorClaim": {
           "$ref": "#/$defs/LocalId"
         },

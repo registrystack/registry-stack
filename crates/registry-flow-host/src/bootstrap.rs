@@ -278,6 +278,55 @@ impl Site {
                 PeerPolicy::from_posture(self.posture.posture),
             )?;
         }
+        if let Some(pins) = self.config.permit.as_ref().and_then(|p| p.answers.as_ref()) {
+            if self.grant("offices.ask")?.profile != self.grant("offices.review")?.profile {
+                return Err(Error::Incompatible);
+            }
+            let questions = checked
+                .contracts
+                .get("offices")
+                .and_then(|p| p.operations.get("ask"))
+                .ok_or(Error::Incompatible)?;
+            let mut installed = Vec::new();
+            for (office, pin) in pins {
+                let policy = pin.binding()?;
+                let mut variants = questions.iter().filter(|op| {
+                    op.activity == Activity::AskAnOffice
+                        && op.settings.get("policy") == Some(&policy.id)
+                        && op.settings.get("office").map(String::as_str) == Some(office.as_str())
+                });
+                let op = variants.next().ok_or(Error::Incompatible)?;
+                if variants.next().is_some() || op.initiator.is_none() {
+                    return Err(Error::Incompatible);
+                }
+                let fields = op
+                    .outputs
+                    .iter()
+                    .filter(|(_, f)| f.on.iter().any(|k| k.as_str() == "answered"))
+                    .map(|(name, _)| name.to_owned())
+                    .collect();
+                installed.push(crate::permit::AnswerPin {
+                    policy,
+                    office: office.to_string(),
+                    fields,
+                    token: self.token("offices.ask")?,
+                });
+            }
+            for step in checked
+                .processes
+                .values()
+                .flat_map(|p| p.steps.values())
+                .filter(|step| step.reference == "offices.ask")
+            {
+                if !installed.iter().any(|pin| {
+                    step.settings.get("policy") == Some(&pin.policy.id)
+                        && step.settings.get("office") == Some(&pin.office)
+                }) {
+                    return Err(Error::Incompatible);
+                }
+            }
+            owner.install_answers(installed)?;
+        }
         if let Some(config) = &self.config.documents {
             let database = database.ok_or(Error::Incompatible)?;
             owner.install_documents(self.certificates(config, runtime, database)?)?;

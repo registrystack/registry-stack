@@ -150,8 +150,34 @@ impl ProductOwner {
         Ok(())
     }
 
+    pub(crate) fn install_answers(&mut self, pins: Vec<crate::permit::AnswerPin>) -> Result<()> {
+        let ask = self
+            .bindings
+            .get("offices.ask")
+            .ok_or(Error::Incompatible)?;
+        let decision = self
+            .bindings
+            .get("offices.review")
+            .ok_or(Error::Incompatible)?;
+        if ask.kind != Kind::Answer
+            || ask.destination != decision.destination
+            || ask.audience != decision.audience
+            || ask.role != decision.role
+        {
+            return Err(Error::Incompatible);
+        }
+        self.permit
+            .as_mut()
+            .ok_or(Error::Incompatible)?
+            .install_answers(pins)
+    }
+
     fn permit_for(&self, operation: &str) -> Option<&PermitOwner> {
         match operation {
+            "offices.ask" => self
+                .permit
+                .as_ref()
+                .filter(|owner| owner.accepts_questions()),
             "register.read" | "offices.review" | "register.action" => self.permit.as_ref(),
             _ => None,
         }

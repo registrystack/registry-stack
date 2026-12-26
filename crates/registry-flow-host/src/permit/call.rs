@@ -6,6 +6,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub(super) const READ: &str = "register.read";
+pub(super) const ASK: &str = "offices.ask";
 pub(super) const REVIEW: &str = "offices.review";
 pub(super) const ISSUE: &str = "register.action";
 // Wire names of the installed projection and immediate Action. Neither
@@ -51,6 +52,7 @@ pub(super) struct Issue {
 pub(super) enum Call {
     Read(Read),
     Review(Review),
+    Ask(super::answers::Question),
     Issue(Issue),
 }
 
@@ -60,7 +62,8 @@ impl PermitOwner {
             !request.run.is_nil()
                 && request.protected.is_object()
                 && request.deadline_seconds.is_none_or(|s| {
-                    request.operation == REVIEW && (1..=i64::from(u32::MAX)).contains(&s)
+                    matches!(request.operation.as_str(), REVIEW | ASK)
+                        && (1..=i64::from(u32::MAX)).contains(&s)
                 })
                 && [
                     &request.step,
@@ -74,6 +77,14 @@ impl PermitOwner {
                 .all(|s| !s.trim().is_empty()),
         )?;
         let values = &request.call["values"];
+        if request.operation == ASK {
+            let pin = self.answer(request)?;
+            require(
+                request.call
+                    == json!({"step":request.step,"operation":ASK,"policy":pin.policy.id,"office":pin.office,"values":values}),
+            )?;
+            return Ok(Call::Ask(serde_json::from_value(values.clone())?));
+        }
         let (key, setting) = match request.operation.as_str() {
             READ => ("projection", PROJECTION),
             REVIEW => ("policy", self.config.policy.id.as_str()),

@@ -574,3 +574,120 @@ fn unset_optional_fields_are_omitted_from_the_checked_projection() {
         .insert("submitterClaim".into(), Value::Null);
     assert!(projected(&request, record).is_err());
 }
+
+fn with_fire() -> (PermitOwner, Invocation) {
+    let mut owner = PermitOwner::install(installation()).unwrap();
+    let mut req = review(&owner);
+    req.step = "assessment".into();
+    req.operation = "offices.ask".into();
+    req.deadline_seconds = Some(259200);
+    let mut values = req.call["values"].clone();
+    values.as_object_mut().unwrap().remove("band");
+    req.call = json!({"step":req.step,"operation":req.operation,"office":"fire",
+                      "policy":"fire_safety","values":values});
+    let pin = AnswerPin {
+        policy: PolicyBinding {
+            id: "fire_safety".into(),
+            version: "1".into(),
+            digest: ContentDigest::for_bytes(b"fire"),
+        },
+        office: "fire".into(),
+        fields: ["access", "capacity", "conditions"]
+            .map(String::from)
+            .into(),
+        token: Arc::new(NoAuthority),
+    };
+    owner.install_answers(vec![pin]).unwrap();
+    (owner, req)
+}
+
+#[tokio::test]
+async fn an_office_only_receives_confirmed_display_fields_for_its_own_submission() {
+    let (owner, request) = with_fire();
+    assert_eq!(owner.prepare(&request).await.unwrap(), None);
+    let call::Call::Ask(fields) = owner.call(&request).unwrap() else {
+        panic!()
+    };
+    let (original, create) = owner.question(&request, &fields).unwrap();
+    assert_eq!(create.subject, original.subject);
+    assert_eq!(create.initiator, Some(original.initiator));
+    assert_eq!(
+        create.context,
+        registry_review_protocol::ReviewContext::Submitted {
+            snapshot: json!({"venue":original.venue,"day":original.day})
+        }
+    );
+    for (key, value) in [("office", "other"), ("policy", "street_event")] {
+        let mut wrong = request.clone();
+        wrong.call[key] = json!(value);
+        assert!(owner.prepare(&wrong).await.is_err());
+    }
+    for (key, value) in [
+        ("subject", "another"),
+        ("venue", "anywhere"),
+        ("day", "2027-08-03"),
+        ("attendance", "240"),
+    ] {
+        let mut wrong = request.clone();
+        wrong.call["values"][key] = json!(value);
+        assert!(owner.prepare(&wrong).await.is_err(), "{key}");
+    }
+    let mut wrong = request.clone();
+    wrong.protected["initiator"] = json!("unverified");
+    assert!(owner.prepare(&wrong).await.is_err());
+}
+
+#[tokio::test]
+async fn the_answer_never_becomes_approval_or_an_unrequested_projection() {
+    let (owner, req) = with_fire();
+    let call::Call::Ask(fields) = owner.call(&req).unwrap() else {
+        panic!()
+    };
+    let (_, create) = owner.question(&req, &fields).unwrap();
+    let body = round::Body::new(create, req.deadline_seconds).unwrap();
+    let created_at = "2026-12-01T10:16:00Z".parse().unwrap();
+    let pin = owner.answer(&req).unwrap();
+    let accepted = ReviewAcceptance {
+        accepted: ReviewRequestAccepted {
+            request_id: Uuid::new_v4(),
+            subject: body.request().subject.clone(),
+            policy: pin.policy.clone(),
+            submission_digest: body.digest(&owner.config).unwrap(),
+        },
+        created_at,
+        due_at: Some(created_at + chrono::TimeDelta::days(3)),
+        recovery_deadline: "2027-02-28T10:16:00Z".parse().unwrap(),
+        available_until: None,
+    };
+    let round = owner.round(&req, body, accepted).unwrap();
+    assert!(round.check(&owner.config).is_err());
+    let mut result = approval(&round);
+    assert!(round.terminal_for(result.clone(), None, Some(pin)).is_err());
+    result.status = ReviewResultStatus::Answered;
+    result.outcome = Some("found".into());
+    result.result =
+        Some(json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}));
+    assert!(round.terminal(result.clone(), None).is_err());
+    let Observation::Confirmed { output, .. } =
+        round.terminal_for(result.clone(), None, Some(pin)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        output,
+        json!({"status":"answered","access":"clear","capacity":240,"conditions":"Keep the east exit open"})
+    );
+    result.result.as_mut().unwrap()["approval"] = json!(true);
+    assert!(round.terminal_for(result.clone(), None, Some(pin)).is_err());
+    result.outcome = Some("unable".into());
+    assert!(round.terminal_for(result.clone(), None, Some(pin)).is_err());
+    result.result = None;
+    let Observation::Confirmed { output, .. } =
+        round.terminal_for(result.clone(), None, Some(pin)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(output, json!({"status":"unable"}));
+    result.subject.id = Uuid::new_v4().to_string();
+    assert!(round.terminal_for(result, None, Some(pin)).is_err());
+}
