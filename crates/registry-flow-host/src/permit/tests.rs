@@ -93,3 +93,234 @@ fn an_unbound_initiator_claim_cannot_be_installed() {
     config.initiator_claim.clear();
     assert!(PermitOwner::install(config).is_err());
 }
+
+use registry_breg_client::RegistryRecordSingleResponse;
+
+fn submission(request: &Invocation) -> RegistryRecordSingleResponse {
+    let raw = json!({
+        "meta":{"registryId":"events","recordTypeId":"application","datasetId":"events"},
+        "data":{"recordId":request.call["values"]["recordId"],"revisionId":"2",
+            "domainData":{"status":"submitted","venue":"East Hall","day":"2027-05-04","socialLevel":3,
+                "submitterIssuer":"https://issuer.example.test","submitterClaim":"sub",
+                "submitterSubject":"clerk-1","firstSubmittedAt":"2026-12-01T10:15:00Z"}}
+    });
+    use registry_breg_client::{RegistryRecordRepresentation, RegistryRecordResponse};
+    match RegistryRecordResponse::from_value(raw, RegistryRecordRepresentation::Json).unwrap() {
+        RegistryRecordResponse::Single(record) => record,
+        _ => panic!("a single record is required"),
+    }
+}
+
+fn projected(request: &Invocation, record: RegistryRecordSingleResponse) -> Result<Observation> {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let input = serde_json::from_value(request.call["values"].clone())?;
+    owner.project(request, &input, record)
+}
+
+#[test]
+fn the_read_pins_the_revision_and_a_verified_clerk_and_discloses_only_the_projection() {
+    let r = read();
+    let good = submission(&r);
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = projected(&r, good.clone()).unwrap()
+    else {
+        panic!("matching submission should be current")
+    };
+    assert_eq!(output["status"], "current");
+    assert_eq!(output["socialLevel"], 3);
+    assert_eq!(output["venue"], "East Hall");
+    assert!(!output.to_string().contains("clerk-1"));
+    assert_eq!(evidence["initiator"]["subject"], "clerk-1");
+    assert_eq!(evidence["subject"]["id"], r.call["values"]["recordId"]);
+    assert_eq!(evidence["subject"]["version"], "2");
+    assert!(evidence.get("socialLevel").is_none());
+    for name in [
+        "submitterIssuer",
+        "submitterClaim",
+        "submitterSubject",
+        "firstSubmittedAt",
+    ] {
+        let mut missing = good.clone();
+        missing.data.domain_data.remove(name);
+        assert!(projected(&r, missing).is_err());
+    }
+    for (field, value) in [
+        ("submitterIssuer", json!("https://stranger.example.test")),
+        ("submitterClaim", json!("name")),
+        ("submitterSubject", json!("")),
+        ("socialLevel", json!("3")),
+        ("socialLevel", json!(100)),
+        ("socialLevel", Value::Null),
+        ("unrelated", json!("do not expose")),
+    ] {
+        let mut wrong = good.clone();
+        wrong.data.domain_data.insert(field.into(), value);
+        assert!(projected(&r, wrong).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn only_an_authoritative_replacement_is_superseded() {
+    let r = read();
+    let mut later = submission(&r);
+    later.data.revision_id = "3".into();
+    assert!(projected(&r, later.clone()).is_err());
+    later
+        .data
+        .domain_data
+        .insert("replacesRevision".into(), json!(2));
+    let Observation::Confirmed { output, .. } = projected(&r, later.clone()).unwrap() else {
+        panic!("the submitted revision replaced this one")
+    };
+    assert_eq!(output, json!({"status":"superseded"}));
+    later
+        .data
+        .domain_data
+        .insert("status".into(), json!("issued"));
+    assert!(projected(&r, later).is_err());
+    let mut wrong = submission(&r);
+    wrong.data.record_id = Uuid::new_v4().to_string();
+    assert!(projected(&r, wrong).is_err());
+}
+
+use registry_review_protocol::{
+    submission_digest, ReviewAcceptance, ReviewRequestAccepted, ReviewResult, ReviewResultStatus,
+};
+
+fn review(owner: &PermitOwner) -> Invocation {
+    let mut r = read();
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = projected(&r, submission(&r)).unwrap()
+    else {
+        panic!("expected projection")
+    };
+    r.protected = json!({"steps":{"load":{"operation":r.operation,"evidence":evidence,"acceptance":null}},
+                         "initiator":output["initiator"]});
+    r.step = "assess".into();
+    r.operation = "offices.review".into();
+    r.operation_key = Uuid::new_v4().to_string();
+    r.destination = "municipal".into();
+    r.audience = "urn:municipal".into();
+    r.call = json!({"step":r.step,"operation":r.operation,"policy":owner.config.policy.id,
+        "values":{"subject":output["application"],"venue":output["venue"],"day":output["day"],"band":"higher"}});
+    r
+}
+
+fn round(owner: &PermitOwner, request: &Invocation) -> review::Round {
+    let call::Call::Review(input) = owner.call(request).unwrap() else {
+        panic!()
+    };
+    let (_, create) = owner.review_submission(request, &input).unwrap();
+    let created_at = "2026-12-01T10:16:00Z".parse().unwrap();
+    let accepted = ReviewAcceptance {
+        accepted: ReviewRequestAccepted {
+            request_id: Uuid::new_v4(),
+            subject: create.subject.clone(),
+            policy: owner.config.policy.clone(),
+            submission_digest: submission_digest(
+                &owner.config.producer_id,
+                &owner.config.source,
+                &create,
+            )
+            .unwrap(),
+        },
+        created_at,
+        due_at: None,
+        recovery_deadline: "2027-02-28T10:16:00Z".parse().unwrap(),
+        available_until: None,
+    };
+    owner.round(request, create, accepted).unwrap()
+}
+
+fn approval(round: &review::Round) -> ReviewResult {
+    let binding = &round.receipt.accepted;
+    ReviewResult {
+        request_id: binding.request_id,
+        result_id: Uuid::new_v4(),
+        subject: binding.subject.clone(),
+        policy: binding.policy.clone(),
+        submission_digest: binding.submission_digest.clone(),
+        status: ReviewResultStatus::Approved,
+        outcome: Some("approved".into()),
+        public_reason: None,
+        result: None,
+        completed_at: "2026-12-01T10:17:00Z".parse().unwrap(),
+        available_until: "2027-03-01T10:17:00Z".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn the_office_receives_the_checked_band_and_verified_identity_but_never_the_level() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let r = review(&owner);
+    let binding = round(&owner, &r);
+    let body = serde_json::to_value(&binding.submission).unwrap();
+    assert_eq!(
+        body["context"]["snapshot"],
+        json!({"venue":"East Hall","day":"2027-05-04","band":"higher"})
+    );
+    assert_eq!(body["initiator"]["subject"], "clerk-1");
+    assert!(!body.to_string().contains("socialLevel"));
+    for field in ["subject", "venue", "day"] {
+        let mut wrong = r.clone();
+        wrong.call["values"][field] = json!("substituted");
+        assert!(!owner.permits(&wrong).await);
+    }
+    let mut wrong = r.clone();
+    wrong.protected["initiator"] = json!("another-clerk");
+    assert!(matches!(
+        owner.observe(&wrong, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+    let mut wrong = r.clone();
+    wrong.service_role = "other-worker".into();
+    assert!(!owner.permits(&wrong).await);
+}
+
+#[tokio::test]
+async fn a_terminal_observation_must_belong_to_the_accepted_round() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let r = review(&owner);
+    let binding = round(&owner, &r);
+    let approved = approval(&binding);
+    for field in [
+        "requestId",
+        "subject",
+        "policy",
+        "submissionDigest",
+        "completedAt",
+        "outcome",
+    ] {
+        let mut wrong = approved.clone();
+        match field {
+            "requestId" => wrong.request_id = Uuid::new_v4(),
+            "subject" => wrong.subject.version = "3".into(),
+            "policy" => wrong.policy.version = "2".into(),
+            "submissionDigest" => wrong.submission_digest = ContentDigest::for_bytes(b"other"),
+            "completedAt" => wrong.completed_at = "2026-10-01T10:17:00Z".parse().unwrap(),
+            _ => wrong.outcome = Some("answered".into()),
+        }
+        assert!(binding.terminal(wrong, None).is_err(), "{field}");
+    }
+    let mut cancelled = approved.clone();
+    cancelled.status = ReviewResultStatus::Cancelled;
+    cancelled.outcome = None;
+    assert!(binding.terminal(cancelled, None).is_err());
+    let mut refusal = approved.clone();
+    refusal.status = ReviewResultStatus::Rejected;
+    refusal.outcome = Some("rejected".into());
+    refusal.public_reason = Some("Other event".into());
+    let Observation::Confirmed { output, .. } = binding.terminal(refusal, None).unwrap() else {
+        panic!("expected a rejection")
+    };
+    assert_eq!(output["status"], "rejected");
+    assert_eq!(output["publicReason"], "Other event");
+    assert!(output.get("receipt").is_none());
+    let Observation::Confirmed { output, .. } = binding.terminal(approved.clone(), None).unwrap()
+    else {
+        panic!("expected approval")
+    };
+    assert_eq!(output["receipt"], approved.result_id.to_string());
+}

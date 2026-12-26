@@ -10,6 +10,11 @@ use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Res
 use registry_platform_httputil::PeerPolicy;
 use serde_json::Value;
 
+mod call;
+mod register;
+mod review;
+use call::Call;
+
 #[cfg(test)]
 mod tests;
 
@@ -65,23 +70,56 @@ impl PermitOwner {
         })
     }
 
-    pub async fn prepare(&self, _request: &Invocation) -> Result<Option<Value>> {
-        Err(Error::Incompatible)
+    pub async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+        match self.call(request)? {
+            Call::Read(_) => Ok(None),
+            Call::Review(input) => {
+                self.review_submission(request, &input)?;
+                Ok(None)
+            }
+            Call::Issue(_) => Err(Error::Incompatible),
+        }
+    }
+
+    async fn attempt(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        match self.call(request)? {
+            Call::Read(input) if accepted.is_none() && mode != Mode::Close => {
+                self.load(request, &input).await
+            }
+            Call::Review(input) => self.observe_review(request, &input, mode, accepted).await,
+            _ => Err(Error::Invalid),
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl Owner for PermitOwner {
-    async fn permits(&self, _request: &Invocation) -> bool {
-        false
+    async fn permits(&self, request: &Invocation) -> bool {
+        match self.call(request) {
+            Ok(Call::Read(_)) => self.check_read().await.is_ok(),
+            Ok(Call::Review(input)) => {
+                self.review_submission(request, &input).is_ok() && self.check_policy().await.is_ok()
+            }
+            _ => false,
+        }
     }
 
     async fn observe(
         &self,
-        _request: &Invocation,
-        _mode: Mode,
-        _accepted: Option<&Acceptance>,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
     ) -> Observation {
-        Observation::Invalid
+        match self.attempt(request, mode, accepted).await {
+            Ok(observation) => observation,
+            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+            Err(Error::Unavailable) => Observation::Unknown,
+            Err(_) => Observation::Invalid,
+        }
     }
 }

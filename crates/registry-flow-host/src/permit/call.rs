@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use registry_review_protocol::{canonical_bytes, ContentDigest};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+pub(super) const READ: &str = "register.read";
+pub(super) const REVIEW: &str = "offices.review";
+pub(super) const ISSUE: &str = "register.action";
+// Wire names of the installed projection and immediate Action. Neither
+// a free-form Action nor a caller-selected read surface is supported.
+pub(super) const ACTION: &str = "issue_permit";
+const PROJECTION: &str = "permit_review";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Read {
+    pub record_id: String,
+    pub revision: u64,
+}
+
+impl Read {
+    pub fn check(&self) -> Result<()> {
+        let id = Uuid::parse_str(&self.record_id).map_err(|_| Error::Invalid)?;
+        require(
+            !id.is_nil()
+                && self.record_id == id.to_string()
+                && (1..=9_007_199_254_740_991).contains(&self.revision),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Review {
+    pub subject: String,
+    pub venue: String,
+    pub day: String,
+    pub band: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Issue {
+    pub application: String,
+    pub approval: String,
+    pub band: String,
+}
+
+pub(super) enum Call {
+    Read(Read),
+    Review(Review),
+    Issue(Issue),
+}
+
+impl PermitOwner {
+    pub(super) fn call(&self, request: &Invocation) -> Result<Call> {
+        require(
+            !request.run.is_nil()
+                && request.protected.is_object()
+                && request.deadline_seconds.is_none()
+                && [
+                    &request.step,
+                    &request.service_role,
+                    &request.operation_key,
+                    &request.binding_revision,
+                    &request.destination,
+                    &request.audience,
+                ]
+                .iter()
+                .all(|s| !s.trim().is_empty()),
+        )?;
+        let values = &request.call["values"];
+        let (key, setting) = match request.operation.as_str() {
+            READ => ("projection", PROJECTION),
+            REVIEW => ("policy", self.config.policy.id.as_str()),
+            ISSUE => ("action", ACTION),
+            _ => return Err(Error::Invalid),
+        };
+        require(
+            request.call
+                == json!({"operation":request.operation, "step":request.step,
+            (key):setting,"values":values}),
+        )?;
+        match request.operation.as_str() {
+            READ => {
+                let read: Read = serde_json::from_value(values.clone())?;
+                read.check()?;
+                Ok(Call::Read(read))
+            }
+            REVIEW => Ok(Call::Review(serde_json::from_value(values.clone())?)),
+            ISSUE => Ok(Call::Issue(serde_json::from_value(values.clone())?)),
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    /// The host checks live registrations. Also bind stored proof to the
+    /// exact installation and run so it cannot be moved between bindings.
+    pub(super) fn scope(&self, request: &Invocation, step: &str) -> Result<ContentDigest> {
+        let c = &self.config;
+        digest(&json!({
+            "run":request.run,"step":step,"role":request.service_role,"revision":request.binding_revision,
+            "register":[c.register_url.as_str(),c.source,c.record_type,c.record_route,c.read_profile,c.issue_profile],
+            "office":[c.office_url.as_str(),c.producer_profile,c.producer_id,c.policy],
+            "actor":[c.initiator_issuer,c.initiator_claim],
+        }))
+    }
+}
+
+pub(super) fn digest(value: &impl Serialize) -> Result<ContentDigest> {
+    Ok(ContentDigest::for_bytes(
+        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+    ))
+}
+
+pub(super) fn require(valid: bool) -> Result<()> {
+    valid.then_some(()).ok_or(Error::Invalid)
+}
+
+/// References are resolved by confirmed owner operation, never by assuming
+/// a particular BPMN step name or by matching two equal business values.
+pub(super) fn proof<'a>(request: &'a Invocation, operation: &str) -> Result<(&'a str, &'a Value)> {
+    let steps = request.protected["steps"]
+        .as_object()
+        .ok_or(Error::Invalid)?;
+    let mut matching = steps.iter().filter(|(_, s)| s["operation"] == operation);
+    let (id, value) = matching.next().ok_or(Error::Invalid)?;
+    require(!id.is_empty() && *id != request.step && matching.next().is_none())?;
+    Ok((id, value))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Prepared {
+    pub scope: ContentDigest,
+    pub action: String,
+}
