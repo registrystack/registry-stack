@@ -111,3 +111,10 @@ The test observes the protected retry phase using a read-only TLS query
 on the disposable Flow database. It races withdrawal there, then checks
 the real receipt, original operation key, recorded decision and the single
 issued permit. It requires a fresh receipt lookup without another issuance.
+
+## Permit templates
+
+Run `python3 publication.py` to check both permit document types with the
+Render CLI and read their PDFs with `pdftotext`. It also checks rejection
+of extra contact data, excess capacity and overlong conditions. This test
+exercises the templates in isolation. It does not issue or deliver a permit.

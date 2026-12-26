@@ -180,15 +180,29 @@ def messaging(root):
     write(root / "messaging/messaging.yaml", model)
 
 
-def render(root, bin_dir):
+def publication_templates():
+    schema = closed(permit=dict(type="string", minLength=1, maxLength=128),
+                    capacity=dict(type="integer", minimum=0, maximum=10000),
+                    conditions=dict(type="string", maxLength=200))
+    return [
+        ("permit", 1, schema, "= Event permit\n\nPermit #d.permit\n\nCapacity #d.capacity\n\n#d.conditions"),
+        ("permit-summary", 2, schema,
+         "= Permit summary\n\n#d.permit · Capacity #d.capacity\n\n#d.conditions"),
+    ]
+
+
+def render(root, bin_dir, *, publication=False):
     dest = root / "render"
     PLATFORM["checked"](bin_dir / "registry-render", "init", dest)
     model = read(dest / "render.yaml")
     model["documentTypes"] = []
-    for name, version, schema, body in [
+    templates = [
             ("certificate", 2, closed(name=TEXT), "Certificate for #d.name"),
             ("permit", 1, closed(permit=TEXT, capacity=NUMBER, conditions=TEXT),
-             "Permit #d.permit · Capacity #d.capacity · #d.conditions")]:
+             "Permit #d.permit · Capacity #d.capacity · #d.conditions")]
+    if publication:
+        templates = publication_templates()
+    for name, version, schema, body in templates:
         model["documentTypes"].append(dict(id=name, version=version, labels=["en"],
                                           entryFile=f"templates/{name}.typ",
                                           schemaFile=f"schemas/{name}.schema.json"))
@@ -216,7 +230,7 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
             documents(root)
             messaging(root)
             if bin_dir:
-                render(root, bin_dir)
+                render(root, bin_dir, publication=variant == "offices")
             for name, starter in [("documents", "development-starter"),
                                   ("messaging", "starter"), ("render", "starter")]:
                 source = PRODUCTS / name / "examples" / starter
