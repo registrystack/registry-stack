@@ -13,6 +13,7 @@ def smoke(variant, args):
         expected = {
             "move": {"breg"},
             "submission": {"breg"},
+            "certificate": {"casework"},
             "documents": {"casework", "documents", "messaging", "render"},
             "permits": {"casework", "breg"},
             "offices": {"breg", "casework", "documents", "messaging", "render"},
@@ -24,14 +25,14 @@ def smoke(variant, args):
         if "casework" in service.origins:
             service.request("casework", "/v1/review-policies", "staff")
             service.request("casework", "/v1/review-policies", expected=(401,))
+            if args.reviews or variant == "certificate":
+                from reviews import exercise as review
+                review(service)
         if "documents" in service.origins:
             service.request("documents", "/v1/document-policies", "documents-reader")
             service.request("render", "/v1/document-types", "render-reader")
             service.request("messaging", "/v1/messages", method="POST", body={}, expected=(401,))
             service.request("documents", "/v1/document-policies", "render-reader", expected=(401,))
-            if args.reviews:
-                from reviews import exercise as review
-                review(service)
             if args.delivery:
                 from delivery import exercise
                 exercise(service)
@@ -50,7 +51,7 @@ def smoke(variant, args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("variant", choices=["submission", "move", "documents", "permits", "offices"])
+    parser.add_argument("variant", choices=["certificate", "submission", "move", "documents", "permits", "offices"])
     parser.add_argument("--bin-dir", type=Path, default=STACK / "target/debug")
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)

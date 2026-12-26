@@ -11,6 +11,7 @@ cd products/flow/integration
 python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres
 python3 smoke.py move
 python3 smoke.py submission
+python3 smoke.py certificate
 python3 smoke.py permits
 python3 smoke.py documents
 python3 smoke.py documents --reviews --delivery
@@ -18,7 +19,8 @@ python3 smoke.py documents --reviews --delivery
 
 Each smoke run starts its own TLS database and local rstack dev services,
 uses explicit synthetic people, probes actual HTTP endpoints, and stops its
-run. The move check starts BReg. The documents check starts Casework, Render,
+run. The move check starts BReg. The certificate check exercises the pinned Casework review policy on its own.
+The documents check starts Casework, Render,
 Documents and Messaging with the development SMS gateway. To exercise the
 certificate and notification owner APIs directly, add `--delivery` to the
 documents command. Add `--reviews` to exercise Casework approval and refusal using separate

@@ -13,7 +13,7 @@ from services import PLATFORM, STACK
 
 PRODUCTS = STACK / "products"
 CASEWORK = PRODUCTS / "casework/examples/standalone-decision"
-PERMITS = PRODUCTS / "platform/examples/service-previews/permit-review"
+CERTIFICATES = PRODUCTS / "casework/examples/certificate-review"
 MUNICIPAL = PRODUCTS / "casework/examples/municipal-review"
 TEXT = {"type": "string", "minLength": 1, "maxLength": 120}
 NUMBER = {"type": "integer"}
@@ -127,25 +127,9 @@ def permits(root, origin, service, dev):
 def offices(root, variant):
     service, dev = read(CASEWORK / "service.yaml"), read(CASEWORK / "dev.yaml")
     service["products"]["casework"]["path"] = "casework"
-    if variant == "documents":
-        project = read(CASEWORK / "casework.yaml")
-        project["project"]["id"] = "municipal"
-        project["accessProfiles"]["producer"] = project["accessProfiles"].pop("requester")
-        producer = project["trustedProducers"].pop("requester")
-        project["trustedProducers"] = {"registry": producer}
-        producer.update(profile="producer", subject="certificate-worker", sourceNamespaces=["counter"],
-                        reviewPolicies=["certificate"], issuer="https://identity.municipal.example.test")
-        project["queues"] = {"certificate": {"label": "Certificates"}}
-        policy = read(PERMITS / "casework/casework.yaml")["reviewPolicies"]["permit-review"]
-        policy["displaySchema"] = closed(name={"type": "string", "maxLength": 128})
-        policy["stages"][0].update(queue="certificate", decidingProfiles=["staff"], excludeInitiator=False)
-        policy["outcomes"]["approved"]["label"] = "Approve"
-        policy["outcomes"]["rejected"]["label"] = "Refuse"
-        project["reviewPolicies"] = {"certificate": policy}
-        write(root / "casework/casework.yaml", project)
-    else:
-        shutil.copytree(MUNICIPAL, root / "casework")
-        producer = read(MUNICIPAL / "casework.yaml")["trustedProducers"]["registry"]
+    source = CERTIFICATES if variant in ("documents", "certificate") else MUNICIPAL
+    shutil.copytree(source, root / "casework")
+    producer = read(source / "casework.yaml")["trustedProducers"]["registry"]
     dev["issuer"] = producer["issuer"]
     dev["audiences"]["casework"] = "urn:example:municipal"
     worker = producer["subject"]
@@ -210,7 +194,7 @@ def render(root, bin_dir):
 
 
 def project(root: Path, variant, hook_origin=None, bin_dir=None):
-    """Write one new fixture in a private directory. Start with a read-only journey."""
+    """Write one new fixture in a private directory."""
     root = root / "service"
     root.mkdir(mode=0o700)
     if variant == "submission":

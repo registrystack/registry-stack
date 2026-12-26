@@ -8,11 +8,11 @@ from delivery import NAME, PHONE, PRIVATE, PUBLIC, digest, reject_leaks
 from projects import read
 
 
-def staff_queue(service, queue, people):
+def staff_queue(service, queue, team, people):
     issuer = read(service.source / "dev.yaml")["issuer"]
     service.request("casework", "/v1/directory/bootstrap", "administrator",
                     method="POST", key="staff-queue", revision=0, body={
-                        "teamId": queue + "-team", "queueId": queue, "supervisors": [],
+                        "teamId": team, "queueId": queue, "supervisors": [],
                         "staff": [dict(issuer=issuer, subject=person) for person in people],
                     })
 
@@ -36,11 +36,14 @@ def review(service, outcome):
     accepted = create(201)
     assert accepted == create(200)
     assert accepted["subject"] == subject
-    assert accepted["policy"]["id"] == "certificate"
+    assert accepted["policy"] == dict(
+        id="certificate", version="1",
+        digest="sha256:a0767c5df180a84708569851b415d0c3fb231880c601a88ac940aa0b71300b88",
+    )
     request_id = accepted["requestId"]
     result = f"review-requests/{request_id}/result"
     call(result, worker, expected=(202,))
-    items = call("review-tasks?queue=certificate", staff)["items"]
+    items = call("review-tasks?queue=certificates", staff)["items"]
     [task] = [entry for entry in items if entry["requestId"] == request_id]
     path = "review-tasks/" + task["taskId"]
     claim = call(path + "/claim", staff, method="POST", key="claim-" + outcome,
@@ -66,7 +69,7 @@ def review(service, outcome):
 
 
 def exercise(service):
-    staff_queue(service, "certificate", ["staff"])
+    staff_queue(service, "certificates", "certificate-office", ["staff"])
     approved = review(service, "approved")
     rejected = review(service, "rejected")
     assert approved["resultId"] != rejected["resultId"]

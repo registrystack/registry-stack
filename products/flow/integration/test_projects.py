@@ -65,6 +65,9 @@ class Projects(unittest.TestCase):
         self.assertEqual(producer["sourceNamespaces"], ["counter"])
         self.assertEqual(producer["reviewPolicies"], ["certificate"])
         self.assertEqual(model["reviewPolicies"]["certificate"]["displaySchema"]["required"], ["name"])
+        self.assertEqual(model["project"]["id"], "certificate-review")
+        self.assertEqual(model["reviewPolicies"]["certificate"]["outcomes"]["rejected"]
+                         ["maximumPublicReasonLength"], 128)
 
     def test_grant_and_notice_do_not_enable_other_channels(self):
         root = self.make("documents")
