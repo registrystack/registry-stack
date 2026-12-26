@@ -42,13 +42,99 @@ fn project(owner: &PermitOwner, r: &Invocation, attendance: Value) -> Result<Obs
         .data
         .domain_data
         .insert("attendance".into(), attendance);
+    if r.call["projection"] == call::ATTENDANCE {
+        record
+            .data
+            .domain_data
+            .insert("replacesRevision".into(), Value::Null);
+    }
     owner.project(r, &input, record)
+}
+
+fn admitted() -> Invocation {
+    let mut r = read();
+    r.call["projection"] = json!(call::CURRENT);
+    r.protected["producer"] = json!({
+        "source":"urn:breg:events","eventId":"submitted-2","eventType":"application_submitted",
+        "schema":"urn:breg:event-schema:events:application:application_submitted:sha256:7fe44e0714de1ae5bab6c3752aac45a67dc92c6fa14222baa7f8940092e62041",
+        "objectType":"application","revision":2,"digest":"protected","reference":"opaque",
+        "predecessor":"firstSubmission"
+    });
+    r
+}
+
+#[test]
+fn a_reduced_read_requires_the_verified_lineage_of_this_submission() {
+    let owner = office_owner();
+    let mut r = admitted();
+    for (key, wrong) in [
+        ("predecessor", json!("absent")),
+        ("predecessor", json!({"revision":0})),
+        ("predecessor", json!({"revision":2})),
+        ("eventType", json!("application_changed")),
+        ("objectType", json!("permit")),
+        ("revision", json!(3)),
+        ("actionId", json!("submit")),
+    ] {
+        let mut altered = r.clone();
+        altered.protected["producer"][key] = wrong;
+        assert!(project(&owner, &altered, json!(240)).is_err(), "{key}");
+    }
+    r.protected["producer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("predecessor");
+    assert!(project(&owner, &r, json!(240)).is_err());
+    r.protected["producer"]["predecessor"] = json!({"revision":1});
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = project(&owner, &r, json!(240)).unwrap()
+    else {
+        panic!()
+    };
+    assert!(output.get("predecessor").is_none());
+    assert_eq!(evidence["predecessor"], json!({"revision":1}));
+    r.protected["steps"]["load"] =
+        json!({"operation":"register.read","evidence":evidence,"output":output});
+    r.step = "review".into();
+    let reference = output["application"].as_str().unwrap();
+    assert!(owner.submission(&r, reference).is_ok());
+    r.protected["producer"]["predecessor"] = json!("firstSubmission");
+    assert!(owner.submission(&r, reference).is_err());
+}
+
+#[test]
+fn a_full_read_must_agree_with_authenticated_lineage_on_the_same_revision() {
+    let owner = office_owner();
+    let mut r = admitted();
+    r.call["projection"] = json!(call::ATTENDANCE);
+    let call::Call::Read(input) = owner.call(&r).unwrap() else {
+        panic!()
+    };
+    let mut record = submission(&r);
+    record
+        .data
+        .domain_data
+        .insert("attendance".into(), json!(240));
+    assert!(owner.project(&r, &input, record.clone()).is_err());
+    record
+        .data
+        .domain_data
+        .insert("replacesRevision".into(), json!(1));
+    assert!(owner.project(&r, &input, record.clone()).is_err());
+    r.protected["producer"]["predecessor"] = json!({"revision":1});
+    assert!(owner.project(&r, &input, record.clone()).is_ok());
+    record
+        .data
+        .domain_data
+        .insert("replacesRevision".into(), Value::Null);
+    assert!(owner.project(&r, &input, record).is_err());
 }
 
 #[test]
 fn both_declared_projections_bind_attendance_into_the_original_subject() {
     let owner = office_owner();
-    let mut r = read();
+    let mut r = admitted();
     for name in ["permit_review_attendance", "permit_review_current"] {
         r.call["projection"] = json!(name);
         let Observation::Confirmed {
@@ -129,7 +215,7 @@ fn answered(owner: &PermitOwner, r: &mut Invocation, office: &str, policy: &str,
 }
 
 fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
-    let mut r = read();
+    let mut r = admitted();
     r.call["projection"] = json!("permit_review_current");
     let Observation::Confirmed {
         output, evidence, ..
@@ -137,7 +223,7 @@ fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
     else {
         panic!()
     };
-    r.protected = json!({"steps":{"load":{"operation":"register.read","evidence":evidence,"output":output}},
+    r.protected = json!({"producer":r.protected["producer"],"steps":{"load":{"operation":"register.read","evidence":evidence,"output":output}},
         "initiator":output["initiator"]});
     r.step = "assess".into();
     r.operation = "offices.review".into();
