@@ -528,3 +528,159 @@ fn next_call_exposes_only_installed_settings_and_business_arguments() {
         .validate_admission("permit_issue", "permit-worker", &e.input)
         .is_err());
 }
+
+fn timed_fixture() -> Index<Vec<u8>> {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/examples/permit-timed");
+    let mut files = starter("permit").sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    for e in std::fs::read_dir(source.join("examples")).unwrap() {
+        let e = e.unwrap();
+        files.insert(
+            format!("examples/{}", e.file_name().to_str().unwrap()),
+            std::fs::read(e.path()).unwrap(),
+        );
+    }
+    files.insert(PERMIT.into(), std::fs::read(source.join(PERMIT)).unwrap());
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["enforcesExpiry"] = json!(true)
+    });
+    files
+}
+
+#[test]
+fn simulated_timer_requires_a_terminal_result_even_after_the_clock_crosses_the_deadline() {
+    let p = load_sources(timed_fixture()).unwrap();
+    let result = p.test();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let expired = &result.examples["examples/expired.json"];
+    assert_eq!(expired.end.as_deref(), Some("timed_out"));
+    assert_eq!(expired.clock.len(), 1);
+    let e = &p.examples["examples/expired.json"];
+    let mut waiting = e.responses.clone();
+    waiting.remove("review");
+    let replay = p.plan.advance(&e.process, &e.input, &waiting).unwrap();
+    assert_eq!(replay.next.unwrap().step, "review");
+    assert!(replay.end.is_none());
+}
+
+#[test]
+fn boundary_durations_are_positive_elapsed_time_not_calendar_periods() {
+    let initial = timed_fixture();
+    for (duration, seconds) in [
+        ("P1D", 86400),
+        ("PT1S", 1),
+        ("P2DT10H45M30S", 211530),
+        ("PT90M", 5400),
+        ("P365D", 31536000),
+    ] {
+        let mut files = initial.clone();
+        replace(
+            &mut files,
+            PERMIT,
+            "<timeDuration>PT720H",
+            &format!(r#"<timeDuration xsi:type="bpmn:tFormalExpression">{duration}"#),
+        );
+        replace(&mut files, PERMIT, r#" cancelActivity="true""#, "");
+        let p = load_sources(files).unwrap();
+        assert_eq!(
+            p.plan.processes["permit_issue"].timers["review"].seconds,
+            seconds
+        );
+    }
+    for duration in [
+        "P1M",
+        "P1Y",
+        "P1W",
+        "P366D",
+        "PT0S",
+        "P0D",
+        "P1DT",
+        "PT",
+        "PT1S1M",
+        "PT1M2M",
+        "PT1.0S",
+        "-PT1S",
+        "PT1H2",
+        "PT18446744073709551615H",
+    ] {
+        let mut files = initial.clone();
+        replace(&mut files, PERMIT, "PT720H", duration);
+        let d = load_sources(files).unwrap_err().remove(0);
+        assert_eq!(d.code, "flow.timer.duration", "{duration}");
+        assert_eq!(d.object_id, "limit");
+    }
+}
+
+#[test]
+fn unsupported_xml_and_bad_native_mappings_identify_the_element_and_consumers() {
+    for (before, after, object) in [
+        ("<flow:event", "<flow:secret/><flow:event", "start"),
+        ("from=\"fee.band\"", "value=\"higher\"", "review"),
+        (
+            "<conditionExpression xsi:type=",
+            "<conditionExpression language=\"custom\" xsi:type=",
+            "current",
+        ),
+    ] {
+        let mut files = starter("permit").sources().clone();
+        replace(&mut files, PERMIT, before, after);
+        let source = std::str::from_utf8(&files[PERMIT]).unwrap();
+        let wanted = source
+            .lines()
+            .position(|line| line.contains(after))
+            .unwrap()
+            + 1;
+        let d = load_sources(files).unwrap_err().remove(0);
+        assert_eq!(d.file, PERMIT);
+        assert_eq!(d.object_id, object);
+        assert_eq!(d.source.as_ref().unwrap().line, Some(wanted));
+        assert!(d.source.as_ref().unwrap().column.unwrap() > 0);
+        assert!(d.examples.contains(&"examples/refused.json".to_string()));
+    }
+}
+
+#[test]
+fn dmn_native_description_and_layout_do_not_change_evaluation() {
+    let mut files = starter("permit").sources().clone();
+    replace(
+        &mut files,
+        FEE,
+        r#"<rule id="standard">"#,
+        r#"<rule id="standard"><description>Standard rate</description>"#,
+    );
+    replace(
+        &mut files,
+        PERMIT,
+        "</definitions>",
+        r#"
+<bpmndi:BPMNDiagram xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Diagram_1">
+<bpmndi:BPMNPlane id="Plane_1" bpmnElement="permit_issue">
+<bpmndi:BPMNShape id="s_start" bpmnElement="start"><dc:Bounds x="0" y="0" width="36" height="36"/></bpmndi:BPMNShape>
+<bpmndi:BPMNShape id="s_read" bpmnElement="read"><dc:Bounds x="100" y="0" width="100" height="80"/></bpmndi:BPMNShape>
+<bpmndi:BPMNEdge id="edge_first" bpmnElement="s0" sourceElement="s_start" targetElement="s_read">
+<di:waypoint x="36" y="18"/><di:waypoint x="100" y="40"/>
+</bpmndi:BPMNEdge>
+</bpmndi:BPMNPlane>
+</bpmndi:BPMNDiagram>
+</definitions>"#,
+    );
+    let p = load_sources(files.clone()).unwrap();
+    assert!(p.test().diagnostics.is_empty());
+    assert_eq!(
+        p.plan.decisions["fee_band"].rules.last().unwrap().label,
+        "Standard rate"
+    );
+    for (before, after) in [
+        ("targetElement=\"s_read\"", "targetElement=\"s_start\""),
+        ("sourceElement=\"s_start\"", "sourceElement=\"unknown\""),
+        ("width=\"36\"", "width=\"-1\""),
+        ("bpmnElement=\"read\"", "bpmnElement=\"s0\""),
+        ("bpmnElement=\"s0\"", "bpmnElement=\"s1\""),
+        ("<di:waypoint x=\"36\" y=\"18\"/>", ""),
+    ] {
+        let mut invalid = files.clone();
+        replace(&mut invalid, PERMIT, before, after);
+        assert!(load_sources(invalid).is_err(), "{after}");
+    }
+}

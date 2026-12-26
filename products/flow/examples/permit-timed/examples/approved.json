@@ -51,7 +51,8 @@
           "venue": "East Hall",
           "day": "2027-05-04",
           "band": "higher"
-        }
+        },
+        "deadlineSeconds": 2592000
       },
       {
         "step": "issue",

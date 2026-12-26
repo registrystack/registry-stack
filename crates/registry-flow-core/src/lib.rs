@@ -66,13 +66,25 @@ impl From<Finding> for Diagnostic {
 }
 
 impl Diagnostic {
+    fn position(mut self, pos: roxmltree::TextPos) -> Self {
+        self.finding.source = Some(Source {
+            file: self.file.clone(),
+            line: Some(pos.row as usize),
+            column: Some(pos.col as usize),
+        });
+        self
+    }
+
     fn at(mut self, file: &str) -> Self {
         self.file = file.into();
-        self.finding.source = Some(Source {
-            file: file.into(),
-            line: None,
-            column: None,
-        });
+        self.finding
+            .source
+            .get_or_insert(Source {
+                file: String::new(),
+                line: None,
+                column: None,
+            })
+            .file = file.into();
         self.finding.artifact = Some(
             match file.rsplit('.').next() {
                 Some("bpmn") => "BPMN",

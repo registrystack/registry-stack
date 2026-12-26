@@ -167,7 +167,26 @@ pub(crate) fn read(file: &str, text: &str) -> Checked<Decision> {
         return Err(reject(out));
     }
     for row in children(table).filter(|n| n.tag_name().name() == "rule") {
-        shape(row, &["id", "label"], &["inputEntry", "outputEntry"])?;
+        shape(
+            row,
+            &["id", "label"],
+            &["description", "inputEntry", "outputEntry"],
+        )?;
+        let label = if children(row).any(|n| n.has_tag_name((DMN, "description"))) {
+            let description = one(row, "description")?;
+            shape(description, &[], &["#text"])?;
+            if row.has_attribute("label") {
+                return Err(reject(description));
+            }
+            content(description)?
+        } else {
+            row.attribute("label").unwrap_or_default()
+        };
+        if !label.is_empty()
+            && (label.len() > 512 || registry_platform_yaml::DisplayText::new(label).is_err())
+        {
+            return Err(reject(row));
+        }
         let cells: Vec<_> = children(row)
             .filter(|n| n.tag_name().name() == "inputEntry")
             .collect();
@@ -186,7 +205,7 @@ pub(crate) fn read(file: &str, text: &str) -> Checked<Decision> {
             .ok_or_else(|| reject(row))?;
         rules.push(Rule {
             id: id(row)?,
-            label: row.attribute("label").unwrap_or_default().into(),
+            label: label.into(),
             tests,
             predicates,
             result,

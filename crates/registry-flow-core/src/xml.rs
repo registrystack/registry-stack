@@ -31,11 +31,11 @@ pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
             entity_resolver: None,
         },
     )
-    .map_err(|_| bad())?;
+    .map_err(|e| bad().position(e.pos()))?;
     let mut ids = BTreeSet::new();
     for n in doc.descendants() {
         if n.is_pi() || n.ancestors().nth(33).is_some() {
-            return Err(bad());
+            return Err(bad().position(doc.text_pos_at(n.range().start)));
         }
         if let Some(id) = n.attribute("id") {
             if id.is_empty() || id.len() > 128 || !ids.insert(id) {
@@ -66,6 +66,32 @@ pub(crate) fn reject(n: Node<'_, '_>) -> crate::Diagnostic {
         "Unsupported element, attribute, duplicate identifier or broken XML reference.",
         "Use the Flow XML profile and keep unsupported source read-only.",
     )
+    .position(n.document().text_pos_at(n.range().start))
+}
+
+// Only re-open a verified document on an error path. Attaching coordinates
+// to authoring diagnostics must never change execution or package identity.
+pub(crate) fn locate(d: crate::Diagnostic, text: &str) -> crate::Diagnostic {
+    if d.object_id.is_empty() || d.source.as_ref().is_some_and(|s| s.line.is_some()) {
+        return d;
+    }
+    let Ok(doc) = parse(text) else { return d };
+    let Some(node) = doc
+        .descendants()
+        .find(|n| n.attribute("id") == Some(&d.object_id))
+    else {
+        return d;
+    };
+    let target = d
+        .field
+        .split_once('.')
+        .and_then(|(_, field)| {
+            node.descendants().find(|n| {
+                n.tag_name().namespace() == Some(EXT) && n.attribute("name") == Some(field)
+            })
+        })
+        .unwrap_or(node);
+    d.position(doc.text_pos_at(target.range().start))
 }
 
 pub(crate) fn children<'a, 'b>(n: Node<'a, 'b>) -> impl Iterator<Item = Node<'a, 'b>> {
@@ -101,7 +127,7 @@ pub(crate) fn shape(n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checke
     for a in n.attributes() {
         if a.namespace() == Some(XSI)
             && a.name() == "type"
-            && n.tag_name().name() == "conditionExpression"
+            && matches!(n.tag_name().name(), "conditionExpression" | "timeDuration")
         {
             continue;
         }
@@ -139,68 +165,154 @@ pub(crate) fn content<'a, 'b>(n: Node<'a, 'b>) -> Checked<&'a str> {
         .ok_or_else(|| reject(n))
 }
 
-fn duration(n: Node<'_, '_>) -> Checked<u64> {
-    let s = content(n)?;
-    let value = s
-        .strip_prefix("PT")
-        .and_then(|number| {
-            let unit = match number.as_bytes().last()? {
-                b'H' => 3600,
-                b'M' => 60,
-                b'S' => 1,
-                _ => return None,
-            };
-            let digits = &number[..number.len() - 1];
-            if !digits.bytes().all(|c| c.is_ascii_digit()) {
-                return None;
+fn formal_expression(c: Node<'_, '_>) -> bool {
+    c.attribute((XSI, "type")).is_some_and(|s| {
+        let (prefix, name) = s.split_once(':').map_or((None, s), |(p, k)| (Some(p), k));
+        name == "tFormalExpression" && c.lookup_namespace_uri(prefix) == Some(BPMN)
+    })
+}
+
+fn elapsed_seconds(s: &str) -> Option<u64> {
+    let parts = s.strip_prefix('P')?;
+    let (date, time) = parts
+        .split_once('T')
+        .map_or((parts, None), |(d, t)| (d, Some(t)));
+    let mut total = 0u64;
+    let mut add = |value: &str, factor: u64| -> Option<()> {
+        if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        total = total.checked_add(value.parse::<u64>().ok()?.checked_mul(factor)?)?;
+        Some(())
+    };
+    if !date.is_empty() {
+        add(date.strip_suffix('D')?, 86_400)?;
+    }
+    if let Some(mut time) = time {
+        if time.is_empty() {
+            return None;
+        }
+        for (suffix, unit) in [('H', 3600), ('M', 60), ('S', 1)] {
+            if let Some((digits, rest)) = time.split_once(suffix) {
+                add(digits, unit)?;
+                time = rest;
             }
-            digits.parse::<u64>().ok()?.checked_mul(unit)
-        })
-        .filter(|s| (1..=31_536_000).contains(s));
-    value.ok_or_else(|| {
+        }
+        if !time.is_empty() {
+            return None;
+        }
+    }
+    (1..=31_536_000).contains(&total).then_some(total)
+}
+
+fn duration(n: Node<'_, '_>, timer: &str) -> Checked<u64> {
+    elapsed_seconds(content(n)?).ok_or_else(|| {
         problem(
             "timer.duration",
-            "",
+            timer,
             "The timer needs a positive elapsed duration.",
-            "Use whole seconds, minutes or hours between one second and 365 days.",
+            "Use whole seconds, minutes, hours or 24-hour days between one second and 365 days.",
         )
+        .position(n.document().text_pos_at(n.range().start))
     })
 }
 
 fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
+    // All diagram references must describe the very same graph. In particular,
+    // a visible edge must never connect different tasks than the actual route.
+    let plane = one(diagram, "BPMNPlane")?;
+    let mut shapes = Index::new();
+    let mut drawn = BTreeSet::new();
+    for shape in children(plane).filter(|n| n.has_tag_name((DI, "BPMNShape"))) {
+        let target = attr(shape, "bpmnElement")?;
+        if !p.steps.contains_key(target) || !drawn.insert(target) {
+            return Err(reject(shape));
+        }
+        shapes.insert(attr(shape, "id")?.to_owned(), target);
+    }
     for n in diagram.descendants().filter(Node::is_element) {
         let t = n.tag_name();
-        let allowed: &[&str] = match (t.namespace(), t.name()) {
-            (Some(DI), "BPMNDiagram") => &["id", "name", "resolution"],
-            (Some(DI), "BPMNPlane") => &["id", "bpmnElement"],
-            (Some(DI), "BPMNShape") => &[
-                "id",
-                "bpmnElement",
-                "isMarkerVisible",
-                "isExpanded",
-                "isHorizontal",
-            ],
-            (Some(DI), "BPMNEdge") => &["id", "bpmnElement", "sourceElement", "targetElement"],
-            (Some(DI), "BPMNLabel") => &["id", "labelStyle"],
-            (Some(DC), "Bounds") => &["x", "y", "width", "height"],
-            (Some(DRAW), "waypoint") => &["x", "y"],
+        let parent = n.parent_element().ok_or_else(|| reject(n))?;
+        let container = parent.tag_name().name();
+        let allowed: &[&str] = match (t.namespace(), t.name(), container) {
+            (Some(DI), "BPMNDiagram", "definitions") => &["id", "name", "resolution"],
+            (Some(DI), "BPMNPlane", "BPMNDiagram") if attr(n, "bpmnElement")? == p.id => {
+                &["id", "bpmnElement"]
+            }
+            (Some(DI), "BPMNShape", "BPMNPlane") => {
+                one(n, "Bounds")?;
+                &[
+                    "id",
+                    "bpmnElement",
+                    "isMarkerVisible",
+                    "isExpanded",
+                    "isHorizontal",
+                ]
+            }
+            (Some(DI), "BPMNEdge", "BPMNPlane") => {
+                let target = attr(n, "bpmnElement")?;
+                let edge = p.routes.get(target).ok_or_else(|| reject(n))?;
+                if !drawn.insert(target)
+                    || children(n)
+                        .filter(|c| c.has_tag_name((DRAW, "waypoint")))
+                        .count()
+                        < 2
+                {
+                    return Err(reject(n));
+                }
+                for (key, endpoint) in [
+                    ("sourceElement", &edge.source),
+                    ("targetElement", &edge.target),
+                ] {
+                    if n.attribute(key)
+                        .is_some_and(|id| shapes.get(id).copied() != Some(endpoint.as_str()))
+                    {
+                        return Err(reject(n));
+                    }
+                }
+                &["id", "bpmnElement", "sourceElement", "targetElement"]
+            }
+            (Some(DI), "BPMNLabel", "BPMNShape" | "BPMNEdge") => {
+                one(parent, "BPMNLabel")?;
+                if children(n).next().is_some() {
+                    one(n, "Bounds")?;
+                }
+                &["id"]
+            }
+            (Some(DC), "Bounds", "BPMNShape" | "BPMNLabel") => {
+                for field in ["x", "y", "width", "height"] {
+                    attr(n, field)?;
+                }
+                &["x", "y", "width", "height"]
+            }
+            (Some(DRAW), "waypoint", "BPMNEdge") => {
+                attr(n, "x")?;
+                attr(n, "y")?;
+                &["x", "y"]
+            }
             _ => return Err(reject(n)),
         };
+        if n.children()
+            .any(|c| c.is_text() && !c.text().unwrap_or("").trim().is_empty())
+        {
+            return Err(reject(n));
+        }
         for a in n.attributes() {
-            if a.namespace().is_some() || !allowed.contains(&a.name()) {
-                return Err(reject(n));
-            }
-            if matches!(a.name(), "x" | "y" | "width" | "height")
-                && !a
+            let valid = match a.name() {
+                "width" | "height" | "resolution" => a
                     .value()
                     .parse::<f64>()
-                    .is_ok_and(|v| v.abs() <= 1_000_000.0)
-            {
-                return Err(reject(n));
-            }
-        }
-        if let Some(s) = n.attribute("bpmnElement") {
-            if s != p.id && !p.steps.contains_key(s) && !p.routes.contains_key(s) {
+                    .is_ok_and(|v| v > 0.0 && v <= 1_000_000.0),
+                "x" | "y" => a
+                    .value()
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.abs() <= 1_000_000.0),
+                "isExpanded" | "isHorizontal" | "isMarkerVisible" => {
+                    matches!(a.value(), "true" | "false")
+                }
+                _ => true,
+            };
+            if a.namespace().is_some() || !allowed.contains(&a.name()) || !valid {
                 return Err(reject(n));
             }
         }
@@ -318,15 +430,11 @@ fn route(n: Node<'_, '_>, language: Option<&str>) -> Checked<Route> {
     if children(n).next().is_some() {
         let c = one(n, "conditionExpression")?;
         shape(c, &["language"], &["#text"])?;
-        let formal = c.attribute((XSI, "type")).is_some_and(|s| {
-            let (prefix, name) = s.split_once(':').map_or((None, s), |(p, k)| (Some(p), k));
-            name == "tFormalExpression" && c.lookup_namespace_uri(prefix) == Some(BPMN)
-        });
-        if !formal
+        if !formal_expression(c)
             || language != Some(LANGUAGE)
             || c.attribute("language").is_some_and(|s| s != LANGUAGE)
         {
-            return Err(problem("route.language",&edge.id,"The gateway condition language is missing or unsupported.","Declare urn:registry:flow:condition:1 on definitions and use a BPMN tFormalExpression."));
+            return Err(problem("route.language",&edge.id,"The gateway condition language is missing or unsupported.","Declare urn:registry:flow:condition:1 on definitions and use a BPMN tFormalExpression.").position(c.document().text_pos_at(c.range().start)));
         }
         let (field, code) = content(c)?.split_once('=').ok_or_else(|| reject(c))?;
         let field = field.trim();
@@ -435,11 +543,14 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
                 shape(timer, &["id"], &["timeDuration"])?;
                 let elapsed = one(timer, "timeDuration")?;
                 shape(elapsed, &[], &["#text"])?;
+                if elapsed.attribute((XSI, "type")).is_some() && !formal_expression(elapsed) {
+                    return Err(reject(elapsed));
+                }
                 let limit = Timer {
                     id: id(n)?,
-                    seconds: duration(elapsed)?,
+                    seconds: duration(elapsed, &id(n)?)?,
                 };
-                if attr(n, "cancelActivity")? != "true"
+                if n.attribute("cancelActivity").is_some_and(|v| v != "true")
                     || p.timers
                         .insert(attr(n, "attachedToRef")?.into(), limit)
                         .is_some()

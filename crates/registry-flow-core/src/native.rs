@@ -318,8 +318,22 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         if !named(&decl.file, "processes/", ".bpmn") || !consumed.insert(decl.file.clone()) {
             return Err(fail());
         }
-        let mut p =
-            xml::process(text(&files, &decl.file)?, &decl).map_err(|d| vec![d.at(&decl.file)])?;
+        let affected = || {
+            examples
+                .iter()
+                .filter(|(_, e)| e.process == key)
+                .map(|(name, _)| name.clone())
+                .collect()
+        };
+        let mut p = match xml::process(text(&files, &decl.file)?, &decl) {
+            Ok(p) => p,
+            Err(error) => {
+                let mut d = error.at(&decl.file);
+                d.examples = affected();
+                diagnostics.push(d);
+                continue;
+            }
+        };
         if p.id != key.as_str() {
             return Err(vec![file_error(&decl.file)]);
         }
@@ -341,12 +355,9 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             if d.file.is_empty() {
                 d = d.at(&decl.file)
             }
-            d.examples = examples
-                .iter()
-                .filter(|(_, e)| e.process == key)
-                .map(|(name, _)| name.clone())
-                .collect();
-            diagnostics.push(d);
+            d.examples = affected();
+            let source = text(&files, &d.file)?;
+            diagnostics.push(xml::locate(d, source));
         }
         plan.processes.insert(p.id.clone(), p);
     }
