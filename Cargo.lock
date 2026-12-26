@@ -7220,6 +7220,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-flow-core"
+version = "0.63.0"
+dependencies = [
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-yaml",
+ "roxmltree 0.21.1",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+]
+
+[[package]]
+name = "registry-flow-delivery"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jsonwebtoken",
+ "registry-documents-client",
+ "registry-messaging-client",
+ "registry-platform-authcommon",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-dispatch",
+ "registry-platform-httputil",
+ "registry-platform-oidc",
+ "registry-platform-testing",
+ "registry-platform-yaml",
+ "registry-render-client",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "registry-flowctl"
+version = "0.63.0"
+dependencies = [
+ "clap",
+ "registry-cli-reference",
+ "registry-cli-report",
+ "registry-flow-core",
+ "registry-platform-buildinfo",
+ "registry-platform-yaml",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "registry-language-server"
 version = "0.63.0"
 dependencies = [

@@ -39,6 +39,9 @@ members = [
     "crates/registry-evidence-presentation",
     "crates/registry-evidence-verifier",
     "crates/registry-evidencectl",
+    "crates/registry-flow-core",
+    "crates/registry-flow-delivery",
+    "crates/registry-flowctl",
     "crates/registry-platform-audit",
     "crates/registry-platform-activation",
     "crates/registry-platform-authcommon",
@@ -119,6 +122,8 @@ members = [
     "crates/registry-adapter-job",
 ]
 exclude = [
+    # The PostgreSQL worker pins Duroxide in its own workspace.
+    "crates/registry-flow",
     "products/platform/fuzz",
     "products/manifest/fuzz",
     "products/evidence/fuzz",
@@ -164,6 +169,8 @@ registry-evidence-oid4vp = { path = "crates/registry-evidence-oid4vp", version =
 registry-evidence-presentation = { path = "crates/registry-evidence-presentation", version = "0.63.0" }
 registry-evidence-verifier = { path = "crates/registry-evidence-verifier", version = "0.63.0" }
 registry-evidencectl = { path = "crates/registry-evidencectl", version = "0.63.0" }
+registry-flow-core = { path = "crates/registry-flow-core", version = "0.63.0" }
+registry-flow-delivery = { path = "crates/registry-flow-delivery", version = "0.63.0" }
 registry-linkml = { path = "crates/registry-linkml", version = "0.63.0" }
 registry-manifest-core = { path = "crates/registry-manifest-core", version = "0.63.0" }
 registry-manifest-cli = { path = "crates/registry-manifest-cli", version = "0.63.0" }
