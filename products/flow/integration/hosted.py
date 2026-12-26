@@ -38,6 +38,7 @@ PROJECTS = {
     "submission": "installed/conditional-submission",
     "move": "examples/notify",
     "permits": "examples/permit",
+    "documents": "examples/documents",
 }
 ISSUER = "https://issuer.example/flow"
 
@@ -79,7 +80,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator():
+def operator(*, documents=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -90,11 +91,18 @@ def operator():
     # Give only the explicit results probe access to terminal outputs.
     claims.update(scope="flow:inspect flow:result", jti=str(uuid.uuid4()))
     reader = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
-    return dict(JWKS=json.dumps(dict(keys=[public])), OPERATOR=token, RESULT_READER=reader)
+    tokens = dict(JWKS=json.dumps(dict(keys=[public])), OPERATOR=token, RESULT_READER=reader)
+    if documents:
+        for name, subject in (("INTAKE", "counter-intake"), ("OTHER_INTAKE", "different-subject")):
+            claims.update(scope="flow:start flow:own flow:result", sub=subject, client_id="counter-intake",
+                          jti=str(uuid.uuid4()))
+            tokens[name] = jwt.encode(claims, key, algorithm="ES256",
+                                      headers={"typ": "at+jwt", "kid": "operator-key"})
+    return tokens
 
 
-def run(command, env, *, denied=False):
-    result = subprocess.run(command, capture_output=True, env=env, timeout=90)
+def run(command, env, *, denied=False, timeout=90):
+    result = subprocess.run(command, capture_output=True, env=env, timeout=timeout)
     if denied:
         assert result.returncode > 0
         return
@@ -104,15 +112,15 @@ def run(command, env, *, denied=False):
 
 
 @contextmanager
-def serving(command, env, origin):
+def serving(command, env, origin, probe="/v1/capabilities"):
     process = subprocess.Popen(command + ["serve"], env=env, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     try:
         def ready():
             if process.poll() is not None:
-                raise RuntimeError("Flow exited during startup")
+                raise RuntimeError(f"{Path(command[0]).name} exited during startup")
             try:
-                exchange(origin, "/v1/capabilities", expected=(401,))
+                exchange(origin, probe, expected=(200,) if probe == "/ready" else (401,))
             except OSError:
                 return False
             return True
@@ -139,18 +147,25 @@ def grant(profile, service_role, secret):
 
 
 def installation(variant, service, project, env, recipient_port):
-    trigger, hook = hook_binding(variant, service.run)
-    name = "change-notices" if variant == "move" else "submissions"
-    env["EVENT_KEY"] = (service.source / "fixture" / (name + "-key")).read_text()
+    hook = None
     roles = {"flow-operator": role(flow=["inspect"])}
     providers = {}
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
                   kind="FlowInstallation", secretProviders=dict(environment={}),
-                  providers=providers, hooks={trigger: hook})
+                  providers=providers, hooks={})
+    if variant != "documents":
+        trigger, hook = hook_binding(variant, service.run)
+        config["hooks"][trigger] = hook
+        name = "change-notices" if variant == "move" else "submissions"
+        env["EVENT_KEY"] = (service.source / "fixture" / (name + "-key")).read_text()
 
     def provider(alias, identity, **options):
         raw = (project / "contracts/providers" / (identity + ".json")).read_bytes()
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if variant == "documents":
+            from certificate_runs import EXPORTS
+            if digest != "sha256:" + EXPORTS[identity]:
+                raise ValueError("unexpected certificate provider export")
         if variant == "permits" and PINS[identity] != digest:
             raise ValueError("unexpected permit provider export")
         ref = alias.upper() + "_EXPORT"
@@ -182,6 +197,9 @@ def installation(variant, service, project, env, recipient_port):
         config["permit"] = dict(producerId="registry", source="events", recordType="application",
                                 recordRoute="applications", policy=POLICY, initiatorIssuer=dev["issuer"],
                                 initiatorClaim="sub")
+    elif variant == "documents":
+        from certificate_runs import configure
+        config["documents"] = configure(service, env, provider, roles, ISSUER)
     return config, roles, hook
 
 
@@ -259,7 +277,10 @@ class Host:
 
         result = wait_for(poll, 100)
         assert result["outcome"] == outcome
-        check_single_run(admission, result, self.lookup(reference))
+        if reference is not None:
+            check_single_run(admission, result, self.lookup(reference))
+        else:
+            assert admission["run"] == result["run"] and admission["version"] == result["version"]
         cli = self.cli("call", "--token-ref", "secret:env/OPERATOR", "status", admission["run"])
         assert cli["state"] == "completed" and cli["receipt"] == result["receipt"]
         assert result["receipt"] and "output" not in result
@@ -329,7 +350,7 @@ def exercise(args):
                                              hook_origin=None if args.replay else origin))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
-        env.update(operator(), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
+        env.update(operator(documents=variant == "documents"), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
         port = None
         if variant == "move":
@@ -345,16 +366,28 @@ def exercise(args):
             raise ValueError("expected package digest did not match")
         if variant == "permits":
             permit_digest(digest)
+        elif variant == "documents":
+            from certificate_runs import PACKAGE
+            if digest != PACKAGE:
+                raise ValueError("unexpected certificate package")
         print("Package", digest, flush=True)
+        if variant == "documents":
+            from verifier import verified_store
+            verdicts = stack.enter_context(verified_store(service, root))
         config, roles, hook = installation(variant, service, project, env, port)
         write(root / "installation.yaml", config)
-        write(root / "runtime.yaml", runtime(root, digest, address))
+        settings = runtime(root, digest, address)
+        if variant == "documents":
+            settings["clients"]["counter-intake"] = dict(
+                role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own",
+                                               "flow:result": "read-result"})
+        write(root / "runtime.yaml", settings)
         write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                          kind="RStackService", roles=roles))
         command = [args.flow_bin_dir / "flow-host", "--posture", "development",
                    "--runtime", root / "runtime.yaml", "--installation", root / "installation.yaml"]
         host = Host(origin, command, env, hook)
-        ref = hook["provider"].upper() + "_EXPORT"
+        ref = (hook["provider"].upper() if hook else "INTAKE") + "_EXPORT"
         host.cli("capabilities")
         run(command + ["capabilities"], {**env, ref: env[ref] + " "}, denied=True)
         host.cli("migrate")
@@ -367,6 +400,9 @@ def exercise(args):
         if variant == "permits":
             from permit_runs import exercise_permits
             exercise_permits(host, service, committed_record, POLICY)
+        elif variant == "documents":
+            from certificate_runs import exercise_documents
+            exercise_documents(host, service, ISSUER, verdicts)
         else:
             notify_or_submit(variant, host, service, box, args.replay)
     print("Flow, owners and database teardown passed")
@@ -382,7 +418,7 @@ if __name__ == "__main__":
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
     arguments = parser.parse_args()
-    if arguments.replay and arguments.variant == "permits":
-        parser.error("permits requires direct delivery")
+    if arguments.replay and arguments.variant not in ("move", "submission"):
+        parser.error("replay requires move or submission")
     arguments.flow_bin_dir = arguments.flow_bin_dir or arguments.bin_dir
     exercise(arguments)

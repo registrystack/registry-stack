@@ -75,3 +75,25 @@ and public refusal reasons at 129 ASCII characters and 500 four-byte scalars.
 It reads each decision back as the producer and compares the register with
 the original approval IDs and the authorised Flow output. The status-only
 credential must not see the output.
+
+## Certificates
+
+Run `python3 hosted.py documents` to drive the certificate package through
+the machine start endpoint, Casework, Render, Documents and Messaging.
+It requires the checked example and provider exports. Only the authenticated
+intake identity and an exact application, recipient and contact tuple may
+start work with an owner. The test uses the same synthetic phone for two
+people to check that it cannot substitute for identity.
+
+The standard development Documents instance disables content checks.
+This exercise runs a separate Documents instance using its package and
+issuer with freshly provisioned database roles. A local HTTP test verifier
+checks the PDF digest, type and extracted text. It approves the expected
+synthetic certificate and rejects a marked test certificate. The Documents
+worker records both verdicts. This is a test of delivery and verification
+handling, with no claim about production scanning.
+
+The checks require the exact 48-hour grant, authorised download, denial
+for another reader, revocation and exact text in the local SMS gateway.
+The refusal must leave the store unchanged. Rejection by the verifier must
+create neither a grant nor a message.

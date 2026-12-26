@@ -15,7 +15,7 @@ PRODUCTS = STACK / "products"
 CASEWORK = PRODUCTS / "casework/examples/standalone-decision"
 CERTIFICATES = PRODUCTS / "casework/examples/certificate-review"
 MUNICIPAL = PRODUCTS / "casework/examples/municipal-review"
-TEXT = {"type": "string", "minLength": 1, "maxLength": 120}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 128}
 NUMBER = {"type": "integer"}
 
 
