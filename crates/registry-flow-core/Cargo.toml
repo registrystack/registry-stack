@@ -29,3 +29,7 @@ tempfile.workspace = true
 [[example]]
 name = "flow-schema"
 required-features = ["schema"]
+
+[[test]]
+name = "schema"
+required-features = ["schema"]

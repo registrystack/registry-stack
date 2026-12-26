@@ -1807,6 +1807,19 @@ class CiChangesTest(unittest.TestCase):
         self.assertCountEqual(assigned, self.workspace.package_names)
         self.assertEqual(len(assigned), len(set(assigned)))
 
+    def test_flow_worker_and_templates_select_the_flow_tests(self) -> None:
+        for path in (
+            "crates/registry-flow/src/worker.rs",
+            "crates/registry-flow/Cargo.lock",
+            "products/flow/examples/permit/flow.yaml",
+            "scripts/install-local.sh",
+            "scripts/test_install_local.py",
+        ):
+            with self.subTest(path=path):
+                matrix = classify(self.workspace, (path,))["rust_matrix"]["include"]
+                self.assertEqual(["flow"], [row["name"] for row in matrix])
+                self.assertCountEqual(SHARDS["flow"], matrix[0]["packages"])
+
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
             ("broad", (".github/workflows/ci.yml",), set(SHARDS)),

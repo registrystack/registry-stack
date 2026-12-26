@@ -978,6 +978,11 @@ jobs:
         # Coordinator crate is refused wherever it lives.
         run: python3 products/coordinator/scripts/check_dependency_direction.py
 
+      - name: Flow dependency direction
+        run: |
+          python3 -m unittest discover -s products/flow/scripts -p 'test_*.py'
+          python3 products/flow/scripts/check_dependency_direction.py
+
       - name: Development runner reach
         run: python3 products/platform/scripts/check_dev_runner_reach.py
 
@@ -1097,6 +1102,16 @@ jobs:
 
       - name: Test affected packages
         run: python3 .github/scripts/run_cargo_packages.py test
+
+      - name: Flow schemas, installation, receiver and worker
+        if: matrix.name == 'flow'
+        run: |
+          python3 -m unittest scripts/test_install_local.py
+          cargo test --locked -p registry-flow-core --features schema --test schema
+          cargo test --locked -p registry-flow-delivery --features receiver-test --test receiver
+          cargo fmt --manifest-path crates/registry-flow/Cargo.toml --check
+          cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path crates/registry-flow/Cargo.toml
 
       # These plan checks read the reports of the bregctl and documentsctl
       # built above, so the package run leaves them out.
