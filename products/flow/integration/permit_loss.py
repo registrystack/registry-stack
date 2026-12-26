@@ -137,7 +137,7 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
                          sslrootcert=db["RSTACK_DEV_DATABASE_CA"], autocommit=True,
                          options="-c default_transaction_read_only=on") as connection:
         def phase():
-            return connection.execute("SELECT phase FROM flow_effects WHERE run_id=%s AND kind='exclusive'",
+            return connection.execute("SELECT phase FROM registry_flow.flow_effects WHERE run_id=%s AND kind='exclusive'",
                                       (second["run"],)).fetchone()
 
         wait_for(lambda: phase() == ("retryable",), 20)
