@@ -196,6 +196,43 @@ impl PermitOwner {
         ))
     }
 
+    /// A lost creation response may already represent an assigned task.
+    /// Resolve it by its original signed producer, key and submission only.
+    async fn lookup(
+        &self,
+        request: &Invocation,
+        submission: ReviewCreateRequest,
+    ) -> Result<Observation> {
+        let body = Body::new(submission, request.deadline_seconds)?;
+        let digest = body.digest(&self.config)?;
+        let token = self.office_token(request).await?;
+        let auth = self.auth(&token);
+        let key = &request.operation_key;
+        let result = match &body {
+            Body::Ordinary(create) => {
+                self.office
+                    .lookup_review_acceptance(auth, key, create, &digest)
+                    .await
+            }
+            Body::Timed(create) => {
+                self.office
+                    .lookup_timed_review_acceptance(auth, key, create, &digest)
+                    .await
+            }
+        };
+        let receipt = match result {
+            Ok(response) => response.value,
+            // A concealed or unavailable original never rearms dispatch.
+            Err(CaseworkClientError::Problem {
+                status: 404 | 410, ..
+            }) => return Ok(Observation::Pending),
+            Err(error) => return Err(office_error(error)),
+        };
+        Ok(Observation::Accepted(
+            self.round(request, body, receipt)?.acceptance()?,
+        ))
+    }
+
     async fn close(
         &self,
         request: &Invocation,
@@ -266,15 +303,13 @@ impl PermitOwner {
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
         let Some(accepted) = accepted else {
-            // The producer create route can start new work. No POST to that
-            // route is allowed for a lookup-only reservation or withdrawal.
-            if mode != Mode::Dispatch {
-                // Without an authenticated request id we cannot even know
-                // whether the office received the submission. Preserve the
-                // uncertain status until an owner receipt can be recovered.
+            if mode == Mode::Close {
                 return Ok(Observation::Unknown);
             }
             self.check_policy(request).await?;
+            if mode == Mode::Lookup {
+                return self.lookup(request, submission).await;
+            }
             return self.open(request, submission).await;
         };
         let round: Round = serde_json::from_value(accepted.binding.clone())?;

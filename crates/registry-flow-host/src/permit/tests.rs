@@ -10,12 +10,26 @@ use uuid::Uuid;
 mod limits;
 
 #[tokio::test]
-async fn a_lost_review_receipt_is_unknown_and_lookup_never_recreates_work() {
-    let owner = PermitOwner::install(installation()).unwrap();
-    let request = review(&owner);
-    for mode in [Mode::Lookup, Mode::Close] {
+async fn lost_acceptance_needs_current_authority_and_close_cannot_start_work() {
+    struct Revoked;
+    #[async_trait::async_trait]
+    impl TokenProvider for Revoked {
+        async fn bearer_token(&self) -> std::result::Result<BearerToken, TokenError> {
+            Err(TokenError::Unavailable)
+        }
+    }
+    let mut config = installation();
+    config.office_token = Arc::new(Revoked);
+    let owner = PermitOwner::install(config).unwrap();
+    let mut request = review(&owner);
+    for deadline in [None, Some(2_592_000)] {
+        request.deadline_seconds = deadline;
         assert!(matches!(
-            owner.observe(&request, mode, None).await,
+            owner.observe(&request, Mode::Lookup, None).await,
+            Observation::Denied
+        ));
+        assert!(matches!(
+            owner.observe(&request, Mode::Close, None).await,
             Observation::Unknown
         ));
     }
