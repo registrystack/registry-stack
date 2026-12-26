@@ -9,6 +9,7 @@ use serde::Serialize;
 
 pub mod delivery;
 pub mod documents;
+pub mod handoff;
 pub mod notices;
 pub mod notification;
 

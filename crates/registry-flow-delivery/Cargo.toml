@@ -27,6 +27,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio-postgres.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
@@ -35,7 +36,6 @@ serde_norway.workspace = true
 registry-documents-core.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-postgres.workspace = true
-tokio-postgres.workspace = true
 hex.workspace = true
 axum.workspace = true
 jsonwebtoken.workspace = true
@@ -54,4 +54,8 @@ required-features = ["receiver-test"]
 
 [[test]]
 name = "owner_delivery"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_handoff"
 required-features = ["postgres-test"]

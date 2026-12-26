@@ -176,13 +176,22 @@ impl Render<'_> {
         Ok(Content { reference, bytes })
     }
 
+    pub(crate) fn validate_reference(&self, reference: &ContentRef) -> Result<(), Failure> {
+        if reference.subject != self.subject
+            || reference.render != self.binding
+            || reference.length == 0
+        {
+            return Err(Failure::Binding);
+        }
+        Ok(())
+    }
+
     /// Rehydrate the protected bytes against the original invocation. Never
     /// derive a replacement digest from a later render.
     pub fn restore(&self, reference: ContentRef, bytes: Vec<u8>) -> Result<Content, Failure> {
         let bytes = Zeroizing::new(bytes);
-        if reference.subject != self.subject
-            || reference.render != self.binding
-            || reference.length != bytes.len() as u64
+        self.validate_reference(&reference)?;
+        if reference.length != bytes.len() as u64
             || !bytes.starts_with(b"%PDF-")
             || registry_platform_config::sha256_uri(&bytes) != reference.digest.as_str()
         {
@@ -242,7 +251,7 @@ pub struct Store {
 pub struct Reservation {
     key: String,
     upload_key: String,
-    content: ContentRef,
+    pub(crate) content: ContentRef,
     request: ReserveDocumentRequest,
     binding: String,
 }
@@ -266,7 +275,7 @@ impl Reservation {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reserved {
-    content: ContentRef,
+    pub(crate) content: ContentRef,
     receipt: ReservationView,
     store: String,
 }
