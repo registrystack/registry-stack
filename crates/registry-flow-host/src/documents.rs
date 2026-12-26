@@ -228,10 +228,16 @@ fn failure(error: Failure) -> Error {
 #[async_trait]
 impl Owner for DocumentOwner {
     fn migrations(&self) -> &'static [registry_flow::Migration] {
-        &[registry_flow::Migration {
-            id: "handoff-v1",
-            sql: registry_flow_delivery::handoff::MIGRATION,
-        }]
+        &[
+            registry_flow::Migration {
+                id: "handoff-v1",
+                sql: registry_flow_delivery::handoff::MIGRATION,
+            },
+            registry_flow::Migration {
+                id: "handoff-retention-v1",
+                sql: registry_flow_delivery::handoff::RETENTION,
+            },
+        ]
     }
 
     async fn permits(&self, r: &Invocation) -> bool {

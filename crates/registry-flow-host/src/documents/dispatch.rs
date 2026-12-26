@@ -234,6 +234,12 @@ impl DocumentOwner {
         match command {
             Command::Render(render) => {
                 let bearer = token(&self.render_token).await?;
+                if mode == Exchange::First {
+                    journal
+                        .attach(&trace.key, &[render.key()])
+                        .await
+                        .map_err(failure)?;
+                }
                 let content = journal
                     .render(&render, &self.render, &bearer, mode)
                     .await
@@ -243,6 +249,12 @@ impl DocumentOwner {
             }
             Command::Store(render, reservation) => {
                 let bearer = token(&self.store_token).await?;
+                if mode == Exchange::First {
+                    journal
+                        .attach(&trace.key, &[reservation.key(), reservation.upload_key()])
+                        .await
+                        .map_err(failure)?;
+                }
                 let status = journal
                     .store(
                         &render,
@@ -267,6 +279,12 @@ impl DocumentOwner {
             }
             Command::Grant(cmd) => {
                 let bearer = token(&self.grant_token).await?;
+                if mode == Exchange::First {
+                    journal
+                        .attach(&trace.key, &[cmd.key()])
+                        .await
+                        .map_err(failure)?;
+                }
                 let grant = journal
                     .grant(&cmd, &self.store, &bearer, mode, self.budget)
                     .await
@@ -300,6 +318,10 @@ impl DocumentOwner {
         let bearer = token(&self.message_token).await?;
         let access = reader.map(|token| (&self.store, token));
         if mode == Exchange::First {
+            journal
+                .attach(&trace.key, &[&trace.key, notice.key()])
+                .await
+                .map_err(failure)?;
             journal
                 .attempt(&trace.key, &trace.digest, mode, self.budget)
                 .await

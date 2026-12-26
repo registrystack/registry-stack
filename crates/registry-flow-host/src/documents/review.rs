@@ -256,6 +256,7 @@ impl DocumentOwner {
             Some(id) => id,
             None if mode == Mode::Dispatch => {
                 let bearer = token(&self.office_token).await?;
+                journal.attach(key, &[key]).await.map_err(failure)?;
                 journal
                     .attempt(key, &binding, Exchange::First, self.budget)
                     .await

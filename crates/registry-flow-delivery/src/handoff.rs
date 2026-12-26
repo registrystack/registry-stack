@@ -22,6 +22,8 @@ use crate::{
 
 /// Run exactly once at installation under the host's migration lock.
 pub const MIGRATION: &str = include_str!("../migrations/001.sql");
+/// Install after the handoff and worker tables, under the same schema lock.
+pub const RETENTION: &str = include_str!("../migrations/002.sql");
 
 /// Use an autocommit connection to a private, trusted Flow schema.
 pub struct Handoff<'a> {
@@ -42,6 +44,35 @@ fn custody_binding(request: &str, token: &BearerToken) -> Result<String, Failure
 impl<'a> Handoff<'a> {
     pub fn new(db: &'a Client) -> Self {
         Self { db }
+    }
+
+    /// Register typed command keys under their original protected effect.
+    /// The row lock ends before any owner communication. It serialises
+    /// registration with erasure, without extending the retention window.
+    pub async fn attach(&self, parent: &str, children: &[&str]) -> Result<(), Failure> {
+        Digest::new(parent).map_err(|_| Failure::Binding)?;
+        if children.is_empty() || children.iter().any(|key| Digest::new(*key).is_err()) {
+            return Err(Failure::Binding);
+        }
+        let count = self
+            .db
+            .execute(
+                "WITH effect AS (
+                SELECT operation_key FROM flow_effects
+                WHERE operation_key=$1 AND request <> '{}'::jsonb FOR SHARE
+             )
+             INSERT INTO flow_delivery_children(child_key,parent_key)
+             SELECT child,operation_key FROM effect CROSS JOIN unnest($2::text[]) child
+             ON CONFLICT(child_key) DO UPDATE SET parent_key=excluded.parent_key
+             WHERE flow_delivery_children.parent_key=excluded.parent_key",
+                &[&parent, &children],
+            )
+            .await
+            .map_err(unavailable)?;
+        if count != children.len() as u64 {
+            return Err(Failure::Binding);
+        }
+        Ok(())
     }
 
     /// The caller has already checked that this fixed budget fits the
@@ -74,10 +105,14 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT binding,first_at,budget_ms,clock_timestamp() FROM flow_delivery_attempts WHERE operation_key=$1",
+            "SELECT binding,first_at,budget_ms,clock_timestamp(),receipt IS NOT DISTINCT FROM 'null'::jsonb
+             FROM flow_delivery_attempts WHERE operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
         if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
             return Err(Failure::Binding);
+        }
+        if row.get::<_, bool>(4) {
+            return Err(Failure::Expired);
         }
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
@@ -169,7 +204,11 @@ impl<'a> Handoff<'a> {
         if row.get::<_, String>(0) != binding {
             return Err(Failure::Binding);
         }
-        row.get::<_, Option<Value>>(1)
+        let value = row.get::<_, Option<Value>>(1);
+        if value.as_ref().is_some_and(Value::is_null) {
+            return Err(Failure::Expired);
+        }
+        value
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| Failure::InvalidEvidence)
@@ -183,6 +222,9 @@ impl<'a> Handoff<'a> {
         receipt: &impl Serialize,
     ) -> Result<(), Failure> {
         let value = serde_json::to_value(receipt).map_err(|_| Failure::InvalidEvidence)?;
+        if value.is_null() {
+            return Err(Failure::InvalidEvidence);
+        }
         let n = self
             .db
             .execute(

@@ -251,6 +251,17 @@ async fn installation(contacts: Arc<Directory>) -> DocumentOwner {
 }
 
 #[tokio::test]
+async fn certificate_owner_installs_payload_cleanup_after_the_journal() {
+    let owner = installation(Arc::new(Directory(false.into()))).await;
+    let ids: Vec<_> = owner
+        .migrations()
+        .iter()
+        .map(|migration| migration.id)
+        .collect();
+    assert_eq!(ids, ["handoff-v1", "handoff-retention-v1"]);
+}
+
+#[tokio::test]
 async fn replay_rejects_changed_contact_and_operation_before_credential_use() {
     let directory = Arc::new(Directory(false.into()));
     let owner = installation(directory.clone()).await;
