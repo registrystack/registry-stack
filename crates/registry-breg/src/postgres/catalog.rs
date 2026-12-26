@@ -4281,7 +4281,14 @@ const CATALOG_ENTRIES_SQL: &str = r#"WITH RECURSIVE user_schema AS MATERIALIZED 
                pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull,
                pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated,
                a.attcollation::regcollation, a.attstorage, a.attcompression,
-               a.attoptions)::text,
+               -- PostgreSQL assigns pg_attver from a local WAL position.
+               -- Keep it in snapshots of this database. Only a portable table
+               -- definition must compare equal across installations.
+               CASE WHEN $1::oid IS NULL THEN a.attoptions ELSE (
+                   SELECT pg_catalog.array_agg(opt ORDER BY ord)
+                     FROM pg_catalog.unnest(a.attoptions) WITH ORDINALITY AS opts(opt, ord)
+                    WHERE opt !~ '^pg_attver=[0-9]+$'
+               ) END)::text,
            NULL, NULL
       FROM relation r
       JOIN pg_catalog.pg_attribute a
@@ -5741,6 +5748,11 @@ mod tests {
                     "column",
                     "ALTER TABLE @ ADD COLUMN extra text",
                     "ALTER TABLE @ DROP COLUMN extra",
+                ),
+                (
+                    "column option",
+                    "ALTER TABLE @ ALTER COLUMN purpose SET (n_distinct = 42)",
+                    "ALTER TABLE @ ALTER COLUMN purpose RESET (n_distinct)",
                 ),
                 (
                     "trigger",
