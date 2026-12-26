@@ -97,3 +97,17 @@ The checks require the exact 48-hour grant, authorised download, denial
 for another reader, revocation and exact text in the local SMS gateway.
 The refusal must leave the store unchanged. Rejection by the verifier must
 create neither a grant nor a message.
+
+## Permit recovery
+
+Use `python3 hosted.py permits --recovery` for the untimed withdrawal races.
+An early withdrawal must close the active Casework review and leave the
+permit register empty. The second run lets the real issuance commit, drops
+the response, and withholds the first successful receipt lookup until the
+worker times out. Only this test enables the withdrawal scope. It checks
+that the ordinary status credential is refused.
+
+The test observes the protected retry phase using a read-only TLS query
+on the disposable Flow database. It races withdrawal there, then checks
+the real receipt, original operation key, recorded decision and the single
+issued permit. It requires a fresh receipt lookup without another issuance.

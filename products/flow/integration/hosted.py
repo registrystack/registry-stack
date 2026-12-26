@@ -80,7 +80,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False):
+def operator(*, documents=False, recovery=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -92,6 +92,10 @@ def operator(*, documents=False):
     claims.update(scope="flow:inspect flow:result", jti=str(uuid.uuid4()))
     reader = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     tokens = dict(JWKS=json.dumps(dict(keys=[public])), OPERATOR=token, RESULT_READER=reader)
+    if recovery:
+        claims.update(scope="flow:inspect flow:withdraw", jti=str(uuid.uuid4()))
+        tokens["WITHDRAWER"] = jwt.encode(claims, key, algorithm="ES256",
+                                          headers={"typ": "at+jwt", "kid": "operator-key"})
     if documents:
         for name, subject in (("INTAKE", "counter-intake"), ("OTHER_INTAKE", "different-subject")):
             claims.update(scope="flow:start flow:own flow:result", sub=subject, client_id="counter-intake",
@@ -263,6 +267,7 @@ class Host:
         return exchange(self.origin, admission["statusLink"], self.headers)[1]
 
     def completed(self, admission, outcome, reference):
+        terminal = "cancelled" if outcome == "withdrawn" else "completed"
         previous = None
 
         def poll():
@@ -273,7 +278,7 @@ class Host:
                 print("Run", *state, flush=True)
                 previous = state
             assert state[0] not in ("blocked", "failed")
-            return status if state[0] == "completed" else None
+            return status if state[0] == terminal else None
 
         result = wait_for(poll, 100)
         assert result["outcome"] == outcome
@@ -282,7 +287,7 @@ class Host:
         else:
             assert admission["run"] == result["run"] and admission["version"] == result["version"]
         cli = self.cli("call", "--token-ref", "secret:env/OPERATOR", "status", admission["run"])
-        assert cli["state"] == "completed" and cli["receipt"] == result["receipt"]
+        assert cli["state"] == terminal and cli["receipt"] == result["receipt"]
         assert result["receipt"] and "output" not in result
         print("Terminal receipt", result["receipt"], flush=True)
         return result
@@ -350,7 +355,8 @@ def exercise(args):
                                              hook_origin=None if args.replay else origin))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
-        env.update(operator(documents=variant == "documents"), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
+        env.update(operator(documents=variant == "documents", recovery=args.recovery),
+                   DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
         port = None
         if variant == "move":
@@ -375,8 +381,13 @@ def exercise(args):
             from verifier import verified_store
             verdicts = stack.enter_context(verified_store(service, root))
         config, roles, hook = installation(variant, service, project, env, port)
-        write(root / "installation.yaml", config)
         settings = runtime(root, digest, address)
+        if args.recovery:
+            from permit_loss import lose_replies
+            loss = stack.enter_context(lose_replies(service))
+            config["providers"]["register"]["endpoint"] = loss[0]
+            settings["clients"]["supervisor"]["scopes"]["flow:withdraw"] = "withdraw"
+        write(root / "installation.yaml", config)
         if variant == "documents":
             settings["clients"]["counter-intake"] = dict(
                 role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own",
@@ -397,7 +408,10 @@ def exercise(args):
         host.cli("apply", "--approved-plan", "different", "--operator", "supervisor", denied=True)
         host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
         stack.enter_context(serving(command, env, origin))
-        if variant == "permits":
+        if args.recovery:
+            from permit_loss import exercise_loss
+            exercise_loss(host, service, db, loss, committed_record, POLICY)
+        elif variant == "permits":
             from permit_runs import exercise_permits
             exercise_permits(host, service, committed_record, POLICY)
         elif variant == "documents":
@@ -417,7 +431,10 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
+    parser.add_argument("--recovery", action="store_true", help="Lose two permit responses and race withdrawal")
     arguments = parser.parse_args()
+    if arguments.recovery and arguments.variant != "permits":
+        parser.error("recovery requires permits")
     if arguments.replay and arguments.variant not in ("move", "submission"):
         parser.error("replay requires move or submission")
     arguments.flow_bin_dir = arguments.flow_bin_dir or arguments.bin_dir
