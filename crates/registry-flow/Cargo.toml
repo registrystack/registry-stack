@@ -20,8 +20,12 @@ unsafe_code = "forbid"
 [features]
 default = []
 postgres-test = []
+schema = ["dep:schemars", "registry-platform-config/schema", "registry-platform-yaml/schema", "registry-platform-hooks/schema"]
 
 [dependencies]
+registry-platform-httputil = { path = "../registry-platform-httputil" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+schemars = { version = "=1.2.3", optional = true, features = ["chrono04", "uuid1"] }
 registry-platform-crypto = { path = "../registry-platform-crypto" }
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
@@ -60,7 +64,6 @@ zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tower = { version = "0.5" }
 
 [[test]]
@@ -77,3 +80,6 @@ required-features = ["postgres-test"]
 [[bin]]
 name = "flow-runtime"
 path = "src/main.rs"
+[[example]]
+name = "flow-contracts"
+required-features = ["schema"]

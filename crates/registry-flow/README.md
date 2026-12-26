@@ -1,0 +1,80 @@
+# Registry Flow runtime
+
+The service runs a verified Registry Flow package with an embedded Duroxide worker. Use one database for one institution and project. The runtime has its own Cargo workspace and lockfile. SQLx and the root workspace currently link incompatible versions of the optional SQLite driver.
+
+## Run a standalone project
+
+Use the native authoring CLI to check and build the quote project. From the repository root, run
+
+```sh
+cargo run --locked -p registry-flowctl -- check products/flow/examples/quote --format json
+cargo run --locked -p registry-flowctl -- build products/flow/examples/quote --output "$FLOW_PACKAGE_PATH"
+cargo build --locked --manifest-path crates/registry-flow/Cargo.toml --bin flow-runtime
+```
+
+Have the operator independently approve the package digest. Provide an absolute path to the [example runtime file](../../products/flow/examples/runtime/runtime.yaml) and set its referenced environment variables. The service file uses the standard RStack service role format. The example grants the counter machine role access to the quote project and gives the supervisor a separate operator role. Each client also needs the scopes named in the runtime document.
+
+```yaml
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter-intake:
+    actorKind: service
+    accessProfiles: {flow: [intake]}
+  flow-operator:
+    actorKind: service
+    accessProfiles: {flow: [operations]}
+```
+
+Keep the audit key private and stable. The runtime uses it to protect identifiers. Supply a static public JWKS for an access token issuer. The local development listener and single-role deployment require explicit development posture. For verified PostgreSQL TLS, choose `verified-tls` and provide an optional `caBundleRef` pointing to a PEM root document. The single role must own both schemas.
+
+```sh
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" migrate
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" plan
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" apply --approved-plan "$APPROVED_PLAN" --operator "$OPERATOR"
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" serve
+```
+
+Review the plan's ledger identity, project version, package digest, deployment bindings, active predecessor and incompatible runs before approving the plan digest. Use `serve --prior /absolute/path/to/previous-runtime.yaml` for each still-needed standalone deployment. Keep the corresponding approved artifact and role definitions intact. The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`.
+
+## Call the service
+
+Give the client a short-lived access token through an enabled secret provider. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
+
+```sh
+printf '%s' '{"level":3}' | flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN start quote --key "$REQUEST_KEY"
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN status "$RUN_ID"
+```
+
+The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
+
+## Backup and recovery
+
+Stop incoming work and fence all writers before a consistent snapshot of both PostgreSQL schemas. Retain the matching packages, approved bindings, role versions and audit keys. Restore both schemas in a single transaction to an empty database. Verify the ledger identity and compatible histories with `plan` before restarting. Never run two writable restored copies. A snapshot older than acknowledged commands or product effects requires separate recovery of the missing interval from retained evidence before enabling any dispatch.
+
+## Contract and test checks
+
+Regenerate and compare the two contracts from the repository root.
+
+```sh
+cargo run --locked --manifest-path crates/registry-flow/Cargo.toml --features schema --example flow-contracts -- --output products/flow/generated
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features schema
+```
+
+For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test.
+
+```sh
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test postgres_recovery -- --nocapture
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test http_runtime
+```
+
+## Security invariants
+
+| Boundary | Invariant | Verification |
+| --- | --- | --- |
+| Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
+| Activation | The package digest, role assignments, current ledger and original deployment bindings are pinned. A missing prior plan prevents startup. | Native permit, office and upgrade tests |
+| Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
+| Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
+| Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
+| Recovery | A failed execution cannot authorize more dispatches. Recovery uses the same run and identities. | Provider poison, overdue wait and snapshot tests |

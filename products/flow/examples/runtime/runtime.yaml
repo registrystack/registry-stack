@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/runtime/runtime.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/runtime/v1alpha1
+kind: FlowRuntimeConfig
+institution: town
+databaseId: quote-demo
+secretProviders:
+  environment: {}
+database:
+  runtimeUrlRef: secret:env/FLOW_DATABASE_URL
+  migrationUrlRef: secret:env/FLOW_MIGRATION_URL
+  transport: loopback-plaintext
+package:
+  root: "${FLOW_PACKAGE_PATH:?Set the absolute directory of the checked quote package}"
+  expectedDigest: "${FLOW_APPROVED_DIGEST:?Set the independently approved package digest}"
+service: "${FLOW_SERVICE_FILE:?Set the absolute path to the service file}"
+listener:
+  bind: "127.0.0.1:8129"
+  tlsTermination: development-loopback
+issuer:
+  issuer: https://issuer.example/flow
+  audience: registry-flow
+  jwksSource:
+    type: static
+    documentRef: secret:env/FLOW_JWKS
+clients:
+  counter:
+    role: counter-intake
+    scopes:
+      "quote:start": start
+      "quote:read": read-own
+      "quote:result": read-result
+  supervisor:
+    role: flow-operator
+    scopes:
+      "flow:inspect": read-all
+      "flow:reconcile": reconcile
+audit:
+  hashKeyRef: secret:env/FLOW_AUDIT_KEY
+auditFile: "${FLOW_AUDIT_FILE:?Set an absolute private audit file path}"
+sweepSeconds: 1
+maximumDelaySeconds: 30
+retention:
+  payloadSeconds: 86400
+  historySeconds: 86400
+  auditSeconds: 2592000
+  backupSeconds: 604800

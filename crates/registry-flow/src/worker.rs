@@ -557,7 +557,7 @@ impl Flow {
         tx.execute(
             "UPDATE flow_runs SET revision=revision+1,wait_revision=revision+1,
             check_expected_at=clock_timestamp()+($2::bigint*interval '1 millisecond'),
-            checked_at=clock_timestamp(),due_at=$3,state='waiting',reason=$4 WHERE run_id=$1",
+            checked_at=clock_timestamp(),due_at=$3,state=CASE WHEN $2::bigint=0 THEN 'running' ELSE 'waiting' END,reason=$4 WHERE run_id=$1",
             &[&run, &delay, &due, &reason],
         )
         .await?;

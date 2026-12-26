@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bounded machine client. Every mutation sends once. Keep the same key,
+//! command ID and exact payload if an unavailable response is uncertain.
+
+use crate::{
+    decode,
+    http::{COMMAND, LOOKUP, START, STATUS},
+    Admission, Command, Error, Reference, Result, Status,
+};
+use registry_platform_httpsec::{
+    is_valid_idempotency_key, response_trace_id, single_header, ProblemDocument,
+};
+use registry_platform_httputil::{
+    client::{
+        build_client, BearerToken, OutboundOptions, ServiceBaseUrl, DEFAULT_CONNECT_TIMEOUT,
+        DEFAULT_REQUEST_TIMEOUT,
+    },
+    read_bounded, validate_response_headers, PeerPolicy,
+};
+use registry_platform_yaml::LocalId;
+use reqwest::{
+    header::{AUTHORIZATION, CONTENT_TYPE},
+    StatusCode,
+};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use url::Url;
+use uuid::Uuid;
+
+pub struct FlowClient {
+    base: ServiceBaseUrl,
+    client: reqwest::Client,
+    peer: PeerPolicy,
+}
+
+impl FlowClient {
+    pub fn new(url: Url, peer: PeerPolicy) -> Result<Self> {
+        let base = ServiceBaseUrl::new(url).map_err(|_| Error::Invalid)?;
+        let client = build_client(OutboundOptions {
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            user_agent: Some("registry-flow"),
+            trusted_root_certificates: None,
+        })
+        .map_err(|_| Error::Invalid)?;
+        Ok(Self { base, client, peer })
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        token: &BearerToken,
+        path: &str,
+        body: Option<&Value>,
+        key: Option<&str>,
+        expected: StatusCode,
+    ) -> Result<T> {
+        let url = self
+            .base
+            .join(path.trim_start_matches('/'))
+            .map_err(|_| Error::Invalid)?;
+        let mut req = if let Some(value) = body {
+            let bytes = serde_json::to_vec(value)?;
+            decode(&bytes)?;
+            self.client
+                .post(url)
+                .header(CONTENT_TYPE, "application/json")
+                .body(bytes)
+        } else {
+            self.client.get(url)
+        };
+        if let Some(key) = key {
+            if !is_valid_idempotency_key(key) {
+                return Err(Error::Malformed);
+            }
+            req = req.header("Idempotency-Key", key);
+        }
+        let response = req
+            .header(AUTHORIZATION, token.authorization_header_value())
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        validate_response_headers(response.headers(), self.peer).map_err(|_| Error::Unavailable)?;
+        let status = response.status();
+        let mime = single_header(response.headers(), "content-type")
+            .map_err(|_| Error::Unavailable)?
+            .and_then(|v| v.split(';').next())
+            .ok_or(Error::Unavailable)?;
+        if status != expected {
+            if mime != "application/problem+json" {
+                return Err(Error::Unavailable);
+            }
+            let trace = response_trace_id(response.headers()).map_err(|_| Error::Unavailable)?;
+            let bytes = read_bounded(response, 8192)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            let problem =
+                ProblemDocument::parse_exact(&bytes, 8192).map_err(|_| Error::Unavailable)?;
+            let error = match status.as_u16() {
+                400 => Error::Malformed,
+                401 => Error::Unauthenticated,
+                403 => Error::Denied,
+                404 => Error::Missing,
+                409 => Error::Conflict,
+                422 => Error::Invalid,
+                _ => Error::Unavailable,
+            };
+            if problem.status != status.as_u16()
+                || problem.trace_id != trace
+                || problem.code != error.to_string()
+                || problem.type_uri != format!("https://id.registrystack.org/problems/flow/{error}")
+            {
+                return Err(Error::Unavailable);
+            }
+            return Err(error);
+        }
+        if mime != "application/json" {
+            return Err(Error::Unavailable);
+        }
+        let bytes = read_bounded(response, 1_048_576)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        serde_json::from_value(decode(&bytes).map_err(|_| Error::Unavailable)?)
+            .map_err(|_| Error::Unavailable)
+    }
+
+    pub async fn start(
+        &self,
+        token: &BearerToken,
+        process: &str,
+        key: &str,
+        input: &Value,
+    ) -> Result<Admission> {
+        LocalId::new(process).map_err(|_| Error::Invalid)?;
+        let admission: Admission = self
+            .request(
+                token,
+                &START.replace("{flow}", process),
+                Some(input),
+                Some(key),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        if admission.status_link != STATUS.replace("{run}", &admission.run.to_string()) {
+            return Err(Error::Unavailable);
+        }
+        Ok(admission)
+    }
+    pub async fn status(&self, token: &BearerToken, id: Uuid) -> Result<Status> {
+        let status: Status = self
+            .request(
+                token,
+                &STATUS.replace("{run}", &id.to_string()),
+                None,
+                None,
+                StatusCode::OK,
+            )
+            .await?;
+        if status.run != id {
+            return Err(Error::Unavailable);
+        }
+        Ok(status)
+    }
+    pub async fn lookup(&self, token: &BearerToken, reference: &Reference) -> Result<Vec<Status>> {
+        self.request(
+            token,
+            LOOKUP,
+            Some(&serde_json::to_value(reference)?),
+            None,
+            StatusCode::OK,
+        )
+        .await
+    }
+    pub async fn command(
+        &self,
+        token: &BearerToken,
+        id: Uuid,
+        command: &Command,
+    ) -> Result<Status> {
+        let status: Status = self
+            .request(
+                token,
+                &COMMAND.replace("{run}", &id.to_string()),
+                Some(&serde_json::to_value(command)?),
+                None,
+                StatusCode::OK,
+            )
+            .await?;
+        if status.run != id {
+            return Err(Error::Unavailable);
+        }
+        Ok(status)
+    }
+}

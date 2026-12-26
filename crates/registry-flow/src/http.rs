@@ -23,7 +23,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use uuid::Uuid;
 
 pub struct Machine {
     pub role: String,
@@ -358,6 +357,7 @@ impl IntoResponse for Error {
             Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         let code = self.to_string();
+        let trace = http::TraceContext::server_created();
         let mut response = http::Problem::new(
             &format!("https://id.registrystack.org/problems/flow/{code}"),
             status.canonical_reason().unwrap_or("Flow request failed"),
@@ -369,8 +369,9 @@ impl IntoResponse for Error {
             "Check current authority, the request contract and the expected revision."
         })
         .with_extra("code", json!(code))
-        .with_extra("traceId", json!(Uuid::new_v4().simple().to_string()))
+        .with_extra("traceId", json!(trace.trace_id.as_str()))
         .into_response();
+        trace.apply(response.headers_mut());
         if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()

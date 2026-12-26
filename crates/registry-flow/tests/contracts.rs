@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+#![cfg(feature = "schema")]
+
+#[test]
+fn contracts_match_the_served_routes_and_shared_blocks() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let folder = std::path::Path::new("../../products/flow/generated");
+    for (name, bytes) in &docs {
+        assert_eq!(&std::fs::read(folder.join(name)).unwrap(), bytes, "{name}");
+    }
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    assert_eq!(
+        api["paths"]["/v1/flows/{flow}/runs"]["post"]["responses"]["202"]["content"]
+            ["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Admission"
+    );
+    let runtime: serde_json::Value =
+        serde_json::from_slice(&docs["runtime/runtime.v1alpha1.schema.json"]).unwrap();
+    let shared: serde_json::Value =
+        serde_json::from_str(&registry_platform_config::schema::shared_blocks_document().unwrap())
+            .unwrap();
+    for name in [
+        "DatabaseConfig",
+        "SecretProvidersConfig",
+        "AuditKeyConfig",
+        "PrivateListenerConfig",
+        "PackageConfig",
+        "OidcIssuerConfig",
+    ] {
+        assert_eq!(runtime["$defs"][name], shared["$defs"][name], "{name}");
+    }
+}

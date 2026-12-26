@@ -30,8 +30,8 @@ impl Fixture {
             maximum_attempts: 2,
             retry_delay_seconds: 1,
             attempt_timeout_milliseconds: 3000,
-            recovery_seconds: 30,
-            receipt_seconds: 60,
+            recovery_seconds: 90,
+            receipt_seconds: 120,
             business_uniqueness: true,
         };
         Self(Package {
@@ -116,12 +116,25 @@ struct Faults {
     lookups: Vec<String>,
 }
 
-#[derive(Default)]
-struct Receiver(Mutex<Faults>);
+struct Receiver(
+    Mutex<Faults>,
+    Arc<tokio_postgres::Client>,
+    tokio::sync::Notify,
+    tokio::sync::Notify,
+);
+impl Receiver {
+    async fn pause(&self) {
+        self.2.notify_one();
+        self.3.notified().await;
+    }
+}
 
 #[async_trait]
 impl Owner for Receiver {
     async fn permits(&self, r: &Invocation) -> bool {
+        if r.step == "write" && r.call["values"]["case"] == "before" {
+            self.pause().await;
+        }
         r.destination == "test-office"
             && r.service_role == "worker"
             && !self.0.lock().unwrap().revoked
@@ -146,8 +159,41 @@ impl Owner for Receiver {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        let mut f = self.0.lock().unwrap();
         let case = r.call["values"]["case"].as_str().unwrap();
+        if r.step == "write" {
+            if mode == Mode::Dispatch {
+                if case == "after" {
+                    self.pause().await
+                }
+                let prepared=self.1.query_one("SELECT request->'protected'->'prepared' FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='reserved'",&[&r.operation_key]).await.unwrap();
+                assert_eq!(prepared.get::<_, Value>(0), r.protected["prepared"]);
+                self.1
+                    .execute(
+                        "INSERT INTO flow_test_receiver VALUES ($1,$2)",
+                        &[&r.run, &r.operation_key],
+                    )
+                    .await
+                    .unwrap();
+                // Fault injection into this disposable test database only:
+                // the owner has committed and this response will be lost.
+                // Keep valid JSON with an invalid Duroxide event. This
+                // drives the real poison handling path through all retries.
+                if case == "poison" {
+                    assert!(self.1.execute("UPDATE registry_flow_engine.history SET event_data='{}' WHERE instance_id=$1",&[&r.run.to_string()]).await.unwrap()>0);
+                }
+            } else {
+                assert!(self
+                    .1
+                    .query_opt(
+                        "SELECT 1 FROM flow_test_receiver WHERE run_id=$1 AND operation_key=$2",
+                        &[&r.run, &r.operation_key]
+                    )
+                    .await
+                    .unwrap()
+                    .is_some());
+            }
+        }
+        let mut f = self.0.lock().unwrap();
         if r.step == "write" {
             assert_eq!(
                 r.protected["prepared"],
@@ -272,7 +318,14 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap()
         .key_hasher();
     let first = Arc::new(Fixture::new("one"));
-    let receiver = Arc::new(Receiver::default());
+    let inspect = Arc::new(inspect);
+    inspect.batch_execute("CREATE TABLE flow_test_receiver(run_id uuid PRIMARY KEY,operation_key text UNIQUE NOT NULL)").await.unwrap();
+    let receiver = Arc::new(Receiver(
+        Default::default(),
+        inspect.clone(),
+        Default::default(),
+        Default::default(),
+    ));
     let p = first.package();
     let active = db
         .activate(
@@ -399,9 +452,16 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .admit(&user, "test", "stop", json!({"case":"stop"}), None)
         .await
         .unwrap();
-    let pending = wait(&flow, &engine, withdrawn.run, "waiting").await;
-    let withdraw = command(Action::Withdraw, &pending);
-    let response = flow.command(&user, withdrawn.run, &withdraw).await.unwrap();
+    let requested = std::time::Instant::now();
+    let (withdraw, response) = loop {
+        let pending = wait(&flow, &engine, withdrawn.run, "waiting").await;
+        let withdraw = command(Action::Withdraw, &pending);
+        match flow.command(&user, withdrawn.run, &withdraw).await {
+            Ok(response) => break (withdraw, response),
+            Err(Error::Conflict) if requested.elapsed() < Duration::from_secs(5) => continue,
+            Err(e) => panic!("withdrawal failed {e}"),
+        }
+    };
     let done = wait(&flow, &engine, withdrawn.run, "cancelled").await;
     assert_eq!(
         flow.command(&user, withdrawn.run, &withdraw)
@@ -502,9 +562,190 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap();
     assert_eq!(fence.get::<_, i64>(0), 2);
     engine.stop().await.unwrap();
+    let engine = Engine::start(flow.clone(), Duration::from_secs(90))
+        .await
+        .unwrap();
+    for (case, end) in [("before", "cancelled"), ("after", "completed")] {
+        let run = flow
+            .admit(&user, "test", case, json!({"case":case}), None)
+            .await
+            .unwrap();
+        engine.sweep().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+            .await
+            .unwrap();
+        let current = flow.status(&user, run.run).await.unwrap();
+        let cmd = command(Action::Withdraw, &current);
+        let receipt = flow.command(&user, run.run, &cmd).await.unwrap();
+        if case == "before" {
+            assert_eq!(receipt.reason.as_deref(), Some("withdrawal-pending"))
+        } else {
+            assert_eq!(receipt.state, "running")
+        }
+        receiver.3.notify_one();
+        let done = wait(&flow, &engine, run.run, end).await;
+        assert!(done.receipt.is_some());
+        assert_eq!(
+            inspect
+                .query_one(
+                    "SELECT count(*) FROM flow_test_receiver WHERE run_id=$1",
+                    &[&run.run]
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            i64::from(case == "after")
+        );
+    }
+    let lost = flow
+        .admit(&user, "test", "poison", json!({"case":"poison"}), None)
+        .await
+        .unwrap();
+    engine.sweep().await.unwrap();
+    let now = std::time::Instant::now();
+    loop {
+        let state = inspect
+            .query_opt(
+                "SELECT status FROM registry_flow_engine.executions WHERE instance_id=$1",
+                &[&lost.run.to_string()],
+            )
+            .await
+            .unwrap();
+        if state.is_some_and(|r| r.get::<_, String>(0) == "Failed") {
+            break;
+        }
+        assert!(
+            now.elapsed() < Duration::from_secs(45),
+            "provider did not exhaust its history read retries"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let elapsed = now.elapsed();
+    let sweep = engine.sweep().await.unwrap();
+    assert_eq!(sweep.interrupted, 1);
+    let status = flow.status(&user, lost.run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("execution-interrupted"));
+    assert!(status.receipt.is_none());
+    let recover = command(Action::Reconcile, &status);
+    flow.command(&user, lost.run, &recover).await.unwrap();
+    let done = wait(&flow, &engine, lost.run, "completed").await;
+    assert_eq!(done.outcome.as_deref(), Some("committed"));
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT count(*) FROM flow_test_receiver WHERE run_id=$1",
+                &[&lost.run]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT attempts FROM registry_flow.flow_effects WHERE run_id=$1 AND step='write'",
+                &[&lost.run]
+            )
+            .await
+            .unwrap()
+            .get::<_, i16>(0),
+        1
+    );
+    println!(
+        "History failed after {elapsed:?}. Detected in one sweep. Recovered via reconcile in {:?}",
+        now.elapsed() - elapsed
+    );
+    engine.stop().await.unwrap();
+    if std::env::var_os("FLOW_TEST_PILOT").is_some() {
+        pilot(&flow, &receiver, &inspect).await;
+    }
     let journal = std::fs::read_to_string(path).unwrap();
     assert!(!journal.contains("synthetic-clerk") && !journal.contains("protected-only"));
     let history=inspect.query_one("SELECT count(*) FROM registry_flow_engine.history h
         WHERE row_to_json(h)::text LIKE '%protected-only%' OR row_to_json(h)::text LIKE '%synthetic-clerk%'", &[]).await.unwrap();
     assert_eq!(history.get::<_, i64>(0), 0);
+}
+
+async fn pilot(flow: &Flow, receiver: &Receiver, inspect: &tokio_postgres::Client) {
+    const SIZE: &str="SELECT coalesce(sum(pg_total_relation_size(oid)),0)::bigint FROM pg_class WHERE relkind='r' AND relnamespace IN ('registry_flow'::regnamespace,'registry_flow_engine'::regnamespace)";
+    const COUNT: i64 = 24;
+    let size = inspect.query_one(SIZE, &[]).await.unwrap().get::<_, i64>(0);
+    receiver.0.lock().unwrap().ready = false;
+    let mut ids = Vec::new();
+    for index in 0..COUNT {
+        let id = flow
+            .admit(
+                &principal(),
+                "test",
+                &format!("pilot-{index}"),
+                json!({"case":"pilot"}),
+                None,
+            )
+            .await
+            .unwrap()
+            .run;
+        ids.push(id);
+    }
+    let engine = Engine::start(flow.clone(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        engine.sweep().await.unwrap();
+        let accepted=inspect.query_one("SELECT count(*) FROM registry_flow.flow_effects WHERE run_id=ANY($1) AND phase='accepted'",&[&ids]).await.unwrap().get::<_,i64>(0);
+        if accepted == COUNT {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "only {accepted} accepted"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    engine.stop().await.unwrap();
+    let per = (inspect.query_one(SIZE, &[]).await.unwrap().get::<_, i64>(0) - size) / COUNT;
+    let resume = std::time::Instant::now();
+    for id in &ids[..6] {
+        flow.wake(&principal(), *id, "ready").await.unwrap();
+    }
+    receiver.0.lock().unwrap().ready = true;
+    let engine = Engine::start(flow.clone(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    let mut hints = Vec::new();
+    let mut left = ids.clone();
+    loop {
+        engine.sweep().await.unwrap();
+        let completed=inspect.query("SELECT run_id FROM registry_flow.flow_runs WHERE run_id=ANY($1) AND ended_at IS NOT NULL",&[&left]).await.unwrap();
+        for r in completed {
+            let run = r.get::<_, Uuid>(0);
+            left.retain(|v| *v != run);
+            if ids[..6].contains(&run) {
+                hints.push(resume.elapsed());
+            }
+        }
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            resume.elapsed() < Duration::from_secs(90),
+            "{} outstanding",
+            left.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("Pilot {COUNT} waits, {per} bytes per wait, six signalled p95 to terminal {:?}, backlog drained {:?}",hints.last().unwrap(),resume.elapsed());
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT count(*) FROM flow_test_receiver WHERE run_id=ANY($1)",
+                &[&ids]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        COUNT
+    );
+    engine.stop().await.unwrap();
 }

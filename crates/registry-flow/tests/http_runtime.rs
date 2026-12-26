@@ -141,6 +141,19 @@ async fn standalone_quote_via_machine_http_after_restart() {
             .json(&input)
             .send()
     };
+    let caller = registry_flow::client::FlowClient::new(
+        root.parse().unwrap(),
+        registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+    )
+    .unwrap();
+    let forbidden =
+        registry_platform_httputil::client::BearerToken::new(access(&key, "read")).unwrap();
+    assert!(matches!(
+        caller
+            .start(&forbidden, "quote", "forbidden", &json!({}))
+            .await,
+        Err(registry_flow::Error::Denied)
+    ));
     let level = json!({"level":3});
     assert_eq!(request("read", level.clone()).await.unwrap().status(), 403);
     assert_eq!(
@@ -155,7 +168,48 @@ async fn standalone_quote_via_machine_http_after_restart() {
     let admission = response.json::<Admission>().await.unwrap();
     // Abrupt termination immediately after the HTTP ack. No graceful drain.
     drop(service);
-    let _resumed = start(command(), &capability, &client).await;
+    let mut resume = command();
+    if let Ok(target) = std::env::var("FLOW_TEST_RESTORE_URL") {
+        // Explicit, empty test database. Snapshot both schemas together
+        // after the old process has stopped. No SQL repair in recovery.
+        assert_ne!(target, database);
+        let dump = dir.path().join("snapshot.dump");
+        let pg = |tool: &str, dsn: &str| {
+            let parsed = url::Url::parse(dsn).unwrap();
+            assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+            let db = parsed.path().strip_prefix('/').unwrap();
+            assert!(db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            let mut action = Command::new(tool);
+            action
+                .env("PGHOST", "127.0.0.1")
+                .env("PGPORT", parsed.port().unwrap_or(5432).to_string())
+                .env("PGUSER", parsed.username())
+                .args(["--dbname", db]);
+            if let Some(pw) = parsed.password() {
+                action.env("PGPASSWORD", pw);
+            }
+            if let Some(path) = &ca {
+                action
+                    .env("PGSSLMODE", "verify-full")
+                    .env("PGSSLROOTCERT", path);
+            }
+            action
+        };
+        let status = pg("pg_dump", &database)
+            .args(["--format=custom", "--no-owner", "--file"])
+            .arg(&dump)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let status = pg("pg_restore", &target)
+            .args(["--single-transaction", "--no-owner", "--exit-on-error"])
+            .arg(&dump)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        resume.env("DATABASE", target);
+    }
+    let _resumed = start(resume, &capability, &client).await;
     let replay = request("start", level.clone())
         .await
         .unwrap()
@@ -167,6 +221,13 @@ async fn standalone_quote_via_machine_http_after_restart() {
         request("start", json!({"level":2})).await.unwrap().status(),
         409
     );
+    let concealed = client
+        .get(format!("{root}{}", admission.status_link))
+        .bearer_auth(access(&key, "read"))
+        .send()
+        .await
+        .unwrap();
+    assert!(concealed.json::<Status>().await.unwrap().output.is_none());
     let now = Instant::now();
     loop {
         let response = client
@@ -181,6 +242,25 @@ async fn standalone_quote_via_machine_http_after_restart() {
             assert_eq!(status.outcome.as_deref(), Some("quoted"));
             assert_eq!(status.output, Some(json!({"band":"higher"})));
             assert!(status.receipt.is_some());
+            let token =
+                registry_platform_httputil::client::BearerToken::new(access(&key, "read result"))
+                    .unwrap();
+            let confirmed = caller.status(&token, admission.run).await.unwrap();
+            assert_eq!(confirmed.receipt, status.receipt);
+            let cli = command()
+                .arg("call")
+                .args(["--token-ref", "secret:env/READ_TOKEN", "status"])
+                .arg(admission.run.to_string())
+                .env("READ_TOKEN", access(&key, "read result"))
+                .output()
+                .unwrap();
+            assert!(
+                cli.status.success(),
+                "{}",
+                String::from_utf8_lossy(&cli.stderr)
+            );
+            let report: Status = serde_json::from_slice(&cli.stdout).unwrap();
+            assert_eq!(report.receipt, status.receipt);
             break;
         }
         assert!(now.elapsed() < Duration::from_secs(35), "{status:?}");

@@ -133,9 +133,9 @@ impl Database {
                     .append_pair("sslrootcert", file.path().to_str().ok_or(Error::Invalid)?);
                 certificate = Some(Arc::new(file));
                 MakeRustlsConnect::new(
-                    rustls::ClientConfig::builder_with_provider(Arc::new(
-                        rustls::crypto::aws_lc_rs::default_provider(),
-                    ))
+                    rustls::ClientConfig::builder_with_provider(
+                        registry_platform_crypto::tls::provider(),
+                    )
                     .with_safe_default_protocol_versions()
                     .map_err(|_| Error::Invalid)?
                     .with_root_certificates(roots)

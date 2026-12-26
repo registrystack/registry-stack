@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Generate operator configuration and OpenAPI contracts from the wire types.
+
+use crate::{
+    http::*,
+    runtime::{RuntimeConfig, ENVELOPE},
+    Admission, Command, Reference, Status,
+};
+use registry_platform_hooks::HookEnvelope;
+use registry_platform_yaml::{ExternalId, LocalId};
+use schemars::JsonSchema;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn runtime() -> serde_json::Result<Value> {
+    let mut doc = serde_json::to_value(schemars::schema_for!(RuntimeConfig))?;
+    doc["$id"] =
+        json!("https://id.registrystack.org/schemas/flow/runtime/runtime.v1alpha1.schema.json");
+    doc["properties"]["apiVersion"] = json!({"type":"string","const":ENVELOPE.api_version});
+    doc["properties"]["kind"] = json!({"type":"string","const":ENVELOPE.kind});
+    doc["required"]
+        .as_array_mut()
+        .expect("required members")
+        .extend([json!("apiVersion"), json!("kind")]);
+    for key in ["service", "auditFile"] {
+        doc["properties"][key]["pattern"] = json!("^/");
+    }
+    doc["properties"]["package"] =
+        json!({"allOf":[{"$ref":"#/$defs/PackageConfig"},{"required":["expectedDigest"]}]});
+    doc["properties"]["issuer"] = json!({"allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
+        {"required":["jwksSource"],"properties":{"jwksSource":{"properties":{"type":{"const":"static"}}}}}]});
+    doc["properties"]["database"] = json!({"allOf":[{"$ref":"#/$defs/DatabaseConfig"},
+        {"properties":{"transport":{"enum":["loopback-plaintext","verified-tls"]}}}]});
+    doc["$defs"]["ExternalId"] = serde_json::to_value(ExternalId::json_schema(
+        &mut schemars::SchemaGenerator::default(),
+    ))?;
+    doc["properties"]["clients"]["propertyNames"] = json!({"$ref":"#/$defs/ExternalId"});
+    doc["properties"]["clients"]["minProperties"] = json!(1);
+    doc["$defs"]["ClientAccess"]["properties"]["scopes"]["propertyNames"] =
+        json!({"$ref":"#/$defs/ExternalId"});
+    doc["$defs"]["ClientAccess"]["properties"]["scopes"]["minProperties"] = json!(1);
+    Ok(doc)
+}
+
+fn add<T: JsonSchema>(schemas: &mut Value, name: &str) -> serde_json::Result<()> {
+    let mut item = serde_json::to_value(schemars::schema_for!(T))?;
+    if let Some(fields) = item.as_object_mut() {
+        fields.remove("$schema");
+        if let Some(Value::Object(definitions)) = fields.remove("$defs") {
+            for (key, value) in definitions {
+                schemas[key] = value;
+            }
+        }
+    }
+    schemas[name] = item;
+    Ok(())
+}
+
+fn openapi() -> serde_json::Result<Value> {
+    let mut schemas = json!({});
+    add::<Admission>(&mut schemas, "Admission")?;
+    add::<Command>(&mut schemas, "Command")?;
+    add::<Reference>(&mut schemas, "Reference")?;
+    add::<Status>(&mut schemas, "Status")?;
+    add::<HookEnvelope>(&mut schemas, "HookEnvelope")?;
+    add::<LocalId>(&mut schemas, "LocalId")?;
+    let schemas: Value = serde_json::from_str(
+        &schemas
+            .to_string()
+            .replace("#/$defs/", "#/components/schemas/"),
+    )?;
+    let mut doc = json!({
+        "openapi":"3.1.0",
+        "info":{"title":"Registry Flow","version":env!("CARGO_PKG_VERSION")},
+        "security":[{"machine":[]}],
+        "components":{"schemas":schemas,"securitySchemes":{
+            "machine":{"type":"http","scheme":"bearer","bearerFormat":"JWT"},
+            "signature":{"type":"apiKey","in":"header","name":"webhook-signature"}
+        }},
+        "paths":{}
+    });
+    let items = &mut doc["components"]["schemas"];
+    items["StartInput"] = json!({"type":"object","description":"The exact typed input of this installed process. The principal is established by its signed token."});
+    items["LookupResult"] = json!({"type":"array","items":{"$ref":"#/components/schemas/Status"}});
+    items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
+       "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
+    items["Problem"] = json!({"type":"object","required":["type","title","status","code","detail","traceId"],
+        "properties":{"type":{"type":"string","format":"uri"},"title":{"type":"string"},"status":{"type":"integer"},"code":{"type":"string"},"detail":{"type":"string"},"traceId":{"type":"string"}}});
+    for (path, id, body, result, status) in [
+        (START, "startRun", Some("StartInput"), "Admission", "202"),
+        (
+            EVENT,
+            "submitEvent",
+            Some("HookEnvelope"),
+            "Admission",
+            "202",
+        ),
+        (
+            LOOKUP,
+            "lookupRuns",
+            Some("Reference"),
+            "LookupResult",
+            "200",
+        ),
+        (STATUS, "getRun", None, "Status", "200"),
+        (COMMAND, "commandRun", Some("Command"), "Status", "200"),
+        (CAPABILITIES, "getCapabilities", None, "Capabilities", "200"),
+        (METRICS, "getMetrics", None, "Metrics", "200"),
+    ] {
+        let mut op = json!({"operationId":id,"responses":{}});
+        let mut params = Vec::new();
+        if path == START || path == EVENT {
+            params.push(json!({"name":if path==START{"flow"}else{"trigger"},"in":"path","required":true,"schema":{"$ref":"#/components/schemas/LocalId"}}));
+        }
+        if path == COMMAND || path == STATUS {
+            params.push(json!({"name":"run","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
+        }
+        let required_headers: &[&str] = match path {
+            START => &["Idempotency-Key"],
+            EVENT => {
+                op["security"] = json!([{"signature":[]}]);
+                &["webhook-id", "webhook-timestamp"]
+            }
+            _ => &[],
+        };
+        for header in required_headers {
+            params.push(json!({"name":header,"in":"header","required":true,"schema":{"type":"string","minLength":1}}));
+        }
+        if !params.is_empty() {
+            op["parameters"] = json!(params);
+        }
+        if let Some(schema) = body {
+            op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
+        }
+        op["responses"][status] = if path == METRICS {
+            json!({"description":"Current counts","content":{"text/plain":{"schema":{"type":"string"}}}})
+        } else {
+            json!({"description":if status=="202"{"Durable admission"}else{"Current permitted result"},
+                "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{result}")}}}})
+        };
+        for code in ["400", "401", "403", "404", "409", "422", "503"] {
+            op["responses"][code] = json!({"description":"Request refused","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}});
+        }
+        let method = if body.is_some() { "post" } else { "get" };
+        doc["paths"][path][method] = op;
+    }
+    Ok(doc)
+}
+
+pub fn documents() -> serde_json::Result<BTreeMap<String, Vec<u8>>> {
+    let mut result = BTreeMap::new();
+    for (name, doc) in [
+        ("registry-flow.openapi.json", openapi()?),
+        ("runtime/runtime.v1alpha1.schema.json", runtime()?),
+    ] {
+        let mut bytes = serde_json::to_vec_pretty(&doc)?;
+        bytes.push(b'\n');
+        result.insert(name.to_string(), bytes);
+    }
+    Ok(result)
+}

@@ -27,6 +27,7 @@ pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     kind: "FlowRuntimeConfig",
 };
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RuntimeConfig {
@@ -46,6 +47,7 @@ pub struct RuntimeConfig {
     retention: Retention,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientAccess {
@@ -53,6 +55,7 @@ pub struct ClientAccess {
     scopes: BTreeMap<ExternalId, Permission>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Retention {
@@ -238,6 +241,36 @@ impl Runtime {
             owner: providers.owner,
             hooks: providers.hooks,
         })
+    }
+
+    /// Connect only to this configuration's own private listener.
+    pub fn caller(
+        &self,
+        reference: &str,
+    ) -> Result<(
+        crate::client::FlowClient,
+        registry_platform_httputil::client::BearerToken,
+    )> {
+        let cfg = &self.loaded.config;
+        let resolver = cfg
+            .secret_providers
+            .resolver(self.loaded.development.as_ref())
+            .map_err(invalid)?;
+        let secret = resolver.resolve(reference).map_err(invalid)?;
+        let token = registry_platform_httputil::client::BearerToken::new(
+            std::str::from_utf8(secret.expose_secret()).map_err(invalid)?,
+        )
+        .map_err(invalid)?;
+        let endpoint = format!("http://{}", cfg.listener.bind.socket_addr())
+            .parse()
+            .map_err(invalid)?;
+        Ok((
+            crate::client::FlowClient::new(
+                endpoint,
+                registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+            )?,
+            token,
+        ))
     }
 
     pub async fn database(&self, migration: bool) -> Result<Database> {
