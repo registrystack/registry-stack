@@ -168,3 +168,14 @@ requires a visible interrupted run and an operator reconciliation. It
 rejects the command with the ordinary status credential, then submits
 and repeats the same command using a separate reconciliation credential.
 A successful automatic wake cannot pass this specific recovery check.
+
+## Blank authoring catalogue
+
+Use `python3 catalogue.py --flow-bin-dir DIR` to obtain the filtered
+`flow-host catalogue` JSON for the five local permit resources. The
+fixture binds the `request` hook, service profiles and reviewed export
+digests independently of any process. It checks the exact fields, five
+changed exports and a missing issuer profile before emitting the host's
+original stdout. It does not create a workflow, connect to remote services,
+start the host or authorise activation. Keep installation files separate
+from the editor.
