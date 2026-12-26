@@ -1566,7 +1566,7 @@ pub async fn plan_verified_package(
     // `AlreadyActive` included, is returned rather than read as a plan with
     // nothing pending, which would skip that check.
     match activate(request, ApplyMode::Plan).await? {
-        Activated::Planned(plan) => Ok(plan),
+        Activated::Planned(plan) => Ok(*plan),
         Activated::Applied(_) | Activated::Unchanged(_) | Activated::Checked => {
             Err(MigrationError::ApplyFailed)
         }
@@ -1925,7 +1925,7 @@ enum ApplyMode {
 enum Activated {
     Applied(AppliedActivation),
     Unchanged(UnchangedActivation),
-    Planned(ActivationPlan),
+    Planned(Box<ActivationPlan>),
     Checked,
 }
 
@@ -2693,12 +2693,13 @@ async fn activate_inner(
                     if let Some(finding) = finding {
                         if mode == ApplyMode::Plan {
                             let _ = connection.release().await;
-                            return Ok(Activated::Planned(already_active_plan(
+                            let plan = already_active_plan(
                                 current,
                                 ledger.role_mode,
                                 postgres_major,
                                 finding,
-                            )));
+                            );
+                            return Ok(Activated::Planned(Box::new(plan)));
                         }
                         let answered = match finding {
                             None => record_unchanged(&connection, request, current, &ledger).await,
@@ -3032,7 +3033,7 @@ async fn activate_inner(
         }
         let released = connection.release().await;
         released.map_err(|_| MigrationError::ApplyFailed)?;
-        return Ok(Activated::Planned(plan));
+        return Ok(Activated::Planned(Box::new(plan)));
     }
     let Some(audit) = request.audit.as_ref() else {
         let _ = connection.release().await;

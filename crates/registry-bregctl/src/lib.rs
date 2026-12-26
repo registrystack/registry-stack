@@ -2852,7 +2852,7 @@ enum ApplyReportOutcome {
         next_step: Option<&'static str>,
         /// What an activation with no person present rests on.
         #[serde(flatten)]
-        checks: SuccessorChecks,
+        checks: Box<SuccessorChecks>,
     },
     Unchanged {
         active_activation_id: String,
@@ -7878,7 +7878,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
                 only_row_policies: recorded.only_row_policies,
                 next_step: activated_next_step(recorded.activation, recorded.finding.as_deref()),
                 finding: recorded.finding,
-                checks: outcome.checks,
+                checks: Box::new(outcome.checks),
             },
         ),
         ApplyLifecycleChange::Unchanged {
@@ -25457,10 +25457,10 @@ mod successor_check_tests {
                     only_row_policies: false,
                     next_step: activated_next_step(kind, finding),
                     finding: finding.map(str::to_owned),
-                    checks: SuccessorChecks {
+                    checks: Box::new(SuccessorChecks {
                         trial_installation: trial(TrialOutcome::Passed, Some(1_234)),
                         ..SuccessorChecks::default()
-                    },
+                    }),
                 },
             };
             let render = |format| {
