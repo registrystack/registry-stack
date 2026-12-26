@@ -3,6 +3,8 @@
 //! Real owner applications with synthetic, already verified review inputs.
 //! The caller deliberately discards first responses and reconstructs the
 //! original invocations to test each owner's recovery contract.
+#[path = "support/permits.rs"]
+mod permits;
 mod support;
 use std::time::Duration;
 

@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/render/labels/v1alpha1
+kind: RenderLabels
+labels:
+  permit: Event permit
+  summary: Counter copy
+  reference: Permit reference
+  issued: Issued
+  capacity: Maximum attendance
+  conditions: Conditions
+  sample: Synthetic example

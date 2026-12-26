@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["permit", "capacity", "conditions"],
+  "additionalProperties": false,
+  "properties": {
+    "permit": {"type": "string", "minLength": 1, "maxLength": 128},
+    "capacity": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "conditions": {"type": "string", "maxLength": 200}
+  }
+}
