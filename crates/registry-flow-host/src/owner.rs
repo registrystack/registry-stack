@@ -145,7 +145,7 @@ impl ProductOwner {
 
     fn permit_for(&self, operation: &str) -> Option<&PermitOwner> {
         match operation {
-            "register.read" | "offices.review" => self.permit.as_ref(),
+            "register.read" | "offices.review" | "register.action" => self.permit.as_ref(),
             _ => None,
         }
     }

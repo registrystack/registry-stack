@@ -209,6 +209,7 @@ async fn permit_dispatch_refuses_stale_installations_and_wrong_products_before_i
     assert!(owner.validate().is_err());
     let peer = registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer;
     owner.install_permit(permit(), peer).unwrap();
+    owner.validate().unwrap();
     assert!(owner.install_permit(permit(), peer).is_err());
     let mut request = Invocation {
         run: Uuid::new_v4(),

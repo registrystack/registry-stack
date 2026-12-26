@@ -92,3 +92,51 @@ fn signed_submission_has_a_checked_data_minimal_project() {
     changed["file"] = json!("foreign-file");
     assert!(run(&changed).is_err());
 }
+
+#[test]
+fn operator_can_project_exact_camel_case_fields() {
+    let mut config = install();
+    config["hooks"]["notify"] = json!({
+        "provider":"source", "source":"residents", "eventType":"address_changed",
+        "schema":"urn:example:change", "replaySeconds":3600,
+        "objectType":"resident","hmacSha256KeyRef":"secret:env/EVENT_KEY",
+        "projection":{"recordRef":"data.recordId","eventId":"id"}
+    });
+    let decoded = serde_json::from_value::<Installation>(config).unwrap();
+    assert_eq!(decoded.hooks.values().next().unwrap().projection.len(), 2);
+}
+
+#[test]
+fn a_signed_credential_requires_the_approved_product_profile_and_trigger() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let checked = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
+    let mut doc = install();
+    let residents = include_bytes!(
+        "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
+    );
+    doc["providers"]["source"] = json!({"id":"breg.residents","contractRef":"secret:env/RESIDENTS","expectedDigest":sha256_uri(residents)});
+    doc["hooks"]["notify"] = json!({
+        "provider":"source", "source":"residents", "eventType":"address_changed",
+        "schema":"urn:example:change", "replaySeconds":3600,
+        "objectType":"resident","hmacSha256KeyRef":"secret:env/EVENT_KEY",
+        "projection":{"recordRef":"data.recordId","eventId":"id"}
+    });
+    let roles = decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {partner: [notify]}\n").unwrap();
+    let check = |v: Value| {
+        serde_json::from_value::<Installation>(v)
+            .unwrap()
+            .validate_plan(&checked.plan, &roles)
+    };
+    check(doc.clone()).unwrap();
+    for (pointer, replacement) in [
+        ("/hooks/notify/provider", "receiver"),
+        ("/hooks/notify/eventType", "address_deleted"),
+        ("/providers/receiver/operations/notify/profile", "admin"),
+        ("/providers/receiver/id", "partner.another"),
+        ("/providers/receiver/operations/notify/role", "unknown"),
+    ] {
+        let mut bad = doc.clone();
+        *bad.pointer_mut(pointer).unwrap() = json!(replacement);
+        assert!(check(bad).is_err());
+    }
+}

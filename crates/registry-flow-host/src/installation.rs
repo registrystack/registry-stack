@@ -56,7 +56,7 @@ pub struct Hook {
     pub action_id: Option<LocalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
     pub previous_hmac_sha256_key_ref: Option<cfg::SecretReference>,
-    pub projection: BTreeMap<LocalId, ExternalId>,
+    pub projection: BTreeMap<ExternalId, ExternalId>,
 }
 
 #[derive(Deserialize)]
@@ -154,5 +154,76 @@ impl Provider {
             receipt_seconds: i64::from(recovery.evidence_seconds.get()),
             business_uniqueness: recovery.protection == Protection::BusinessKey,
         })
+    }
+}
+
+impl Installation {
+    /// Resolve every checked alias back to its independently identified
+    /// provider. A second target with the same shape cannot borrow a grant.
+    pub fn validate_plan(
+        &self,
+        plan: &registry_flow_core::Plan,
+        roles: &cfg::service_roles::ServiceRoles,
+    ) -> Result<()> {
+        if self.providers.len() != plan.contracts.len() {
+            return Err(Error::Incompatible);
+        }
+        let mut trusted = BTreeMap::new();
+        for (alias, provider) in &self.providers {
+            let contract = plan
+                .contracts
+                .get(alias.as_str())
+                .ok_or(Error::Incompatible)?;
+            let id = provider.id.as_str();
+            let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
+            if contract.provider != id
+                || trusted
+                    .insert(id.to_owned(), provider.expected_digest.to_string())
+                    .is_some()
+            {
+                return Err(Error::Incompatible);
+            }
+            for grant in provider.operations.values() {
+                let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
+                    .map_err(|_| Error::Denied)?;
+                if roles.actor_kind != cfg::identity_facts::ActorKind::Service
+                    || !roles
+                        .profiles
+                        .get(product)
+                        .or_else(|| roles.profiles.get(alias.as_str()))
+                        .is_some_and(|profiles| profiles.contains(grant.profile.as_str()))
+                {
+                    return Err(Error::Denied);
+                }
+            }
+        }
+        plan.check_installation(roles, &trusted)
+            .map_err(|_| Error::Denied)?;
+        for (trigger, source) in &self.hooks {
+            let process = plan
+                .processes
+                .get(trigger.as_str())
+                .ok_or(Error::Incompatible)?;
+            let start = &process.steps[&process.start];
+            let (alias, event) = start.reference.split_once('.').ok_or(Error::Incompatible)?;
+            let kind = source.event_type.as_str();
+            let matches = match (source.object_type.as_str(), source.action_id.as_ref()) {
+                ("proposal", Some(_)) => kind.strip_prefix("proposal.") == Some(event),
+                ("proposal", None) | (_, Some(_)) => false,
+                _ => kind == event,
+            };
+            if start.kind != registry_flow_core::Kind::Event
+                || alias != source.provider.as_str()
+                || !matches
+                || !source
+                    .projection
+                    .keys()
+                    .map(ExternalId::as_str)
+                    .eq(process.input.keys().map(String::as_str))
+            {
+                return Err(Error::Incompatible);
+            }
+        }
+        Ok(())
     }
 }
