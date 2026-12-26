@@ -929,3 +929,21 @@ fn restricted_move_reports_only_a_changed_record_reference() {
         json!({"changed":["street"]})
     );
 }
+
+#[test]
+fn empty_patch_projection_requires_a_named_change_and_a_non_proposing_destination() {
+    let mut source = project_value();
+    let hook = &mut source["recordTypes"]["case"]["hooks"][0];
+    hook["trigger"] = json!("patched");
+    hook["projection"] = json!([]);
+    assert_compile_code(&source, "breg.event.projection-empty");
+
+    source["recordTypes"]["case"]["hooks"][0]["when"] = json!({"changed":["secret"]});
+    let compiled = compile(&source).unwrap();
+    assert_eq!(
+        compiled.event_deliveries().deliveries[0].classification_ceiling,
+        Classification::Restricted
+    );
+    source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("worker");
+    assert_compile_code(&source, "breg.event.projection-empty");
+}

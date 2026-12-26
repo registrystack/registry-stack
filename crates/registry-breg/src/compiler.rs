@@ -7544,11 +7544,20 @@ fn validate_hooks(
                 "an entity hook runs after the triggering transaction commits; declare phase: after",
             ));
         }
-        if hook.projection.is_empty() && hook.trigger != EventTrigger::Read {
+        // An observer of a named change can send just the record metadata.
+        // Its condition fields still determine the delivery classification.
+        let change_notice = hook.trigger == EventTrigger::Patched
+            && hook.principal.is_none()
+            && matches!(hook.handler, Some(HookHandlerSource::Url { .. }))
+            && hook
+                .when
+                .as_ref()
+                .is_some_and(|when| !when.changed.is_empty() || !when.changed_any.is_empty());
+        if hook.projection.is_empty() && hook.trigger != EventTrigger::Read && !change_notice {
             errors.push(Diagnostic::error(
                 "breg.event.projection-empty",
                 format!("{hook_path}.projection"),
-                "an event projection must contain at least one field",
+                "project a field or use a non-proposing URL observer of a named field change",
             ));
         }
         for field in hook
@@ -8227,7 +8236,7 @@ fn compile_event_delivery_inventory(
                 compile_hook_handler(entity, event, handler, hook_origins, assets)?;
             let binding = event_data_schema_binding(registry_id, entity, event)?;
             let classification_ceiling = event_classification_ceiling(entity, event)
-                .expect("validated event projection is non-empty");
+                .expect("validated event has a disclosure classification");
             Ok(CompiledEventDelivery {
                 id: crate::model::record_type_delivery_id(&entity.id, &event.id),
                 owner: crate::model::CompiledEventOwner::RecordType {
