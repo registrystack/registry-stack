@@ -12,9 +12,13 @@ from services import STACK
 
 
 def check(bin_dir):
+    if not __debug__:
+        raise RuntimeError("tests require assertions")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         render(root, bin_dir, publication=True)
+        subprocess.run([bin_dir / "registry-render", "check", "--bundle", root / "render",
+                        "--deny-warnings"], timeout=60, check=True, capture_output=True)
         request = root / "input.json"
         sample = dict(permit="example-permit-1", capacity=180, conditions="Example condition")
         for name, version, _, _ in publication_templates():

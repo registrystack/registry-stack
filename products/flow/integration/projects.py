@@ -12,6 +12,7 @@ import yaml
 from services import PLATFORM, STACK
 
 PRODUCTS = STACK / "products"
+PERMIT_BUNDLE = STACK / "crates/registry-flow-delivery/fixtures/permits"
 CASEWORK = PRODUCTS / "casework/examples/standalone-decision"
 CERTIFICATES = PRODUCTS / "casework/examples/certificate-review"
 MUNICIPAL = PRODUCTS / "casework/examples/municipal-review"
@@ -181,18 +182,18 @@ def messaging(root):
 
 
 def publication_templates():
-    schema = closed(permit=dict(type="string", minLength=1, maxLength=128),
-                    capacity=dict(type="integer", minimum=0, maximum=10000),
-                    conditions=dict(type="string", maxLength=200))
     return [
-        ("permit", 1, schema, "= Event permit\n\nPermit #d.permit\n\nCapacity #d.capacity\n\n#d.conditions"),
-        ("permit-summary", 2, schema,
-         "= Permit summary\n\n#d.permit · Capacity #d.capacity\n\n#d.conditions"),
+        (item["id"], item["version"], read(PERMIT_BUNDLE / item["schemaFile"]),
+         (PERMIT_BUNDLE / item["entryFile"]).read_text())
+        for item in read(PERMIT_BUNDLE / "render.yaml")["documentTypes"]
     ]
 
 
 def render(root, bin_dir, *, publication=False):
     dest = root / "render"
+    if publication:
+        shutil.copytree(PERMIT_BUNDLE, dest)
+        return
     PLATFORM["checked"](bin_dir / "registry-render", "init", dest)
     model = read(dest / "render.yaml")
     model["documentTypes"] = []
@@ -200,8 +201,6 @@ def render(root, bin_dir, *, publication=False):
             ("certificate", 2, closed(name=TEXT), "Certificate for #d.name"),
             ("permit", 1, closed(permit=TEXT, capacity=NUMBER, conditions=TEXT),
              "Permit #d.permit · Capacity #d.capacity · #d.conditions")]
-    if publication:
-        templates = publication_templates()
     for name, version, schema, body in templates:
         model["documentTypes"].append(dict(id=name, version=version, labels=["en"],
                                           entryFile=f"templates/{name}.typ",
