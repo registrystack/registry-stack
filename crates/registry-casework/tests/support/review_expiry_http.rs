@@ -1177,6 +1177,28 @@ async fn municipal_examples_keep_their_signed_policy_bindings_for_decisions_answ
             ));
         } else {
             reply.unwrap();
+            let refreshed = client
+                .review_task(staff(), held.task_id)
+                .await
+                .unwrap()
+                .value;
+            let receipt = refreshed
+                .decision_receipt
+                .expect("deciding officer's receipt");
+            assert_eq!(receipt.policy, accepted.accepted.policy);
+            let own = client
+                .own_review_decisions(staff(), &Default::default())
+                .await
+                .unwrap()
+                .value;
+            let matching = own
+                .items
+                .iter()
+                .filter(|item| item.task_id == held.task_id)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0].request_id, accepted.accepted.request_id);
+            assert_eq!(matching[0].decision_receipt, receipt);
         }
         let result = available(client.timed_review_result(auth(), &accepted).await.unwrap());
         result.check_for(&accepted).unwrap();
