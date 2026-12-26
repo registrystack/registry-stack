@@ -56,6 +56,12 @@ The `lookup` and `command RUN_ID` commands read their typed JSON document from s
 
 For an exhausted notification, `cancel` requires a blocked item or a retired definition. After one last authorized receipt lookup, a still-uncertain delivery retains the reason `delivery-unknown` and its original operation identity. Use `reconcile` on that cancelled run with fresh operator authority. An authenticated receipt changes the reason to `delivery-accounted`. The original cancellation receipt remains and no new send occurs. This exception applies only to notifications.
 
+### Delivery after document access ended
+
+A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
+
+The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
+
 ## Retention
 
 The operator plan includes the four retention periods and the policy for admission keys. Each period must cover at least 60 seconds and the longest installed recovery window. Activation records these settings. Changing them requires a new approval. A host opening a database directly through `Database::local` or `Database::verified` must call `with_retention` before activation and startup. The runtime configuration does this automatically.

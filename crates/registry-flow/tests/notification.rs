@@ -63,6 +63,8 @@ fn install(version: &str) -> Arc<InstalledPlan> {
 struct Faults {
     dispatch: Option<String>,
     receipt: bool,
+    inactive: bool,
+    empty_proof: bool,
     lookups: usize,
 }
 #[derive(Default)]
@@ -82,6 +84,16 @@ impl Owner for Receiver {
         assert!(mode == Mode::Lookup);
         assert_eq!(state.dispatch.as_ref(), Some(&r.operation_key));
         state.lookups += 1;
+        if state.empty_proof {
+            return Observation::DeliveredAccessInactive {
+                evidence: json!({}),
+            };
+        }
+        if state.inactive {
+            return Observation::DeliveredAccessInactive {
+                evidence: json!({"key":r.operation_key, "receipt":"private-receipt"}),
+            };
+        }
         if !state.receipt {
             return Observation::Unknown;
         }
@@ -251,6 +263,30 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id) WHERE run_id=$1 AND phase='confirmed'",&[&run]).await.unwrap();
     assert_eq!(saved.get::<_, i16>(0), 1);
     assert_eq!(saved.get::<_, String>(1), saved.get::<_, String>(2));
+    let engine = Engine::start(flow.clone(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    for late in [false, true] {
+        inactive_delivery(&flow, &db, &owner, &operator, &engine, late).await;
+    }
+    *owner.0.lock().unwrap() = Faults {
+        empty_proof: true,
+        ..Default::default()
+    };
+    let empty = flow
+        .admit(
+            &operator,
+            "notify",
+            "empty",
+            json!({"eventId":"empty","recordRef":"test:record"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let rejected = wait(&flow, &operator, &engine, empty, "blocked").await;
+    assert_eq!(rejected.reason.as_deref(), Some("invalid-evidence"));
+    engine.stop().await.unwrap();
     if expiry {
         tokio::time::sleep(Duration::from_secs(62)).await;
         let engine = Engine::start(flow.clone(), Duration::from_secs(10))
@@ -299,4 +335,105 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             cancelled.receipt
         );
     }
+}
+
+async fn inactive_delivery(
+    flow: &Flow,
+    db: &Database,
+    owner: &Receiver,
+    caller: &Principal,
+    engine: &Engine,
+    late: bool,
+) {
+    let mut operator = caller.clone();
+    operator
+        .permissions
+        .extend([Permission::ReadAll, Permission::Wake]);
+    *owner.0.lock().unwrap() = Faults {
+        inactive: !late,
+        ..Default::default()
+    };
+    let key = if late { "late-inactive" } else { "inactive" };
+    let run = flow
+        .admit(
+            caller,
+            "notify",
+            key,
+            json!({"eventId":key,"recordRef":"test:record"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let blocked = wait(flow, &operator, engine, run, "blocked").await;
+    let mut reader = operator.clone();
+    reader.permissions = vec![Permission::ReadAll];
+    assert!(matches!(
+        flow.command(&reader, run, &command(&blocked, Action::Cancel))
+            .await,
+        Err(Error::Denied)
+    ));
+    reader.subject = "other".into();
+    reader.permissions = vec![Permission::ReadOwn];
+    assert!(matches!(
+        flow.status(&reader, run).await,
+        Err(Error::Missing)
+    ));
+    let (current, receipt) = if late {
+        assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
+        flow.command(&operator, run, &command(&blocked, Action::Cancel))
+            .await
+            .unwrap();
+        let cancelled = wait(flow, &operator, engine, run, "cancelled").await;
+        assert_eq!(cancelled.reason.as_deref(), Some("delivery-unknown"));
+        owner.0.lock().unwrap().inactive = true;
+        let reconcile = command(&cancelled, Action::Reconcile);
+        let settled = flow.command(&operator, run, &reconcile).await.unwrap();
+        let replay = flow.command(caller, run, &reconcile).await.unwrap();
+        assert_eq!(replay.reason.as_deref(), Some("delivery-accounted"));
+        (settled, cancelled.receipt)
+    } else {
+        assert_eq!(
+            blocked.next_action.as_deref(),
+            Some("operator-review-access")
+        );
+        assert_eq!(
+            flow.status(caller, run).await.unwrap().reason.as_deref(),
+            Some("authority-denied")
+        );
+        assert!(matches!(
+            flow.command(&operator, run, &command(&blocked, Action::Reconcile))
+                .await,
+            Err(Error::Conflict)
+        ));
+        (blocked, None)
+    };
+    assert_eq!(current.reason.as_deref(), Some("delivered-access-inactive"));
+    assert_eq!(current.receipt, receipt);
+    assert_ne!(current.state, "completed");
+    assert!(
+        current.last_confirmed_step.is_none()
+            && current.last_confirmed_at.is_none()
+            && current.output.is_none()
+    );
+    assert!(!serde_json::to_string(&current)
+        .unwrap()
+        .contains("private-receipt"));
+    let queries = owner.0.lock().unwrap().lookups;
+    flow.wake(&operator, run, "repeat").await.unwrap();
+    engine.sweep().await.unwrap();
+    if !late {
+        flow.command(&operator, run, &command(&current, Action::Cancel))
+            .await
+            .unwrap();
+    }
+    let done = wait(flow, &operator, engine, run, "cancelled").await;
+    assert_eq!(done.reason.as_deref(), Some("delivered-access-inactive"));
+    assert_eq!(done.outcome.as_deref(), Some("cancelled"));
+    assert_eq!(queries, owner.0.lock().unwrap().lookups);
+    let stored=db.protected_session().await.unwrap().query_one(
+        "SELECT phase='closed' AND attempts=1 AND output IS NULL AND confirmed_at IS NULL
+        AND evidence->'receipt'->>'key'=operation_key AND evidence->'receipt'->>'receipt'='private-receipt'
+        FROM flow_effects WHERE run_id=$1",&[&run]).await.unwrap();
+    assert!(stored.get::<_, bool>(0));
 }

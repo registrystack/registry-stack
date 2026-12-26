@@ -4,8 +4,8 @@
 // new attempt window or new outbound notification is involved.
 
 use crate::{
-    db::audit, model::digest, Acceptance, Binding, Error, Flow, Invocation, Kind, Mode,
-    Observation, Result,
+    db::audit, inactive_receipt, model::digest, Acceptance, Binding, Error, Flow, Invocation, Kind,
+    Mode, Observation, Result, INACTIVE_DELIVERY,
 };
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -85,11 +85,12 @@ impl Lookup {
             Observation::Confirmed {
                 evidence, output, ..
             } if evidence.is_object() && output.is_object() => {
-                Some(("confirmed", evidence, output))
+                Some(Receipt::Confirmed(evidence, output))
             }
-            Observation::NotDispatched if self.accepted.is_none() => {
-                Some(("closed", json!({"dispatched":false}), json!({})))
-            }
+            Observation::NotDispatched if self.accepted.is_none() => Some(Receipt::NotDispatched),
+            Observation::DeliveredAccessInactive { evidence } => Some(Receipt::Inactive(
+                inactive_receipt(evidence).ok_or(Error::Incompatible)?,
+            )),
             Observation::Unknown | Observation::Pending => None,
             Observation::Denied => return Err(Error::Denied),
             _ => return Err(Error::Incompatible),
@@ -102,25 +103,50 @@ impl Lookup {
     }
 }
 
+enum Receipt {
+    Confirmed(Value, Value),
+    Inactive(Value),
+    NotDispatched,
+}
+
 pub(crate) struct LateEvidence {
     run: Uuid,
     hash: String,
-    outcome: Option<(&'static str, Value, Value)>,
+    outcome: Option<Receipt>,
 }
 
 impl LateEvidence {
     pub(crate) async fn attach(self, tx: &Transaction<'_>, actor: &str) -> Result<()> {
-        let Some((phase, evidence, output)) = self.outcome else {
+        let Some(receipt) = self.outcome else {
             return Ok(());
         };
-        if tx.execute("UPDATE flow_effects SET phase=$3,evidence=$4,output=$5,confirmed_at=clock_timestamp()
+        let (phase, evidence, output, reason) = match receipt {
+            Receipt::Confirmed(evidence, output) => {
+                ("confirmed", evidence, Some(output), "delivery-accounted")
+            }
+            Receipt::Inactive(proof) => ("closed", proof, None, INACTIVE_DELIVERY),
+            Receipt::NotDispatched => (
+                "closed",
+                json!({"dispatched":false}),
+                Some(json!({})),
+                "delivery-accounted",
+            ),
+        };
+        if tx
+            .execute(
+                "UPDATE flow_effects SET phase=$3,evidence=$4,output=$5,
+            confirmed_at=CASE WHEN $5::jsonb IS NOT NULL THEN clock_timestamp() END
             WHERE run_id=$1 AND request_digest=$2 AND kind='notification' AND phase='unknown'",
-            &[&self.run,&self.hash,&phase,&evidence,&output]).await?!=1 {
+                &[&self.run, &self.hash, &phase, &evidence, &output],
+            )
+            .await?
+            != 1
+        {
             return Err(Error::Conflict);
         }
-        if tx.execute("UPDATE flow_runs SET reason='delivery-accounted',revision=revision+1,
+        if tx.execute("UPDATE flow_runs SET reason=$2,revision=revision+1,
             checked_at=clock_timestamp() WHERE run_id=$1 AND state='cancelled' AND reason='delivery-unknown'",
-            &[&self.run]).await?!=1 {
+            &[&self.run,&reason]).await?!=1 {
             return Err(Error::Conflict);
         }
         audit(
@@ -128,7 +154,7 @@ impl LateEvidence {
             self.run,
             "late-notification-evidence",
             actor,
-            json!({"result":phase}),
+            json!({"result":phase,"reason":reason}),
         )
         .await
     }
