@@ -2759,6 +2759,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ref-cast"
+version = "1.0.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "216e8f773d7923bcba9ceb86a86c93cabb3903a11872fc3f138c49630e50b96d"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9283685feec7d69af75fb0e858d5e7378f33fe4fc699383b2916ab9273e03c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2970,20 +2990,28 @@ version = "0.63.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "clap",
  "registry-breg-client",
  "registry-casework-client",
+ "registry-documents-client",
  "registry-flow",
  "registry-flow-core",
  "registry-flow-delivery",
+ "registry-messaging-client",
  "registry-platform-canonical-json",
  "registry-platform-config",
+ "registry-platform-dispatch",
+ "registry-platform-hooks",
  "registry-platform-httputil",
  "registry-platform-posture",
  "registry-platform-yaml",
+ "registry-render-client",
  "registry-review-protocol",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-postgres",
  "url",
  "uuid",
  "zeroize",
@@ -3093,6 +3121,7 @@ dependencies = [
  "registry-platform-posture",
  "registry-platform-yaml",
  "rustix",
+ "schemars",
  "serde",
  "serde_json",
  "serde_norway",
@@ -3269,6 +3298,7 @@ version = "0.63.0"
 dependencies = [
  "registry-platform-text",
  "saphyr-parser",
+ "schemars",
  "serde",
  "serde_json",
  "url",
@@ -3324,6 +3354,7 @@ version = "0.63.0"
 dependencies = [
  "chrono",
  "registry-platform-canonical-json",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3574,6 +3605,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
+name = "schemars"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
+dependencies = [
+ "chrono",
+ "dyn-clone",
+ "ref-cast",
+ "schemars_derive",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3646,6 +3704,17 @@ name = "serde_derive"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
