@@ -1670,7 +1670,7 @@ def classify(
                 continue
             if path.startswith("products/evidence/"):
                 seeds.update(EVIDENCE_PACKAGES)
-            elif path.startswith(("products/flow/", "crates/registry-flow/")) or path in {
+            elif path.startswith(("products/flow/", "crates/registry-flow/", "crates/registry-flow-host/")) or path in {
                 "scripts/install-local.sh",
                 "scripts/test_install_local.py",
             }:

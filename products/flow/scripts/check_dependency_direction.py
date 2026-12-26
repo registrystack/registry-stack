@@ -106,7 +106,7 @@ def main() -> int:
         for workspace, expected in [(ROOT, CORE), (ROOT / "crates/registry-flow", RUNTIME)]:
             graph = _graph["load_metadata"](workspace, None)
             names = {p["id"]: p["name"] for p in graph["packages"]}
-            required = OFFLINE if expected == CORE else {RUNTIME}
+            required = OFFLINE | {"registry-flow-delivery"} if expected == CORE else {RUNTIME, "registry-flow-host"}
             actual = {names[key] for key in graph["workspace_members"]}
             failures.extend(f"missing workspace member {p}" for p in sorted(required - actual))
             failures.extend(violations(graph))

@@ -1811,6 +1811,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-flow/src/worker.rs",
             "crates/registry-flow/Cargo.lock",
+            "crates/registry-flow-host/src/owner.rs",
             "products/flow/examples/permit/flow.yaml",
             "scripts/install-local.sh",
             "scripts/test_install_local.py",
