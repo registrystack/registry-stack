@@ -3496,7 +3496,7 @@
         "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
         "properties": {
           "digest": {
-            "$ref": "#/components/schemas/ContentDigest"
+            "$ref": "#/components/schemas/Digest"
           },
           "expiresAfterSeconds": {
             "description": "Accepted elapsed intervals, measured by the answer owner.",

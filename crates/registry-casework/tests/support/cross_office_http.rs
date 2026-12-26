@@ -367,6 +367,15 @@ async fn required_answers_check_owner_facts_before_review_and_keep_references_pr
 
 #[tokio::test]
 async fn an_ordinary_decision_rechecks_answer_retention_and_bounds_the_public_explanation() {
+    ordinary_decision(false).await;
+}
+
+#[tokio::test]
+async fn two_three_day_answers_allow_one_bound_ordinary_approval() {
+    ordinary_decision(true).await;
+}
+
+async fn ordinary_decision(retained: bool) {
     let idp = MockIdp::start().await;
     let project = offices();
     let (app, db) = municipal_router(&idp, &project).await;
@@ -382,7 +391,8 @@ async fn an_ordinary_decision_rechecks_answer_retention_and_bounds_the_public_ex
     let auth = || CaseworkAuth::new(&office.producer, "producer");
     let reviewer = officer(&office.idp, "permit-office");
     let staff = || CaseworkAuth::new(&reviewer, "staff");
-    let mut request = office.request(&application(240), 345600, "found").await;
+    let seconds = if retained { 259200 } else { 345600 };
+    let mut request = office.request(&application(240), seconds, "found").await;
     let fire: Uuid = serde_json::from_value(
         snapshot(&mut request)["answers"]["fire_safety"]["requestId"].clone(),
     )
@@ -420,6 +430,39 @@ async fn an_ordinary_decision_rechecks_answer_retention_and_bounds_the_public_ex
         .await
         .unwrap()
         .value;
+    if retained {
+        assert_eq!(held.queue, "permits");
+        let shown = client
+            .review_task_context(staff(), held.task_id)
+            .await
+            .unwrap()
+            .value;
+        let ReviewTaskContextData::Submitted { snapshot: shown } = shown.context else {
+            panic!()
+        };
+        assert_eq!(
+            shown,
+            json!({"venue":"East Hall","day":"2027-05-04","band":"higher",
+            "attendance":240,"site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"})
+        );
+        client
+            .decide_review_task(staff(), held.task_id, held.revision, "approve", &approve())
+            .await
+            .unwrap();
+        let ReviewResultResponse::Available(result) =
+            client.review_result(auth(), &accepted).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result.value.status, ReviewResultStatus::Approved);
+        assert_eq!(result.value.public_reason, None);
+        assert_eq!(result.value.submission_digest, digest);
+        assert_eq!(create().await.unwrap().value, accepted);
+        let row = db.query_one("SELECT count(*), count(DISTINCT request_id) FROM casework_review_results WHERE status='approved'",&[]).await.unwrap();
+        assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (1, 1));
+        server.abort();
+        return;
+    }
     // Inject retention loss only in this disposable schema. Both authorities
     // actually answered, and the approval was already admitted and claimed.
     let affected = db

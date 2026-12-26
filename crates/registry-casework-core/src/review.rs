@@ -1,4 +1,6 @@
 mod required_answers;
+#[cfg(feature = "schema")]
+pub use required_answers::required_review_answers_schema;
 pub use required_answers::{RequiredReviewAnswer, ReviewAnswerReference, ReviewAnswerSubmission};
 use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
@@ -550,7 +552,7 @@ pub struct ReviewPolicy {
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "required_answers::requirements_schema")
+        schemars(schema_with = "required_review_answers_schema")
     )]
     pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
     #[serde(deserialize_with = "crate::typed::local_id")]
@@ -1368,7 +1370,7 @@ pub struct ReviewPolicyClosure {
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "required_answers::requirements_schema")
+        schemars(schema_with = "required_review_answers_schema")
     )]
     pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
     pub dependencies: crate::ReviewPolicyDependencies,

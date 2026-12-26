@@ -964,6 +964,11 @@
           "additionalProperties": {
             "$ref": "#/$defs/RequiredReviewAnswer"
           },
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
           "type": "object"
         },
         "resubmission": {
@@ -1745,7 +1750,7 @@
       "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
       "properties": {
         "digest": {
-          "$ref": "#/$defs/ContentDigest"
+          "$ref": "#/$defs/Digest"
         },
         "expiresAfterSeconds": {
           "description": "Accepted elapsed intervals, measured by the answer owner.",

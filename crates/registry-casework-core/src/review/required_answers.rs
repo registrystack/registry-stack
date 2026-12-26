@@ -14,6 +14,7 @@ const MAXIMUM_INTERVALS: usize = 16;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequiredReviewAnswer {
     pub version: String,
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Digest"))]
     pub digest: ContentDigest,
     #[serde(deserialize_with = "crate::typed::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
@@ -58,7 +59,9 @@ pub(super) fn read_requirements<'de, D: Deserializer<'de>>(
 }
 
 #[cfg(feature = "schema")]
-pub(super) fn requirements_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub fn required_review_answers_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
     let mut schema =
         <BTreeMap<String, RequiredReviewAnswer> as schemars::JsonSchema>::json_schema(generator);
     schema.insert(

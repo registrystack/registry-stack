@@ -420,6 +420,7 @@ payload!(ExplainPolicy {
     context: ReviewContextPolicy,
     context_custody: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(feature="schema",schemars(schema_with = "required_review_answers_schema"))]
     required_answers: std::collections::BTreeMap<String, RequiredReviewAnswer>,
     stages: Vec<ExplainStage>,
     outcomes: Vec<ReviewOutcomePolicy>,
