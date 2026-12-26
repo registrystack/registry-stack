@@ -369,10 +369,58 @@ impl RenderClient {
         document_type: &str,
         request: &Value,
     ) -> Result<RenderedDocument, RenderClientError> {
+        self.render_checked(token, document_type, request, None)
+            .await
+    }
+
+    /// Require the exact activated template package and version and a digest
+    /// of the bytes sent. A server missing either digest fails closed.
+    pub async fn render_pinned(
+        &self,
+        token: &BearerToken,
+        document_type: &str,
+        version: u32,
+        package_digest: &str,
+        request: &Value,
+    ) -> Result<RenderedDocument, RenderClientError> {
+        if version == 0 || digest_hex(package_digest).is_none() {
+            return Err(error("invalid-request"));
+        }
+        self.render_checked(
+            token,
+            document_type,
+            request,
+            Some((version, package_digest)),
+        )
+        .await
+    }
+
+    async fn render_checked(
+        &self,
+        token: &BearerToken,
+        document_type: &str,
+        request: &Value,
+        pin: Option<(u32, &str)>,
+    ) -> Result<RenderedDocument, RenderClientError> {
         let body = Self::validate_request(document_type, request)?;
+        let expected = pin.map(|(version, package)| {
+            (
+                format!("{document_type} v{version}"),
+                package,
+                format!("sha256:{}", hex::encode(Sha256::digest(&body))),
+            )
+        });
         let value = self
             .exchange(token, Route::Render, document_type, body)
             .await?;
+        if let Some((version, package, request)) = expected {
+            if value["documentVersion"] != version
+                || value["packageDigest"] != package
+                || value["requestDigest"] != request
+            {
+                return Err(error("protocol"));
+            }
+        }
         let document: RenderedDocument =
             serde_json::from_value(value).map_err(|_| error("protocol"))?;
         let pdf = base64::engine::general_purpose::STANDARD

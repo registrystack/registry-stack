@@ -399,3 +399,36 @@ async fn server_pointer_budget_remains_a_typed_problem() {
     assert!(!error.is_outcome_unknown());
     task.abort();
 }
+
+#[tokio::test]
+async fn pinned_render_binds_the_exact_package_version_and_sent_body() {
+    let token = BearerToken::new("canary-render-token").unwrap();
+    let package = format!("sha256:{}", "a".repeat(64));
+    let bytes = RenderClient::validate_request("receipt", &request()).unwrap();
+    let expected_request = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    let mut body = rendered(b"%PDF-proof", "receipt v1");
+    body["packageDigest"] = json!(package);
+    body["requestDigest"] = json!(expected_request);
+    let (api, task) = client(200, body.clone()).await;
+    assert!(api
+        .render_pinned(&token, "receipt", 1, &package, &request())
+        .await
+        .is_ok());
+    task.abort();
+    for (field, replacement) in [
+        ("documentVersion", json!("receipt v2")),
+        ("packageDigest", json!(format!("sha256:{}", "b".repeat(64)))),
+        ("requestDigest", json!(format!("sha256:{}", "b".repeat(64)))),
+        ("requestDigest", Value::Null),
+        ("packageDigest", Value::Null),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = replacement;
+        let (api, task) = client(200, wrong).await;
+        assert!(api
+            .render_pinned(&token, "receipt", 1, &package, &request())
+            .await
+            .is_err());
+        task.abort();
+    }
+}

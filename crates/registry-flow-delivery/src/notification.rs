@@ -71,9 +71,10 @@ impl Notification {
 
     pub fn validate(&self) -> Result<(), Failure> {
         for id in [self.event_ref(), self.record()] {
-            if !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+            if id.len() > 160
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
             {
                 return Err(Failure::Binding);
             }
@@ -107,12 +108,9 @@ impl Prepared {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Acknowledgement {
-    pub ack_ref: Uuid,
+    pub acknowledgement: Uuid,
     pub event_ref: String,
-    pub key: String,
-    pub operation: String,
-    pub version: u32,
-    pub request_digest: String,
+    pub record: String,
 }
 
 pub struct Connection {
@@ -183,21 +181,45 @@ impl Connection {
         version: u32,
         payload: Notification,
     ) -> Result<Prepared, Failure> {
-        if effect.destination != self.destination.as_str() {
+        self.prepare_key(
+            effect.destination,
+            effect.operation,
+            version,
+            &effect.key("notification")?,
+            payload,
+        )
+    }
+
+    /// Use the original worker reservation verbatim for both routes. A
+    /// replacement connection must not reinterpret a saved binding.
+    pub fn prepare_key(
+        &self,
+        destination: &str,
+        operation: &str,
+        version: u32,
+        key: &str,
+        payload: Notification,
+    ) -> Result<Prepared, Failure> {
+        if destination != self.destination.as_str()
+            || matches!(key, "" | "." | "..")
+            || key.len() > 160
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        {
             return Err(Failure::Binding);
         }
         payload.validate()?;
-        let name = LocalId::new(effect.operation).map_err(|_| Failure::Binding)?;
+        let name = LocalId::new(operation).map_err(|_| Failure::Binding)?;
         let operation = self
             .operations
             .get(&(name, version))
             .ok_or(Failure::Unavailable)?
             .clone();
-        let key = effect.key("notification")?;
-        let digest = self.binding(&key, &operation, &payload)?;
+        let digest = self.binding(key, &operation, &payload)?;
         Ok(Prepared {
             operation,
-            key,
+            key: key.to_owned(),
             digest,
             payload,
         })
@@ -210,7 +232,7 @@ impl Connection {
         Ok(())
     }
 
-    /// The two routes share the exact key, operation, version and body.
+    /// Lookup uses the exact key without issuing a second mutation.
     /// The bearer is supplied afresh for each exchange.
     pub async fn exchange(
         &self,
@@ -222,20 +244,22 @@ impl Connection {
         if mode == Mode::Repeat && command.operation.protection != Protection::UniqueEvent {
             return Err(Failure::UnsafeRepeat);
         }
-        let path = if mode == Mode::Lookup {
-            "v1/notifications/receipt"
+        let request = if mode == Mode::Lookup {
+            let path = format!("v1/notifications/{}", command.key());
+            self.client
+                .get(self.base.join(&path).map_err(|_| Failure::Binding)?)
         } else {
-            "v1/notifications"
+            let url = self
+                .base
+                .join("v1/notifications")
+                .map_err(|_| Failure::Binding)?;
+            self.client
+                .post(url)
+                .header("Idempotency-Key", command.key())
+                .json(&command.payload)
         };
-        let url = self.base.join(path).map_err(|_| Failure::Binding)?;
-        let response = self
-            .client
-            .post(url)
+        let response = request
             .header(header::AUTHORIZATION, bearer.authorization_header_value())
-            .header("Idempotency-Key", command.key())
-            .header("Registry-Operation", command.operation.name.as_str())
-            .header("Registry-Version", command.operation.version)
-            .json(&command.payload)
             .send()
             .await
             .map_err(|_| Failure::Unknown)?;
@@ -260,12 +284,9 @@ impl Connection {
         let value = parse_json_strict(&raw).map_err(|_| Failure::InvalidEvidence)?;
         let ack: Acknowledgement =
             serde_json::from_value(value).map_err(|_| Failure::InvalidEvidence)?;
-        if ack.ack_ref.is_nil()
-            || ack.key != command.key
+        if ack.acknowledgement.is_nil()
             || ack.event_ref != command.payload.event_ref()
-            || ack.operation != command.operation.name.as_str()
-            || ack.version != command.operation.version
-            || ack.request_digest != command.payload.request_digest()?
+            || ack.record != command.payload.record()
         {
             return Err(Failure::InvalidEvidence);
         }

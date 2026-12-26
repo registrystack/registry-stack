@@ -1,213 +1,210 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real loopback installation. The TCP bridge pauses the first exchange in transit.
-use chrono::Utc;
+//! Drive the same separately running office as the journey tests, including
+//! delayed first arrival. Inspect its durable row independently of HTTP.
+#![cfg(unix)]
 use registry_flow_delivery::{
     notification::{Connection, Notification, Operation, Protection},
-    Effect, Failure, Mode,
+    Failure, Mode,
 };
 use registry_platform_httputil::client::BearerToken;
-use registry_platform_testing::{
-    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
-};
 use rusqlite::{Connection as Store, OpenFlags};
-use serde_json::json;
 use std::{
-    io::{BufRead, BufReader},
-    net::SocketAddr,
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::oneshot,
-    time::sleep,
-};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
 
-fn start(dir: &Path) -> (Server, SocketAddr) {
-    let mut child = Command::new(
-        std::env::var("FLOW_RECEIVER_BIN")
-            .expect("build --example flow-receiver, set FLOW_RECEIVER_BIN"),
-    )
-    .args([dir.join("keys.json"), dir.join("effects.sqlite")])
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
+fn start(dir: &Path, token: &str) -> (Server, String) {
+    let source = std::env::var_os("FLOW_INTEGRATION_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/integration")
+        });
+    let mut child = Command::new("python3")
+        .current_dir(source)
+        .args([
+            "-B",
+            "-c",
+            r#"
+from pathlib import Path
+from receiver import receiver
+import sys
+with receiver(Path(sys.argv[1]), input(), receipt_ttl=1) as port:
+    print(port, flush=True)
+    sys.stdin.read()
+"#,
+        ])
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
-    (Server(child), line.trim().parse().unwrap())
+    writeln!(child.stdin.as_mut().unwrap(), "{token}").unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let port: u16 = port
+        .trim()
+        .parse()
+        .expect("starting the local receiving office");
+    (Server(child), format!("http://127.0.0.1:{port}"))
 }
 
-fn scope(operation: &'static str) -> Effect<'static> {
-    Effect {
-        institution: "city",
-        run: "r1",
-        element: "office",
-        operation,
-        destination: "local-office",
-    }
-}
+const DEST: &str = "partner.local_office";
 
-fn installed(addr: SocketAddr, protection: Protection) -> Connection {
+fn installed(url: &str, protection: Protection) -> Connection {
     Connection::install(
-        format!("http://{addr}").parse().unwrap(),
-        scope("notify").destination,
+        url.parse().unwrap(),
+        DEST,
         ["notify", "remind"].map(|name| Operation::new(name, 1, protection).unwrap()),
     )
     .unwrap()
 }
 
-fn notification() -> Notification {
-    Notification::new("ev-123", "ref-9").unwrap()
-}
-
-fn inspect(dir: &Path) -> Store {
-    Store::open_with_flags(dir.join("effects.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
-}
-
-fn count(db: &Store) -> i64 {
-    db.query_row("SELECT count(*) FROM notifications", [], |r| r.get(0))
-        .unwrap()
+fn rows(dir: &Path) -> Vec<(String, String, String)> {
+    let db =
+        Store::open_with_flags(dir.join("inbox.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut query = db
+        .prepare("SELECT event,record,operation FROM notifications ORDER BY event")
+        .unwrap();
+    let rows = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    rows.collect::<Result<Vec<_>, _>>().unwrap()
 }
 
 #[tokio::test]
-async fn receiver_checks_the_caller_and_preserves_a_single_effect_after_receipt_expiry() {
+async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
     let dir = tempfile::tempdir().unwrap();
-    let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
-    std::fs::write(
-        dir.path().join("keys.json"),
-        jwks_from_private_jwk(&key).to_string(),
-    )
-    .unwrap();
-    let token = |aud: &str, scope: &str| {
-        let now = Utc::now().timestamp();
-        BearerToken::new(sign_compact_jwt_with_key(&key,"at+jwt",key.kid.as_deref().unwrap(),
-            json!({"iss":"https://issuer.example.test","aud":aud,"sub":"address-notifier","client_id":"address-notifier",
-                "scope":scope, "registry_actor_kind":"service","iat":now,"exp":now+120}))).unwrap()
-    };
-    let grant = || token("urn:local-office", "notification:write notification:read");
-    let (server, addr) = start(dir.path());
-    let db = inspect(dir.path());
-    let direct = installed(addr, Protection::UniqueEvent);
-    let command = direct.prepare(scope("notify"), 1, notification()).unwrap();
-    for wrong in [
-        token("urn:other", "notification:write"),
-        token("urn:local-office", "notification:read"),
-    ] {
-        assert!(matches!(
-            direct.exchange(&command, &wrong, Mode::First).await,
-            Err(Failure::Denied)
-        ));
-    }
-    assert_eq!(count(&db), 0);
-    let lookup = installed(addr, Protection::LookupOnly);
-    let held = lookup.prepare(scope("notify"), 1, notification()).unwrap();
+    let home = dir.path();
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+    let secret = Uuid::new_v4().simple().to_string();
+    let token = BearerToken::new(secret.clone()).unwrap();
+    let (server, url) = start(home, &secret);
+    let office = installed(&url, Protection::UniqueEvent);
+    let message = || Notification::new("event-1", "record-1").unwrap();
+    let key = "sha256:flow-1";
+    let cmd = office
+        .prepare_key(DEST, "notify", 1, key, message())
+        .unwrap();
+    let wrong = BearerToken::new("wrong").unwrap();
     assert!(matches!(
-        lookup.exchange(&held, &grant(), Mode::Repeat).await,
+        office.exchange(&cmd, &wrong, Mode::First).await,
+        Err(Failure::Denied)
+    ));
+    let weak = installed(&url, Protection::LookupOnly);
+    let held = weak.prepare_key(DEST, "notify", 1, key, message()).unwrap();
+    assert!(matches!(
+        weak.exchange(&held, &token, Mode::Repeat).await,
         Err(Failure::UnsafeRepeat)
     ));
     assert!(matches!(
-        lookup.exchange(&held, &grant(), Mode::Lookup).await,
+        weak.exchange(&held, &token, Mode::Lookup).await,
         Err(Failure::Unknown)
     ));
-    assert_eq!(count(&db), 0);
+    assert!(rows(home).is_empty());
 
-    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let via = installed(proxy.local_addr().unwrap(), Protection::UniqueEvent);
-    let request = via.prepare(scope("notify"), 1, notification()).unwrap();
-    let (started, waiting) = oneshot::channel();
-    let (release, gate) = oneshot::channel();
-    let bridge = tokio::spawn(async move {
-        let (mut delayed, _) = proxy.accept().await.unwrap();
-        assert!(delayed.peek(&mut [0; 16]).await.unwrap() > 0);
-        started.send(()).unwrap();
-        tokio::spawn(async move {
-            loop {
-                let (mut client, _) = proxy.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let mut remote = TcpStream::connect(addr).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
-                });
-            }
-        });
-        gate.await.unwrap();
-        let mut remote = TcpStream::connect(addr).await.unwrap();
-        let _ = tokio::io::copy_bidirectional(&mut delayed, &mut remote).await;
-    });
-    let first = async {
-        let result = via.exchange(&request, &grant(), Mode::First).await;
-        assert!(matches!(result, Err(Failure::Expired)));
-    };
-    let repeat = async {
-        waiting.await.unwrap();
-        let accepted = via
-            .exchange(&request, &grant(), Mode::Repeat)
-            .await
-            .unwrap();
-        let recovered = via
-            .exchange(&request, &grant(), Mode::Lookup)
-            .await
-            .unwrap();
-        assert_eq!(accepted.ack_ref, recovered.ack_ref);
-        assert_eq!(count(&db), 1);
-        sleep(Duration::from_millis(2200)).await;
-        assert!(matches!(
-            via.exchange(&request, &grant(), Mode::Lookup).await,
-            Err(Failure::Expired)
-        ));
-        release.send(()).unwrap();
-    };
-    tokio::join!(first, repeat);
-    bridge.abort();
-    assert_eq!(count(&db), 1);
-    let row: (String, String) = db
-        .query_row("SELECT event_ref, record_ref FROM notifications", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
-    assert_eq!(row, ("ev-123".into(), "ref-9".into()));
+    fs::write(home.join("lose-next-response"), []).unwrap();
+    assert!(matches!(
+        office.exchange(&cmd, &token, Mode::First).await,
+        Err(Failure::Unknown)
+    ));
     assert_eq!(
-        db.query_row("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        0
+        rows(home),
+        [("event-1".into(), "record-1".into(), key.into())]
     );
     drop(server);
-    let (_restarted, addr) = start(dir.path());
-    let other = installed(addr, Protection::UniqueEvent);
-    let duplicate = other.prepare(scope("notify"), 1, notification()).unwrap();
-    assert!(matches!(
-        other.exchange(&duplicate, &grant(), Mode::Repeat).await,
-        Err(Failure::Expired)
-    ));
-    let changed = other
-        .prepare(
-            scope("notify"),
+    let (_server, url) = start(home, &secret);
+    let office = installed(&url, Protection::UniqueEvent);
+    // Standalone test restart may change the port. Never present the stale
+    // deployment binding to recover across an unapproved destination.
+    let cmd = office
+        .prepare_key(DEST, "notify", 1, key, message())
+        .unwrap();
+    let ack = office.exchange(&cmd, &token, Mode::Lookup).await.unwrap();
+    let replay = office.exchange(&cmd, &token, Mode::Repeat).await.unwrap();
+    assert_eq!(ack.acknowledgement, replay.acknowledgement);
+    let other = office
+        .prepare_key(
+            DEST,
+            "notify",
             1,
-            Notification::new("ev-123", "ref-else").unwrap(),
+            key,
+            Notification::new("event-1", "other").unwrap(),
         )
         .unwrap();
     assert!(matches!(
-        other.exchange(&changed, &grant(), Mode::First).await,
+        office.exchange(&other, &token, Mode::Lookup).await,
+        Err(Failure::InvalidEvidence)
+    ));
+    assert!(matches!(
+        office.exchange(&other, &token, Mode::First).await,
         Err(Failure::Binding)
     ));
-    assert_eq!(count(&db), 1);
-    let extra = other.prepare(scope("remind"), 1, notification()).unwrap();
-    let receipt = other.exchange(&extra, &grant(), Mode::First).await.unwrap();
-    let observed = other
-        .exchange(&extra, &grant(), Mode::Lookup)
+
+    // The same installed projection can be used by a second reviewed operation.
+    let reminder = office
+        .prepare_key(
+            DEST,
+            "remind",
+            1,
+            "flow-2",
+            Notification::new("event-2", "record-1").unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        office.exchange(&reminder, &wrong, Mode::First).await,
+        Err(Failure::Denied)
+    ));
+    fs::write(home.join("hold-next"), []).unwrap();
+    let delayed = office.exchange(&reminder, &token, Mode::First);
+    let repeat = async {
+        timeout(Duration::from_secs(3), async {
+            while !home.join("held").exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
         .unwrap();
-    assert_eq!(receipt.ack_ref, observed.ack_ref);
-    assert_eq!(count(&db), 2);
+        assert_eq!(rows(home).len(), 1);
+        assert!(matches!(
+            office.exchange(&reminder, &token, Mode::Lookup).await,
+            Err(Failure::Unknown)
+        ));
+        let ack = office
+            .exchange(&reminder, &token, Mode::Repeat)
+            .await
+            .unwrap();
+        sleep(Duration::from_millis(1100)).await;
+        assert!(matches!(
+            office.exchange(&reminder, &token, Mode::Lookup).await,
+            Err(Failure::Unknown)
+        ));
+        fs::write(home.join("release"), []).unwrap();
+        ack
+    };
+    let (delayed, repeat) = tokio::join!(delayed, repeat);
+    assert_eq!(delayed.unwrap().acknowledgement, repeat.acknowledgement);
+    assert_eq!(
+        rows(home),
+        [
+            ("event-1".into(), "record-1".into(), key.into()),
+            ("event-2".into(), "record-1".into(), "flow-2".into())
+        ]
+    );
 }

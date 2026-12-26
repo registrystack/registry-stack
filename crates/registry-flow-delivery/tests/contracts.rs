@@ -91,3 +91,22 @@ fn reject_ambiguous_connections_and_nonlocal_synthetic_targets() {
     .is_err());
     assert!(Connection::install("http://example.test/".parse().unwrap(), "partner", [op]).is_err());
 }
+
+#[test]
+fn operation_key_belongs_to_the_worker_and_is_one_safe_path_segment() {
+    let owner = install(4500);
+    let bind = |key| {
+        owner.prepare_key(
+            effect().destination,
+            "notify",
+            1,
+            key,
+            Notification::new("e", "r").unwrap(),
+        )
+    };
+    assert_eq!(bind("sha256:123").unwrap().key(), "sha256:123");
+    for key in ["", ".", "..", "a/b", "a?b", "a#b", &"x".repeat(161)] {
+        assert!(bind(key).is_err());
+    }
+    assert!(Notification::new(&"e".repeat(161), "r").is_err());
+}
