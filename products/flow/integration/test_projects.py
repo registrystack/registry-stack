@@ -46,6 +46,15 @@ class Projects(unittest.TestCase):
                          "/v1/triggers/notify/events")
         self.assertEqual((root / "fixture/change-notices-key").stat().st_mode & 0o077, 0)
 
+    def test_counter_alone_uses_the_installed_filing_purpose(self):
+        root = self.make("permits")
+        access = self.read(root, "breg/registry.yaml")["accessProfiles"]
+        self.assertEqual(access["counter"]["requiredPurposes"], ["event-permits"])
+        people = self.read(root, "dev.yaml")["people"]
+        self.assertEqual(people["counter"]["purposes"], {"breg": "event-permits"})
+        for machine in ("read-worker", "issue-worker", "permit-worker"):
+            self.assertNotIn("purposes", people[machine])
+
     def test_approval_and_fact_requests_are_distinct(self):
         root = self.make("offices")
         policies = self.read(root, "casework/casework.yaml")["reviewPolicies"]

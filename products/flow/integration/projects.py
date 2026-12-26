@@ -118,6 +118,7 @@ def permits(root, origin, service, dev):
         service["roles"][person] = dict(actorKind="service" if machine else "human",
                                         accessProfiles={"breg": [profile]})
         dev["people"][person] = dict(subject=identity, client=identity, roles=[person])
+    dev["people"]["counter"]["purposes"] = {"breg": "event-permits"}
     starter = PRODUCTS / "breg/examples/minimal"
     tests = read(starter / "tests/journeys.yaml")
     tests["journeys"] = [dict(id="empty-permits", steps=[dict(
