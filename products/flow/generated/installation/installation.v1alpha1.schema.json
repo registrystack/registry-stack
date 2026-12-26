@@ -202,6 +202,9 @@
               "$ref": "#/$defs/Policy"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
           "type": [
             "object",
             "null"

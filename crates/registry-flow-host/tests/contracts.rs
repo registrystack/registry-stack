@@ -26,4 +26,10 @@ fn installation_schema_tracks_the_loader_and_shared_secret_types() {
         doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"]["$ref"],
         "#/$defs/ExternalId"
     );
+    for (owner, mapping) in [("Permit", "answers"), ("Publication", "readers")] {
+        assert_eq!(
+            doc["$defs"][owner]["properties"][mapping]["propertyNames"]["$ref"],
+            "#/$defs/LocalId"
+        );
+    }
 }

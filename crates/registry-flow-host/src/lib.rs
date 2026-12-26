@@ -31,4 +31,4 @@ pub mod installation;
 pub mod permit;
 
 mod bootstrap;
-pub use bootstrap::{catalogue,run};
+pub use bootstrap::{catalogue, run};

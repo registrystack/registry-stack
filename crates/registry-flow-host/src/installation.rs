@@ -399,6 +399,8 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     doc["$defs"]["Publication"]["properties"]["readers"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
     doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
+    doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)
