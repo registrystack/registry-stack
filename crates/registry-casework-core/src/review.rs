@@ -191,6 +191,20 @@ pub struct ReviewOutcomePolicy {
     /// subject's owner. There is no default: the policy author decides what
     /// an applicant is told.
     pub public_reason: ReviewPublicReasonRule,
+    /// Optional cap on the number of Unicode scalar values in a
+    /// public reason. The protocol byte limit also applies.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed::optional_bounded_u32::<_, 1, { MAXIMUM_PUBLIC_REASON_BYTES as u32 }>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "registry_platform_yaml::BoundedU32<1, { MAXIMUM_PUBLIC_REASON_BYTES as u32 }>"
+        )
+    )]
+    pub maximum_public_reason_length: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub result_required: bool,
 }
@@ -963,6 +977,17 @@ impl ReviewPolicy {
                     "Write a short display label without hidden reordering controls, line separators, byte-order marks, or Unicode noncharacters.",
                 );
             }
+            if outcome.maximum_public_reason_length.is_some_and(|bound| {
+                outcome.public_reason == ReviewPublicReasonRule::None
+                    || !(1..=MAXIMUM_PUBLIC_REASON_BYTES as u32).contains(&bound)
+            }) {
+                outcomes.push(
+                    "casework.review-policy.invalid-public-reason-length",
+                    format!("{at}/maximumPublicReasonLength"),
+                    format!("expected a public reason with a maximum length from 1 to {MAXIMUM_PUBLIC_REASON_BYTES}"),
+                    "Set publicReason to required or optional and choose a valid maximum length, or remove maximumPublicReasonLength.",
+                );
+            }
             if self.result_schema.is_none() && outcome.result_required {
                 outcomes.push(
                     "casework.review-policy.result-required-without-result-schema",
@@ -1464,6 +1489,17 @@ impl ReviewPolicyClosure {
                 ReviewValidationReason::TextInvalid,
             )
             .into());
+        }
+        if let (Some(text), Some(maximum)) =
+            (public_reason, outcome_policy.maximum_public_reason_length)
+        {
+            if text.chars().count() > maximum as usize {
+                return Err(ReviewValidationError::new(
+                    PUBLIC_REASON_PATH,
+                    ReviewValidationReason::ConstraintViolated,
+                )
+                .into());
+            }
         }
         match (outcome_policy.public_reason, public_reason) {
             (ReviewPublicReasonRule::Required, None) => {
@@ -3706,6 +3742,7 @@ mod tests {
                     settlement: ReviewOutcomeSettlement::Approved,
                     reason_required: false,
                     public_reason: ReviewPublicReasonRule::Optional,
+                    maximum_public_reason_length: None,
                     result_required: false,
                 },
                 ReviewOutcomePolicy {
@@ -3714,6 +3751,7 @@ mod tests {
                     settlement: ReviewOutcomeSettlement::Rejected,
                     reason_required: true,
                     public_reason: ReviewPublicReasonRule::Optional,
+                    maximum_public_reason_length: None,
                     result_required: false,
                 },
                 ReviewOutcomePolicy {
@@ -3722,6 +3760,7 @@ mod tests {
                     settlement: ReviewOutcomeSettlement::ChangesRequested,
                     reason_required: true,
                     public_reason: ReviewPublicReasonRule::Optional,
+                    maximum_public_reason_length: None,
                     result_required: false,
                 },
             ],
@@ -3762,6 +3801,7 @@ mod tests {
                 settlement: ReviewOutcomeSettlement::Answered,
                 reason_required: false,
                 public_reason: ReviewPublicReasonRule::Optional,
+                maximum_public_reason_length: None,
                 result_required: true,
             }],
         }
@@ -4252,6 +4292,7 @@ mod tests {
                 },
                 reason_required: index != 0,
                 public_reason: ReviewPublicReasonRule::Optional,
+                maximum_public_reason_length: None,
                 result_required: index != 0,
             })
             .collect();
@@ -5623,6 +5664,7 @@ mod tests {
             settlement: ReviewOutcomeSettlement::Answered,
             reason_required: false,
             public_reason: ReviewPublicReasonRule::Optional,
+            maximum_public_reason_length: None,
             result_required: true,
         });
         answer.stages[0].outcomes = Some(vec!["approved".to_owned()]);
@@ -6027,6 +6069,37 @@ mod tests {
     }
 
     #[test]
+    fn a_public_reason_can_have_a_tighter_pinned_character_bound() {
+        let mut policy = approval_policy(vec![stage("review", 1)]);
+        let before = policy.closure_with(Default::default()).unwrap();
+        let rule = &mut policy.outcomes[1];
+        rule.public_reason = ReviewPublicReasonRule::Required;
+        rule.maximum_public_reason_length = Some(128);
+        let encoded = serde_json::to_value(&*rule).unwrap();
+        for bad in [json!(0), json!(2001), json!("128"), Value::Null] {
+            let mut invalid = encoded.clone();
+            invalid["maximumPublicReasonLength"] = bad;
+            assert!(serde_json::from_value::<ReviewOutcomePolicy>(invalid).is_err());
+        }
+        let pinned = policy.closure_with(Default::default()).unwrap();
+        assert_ne!(before.identity.digest, pinned.identity.digest);
+        let check = |value: &str| {
+            pinned.validate_outcome("rejected", Some("private"), Some(value), None, None)
+        };
+        assert!(check(&"é".repeat(128)).is_ok());
+        assert_eq!(
+            check(&"é".repeat(129)),
+            Err(ReviewValidationError::new(
+                "$.publicReason",
+                ReviewValidationReason::ConstraintViolated
+            )
+            .into())
+        );
+        policy.outcomes[1].public_reason = ReviewPublicReasonRule::None;
+        assert_eq!(policy.check(), Err(ReviewPolicyError::Outcomes));
+    }
+
+    #[test]
     fn public_reasons_follow_the_outcome_rule() {
         let request_id = Uuid::from_u128(100);
         let decide = |rule: ReviewPublicReasonRule, public_reason: Option<&str>| {
@@ -6195,6 +6268,7 @@ mod tests {
             settlement: ReviewOutcomeSettlement::Approved,
             reason_required: false,
             public_reason: ReviewPublicReasonRule::Required,
+            maximum_public_reason_length: None,
             result_required: false,
         });
         policy

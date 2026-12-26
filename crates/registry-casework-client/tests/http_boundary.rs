@@ -4236,6 +4236,7 @@ fn approval_outcomes() -> Vec<ReviewOutcomePolicy> {
         settlement: ReviewOutcomeSettlement::Approved,
         reason_required: false,
         public_reason: ReviewPublicReasonRule::Optional,
+        maximum_public_reason_length: None,
         result_required: false,
     }]
 }

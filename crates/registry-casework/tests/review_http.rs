@@ -329,6 +329,7 @@ fn project(issuer: &str) -> CaseworkProject {
                         settlement: ReviewOutcomeSettlement::Approved,
                         reason_required: false,
                         public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+                        maximum_public_reason_length: None,
                         result_required: false,
                     }],
             },
@@ -379,6 +380,7 @@ fn project(issuer: &str) -> CaseworkProject {
                     settlement: ReviewOutcomeSettlement::Answered,
                     reason_required: false,
                     public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+                    maximum_public_reason_length: None,
                     result_required: true,
                 }],
             },
@@ -3769,6 +3771,7 @@ async fn stage_outcomes_allow_local_changes_request_but_refuse_it_at_final_over_
             settlement: ReviewOutcomeSettlement::ChangesRequested,
             reason_required: true,
             public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+            maximum_public_reason_length: None,
             result_required: false,
         },
         ReviewOutcomePolicy {
@@ -3777,6 +3780,7 @@ async fn stage_outcomes_allow_local_changes_request_but_refuse_it_at_final_over_
             settlement: ReviewOutcomeSettlement::Rejected,
             reason_required: true,
             public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+            maximum_public_reason_length: None,
             result_required: false,
         },
     ]);
@@ -6738,6 +6742,7 @@ async fn own_decision_discovery_and_audited_outcomes_are_minimal_over_http() {
                 settlement: ReviewOutcomeSettlement::Answered,
                 reason_required: true,
                 public_reason: registry_casework_core::ReviewPublicReasonRule::Required,
+                maximum_public_reason_length: None,
                 result_required: true,
             })
             .collect();

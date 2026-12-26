@@ -1,0 +1,74 @@
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: certificate-review
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  producer:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  certificates:
+    label: Certificate applications
+teams:
+  certificate-office:
+    label: Certificate office
+    serves: [certificates]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+reviewPolicies:
+  certificate:
+    version: "1"
+    label: Review a certificate application
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: review
+        queue: certificates
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 128}
+    outcomes:
+      approved:
+        label: Approve
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+      rejected:
+        label: Refuse
+        settlement: rejected
+        reasonRequired: false
+        publicReason: required
+        maximumPublicReasonLength: 128
+trustedProducers:
+  registry:
+    profile: producer
+    issuer: https://identity.municipal.example.test
+    subject: certificate-worker
+    sourceNamespaces: [counter]
+    reviewPolicies: [certificate]
+    retention:
+      receiptRetentionDays: 90
