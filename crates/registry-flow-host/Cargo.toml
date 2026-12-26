@@ -1,0 +1,34 @@
+[package]
+name = "registry-flow-host"
+description = "Installed product bindings for the Registry Flow worker."
+version = "0.63.0"
+edition = "2021"
+rust-version = "1.95"
+repository = "https://github.com/registrystack/registry-stack"
+license = "Apache-2.0"
+publish = false
+workspace = "../registry-flow"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+registry-flow = { path = "../registry-flow" }
+registry-flow-core = { path = "../registry-flow-core" }
+registry-flow-delivery = { path = "../registry-flow-delivery" }
+registry-breg-client = { path = "../registry-breg-client" }
+registry-casework-client = { path = "../registry-casework-client" }
+registry-review-protocol = { path = "../registry-review-protocol" }
+registry-platform-canonical-json = { path = "../registry-platform-canonical-json" }
+registry-platform-config = { path = "../registry-platform-config" }
+registry-platform-httputil = { path = "../registry-platform-httputil" }
+registry-platform-posture = { path = "../registry-platform-posture" }
+registry-platform-yaml = { path = "../registry-platform-yaml" }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+zeroize = "1"

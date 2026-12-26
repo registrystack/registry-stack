@@ -1,6 +1,7 @@
 # SQLx 0.8's optional SQLite driver and the registry runtimes use
 # incompatible sqlite3 links, even for this PostgreSQL-only consumer.
 [workspace]
+members = ["../registry-flow-host"]
 resolver = "2"
 
 [package]

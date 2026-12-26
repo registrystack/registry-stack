@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The trusted installation supplies a separate credential source for each
+//! product and purpose. Process inputs never select these connections.
+
+use registry_platform_httputil::client::TokenProvider;
+use std::sync::Arc;
+
+pub struct PermitInstallation {
+    pub register_url: url::Url,
+    pub office_url: url::Url,
+    pub read_profile: String,
+    pub issue_profile: String,
+    pub producer_profile: String,
+    pub producer_id: String,
+    pub source: String,
+    pub record_type: String,
+    pub record_route: String,
+    pub policy: registry_review_protocol::PolicyBinding,
+    pub initiator_issuer: String,
+    pub initiator_claim: String,
+    pub read_token: Arc<dyn TokenProvider>,
+    pub issue_token: Arc<dyn TokenProvider>,
+    pub office_token: Arc<dyn TokenProvider>,
+}

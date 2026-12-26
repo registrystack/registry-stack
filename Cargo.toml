@@ -124,6 +124,7 @@ members = [
 exclude = [
     # The PostgreSQL worker pins Duroxide in its own workspace.
     "crates/registry-flow",
+    "crates/registry-flow-host",
     "products/platform/fuzz",
     "products/manifest/fuzz",
     "products/evidence/fuzz",
