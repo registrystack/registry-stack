@@ -134,6 +134,7 @@ impl Engine {
 
     pub async fn stop(&self) -> Result<()> {
         self.runtime
+            .clone()
             .shutdown_with_grace(Duration::from_secs(5))
             .await
             .map_err(|_| Error::Unavailable)?;

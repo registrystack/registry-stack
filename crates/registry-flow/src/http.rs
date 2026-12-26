@@ -11,7 +11,7 @@ use axum::{
 };
 use registry_platform_authcommon::{parse_bearer_token, validate_compact_access_token};
 use registry_platform_hooks::{
-    verify_hook_delivery, DeliveryFreshness, DeliveryKeys, EventSubject, HookDelivery,
+    receiver::DeliveryFreshness, verify_hook_delivery, DeliveryKeys, EventSubject, HookDelivery,
 };
 use registry_platform_httpsec as http;
 use registry_platform_metrics::{Exposition, MetricKind, CONTENT_TYPE};
