@@ -7,11 +7,10 @@ use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Package, Result,
 };
 use registry_flow_delivery::{
-    notification::{Connection, Notification, Operation, Prepared, Protection},
+    notification::{Connection, Operation, Prepared, Protection},
     Failure, Mode as Exchange,
 };
 use registry_platform_httputil::client::TokenProvider;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -26,34 +25,22 @@ pub struct NotificationInstallation {
 struct Recipient {
     connection: Connection,
     token: Arc<dyn TokenProvider>,
-    operation: String,
     version: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NotifyCall {
-    step: String,
-    operation: String,
-    values: Notification,
 }
 
 impl Recipient {
     fn command(&self, request: &Invocation) -> Result<Prepared> {
-        let call: NotifyCall = serde_json::from_value(request.call.clone())?;
-        if call.step != request.step
-            || call.operation != request.operation
-            || request.deadline_seconds.is_some()
-        {
+        if request.deadline_seconds.is_some() {
             return Err(Error::Denied);
         }
         self.connection
-            .prepare_key(
+            .prepare_call(
                 &request.destination,
-                &self.operation,
+                &request.step,
+                &request.operation,
                 self.version,
                 &request.operation_key,
-                call.values,
+                &request.call,
             )
             .map_err(|_| Error::Invalid)
     }
@@ -88,12 +75,12 @@ impl Recipient {
         };
         match self.connection.exchange(&command, &token, exchange).await {
             Ok(receipt) => Observation::Confirmed {
-                output: json!({"status":"acknowledged","ack":receipt.event_ref}),
+                output: receipt.output(),
                 evidence: json!({"receipt":receipt,"key":command.key(),"digest":command.digest()}),
                 completed_at: None,
             },
             Err(Failure::Unknown | Failure::Unavailable) => Observation::Unknown,
-            Err(Failure::Denied) => Observation::Denied,
+            Err(Failure::Denied | Failure::InactiveGrant) => Observation::Denied,
             Err(
                 Failure::Binding
                 | Failure::InvalidEvidence
@@ -152,7 +139,6 @@ impl ProductOwner {
             Recipient {
                 connection,
                 token: install.token,
-                operation: name.to_owned(),
                 version: install.version,
             },
         );
@@ -183,9 +169,11 @@ impl ProductOwner {
                         && binding.audience == request.audience
                 })
     }
+}
 
-    /// Prepare without sending. Persist the returned binding before dispatch.
-    pub async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+#[async_trait]
+impl Owner for ProductOwner {
+    async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         if !self.authorized(request) || request.protected.get("prepared").is_some() {
             return Err(Error::Denied);
         }
@@ -195,10 +183,7 @@ impl ProductOwner {
             .ok_or(Error::Denied)?;
         Ok(Some(Recipient::reservation(&recipient.command(request)?)))
     }
-}
 
-#[async_trait]
-impl Owner for ProductOwner {
     async fn permits(&self, request: &Invocation) -> bool {
         self.authorized(request)
             && self

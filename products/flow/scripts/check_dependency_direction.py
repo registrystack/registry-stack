@@ -84,6 +84,14 @@ def violations(metadata: dict) -> list[str]:
                     continue
                 if dep in SUPPORT and target not in closure(key, every, linked, support_paths[dep]):
                     continue
+                # The gateway test checks a real Documents project. The installed
+                # adapter must still go through the maintained client.
+                if (
+                    name == "registry-flow-delivery" and dep == "registry-documents-core"
+                    and target in every[key] - linked[key]
+                    and target not in closure(key, linked, linked, support_paths[dep])
+                ):
+                    continue
                 if is_flow(dep) and dep not in OFFLINE:
                     continue
             failures.append(f"{name} reaches unsupported dependency {dep}")

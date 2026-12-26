@@ -7239,16 +7239,19 @@ name = "registry-flow-delivery"
 version = "0.63.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "chrono",
+ "hex",
  "jsonwebtoken",
  "registry-documents-client",
+ "registry-documents-core",
  "registry-messaging-client",
- "registry-platform-authcommon",
  "registry-platform-canonical-json",
  "registry-platform-config",
+ "registry-platform-crypto",
  "registry-platform-dispatch",
  "registry-platform-httputil",
- "registry-platform-oidc",
+ "registry-platform-postgres",
  "registry-platform-testing",
  "registry-platform-yaml",
  "registry-render-client",
@@ -7256,11 +7259,14 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_norway",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-postgres",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

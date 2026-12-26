@@ -75,6 +75,18 @@ class FlowDependencyTests(unittest.TestCase):
             POLICY,
         )
 
+    def test_delivery_gateway_may_load_the_document_project_only_in_tests(self):
+        crate, owner = "registry-flow-delivery", "registry-documents-core"
+        fixture = graph((crate, owner, "dev"), members=(crate,))
+        self.assertEqual(check["violations"](fixture), [])
+        self.assert_rejects(graph((crate, owner), members=(crate,)), owner)
+        self.assert_rejects(graph((crate, owner, "build"), members=(crate,)), owner)
+        self.assert_rejects(graph((HOST, owner, "dev")), owner)
+        self.assert_rejects(
+            graph((crate, owner, "dev"), (crate, "bridge"), ("bridge", owner), members=(crate,)),
+            owner,
+        )
+
     def test_testing_is_only_available_to_tests(self):
         self.assert_rejects(graph((HOST, "bridge"), ("bridge", TESTING)), TESTING)
         self.assert_rejects(graph((CORE, TESTING, "build")), TESTING)

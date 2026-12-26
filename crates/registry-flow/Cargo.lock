@@ -2944,6 +2944,7 @@ dependencies = [
 name = "registry-flow-delivery"
 version = "0.63.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "registry-documents-client",
  "registry-messaging-client",
@@ -2959,6 +2960,7 @@ dependencies = [
  "thiserror",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
