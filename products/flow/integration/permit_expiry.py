@@ -4,22 +4,40 @@
 from datetime import datetime
 
 from delivery import reject_leaks
-from permit_runs import check_context, deadline, inspection, pending
+from permit_runs import check_context, check_issued, deadline, inspection, pending
 from permits import DAY, VENUE, counter_action, read_application
 from receiver import wait_for
 from reviews import staff_queue
 
 
-def check_expiry(binding, result):
-    assert result["status"] == "expired" and result["resultId"] and not result.get("outcome")
+def check_receipt(binding, result):
+    assert result["resultId"]
     for key in ("requestId", "subject", "policy", "submissionDigest"):
         assert result[key] == binding["accepted"][key]
+
+
+def check_expiry(binding, result):
+    check_receipt(binding, result)
+    assert result["status"] == "expired" and not result.get("outcome")
     assert datetime.fromisoformat(result["completedAt"]) >= datetime.fromisoformat(binding["dueAt"])
 
 
-def exercise_expiry(host, owners, committed_record, policy, serve, stamp):
+def check_approval(binding, result):
+    check_receipt(binding, result)
+    assert result["status"] == result["outcome"] == "approved"
+    parse = datetime.fromisoformat
+    assert parse(binding["createdAt"]) <= parse(result["completedAt"]) < parse(binding["dueAt"])
+
+
+def shift(stamp, seconds):
+    next_stamp = stamp.with_suffix(".new")
+    next_stamp.write_text(f"{seconds:+d}\n")
+    next_stamp.replace(stamp)
+
+
+def exercise_expiry(host, owners, committed_record, policy, serve, stamp, *, delayed_wake=False):
     with serve():
-        staff_queue(owners, "permits", "permit-office", ["staff"])
+        staff_queue(owners, "permits", "permit-office", ["staff", "relief"] if delayed_wake else ["staff"])
         form = dict(venue=VENUE, day=DAY)
         record = counter_action(owners, "save_draft", form, "draft")["recordId"]
         submit = dict(form, applicationId=record, socialLevel=3)
@@ -41,29 +59,52 @@ def exercise_expiry(host, owners, committed_record, policy, serve, stamp):
         def producer(suffix, **options):
             return owners.request("casework", base + suffix, "permit-worker", **options)[1]
 
-        binding = deadline(producer("/acceptance"), request, policy, context["subject"])
+        receipt = producer("/acceptance")
+        binding = deadline(receipt, request, policy, context["subject"])
         producer("/expire", method="POST", body=binding, expected=(202,))
         producer("/result", expected=(202,))
         wait_for(lambda: host.status(admission)["state"] == "waiting", 60)
         assert not inspection(owners)
-    # Only the disposable owner cluster uses this clock. Keep Flow offline
-    # until Casework has refused the officer and recorded a terminal result.
-    next_stamp = stamp.with_suffix(".new")
-    next_stamp.write_text("+2592001\n")
-    next_stamp.replace(stamp)
-    owners.request("casework", path + "/decisions", "staff", method="POST", key="late",
-                   revision=claim["revision"], body=dict(decision=dict(type="approve", outcome="approved")),
-                   expected=(404,))
+    # A stopped worker cannot observe a decision or race the officer here.
+    decision = dict(decision=dict(type="approve", outcome="approved"))
+    if delayed_wake:
+        released = owners.request("casework", path + "/release", "staff", method="POST",
+                                  revision=claim["revision"], key="release")[1]
+        relief = owners.request("casework", path + "/claim", "relief", method="POST",
+                                revision=released["revision"], key="cover")[1]
+        assert relief["requestId"] == request
+        assert owners.request("casework", path + "/context", "relief")[1]["context"] == context["context"]
+        owners.request("casework", path + "/decisions", "staff", method="POST", key="stale",
+                       revision=claim["revision"], body=decision, expected=(403, 404, 409, 412))
+        assert producer("/acceptance") == receipt
+        producer("/result", expected=(202,))
+        owners.request("casework", path + "/decisions", "relief", method="POST", key="on-time",
+                       revision=relief["revision"], body=decision, expected=(204,))
+        original = producer("/result")
+        check_approval(binding, original)
+    shift(stamp, 2592001)
+    if not delayed_wake:
+        owners.request("casework", path + "/decisions", "staff", method="POST", key="late",
+                       revision=claim["revision"], body=decision, expected=(404,))
     result = producer("/result")
-    check_expiry(binding, result)
+    if delayed_wake:
+        assert result == original
+    else:
+        check_expiry(binding, result)
     assert producer("/expire", method="POST", body=binding) == result
     assert not pending(owners)
-    print("Casework expired", request, result["resultId"], binding["dueAt"], result["completedAt"],
-          flush=True)
+    print("Casework", result["status"], request, result["resultId"], binding["dueAt"],
+          result["completedAt"], flush=True)
     with serve():
-        final = host.completed(admission, "timed_out", reference)
+        final = host.completed(admission, "issued" if delayed_wake else "timed_out", reference)
         reject_leaks(final, VENUE, DAY, "socialLevel")
         assert producer("/result") == result
-        assert read_application(owners, record)["status"] == "submitted"
-        assert not inspection(owners)
-        print("Late decision refused, owner expiry survived a Flow outage, no permit")
+        if delayed_wake:
+            rows = inspection(owners)
+            assert len(rows) == 1
+            check_issued(rows, record, "higher", result, host.output(final)["permit"])
+            print("Original on-time approval survived reassignment and delayed observation")
+        else:
+            assert read_application(owners, record)["status"] == "submitted"
+            assert not inspection(owners)
+            print("Late decision refused, owner expiry survived a Flow outage, no permit")

@@ -154,3 +154,10 @@ Recovery must match that exact subject, policy and submission digest and
 issue one permit against the original result. Another creation attempt
 fails the check even if the owner deduplicates it. A host that remains
 uncertain cannot pass this exercise.
+
+Add `--delayed-wake` to the expiry command to check the other outcome.
+The officer releases the original task while Flow is stopped. A relief
+officer claims it. The former officer's stale decision must fail. The
+relief officer approves on time, then the owner database clock advances
+past the deadline. Settlement must retain that exact approval and the
+restarted worker must issue one permit bound to its receipt.

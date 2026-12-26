@@ -423,7 +423,7 @@ def exercise(args):
         if clock:
             from permit_expiry import exercise_expiry
             exercise_expiry(host, service, committed_record, POLICY,
-                            lambda: serving(command, env, origin), clock[1])
+                            lambda: serving(command, env, origin), clock[1], delayed_wake=args.delayed_wake)
         elif args.review_recovery:
             from permit_loss import exercise_review_loss
             exercise_review_loss(host, service, loss, committed_record, POLICY, timed=args.timed)
@@ -455,7 +455,11 @@ if __name__ == "__main__":
     parser.add_argument("--timed", action="store_true", help="Require the 720-hour permit package")
     parser.add_argument("--expiry-clock", type=Path, metavar="LIBFAKETIME",
                         help="Advance only the disposable owners' PostgreSQL clock after a timed filing")
+    parser.add_argument("--delayed-wake", action="store_true",
+                        help="Record a timely decision during an outage and resume after the owner deadline")
     arguments = parser.parse_args()
+    if arguments.delayed_wake and not arguments.expiry_clock:
+        parser.error("delayed-wake requires expiry-clock")
     if arguments.review_recovery and (arguments.variant != "permits" or arguments.recovery or arguments.expiry_clock):
         parser.error("review-recovery requires permits without other faults")
     if arguments.expiry_clock and not arguments.timed:
