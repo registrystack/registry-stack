@@ -41,6 +41,8 @@ Use `--format json` for machine output. Check, inspect and test share the checke
 
 ## Bounds and tests
 
+Provider string fields use `maximumLength` for Unicode scalar values. An optional `maximumUtf8Bytes` also limits the decoded string in UTF-8. With `nonblankWithoutControls` set to true, strings must contain a non-whitespace character and no Unicode control characters. This constraint excludes `allowEmpty`. The checker verifies both length limits before accepting a mapping and preserves the original text. The permit starter uses this contract for a refusal reason of up to 2,000 UTF-8 bytes. Review a changed provider export and package independently before activation.
+
 The reader accepts up to 512 files, 1 MiB per source and 24 MiB in total, with at most 64 processes. XML allows 16,384 nodes and depth 32. DTDs, external entities, processing instructions, unknown executable extensions and symbolic links are refused. Each process permits up to 256 steps, 512 routes, 1,024 available fields and 16,384 eligible source choices. A table permits one to eight input columns, up to 256 rows and 128 output codes. Proof checks at most 16,384 domain partitions and one million comparisons per table use. Exact interval boundaries and missing-value cases supply witnesses for a gap or overlap.
 
 ```sh

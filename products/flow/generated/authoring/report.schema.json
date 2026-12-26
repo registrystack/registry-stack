@@ -326,6 +326,13 @@
         "maximumText": {
           "type": "string"
         },
+        "maximumUtf8Bytes": {
+          "description": "Additional limit on the decoded string, in UTF-8 bytes.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1,
+          "type": "integer"
+        },
         "minimum": {
           "format": "int64",
           "maximum": 9007199254740991,
@@ -334,6 +341,10 @@
         },
         "minimumText": {
           "type": "string"
+        },
+        "nonblankWithoutControls": {
+          "description": "Require a non-whitespace character and reject Unicode control characters.",
+          "type": "boolean"
         },
         "on": {
           "default": [],

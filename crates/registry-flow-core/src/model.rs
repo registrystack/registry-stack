@@ -260,6 +260,12 @@ pub struct Field {
     pub maximum_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum_length: Option<BoundedU32<1, 65536>>,
+    /// Additional limit on the decoded string, in UTF-8 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_utf8_bytes: Option<BoundedU32<1, 262144>>,
+    /// Require a non-whitespace character and reject Unicode control characters.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nonblank_without_controls: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<BoundedU32<0, 18>>,
     #[serde(default)]

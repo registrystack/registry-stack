@@ -30,6 +30,133 @@ const REGISTER: &str = "contracts/providers/breg.events.json";
 const OFFICES: &str = "contracts/providers/casework.municipal.json";
 
 #[test]
+fn permit_refusal_preserves_the_exact_public_reason_within_the_utf8_limit() {
+    let project = starter("permit");
+    let example = &project.examples["examples/refused.json"];
+    let replay = |reason: Value| {
+        let mut replies = example.responses.clone();
+        replies.get_mut("review").unwrap()["publicReason"] = reason;
+        project
+            .plan
+            .advance("permit_issue", &example.input, &replies)
+    };
+    for reason in [
+        "a".repeat(129),
+        "a".repeat(2000),
+        "🌏".repeat(500),
+        format!(" {} ", "e\u{301}".repeat(666)),
+    ] {
+        let result = replay(json!(reason)).unwrap();
+        assert_eq!(result.end.as_deref(), Some("refused"));
+        assert_eq!(result.output, json!({"reason":reason}));
+        assert!(result.next.is_none());
+        assert_eq!(result.calls.len(), 2);
+    }
+    for reason in [
+        json!("a".repeat(2001)),
+        json!(format!("{}!", "🌏".repeat(500))),
+        json!(""),
+        json!(" \u{2003} "),
+        json!("line\nbreak"),
+        json!("a\u{85}b"),
+        json!(null),
+        json!(12),
+    ] {
+        let error = replay(reason).unwrap_err();
+        assert_eq!(error.code, "flow.value.invalid");
+        assert_eq!(error.field, "review.publicReason");
+    }
+}
+
+#[test]
+fn string_mappings_prove_character_and_utf8_limits_before_dispatch() {
+    let mut files = starter("permit").sources().clone();
+    // Up to 80 Unicode scalar values can require 320 UTF-8 bytes.
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["inputs"]["venue"]["maximumUtf8Bytes"] = json!(319);
+    });
+    assert_eq!(
+        load_sources(files.clone()).unwrap_err()[0].field,
+        "review.venue"
+    );
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["inputs"]["venue"]["maximumUtf8Bytes"] = json!(320);
+    });
+    load_sources(files.clone()).unwrap();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["inputs"]["venue"]["nonblankWithoutControls"] = json!(true);
+    });
+    assert_eq!(
+        load_sources(files.clone()).unwrap_err()[0].field,
+        "review.venue"
+    );
+    update(&mut files, REGISTER, |v| {
+        let venue = &mut v["operations"]["read"][0]["outputs"]["venue"];
+        venue["nonblankWithoutControls"] = json!(true);
+        venue["maximumUtf8Bytes"] = json!(240);
+    });
+    load_sources(files.clone()).unwrap();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["venue"]["allowEmpty"] = json!(true);
+    });
+    assert!(load_sources(files).is_err());
+}
+
+#[test]
+fn permit_reason_contract_revision_requires_fresh_approval() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let current = starter("permit");
+    let mut files = current.sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["version"] = json!("1");
+        let field = v["operations"]["review"][0]["outputs"]["publicReason"]
+            .as_object_mut()
+            .unwrap();
+        field.insert("maximumLength".into(), json!(128));
+        field.remove("maximumUtf8Bytes");
+        field.remove("nonblankWithoutControls");
+    });
+    let previous = load_sources(files).unwrap();
+    let roles = decode_service_roles(
+        "service.yaml",
+        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  permit-worker:
+    actorKind: service
+    accessProfiles: {breg: [permit_review, permit_issuer], casework: [producer]}
+"#,
+    )
+    .unwrap();
+    let trusted = previous
+        .plan
+        .contracts
+        .iter()
+        .map(|(alias, c)| {
+            (
+                c.provider.clone(),
+                previous.plan.provider_digests[alias].clone(),
+            )
+        })
+        .collect();
+    previous.plan.check_installation(&roles, &trusted).unwrap();
+    assert!(current.plan.check_installation(&roles, &trusted).is_err());
+    assert_ne!(
+        current.plan.contracts["offices"].version,
+        previous.plan.contracts["offices"].version
+    );
+    let review = current.review(&previous);
+    assert_eq!(review.contracts, ["offices"]);
+    assert!(review.processes.contains_key("permit_issue"));
+    assert!(review.expectations.is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("permit");
+    let digest = current.build(&path).unwrap();
+    assert!(registry_flow_core::verify(&path, &previous.digest().unwrap()).is_err());
+    registry_flow_core::verify(&path, &digest).unwrap();
+}
+
+#[test]
 fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exit() {
     let mut files = starter("permit").sources().clone();
     replace(
