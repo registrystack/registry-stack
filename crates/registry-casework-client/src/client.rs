@@ -2453,16 +2453,18 @@ impl CaseworkClient {
 /// one to sixteen review policy identifiers.
 fn validation_allowed(value: &str) -> Option<Vec<String>> {
     let allowed: Vec<String> = value.split(',').map(str::to_owned).collect();
-    let identifier = |value: &String| {
-        let bytes = value.as_bytes();
-        !bytes.is_empty()
-            && bytes.len() <= 64
-            && bytes[0].is_ascii_lowercase()
-            && bytes[1..].iter().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
-            })
-    };
-    (allowed.len() <= 16 && allowed.iter().all(identifier)).then_some(allowed)
+    (allowed.len() <= 16 && allowed.iter().all(|id| valid_review_identifier(id))).then_some(allowed)
+}
+
+// Policy IDs in receipts and declared choices use Casework's local ID grammar.
+fn valid_review_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAXIMUM_REVIEW_IDENTITY_BYTES
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..].iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
+        })
 }
 
 fn decode_response_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ()> {
@@ -2533,13 +2535,6 @@ fn require_review_task_context(
 }
 
 fn valid_decision_receipt(receipt: &registry_casework_core::ReviewDecisionReceipt) -> bool {
-    let id = receipt.policy.id.as_bytes();
-    let valid_policy_id = !id.is_empty()
-        && id.len() <= MAXIMUM_REVIEW_IDENTITY_BYTES
-        && id[0].is_ascii_lowercase()
-        && id[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
     let valid_policy_version = !receipt.policy.version.is_empty()
         && receipt.policy.version.len() <= MAXIMUM_REVIEW_IDENTITY_BYTES
         && receipt
@@ -2552,7 +2547,7 @@ fn valid_decision_receipt(receipt: &registry_casework_core::ReviewDecisionReceip
     let valid_outcome = !outcome.trim().is_empty()
         && outcome.len() <= MAXIMUM_REVIEW_RECEIPT_OUTCOME_BYTES
         && outcome.chars().all(|character| !character.is_control());
-    valid_policy_id
+    valid_review_identifier(&receipt.policy.id)
         && valid_policy_version
         && valid_outcome
         && receipt.outcome_label.as_ref().is_none_or(|label| {
@@ -3080,9 +3075,33 @@ mod tests {
             ReviewDecisionType::Reject,
             " \n".to_owned()
         )));
+        let mut named = receipt(ReviewDecisionType::Answer, "found".to_owned());
+        for id in [
+            "fire_safety",
+            "street_event",
+            "public-places_2",
+            "a",
+            &"a".repeat(64),
+        ] {
+            named.policy.id = id.to_owned();
+            assert!(valid_decision_receipt(&named), "{id:?}");
+        }
         let mut invalid_policy = receipt(ReviewDecisionType::Reject, "declined".to_owned());
-        invalid_policy.policy.id = "Invalid_Policy".to_owned();
-        assert!(!valid_decision_receipt(&invalid_policy));
+        for id in [
+            "",
+            "Invalid_Policy",
+            "_fire",
+            "1_policy",
+            "-office",
+            "a.b",
+            "a/b",
+            "é",
+            "a\nb",
+            &"a".repeat(65),
+        ] {
+            invalid_policy.policy.id = id.to_owned();
+            assert!(!valid_decision_receipt(&invalid_policy), "{id:?}");
+        }
         invalid_policy.policy.id = "review".to_owned();
         invalid_policy.policy.version = "x".repeat(MAXIMUM_REVIEW_IDENTITY_BYTES + 1);
         assert!(!valid_decision_receipt(&invalid_policy));
