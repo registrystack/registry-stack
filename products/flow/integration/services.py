@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 STACK = Path(__file__).resolve().parents[3]
@@ -146,7 +146,7 @@ class Capture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def launch(variant, bin_dir, pg):
+def launch(variant, bin_dir, pg, *, hook_origin=None):
     from projects import project, read
 
     if not __debug__:
@@ -163,29 +163,32 @@ def launch(variant, bin_dir, pg):
                      "messaging", "messagingctl", "render"):
             env[f"RSTACK_{name.upper()}_BIN"] = str(
                 bin_dir / ("registry-render" if name == "render" else name))
-        with ThreadingHTTPServer(("127.0.0.1", 0), Capture) as listener:
-            listener.events = []
-            origin = f"http://127.0.0.1:{listener.server_port}"
-            source = project(root, variant, origin, bin_dir)
-            listener.binding = None
-            hooks = read(source / "dev.yaml").get("externalBreg", {}).get("hooks", {})
-            if hooks:
-                [(name, config)] = hooks.items()
-                key = (source / "fixture" / (name + "-key")).read_bytes()
-                listener.binding = config["path"], key
-            thread = threading.Thread(target=listener.serve_forever, daemon=True)
-            thread.start()
+        with ExitStack() as resources:
+            events = []
+            if hook_origin is None:
+                listener = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Capture))
+                listener.events = events
+                hook_origin = f"http://127.0.0.1:{listener.server_port}"
+                source = project(root, variant, hook_origin, bin_dir)
+                listener.binding = None
+                hooks = read(source / "dev.yaml").get("externalBreg", {}).get("hooks", {})
+                if hooks:
+                    [(name, config)] = hooks.items()
+                    key = (source / "fixture" / (name + "-key")).read_bytes()
+                    listener.binding = config["path"], key
+                thread = threading.Thread(target=listener.serve_forever, daemon=True)
+                thread.start()
+                resources.callback(thread.join, timeout=5)
+                resources.callback(listener.shutdown)
+            else:
+                loopback(hook_origin)
+                source = project(root, variant, hook_origin, bin_dir)
+            env.update(resources.enter_context(database(root, pg)))
             try:
-                with database(root, pg) as settings:
-                    env.update(settings)
-                    try:
-                        owners = Owners(source, bin_dir, env)
-                        owners.events = listener.events
-                        yield owners
-                    finally:
-                        for run in PLATFORM["live_runs"](state):
-                            PLATFORM["dev"](bin_dir, env, source, "stop", run.name)
-                        PLATFORM["nothing_left_behind"](state)
+                owners = Owners(source, bin_dir, env)
+                owners.events = events
+                yield owners
             finally:
-                listener.shutdown()
-                thread.join(timeout=5)
+                for run in PLATFORM["live_runs"](state):
+                    PLATFORM["dev"](bin_dir, env, source, "stop", run.name)
+                PLATFORM["nothing_left_behind"](state)

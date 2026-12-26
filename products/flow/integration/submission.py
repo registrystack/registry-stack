@@ -41,7 +41,7 @@ def verify_event(delivery, source, submitted):
     return event["source"], event["id"]
 
 
-def exercise(service):
+def submit_licence(service):
     def call(path, **options):
         return service.request("breg", path + "?accessProfile=clerk", "clerk", **options)[1]
 
@@ -76,6 +76,11 @@ def exercise(service):
     assert latest["submissionVersion"] == first["submissionVersion"]
     print("Required uploads, committed Submit and identical HTTP replay passed", flush=True)
 
+    return first
+
+
+def exercise(service):
+    first = submit_licence(service)
     # The listener loses its first response after verifying the bytes. Check that
     # the retry identifies the same source event, including after a quiet period.
     wait_for(lambda: len(service.events) >= 2, 45)

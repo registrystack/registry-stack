@@ -11,14 +11,19 @@ from services import exchange, loopback
 def check_single_run(admission, status, rows):
     run = admission["run"]
     assert str(uuid.UUID(run)) == run
-    assert str(uuid.UUID(admission["receipt"])) == admission["receipt"]
+    # A direct delivery gives us an operator status, not the admission response.
+    if "state" not in admission:
+        assert str(uuid.UUID(admission["receipt"])) == admission["receipt"]
     assert admission["statusLink"] == "/v1/runs/" + run
     assert isinstance(rows, list) and len(rows) == 1
     for view in (status, rows[0]):
         assert view["run"] == run
         assert view["version"] == admission["version"]
         if view.get("receipt") is not None:
-            assert view["receipt"] == admission["receipt"]
+            assert str(uuid.UUID(view["receipt"])) == view["receipt"]
+    # Completion creates its own durable receipt. Only compare terminal views.
+    if status.get("receipt") is not None:
+        assert rows[0]["receipt"] == status["receipt"]
 
 
 def check_admission(service, origin, operator_headers, object_type):

@@ -20,3 +20,12 @@ class AdmissionChecks(unittest.TestCase):
                 check_single_run(original, status, rows)
         with self.assertRaises(AssertionError):
             check_single_run(dict(original, statusLink="/v1/runs/other"), status, [status])
+
+    def test_admission_and_terminal_receipts_are_distinct(self):
+        run = str(uuid.uuid4())
+        admission = dict(run=run, version="two", receipt=str(uuid.uuid4()), statusLink="/v1/runs/" + run)
+        terminal = dict(admission, state="completed", receipt=str(uuid.uuid4()))
+        check_single_run(admission, terminal, [terminal])
+        check_single_run(dict(terminal, receipt=None, state="waiting"), terminal, [terminal])
+        with self.assertRaises(AssertionError):
+            check_single_run(admission, terminal, [dict(terminal, receipt=str(uuid.uuid4()))])
