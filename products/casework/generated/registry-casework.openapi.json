@@ -1360,6 +1360,26 @@
         ],
         "type": "object"
       },
+      "InputPolicyBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/InputContentDigest"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "digest"
+        ],
+        "type": "object"
+      },
       "InputPolicySelection": {
         "additionalProperties": false,
         "dependentRequired": {
@@ -1484,6 +1504,31 @@
           "requester"
         ],
         "type": "string"
+      },
+      "InputReviewRequestAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/InputPolicyBinding"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/InputSubjectBinding"
+          },
+          "submissionDigest": {
+            "$ref": "#/components/schemas/InputContentDigest"
+          }
+        },
+        "required": [
+          "requestId",
+          "subject",
+          "policy",
+          "submissionDigest"
+        ],
+        "type": "object"
       },
       "InputReviewRequestInclude": {
         "enum": [
@@ -3446,6 +3491,43 @@
         ],
         "type": "object"
       },
+      "ReviewAcceptance": {
+        "additionalProperties": false,
+        "description": "Admission metadata for either submission route. The recovery deadline\nbelongs to the creation receipt. Terminal retention starts at settlement.",
+        "properties": {
+          "accepted": {
+            "$ref": "#/components/schemas/ReviewRequestAccepted"
+          },
+          "availableUntil": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dueAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recoveryDeadline": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "createdAt",
+          "recoveryDeadline"
+        ],
+        "type": "object"
+      },
       "ReviewAccountabilityRecord": {
         "additionalProperties": false,
         "properties": {
@@ -5152,7 +5234,8 @@
           "changes-requested",
           "answered",
           "cancelled",
-          "superseded"
+          "superseded",
+          "expired"
         ],
         "type": "string"
       },
@@ -5282,7 +5365,7 @@
             "type": "string"
           },
           "status": {
-            "$ref": "#/components/schemas/ReviewResultStatus"
+            "$ref": "#/components/schemas/TimedReviewResultStatus"
           },
           "subject": {
             "$ref": "#/components/schemas/SubjectBinding"
@@ -7265,6 +7348,63 @@
           "subject"
         ],
         "type": "object"
+      },
+      "TimedReviewCreateRequest": {
+        "additionalProperties": false,
+        "description": "The original submission and its elapsed interval are a single identity.\nA separate route prevents an older provider accepting an untimed request.",
+        "properties": {
+          "expiresAfterSeconds": {
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ReviewCreateRequest"
+          }
+        },
+        "required": [
+          "request",
+          "expiresAfterSeconds"
+        ],
+        "type": "object"
+      },
+      "TimedReviewRequestAccepted": {
+        "additionalProperties": false,
+        "description": "Persist this entire binding before checking, closing or consuming the review.",
+        "properties": {
+          "accepted": {
+            "$ref": "#/components/schemas/InputReviewRequestAccepted"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dueAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "createdAt",
+          "dueAt"
+        ],
+        "type": "object"
+      },
+      "TimedReviewResultStatus": {
+        "anyOf": [
+          {
+            "enum": [
+              "expired"
+            ],
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewResultStatus"
+          }
+        ],
+        "description": "Untimed producers keep their closed set of statuses. On a timed request,\nHTTP 200 with status expired proves the deadline won. HTTP 410 never does."
       },
       "Url": {
         "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
@@ -16432,6 +16572,13 @@
             },
             "description": "Success",
             "headers": {
+              "Registry-Review-Expiry": {
+                "description": "The provider accepts immutable elapsed deadlines on this policy.",
+                "required": true,
+                "schema": {
+                  "const": "registry.review.expiry.v1"
+                }
+              },
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
@@ -17147,6 +17294,467 @@
         "summary": "Create or recover review request"
       }
     },
+    "/v1/review-requests/timed": {
+      "post": {
+        "description": "Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly.",
+        "operationId": "createOrRecoverTimedReviewRequest",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Retain this exact key and request bytes for explicit recovery.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimedReviewCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimedReviewRequestAccepted"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Registry-Review-Producer": {
+                "description": "Authenticated producer identity used to verify the timed submission digest.",
+                "required": true,
+                "schema": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimedReviewRequestAccepted"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Registry-Review-Producer": {
+                "description": "Authenticated producer identity used to verify the timed submission digest.",
+                "required": true,
+                "schema": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "Registry-Review-Validation-Path": {
+                "description": "Bounded value-free JSON path; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Review-Validation-Reason": {
+                "description": "Closed value-free validation category; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewDistinctApproverRequired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewInitiatorExcluded"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewSubmissionConflict"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewTaskNotHeld"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyExpired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: idempotency.expired, review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionFailed"
+                }
+              }
+            },
+            "description": "Problem: precondition.failed",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceCoverCycle"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceInvalidPeriod"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceOverlap"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceSelfCover"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewInitiatorRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: absence.cover-cycle, absence.invalid-period, absence.overlap, absence.self-cover, request.unprocessable, review.initiator-required",
+            "headers": {
+              "Registry-Review-Validation-Path": {
+                "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Review-Validation-Reason": {
+                "description": "Closed value-free validation category, always schema-mismatch for a request shape refusal; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionRequired"
+                }
+              }
+            },
+            "description": "Problem: precondition.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: service.unavailable, source.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create or recover timed review request"
+      }
+    },
     "/v1/review-requests/{requestId}": {
       "get": {
         "operationId": "getReviewRequest",
@@ -17465,6 +18073,310 @@
           }
         ],
         "summary": "Get review request"
+      }
+    },
+    "/v1/review-requests/{requestId}/acceptance": {
+      "get": {
+        "operationId": "getReviewAcceptance",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAcceptance"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemCursorExpired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: cursor.expired, review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: service.unavailable, source.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get review acceptance"
       }
     },
     "/v1/review-requests/{requestId}/asks/{askId}": {
@@ -18864,6 +19776,427 @@
         "summary": "Get review clocks"
       }
     },
+    "/v1/review-requests/{requestId}/expire": {
+      "post": {
+        "description": "Submit the entire original acceptance. Casework checks its clock under the request lock and returns the retained winner on every repeat. Only a 200 result with status expired proves timeout. The producer supplies no current time or status.",
+        "operationId": "settleReviewExpiry",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimedReviewRequestAccepted"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewResult"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "202": {
+            "description": "The review is open and its deadline has not arrived.",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewDistinctApproverRequired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewInitiatorExcluded"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "The exact timed binding is concealed or unknown. The response may also carry a problem document.",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            },
+            "x-registry-empty-answer": true
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewSubmissionConflict"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewTaskNotHeld"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyExpired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The result is no longer retained. This cannot establish the outcome. The response may also carry a problem document.",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            },
+            "x-registry-empty-answer": true
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionFailed"
+                }
+              }
+            },
+            "description": "Problem: precondition.failed",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceCoverCycle"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceInvalidPeriod"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceOverlap"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAbsenceSelfCover"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewInitiatorRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: absence.cover-cycle, absence.invalid-period, absence.overlap, absence.self-cover, request.unprocessable, review.initiator-required",
+            "headers": {
+              "Registry-Review-Validation-Path": {
+                "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Review-Validation-Reason": {
+                "description": "Closed value-free validation category, always schema-mismatch for a request shape refusal; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionRequired"
+                }
+              }
+            },
+            "description": "Problem: precondition.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: service.unavailable, source.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Settle review expiry"
+      }
+    },
     "/v1/review-requests/{requestId}/history": {
       "get": {
         "operationId": "getReviewHistory",
@@ -19861,7 +21194,7 @@
                 }
               }
             },
-            "description": "The review result has expired. The response may also carry a problem document.",
+            "description": "The result is no longer retained. This cannot establish the outcome. The response may also carry a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
