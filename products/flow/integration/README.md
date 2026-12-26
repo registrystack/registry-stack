@@ -118,3 +118,13 @@ Run `python3 publication.py` to check both permit document types with the
 Render CLI and read their PDFs with `pdftotext`. It also checks rejection
 of extra contact data, excess capacity and overlong conditions. This test
 exercises the templates in isolation. It does not issue or deliver a permit.
+
+## Timed permits
+
+Run `python3 hosted.py permits --timed` to exercise the same six outcomes
+with the separate 720-hour package. It requires the Casework expiry
+capability, the correct provider export and an authenticated acceptance
+with exactly that interval. An early attempt to settle must stay pending.
+After the decision, repeating settlement must preserve the result, subject,
+policy, request and original submission digest. This test completes the
+decisions before the deadline. It does not demonstrate expiry.

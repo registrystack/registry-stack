@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drive the untimed permit from a counter submission to a real owner readback."""
+"""Drive the permit from a counter submission to a real owner readback."""
 
 import time
+from datetime import datetime, timedelta
 
 from delivery import PRIVATE, reject_leaks
 from permits import DAY, VENUE, counter_action, read_application
@@ -31,7 +32,16 @@ def inspection(service):
     return [row.get("data", row) for row in items]
 
 
-def review(service, host, admission, record, band, reason, policy):
+def deadline(receipt, request, policy, subject):
+    accepted = receipt["accepted"]
+    assert accepted["requestId"] == request and accepted["subject"] == subject
+    assert accepted["policy"] == policy and accepted["submissionDigest"]
+    start, due = (datetime.fromisoformat(receipt[k]) for k in ("createdAt", "dueAt"))
+    assert start.tzinfo and due.tzinfo and due - start == timedelta(hours=720)
+    return {key: receipt[key] for key in ("accepted", "createdAt", "dueAt")}
+
+
+def review(service, host, admission, record, band, reason, policy, *, timed=False):
     end = time.monotonic() + 90
     while not (tasks := pending(service)):
         if time.monotonic() >= end:
@@ -54,6 +64,13 @@ def review(service, host, admission, record, band, reason, policy):
     subject = evidence["subject"]
     assert (subject["id"], subject["source"], subject["type"], subject["version"]) == (
         record, "events", "application", "2")
+    if timed:
+        base = "/v1/review-requests/" + request
+        receipt = service.request("casework", base + "/acceptance", "permit-worker")[1]
+        binding = deadline(receipt, request, policy, subject)
+        service.request("casework", base + "/expire", "permit-worker", method="POST",
+                        body=binding, expected=(202,))
+        service.request("casework", result_path, "permit-worker", expected=(202,))
     check_context(evidence["context"]["snapshot"], band)
     reject_leaks(evidence, "socialLevel", "submitterIssuer", "submitterSubject")
     decision = (dict(type="approve", outcome="approved") if reason is None else
@@ -67,12 +84,24 @@ def review(service, host, admission, record, band, reason, policy):
     assert result["subject"] == subject and result["policy"] == policy and result["requestId"] == request
     assert result["status"] == result["outcome"] == decision["outcome"]
     assert result.get("publicReason") == reason
+    if timed:
+        again = service.request("casework", base + "/acceptance", "permit-worker")[1]
+        assert binding == deadline(again, request, policy, subject)
+        assert result["submissionDigest"] == binding["accepted"]["submissionDigest"]
+        parse = datetime.fromisoformat
+        assert parse(binding["createdAt"]) <= parse(result["completedAt"]) < parse(binding["dueAt"])
+        assert service.request("casework", base + "/expire", "permit-worker", method="POST",
+                               body=binding)[1] == result
+        print("Owner interval", binding["createdAt"], binding["dueAt"], result["completedAt"])
     reject_leaks(result, PRIVATE)
     print("Casework readback", request, result["resultId"], result["submissionDigest"], flush=True)
     return result
 
 
-def exercise_permits(host, service, committed_record, policy):
+def exercise_permits(host, service, committed_record, policy, *, timed=False):
+    if timed:
+        _, _, headers = service.request("casework", "/v1/review-policies/" + policy["id"], "permit-worker")
+        assert headers.get_all("registry-review-expiry") == ["registry.review.expiry.v1"]
     assert read(service.source / "dev.yaml")["issuer"] == "https://identity.municipal.example.test"
     staff_queue(service, "permits", "permit-office", ["staff", "relief"])
     assert not inspection(service)
@@ -103,7 +132,7 @@ def exercise_permits(host, service, committed_record, policy):
         admission = host.admitted(reference)
         result = None
         if band:
-            result = review(service, host, admission, record, band, reason, policy)
+            result = review(service, host, admission, record, band, reason, policy, timed=timed)
         final = host.completed(admission, expected, reference)
         reject_leaks(final, VENUE, DAY, PRIVATE, "socialLevel")
         rows = inspection(service)

@@ -28,6 +28,8 @@ from receiver import receiver, wait_for
 from services import database, exchange, launch, STACK
 
 PERMIT = "sha256:60443564b5ab9333ca8c3df8cd6dbf4c98faa8acd8f82757154df81daa8bf5bc"
+TIMED = "sha256:86147826c80e58628e273c7f16cc6b51737d628e1319a1f4b715733f59efcd48"
+TIMED_OFFICES = "sha256:40feb1d77cee5f5342cbff5bf2efee9c364178a39487c0027e17cda66aed2b82"
 PINS = {
     "breg.events": "sha256:c35ff15e288ec7bd396fd4e6f6b6e897bdc4c2199f204c389ce6739df78a5aa0",
     "casework.municipal": "sha256:7811388f4ba0663bfd9c05d2c26d261e11fd16cf892004beb01690d10978a52b",
@@ -43,8 +45,12 @@ PROJECTS = {
 ISSUER = "https://issuer.example/flow"
 
 
-def permit_digest(value):
-    if value != PERMIT:
+def permit_export(identity, timed):
+    return TIMED_OFFICES if timed and identity == "casework.municipal" else PINS[identity]
+
+
+def permit_digest(value, *, timed=False):
+    if value != (TIMED if timed else PERMIT):
         raise ValueError("unexpected permit package")
 
 
@@ -150,7 +156,7 @@ def grant(profile, service_role, secret):
                 attemptTimeoutMilliseconds=5000)
 
 
-def installation(variant, service, project, env, recipient_port):
+def installation(variant, service, project, env, recipient_port, *, timed=False):
     hook = None
     roles = {"flow-operator": role(flow=["inspect"])}
     providers = {}
@@ -170,7 +176,7 @@ def installation(variant, service, project, env, recipient_port):
             from certificate_runs import EXPORTS
             if digest != "sha256:" + EXPORTS[identity]:
                 raise ValueError("unexpected certificate provider export")
-        if variant == "permits" and PINS[identity] != digest:
+        if variant == "permits" and permit_export(identity, timed) != digest:
             raise ValueError("unexpected permit provider export")
         ref = alias.upper() + "_EXPORT"
         env[ref] = raw.decode()
@@ -363,7 +369,7 @@ def exercise(args):
             env["NOTIFY_TOKEN"] = secrets.token_hex(32)
             port = stack.enter_context(receiver(box, env["NOTIFY_TOKEN"], 86400))
             env["RECIPIENT_ORIGIN"] = f"http://127.0.0.1:{port}"
-        project = STACK / "products/flow" / PROJECTS[variant]
+        project = STACK / "products/flow" / ("examples/permit-timed" if args.timed else PROJECTS[variant])
         report = run([args.flow_bin_dir / "flow", "build", project, "--output", root / "package",
                       "--format", "json"], env)
         assert report["ok"]
@@ -371,7 +377,7 @@ def exercise(args):
         if args.expected_digest and args.expected_digest != digest:
             raise ValueError("expected package digest did not match")
         if variant == "permits":
-            permit_digest(digest)
+            permit_digest(digest, timed=args.timed)
         elif variant == "documents":
             from certificate_runs import PACKAGE
             if digest != PACKAGE:
@@ -380,7 +386,7 @@ def exercise(args):
         if variant == "documents":
             from verifier import verified_store
             verdicts = stack.enter_context(verified_store(service, root))
-        config, roles, hook = installation(variant, service, project, env, port)
+        config, roles, hook = installation(variant, service, project, env, port, timed=args.timed)
         settings = runtime(root, digest, address)
         if args.recovery:
             from permit_loss import lose_replies
@@ -413,7 +419,7 @@ def exercise(args):
             exercise_loss(host, service, db, loss, committed_record, POLICY)
         elif variant == "permits":
             from permit_runs import exercise_permits
-            exercise_permits(host, service, committed_record, POLICY)
+            exercise_permits(host, service, committed_record, POLICY, timed=args.timed)
         elif variant == "documents":
             from certificate_runs import exercise_documents
             exercise_documents(host, service, ISSUER, verdicts)
@@ -432,7 +438,10 @@ if __name__ == "__main__":
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
     parser.add_argument("--recovery", action="store_true", help="Lose two permit responses and race withdrawal")
+    parser.add_argument("--timed", action="store_true", help="Require the 720-hour permit package")
     arguments = parser.parse_args()
+    if arguments.timed and (arguments.variant != "permits" or arguments.recovery):
+        parser.error("timed requires permits without recovery")
     if arguments.recovery and arguments.variant != "permits":
         parser.error("recovery requires permits")
     if arguments.replay and arguments.variant not in ("move", "submission"):
