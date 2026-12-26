@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use binding::proof;
+use registry_flow_delivery::{
+    delivery::{Approval, Refusal},
+    documents::{AccessRequest, ContentRef, Grant, Ready, Render, Reservation, Status},
+    notices::{Notice, Progress},
+};
+use registry_messaging_client::MessageStatus;
+use registry_review_protocol::ReviewCreateRequest;
+
+pub(super) enum Command<'a> {
+    Review(Box<ReviewCreateRequest>),
+    Render(Render<'a>),
+    Store(Render<'a>, Box<Reservation>),
+    Grant(Box<AccessRequest>),
+    Message(Box<Message>),
+}
+
+pub(super) enum Message {
+    Ready(Approval, Box<Grant>),
+    Refused(Refusal),
+}
+
+impl Message {
+    fn notice<'a>(&'a self, owner: &DocumentOwner, r: &Invocation) -> Result<Notice<'a>> {
+        let run = r.run.to_string();
+        let effect = owner.effect(&run, &r.operation_key, NOTICE)?;
+        match self {
+            Self::Ready(approval, grant) => owner.ready.ready(effect, approval, grant),
+            Self::Refused(refusal) => owner.refused.refusal(effect, refusal),
+        }
+        .map_err(failure)
+    }
+}
+
+impl Command<'_> {
+    pub(super) fn digest(&self, owner: &DocumentOwner, r: &Invocation) -> Result<String> {
+        let value = match self {
+            Self::Review(submission) => {
+                return Ok(owner.office.digest(submission)?.as_str().into())
+            }
+            Self::Render(cmd) => cmd.digest(),
+            Self::Store(_, cmd) => cmd.digest(),
+            Self::Grant(cmd) => cmd.digest(),
+            Self::Message(message) => return Ok(message.notice(owner, r)?.digest().into()),
+        };
+        Ok(value.into())
+    }
+}
+
+fn content_output(render: &Render<'_>, content: &ContentRef) -> Value {
+    json!({"status":"rendered","content":render.key(),"digest":content.digest(),
+        "length":content.length(),"mediaType":"pdf"})
+}
+
+fn ready_output(ready: &Ready) -> Value {
+    json!({"status":"ready","document":ready.document(),"version":ready.version()})
+}
+
+fn grant_output(grant: &Grant) -> Result<Value> {
+    Ok(json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?}))
+}
+
+fn check_call(
+    r: &Invocation,
+    mut settings: Value,
+    values: Value,
+    predecessors: usize,
+) -> Result<()> {
+    settings["step"] = json!(r.step);
+    settings["operation"] = json!(r.operation);
+    settings["values"] = values;
+    require(
+        r.call == settings
+            && r.protected["steps"]
+                .as_object()
+                .is_some_and(|s| s.len() == predecessors),
+    )
+}
+
+fn check_message(
+    r: &Invocation,
+    template: &str,
+    version: &str,
+    values: Value,
+    prior: usize,
+) -> Result<()> {
+    check_call(
+        r,
+        json!({"sender":"counter","template":template,"version":version,
+        "locale":"en","evidence":"delivered"}),
+        values,
+        prior,
+    )
+}
+
+impl DocumentOwner {
+    pub(super) fn command<'a>(
+        &'a self,
+        r: &Invocation,
+        input: &Admission,
+        bound: &Bound,
+        contact: Recipient,
+    ) -> Result<Command<'a>> {
+        if r.operation == REVIEW {
+            input.check_review(r, &self.office)?;
+            let submission = self.office.submission(r, input, &r.operation_key)?;
+            return Ok(Command::Review(Box::new(submission)));
+        }
+        let (reviewed, decision) = self.reviewed(r, input, bound, contact)?;
+        let start = &input.start;
+        let approval = match reviewed {
+            Reviewed::Approved(approval) => approval,
+            Reviewed::Refused(refusal) => {
+                require(r.operation == NOTICE)?;
+                check_message(
+                    r,
+                    "refused",
+                    "1",
+                    json!({"contact":start.contact,
+                    "reason":decision["publicReason"]}),
+                    1,
+                )?;
+                return Ok(Command::Message(Box::new(Message::Refused(refusal))));
+            }
+        };
+        let run = r.run.to_string();
+        let effect = self.effect(&run, &r.operation_key, &r.operation)?;
+        if r.operation == RENDER {
+            check_call(
+                r,
+                json!({"template":"certificate","version":"2","documentType":"certificate"}),
+                json!({"issuedAt":decision["completedAt"],"name":start.name}),
+                1,
+            )?;
+            return self
+                .certificate
+                .prepare(effect, &approval)
+                .map(Command::Render)
+                .map_err(failure);
+        }
+        let make = proof::<ContentRef>(r, bound, RENDER)?;
+        let render = self
+            .certificate
+            .prepare(self.effect(&run, &make.trace.key, RENDER)?, &approval)
+            .map_err(failure)?;
+        let content = make.receipt;
+        render.validate_reference(&content).map_err(failure)?;
+        require(
+            render.digest() == make.trace.digest
+                && *make.output == content_output(&render, &content),
+        )?;
+        if r.operation == STORE {
+            check_call(
+                r,
+                json!({"policy":"issued_certificates","custodian":"office"}),
+                json!({"content":render.key(),"digest":content.digest(),"length":content.length(),"mediaType":"pdf"}),
+                2,
+            )?;
+            let reservation = self
+                .store
+                .prepare_reservation(effect, &approval, &content)
+                .map_err(failure)?;
+            return Ok(Command::Store(render, Box::new(reservation)));
+        }
+        let stored = proof::<Ready>(r, bound, STORE)?;
+        let reservation = self
+            .store
+            .prepare_reservation(
+                self.effect(&run, &stored.trace.key, STORE)?,
+                &approval,
+                &content,
+            )
+            .map_err(failure)?;
+        let ready = stored.receipt;
+        require(
+            ready.holds(&content)
+                && reservation.digest() == stored.trace.digest
+                && *stored.output == ready_output(&ready),
+        )?;
+        if r.operation == GRANT {
+            check_call(
+                r,
+                json!({"granteeKind":"human","expiryHours":"48"}),
+                json!({
+                "document":ready.document(),"version":ready.version(),"recipient":start.recipient}),
+                3,
+            )?;
+            let cmd = self
+                .store
+                .prepare_grant(effect, &approval, &ready)
+                .map_err(failure)?;
+            return Ok(Command::Grant(Box::new(cmd)));
+        }
+        require(r.operation == NOTICE)?;
+        let access = proof::<Grant>(r, bound, GRANT)?;
+        let grant_op = self
+            .store
+            .prepare_grant(
+                self.effect(&run, &access.trace.key, GRANT)?,
+                &approval,
+                &ready,
+            )
+            .map_err(failure)?;
+        require(
+            access.receipt.covers(&ready)
+                && grant_op.digest() == access.trace.digest
+                && *access.output == grant_output(&access.receipt)?,
+        )?;
+        check_message(
+            r,
+            "ready",
+            "2",
+            json!({"contact":start.contact,"document":ready.document()}),
+            4,
+        )?;
+        Ok(Command::Message(Box::new(Message::Ready(
+            approval,
+            Box::new(access.receipt),
+        ))))
+    }
+
+    pub(super) async fn dispatch(
+        &self,
+        r: &Invocation,
+        mode: Exchange,
+        accepted: Option<&Acceptance>,
+        trace: Trace,
+        command: Command<'_>,
+    ) -> Result<Observation> {
+        let db = self.database.protected_session().await?;
+        let journal = Handoff::new(&db);
+        match command {
+            Command::Render(render) => {
+                let bearer = token(&self.render_token).await?;
+                let content = journal
+                    .render(&render, &self.render, &bearer, mode)
+                    .await
+                    .map_err(failure)?;
+                let output = content_output(&render, &content);
+                Ok(trace.confirm(&content, output))
+            }
+            Command::Store(render, reservation) => {
+                let bearer = token(&self.store_token).await?;
+                let status = journal
+                    .store(
+                        &render,
+                        &reservation,
+                        &self.store,
+                        &bearer,
+                        mode,
+                        self.budget,
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(match status {
+                    Status::Ready(ready) => trace.confirm(&ready, ready_output(&ready)),
+                    Status::Rejected => trace.confirm(
+                        &json!({"reservation":reservation.key(),
+                        "upload":reservation.upload_key()}),
+                        json!({"status":"rejected"}),
+                    ),
+                    Status::Pending => Observation::Pending,
+                    Status::AwaitingContent => Observation::Unknown,
+                })
+            }
+            Command::Grant(cmd) => {
+                let bearer = token(&self.grant_token).await?;
+                let grant = journal
+                    .grant(&cmd, &self.store, &bearer, mode, self.budget)
+                    .await
+                    .map_err(failure)?;
+                Ok(trace.confirm(&grant, grant_output(&grant)?))
+            }
+            Command::Message(message) => {
+                let notice = message.notice(self, r)?;
+                let reader = match *message {
+                    Message::Ready(..) => Some(token(&self.grant_token).await?),
+                    Message::Refused(_) => None,
+                };
+                self.message(&journal, mode, accepted, trace, &notice, reader.as_ref())
+                    .await
+            }
+            Command::Review(_) => Err(Error::Invalid),
+        }
+    }
+
+    /// The queued receipt and the subsequent report are independent facts.
+    /// Retain both, including late delivery after access has been revoked.
+    async fn message(
+        &self,
+        journal: &Handoff<'_>,
+        mode: Exchange,
+        accepted: Option<&Acceptance>,
+        trace: Trace,
+        notice: &Notice<'_>,
+        reader: Option<&BearerToken>,
+    ) -> Result<Observation> {
+        let bearer = token(&self.message_token).await?;
+        let access = reader.map(|token| (&self.store, token));
+        if mode == Exchange::First {
+            journal
+                .attempt(&trace.key, &trace.digest, mode, self.budget)
+                .await
+                .map_err(failure)?;
+            journal
+                .attempt(notice.key(), notice.digest(), mode, self.budget)
+                .await
+                .map_err(failure)?;
+        }
+        let queued = self
+            .sender
+            .exchange(notice, &bearer, mode, access)
+            .await
+            .map_err(failure)?;
+        journal
+            .record(notice.key(), notice.digest(), &queued)
+            .await
+            .map_err(failure)?;
+        let observed = self
+            .sender
+            .observe(notice, &queued, &bearer, access)
+            .await
+            .map_err(failure)?;
+        let acknowledgement = Acceptance {
+            binding: json!({"trace":trace,"receipt":queued}),
+            created_at: observed.accepted_at,
+            due_at: None,
+            available_until: observed.expires_at,
+        };
+        require(accepted.is_none_or(|prior| *prior == acknowledgement))?;
+        let status = observed.status;
+        let terminal = matches!(
+            status,
+            MessageStatus::Delivered
+                | MessageStatus::Failed
+                | MessageStatus::Expired
+                | MessageStatus::Cancelled
+        );
+        let receipt = json!({"message":queued.id(),"status":status,"acceptedAt":observed.accepted_at,
+            "reportedAt":observed.reported_at});
+        if terminal {
+            journal
+                .record(&trace.key, &trace.digest, &receipt)
+                .await
+                .map_err(failure)?;
+        }
+        match observed.progress {
+            Progress::Confirmed
+                if status == MessageStatus::Delivered && observed.reported_at.is_some() =>
+            {
+                Ok(trace.confirm(
+                    &receipt,
+                    json!({"status":"delivered","message":queued.id()}),
+                ))
+            }
+            Progress::Waiting | Progress::InactiveGrant if !terminal => Ok(if accepted.is_none() {
+                Observation::Accepted(acknowledgement)
+            } else {
+                Observation::Pending
+            }),
+            Progress::InactiveGrant => Err(Error::Denied),
+            Progress::Unresolved => Ok(Observation::Unknown),
+            _ => Err(Error::Invalid),
+        }
+    }
+}
