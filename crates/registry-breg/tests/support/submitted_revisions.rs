@@ -444,3 +444,52 @@ async fn startup_accepts_the_immediate_approval_authority_and_rejects_unknown_bi
     );
     service.finish().await;
 }
+
+#[tokio::test]
+async fn attendance_requires_the_additional_projection_and_is_absent_from_the_notice() {
+    let source = include_bytes!(
+        "../../../../products/breg/examples/event-permits-cross-office/registry.yaml"
+    );
+    let service = Submission::start(source, "submissions", |service| service).await;
+    let clerk = service.client("counter", "clerk-8", "registry:events:file");
+    let worker = service.client("permit-worker", "permit-worker", "registry:events:read");
+    let draft = invoke(
+        &clerk,
+        "save_draft",
+        json!({"venue":"Library","day":"2027-05-04"}),
+    )
+    .await;
+    let id = draft.results()["application"]
+        .record_identifier()
+        .to_string();
+    invoke(
+        &clerk,
+        "submit_application",
+        json!({"applicationId":id,"venue":"Library","day":"2027-05-04","socialLevel":3,"attendance":240}),
+    )
+    .await;
+    let options = |profile: &str| {
+        BRegRecordOptions::default()
+            .access_profile(profile)
+            .unwrap()
+    };
+    let ordinary = worker
+        .get_record("applications", &id, &options("permit_review"))
+        .await
+        .unwrap()
+        .value
+        .data;
+    let mut extended = worker
+        .get_record("applications", &id, &options("permit_review_attendance"))
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(extended.domain_data.remove("attendance"), Some(json!(240)));
+    assert_eq!(extended, ordinary);
+    let events = service.fixture.committed_events().await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["values"], json!({"replaces-revision": null}));
+    assert!(!events[0].data.to_string().contains("attendance"));
+    service.finish().await;
+}

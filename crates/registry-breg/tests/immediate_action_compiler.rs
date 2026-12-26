@@ -1299,3 +1299,48 @@ fn required_answers_are_explicit_distinct_policy_ids() {
     assert!(names.contains("first") && names.contains("second"));
     assert_eq!(names.len(), 2);
 }
+
+#[test]
+fn a_separate_permit_version_binds_attendance_and_both_answers() {
+    use registry_breg::contract::{ComparisonOperator, ConstraintSource};
+    let source =
+        include_bytes!("../../../products/breg/examples/event-permits-cross-office/registry.yaml");
+    let project = registry_breg::parse_project_yaml(source).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let actions = &registry.actions().actions;
+    let issue = actions
+        .iter()
+        .find(|action| action.id == "issue_permit")
+        .unwrap();
+    assert!(issue.condition_route.is_some());
+    let guard = issue.approval.as_ref().unwrap();
+    assert_eq!(guard.policy.id, "street_event");
+    assert_eq!(guard.policy.version.as_deref(), Some("2"));
+    assert_eq!(
+        guard
+            .required_answers
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fire_safety", "public_places"]
+    );
+    assert!(guard.subject_fields.contains("attendance"));
+    assert_eq!(guard.subject_fields, guard.context_fields);
+    for field in ["site", "access", "capacity", "conditions", "band"] {
+        assert!(guard.context_inputs.contains(field));
+        assert!(issue
+            .inputs
+            .iter()
+            .any(|item| item.id == field && item.required));
+    }
+    assert!(!issue.inputs.iter().any(|item| item.id == "attendance"));
+    let application = &registry.entities()["application"];
+    assert!(matches!(
+        &application.constraints["safe-attendance"],
+        ConstraintSource::Compare { left, operator: ComparisonOperator::LessThanOrEqual, right, .. }
+            if left == "attendance" && right == "approved-capacity"
+    ));
+    let delivery = &registry.event_deliveries().deliveries[0];
+    assert_eq!(delivery.event_id, "application_submitted");
+    assert_eq!(delivery.projection_fields, ["replaces-revision"]);
+}
