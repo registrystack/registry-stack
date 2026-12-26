@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_flow::{DocumentStart as Start, VerifiedCaller as Caller};
 use registry_platform_yaml::{Digest, ExternalId};
 use serde::de::DeserializeOwned;
 
@@ -27,22 +28,6 @@ pub(super) fn digest(value: &impl Serialize) -> Result<String> {
     let bytes = registry_platform_canonical_json::canonicalize_json(&serde_json::to_value(value)?)
         .map_err(|_| Error::Invalid)?;
     Ok(registry_platform_config::sha256_uri(&bytes))
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Caller {
-    pub issuer: String,
-    pub subject: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Start {
-    pub application: String,
-    pub name: String,
-    pub recipient: String,
-    pub contact: String,
 }
 
 #[derive(Serialize)]
@@ -80,10 +65,7 @@ impl Admission {
             .all(|v| v.trim() == v && ExternalId::new(v).is_ok())
                 && !start.name.trim().is_empty()
                 && start.name.chars().count() <= 128
-                && !start.name.chars().any(char::is_control)
-                && !start.contact.contains('@')
-                && !start.contact.starts_with('+')
-                && !start.contact.chars().all(|c| c.is_ascii_digit()),
+                && !start.name.chars().any(char::is_control),
         )?;
         Ok(Self { caller, start })
     }
@@ -180,6 +162,9 @@ pub(super) fn proof<'a, T: DeserializeOwned>(
             && &trace.bound == bound
             && Digest::new(&trace.key).is_ok()
             && trace.key != r.operation_key
+            && entry
+                .get("operationKey")
+                .is_none_or(|key| key.as_str() == Some(trace.key.as_str()))
             && entry["output"].is_object()
             && (op == REVIEW || entry["acceptance"].is_null()),
     )?;

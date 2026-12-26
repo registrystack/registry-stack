@@ -56,6 +56,16 @@ fn checked_projection_requires_original_caller_and_no_additional_payload() {
     changed.call["policy"] = json!("other");
     assert!(input.check_review(&changed, &office()).is_err());
     changed = original.clone();
+    for raw in [
+        "tel:12345",
+        "sms:12345",
+        "mailto:example",
+        "https://example.test",
+    ] {
+        changed.protected["start"]["contact"] = json!(raw);
+        assert!(Admission::read(&changed).is_err());
+    }
+    changed = original.clone();
     changed.protected["start"]["phone"] = json!("redacted");
     assert!(Admission::read(&changed).is_err());
 }
@@ -150,4 +160,207 @@ fn terminal_decision_is_bound_to_the_exact_untimed_receipt() {
     assert!(refused.1.get("receipt").is_none());
     result.public_reason = None;
     assert!(review::decision(&receipt, &result).is_err());
+}
+
+struct NoAuthority;
+#[async_trait]
+impl TokenProvider for NoAuthority {
+    async fn bearer_token(
+        &self,
+    ) -> std::result::Result<BearerToken, registry_platform_httputil::client::TokenError> {
+        panic!("invalid or unprepared work must not ask for a product credential")
+    }
+}
+
+struct Directory(std::sync::atomic::AtomicBool);
+
+#[async_trait]
+impl DocumentContacts for Directory {
+    async fn resolve(
+        &self,
+        issuer: &str,
+        subject: &str,
+        application: &str,
+        recipient: &str,
+        contact: &str,
+    ) -> Result<Recipient> {
+        if (issuer, subject, application, recipient, contact)
+            != (
+                "https://identity.example.test",
+                "applicant",
+                "certificate-9:v1",
+                "reader-a",
+                "contact:2",
+            )
+        {
+            return Err(Error::Denied);
+        }
+        let changed = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(Recipient::Phone(
+            if changed {
+                "+15555550101"
+            } else {
+                "+15555550100"
+            }
+            .into(),
+        ))
+    }
+}
+
+async fn installation(contacts: Arc<Directory>) -> DocumentOwner {
+    use registry_documents_client::{DocumentsClient, DocumentsClientConfig};
+    use registry_platform_httputil::PeerPolicy;
+    use registry_render_client::{RenderClient, RenderClientConfig};
+
+    let peer = PeerPolicy::AcceptDevelopmentPeer;
+    let url = || url::Url::parse("http://127.0.0.1:38010/").unwrap();
+    let o = office();
+    let hash = registry_platform_config::sha256_uri(b"fixture");
+    let config = DocumentInstallation {
+        database: Arc::new(
+            Database::local("postgresql://flow@127.0.0.1:38011/certificates")
+                .await
+                .unwrap(),
+        ),
+        institution: "city".into(),
+        office_url: url(),
+        office_peer: peer,
+        office_token: Arc::new(NoAuthority),
+        office_policy: o.policy,
+        producer_id: o.producer_id,
+        producer_profile: o.profile,
+        source: o.source,
+        render: RenderClient::new(RenderClientConfig::new(url().to_string()), peer).unwrap(),
+        documents: DocumentsClient::new(DocumentsClientConfig::new(url(), peer)).unwrap(),
+        messaging: registry_messaging_client::MessagingClientConfig::new(url(), peer),
+        render_token: Arc::new(NoAuthority),
+        store_token: Arc::new(NoAuthority),
+        grant_token: Arc::new(NoAuthority),
+        message_token: Arc::new(NoAuthority),
+        policy: serde_json::from_value(
+            json!({"id":"issued_certificates","version":"1","digest":hash}),
+        )
+        .unwrap(),
+        render_package_digest: hash,
+        custodian: "office".into(),
+        contacts,
+        review_step: o.step,
+        budget_seconds: 3600,
+    };
+    DocumentOwner::install(config).unwrap()
+}
+
+#[tokio::test]
+async fn replay_rejects_changed_contact_and_operation_before_credential_use() {
+    let directory = Arc::new(Directory(false.into()));
+    let owner = installation(directory.clone()).await;
+    let mut r = request();
+    assert!(matches!(
+        owner.observe(&r, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+    assert!(owner.permits(&r).await);
+    let saved = owner.prepare(&r).await.unwrap().unwrap();
+    for secret in [
+        "applicant",
+        "reader-a",
+        "contact:2",
+        "15555550100",
+        "Ada Example",
+    ] {
+        assert!(!saved.to_string().contains(secret));
+    }
+    r.protected["prepared"] = saved;
+    assert!(owner.permits(&r).await);
+    let mut changed = r.clone();
+    changed.operation_key = registry_platform_config::sha256_uri(b"new");
+    assert!(matches!(
+        owner.observe(&changed, Mode::Lookup, None).await,
+        Observation::Invalid
+    ));
+    changed = r.clone();
+    changed.protected["start"]["recipient"] = json!("reader-b");
+    assert!(matches!(
+        owner.observe(&changed, Mode::Lookup, None).await,
+        Observation::Denied
+    ));
+    directory.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!owner.permits(&r).await);
+    assert!(matches!(
+        owner.observe(&r, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+}
+
+#[tokio::test]
+async fn refusal_is_the_only_allowed_message_and_cannot_enable_rendering() {
+    let owner = installation(Arc::new(Directory(false.into()))).await;
+    let mut r = request();
+    let trace = owner.prepare(&r).await.unwrap().unwrap();
+    let sub = owner
+        .office
+        .submission(&r, &Admission::read(&r).unwrap(), &r.operation_key)
+        .unwrap();
+    let now = chrono::Utc::now();
+    let request_id = Uuid::new_v4();
+    let receipt = ReviewAcceptance {
+        accepted: registry_review_protocol::ReviewRequestAccepted {
+            request_id,
+            policy: owner.office.policy.clone(),
+            submission_digest: owner.office.digest(&sub).unwrap(),
+            subject: sub.subject,
+        },
+        created_at: now,
+        due_at: None,
+        recovery_deadline: now + TimeDelta::days(1),
+        available_until: None,
+    };
+    let accepted = Acceptance {
+        binding: json!({"trace":trace,"receipt":receipt}),
+        created_at: now,
+        due_at: None,
+        available_until: receipt.recovery_deadline,
+    };
+    let result = ReviewResult {
+        request_id,
+        result_id: Uuid::new_v4(),
+        subject: receipt.accepted.subject.clone(),
+        policy: receipt.accepted.policy.clone(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        status: ReviewResultStatus::Rejected,
+        outcome: Some("rejected".into()),
+        public_reason: Some("Incorrect name".into()),
+        result: None,
+        completed_at: now + TimeDelta::minutes(1),
+        available_until: now + TimeDelta::days(1),
+    };
+    let (_, output) = review::decision(&receipt, &result).unwrap();
+    r.protected["steps"]["review"] = json!({"operation":REVIEW,"operationKey":r.operation_key,
+        "evidence":{"trace":trace,"receipt":result},"acceptance":accepted,"output":output});
+    r.step = "reason".into();
+    r.operation = NOTICE.into();
+    r.destination = "messaging.counter".into();
+    r.operation_key = registry_platform_config::sha256_uri(b"notice");
+    r.call = json!({"step":"reason","operation":NOTICE,"sender":"counter","template":"refused",
+        "version":"1","locale":"en","evidence":"delivered",
+        "values":{"contact":"contact:2","reason":"Incorrect name"}});
+    let saved = owner.prepare(&r).await.unwrap().unwrap();
+    assert!(!saved.to_string().contains("Incorrect name"));
+    let mut changed = r.clone();
+    changed.protected["steps"]["review"]["operationKey"] =
+        json!(registry_platform_config::sha256_uri(b"other"));
+    assert!(owner.prepare(&changed).await.is_err());
+    changed = r.clone();
+    changed.call["values"]["reason"] = json!("Private reason");
+    assert!(owner.prepare(&changed).await.is_err());
+    changed = r.clone();
+    changed.call["evidence"] = json!("accepted");
+    assert!(owner.prepare(&changed).await.is_err());
+    r.step = "make".into();
+    r.operation = RENDER.into();
+    r.destination = "render.certificates".into();
+    r.operation_key = registry_platform_config::sha256_uri(b"make");
+    r.call = json!({"step":"make","operation":RENDER,"template":"certificate","version":"2",
+        "documentType":"certificate","values":{"name":"Ada Example","issuedAt":result.completed_at}});
+    assert!(owner.prepare(&r).await.is_err());
 }
