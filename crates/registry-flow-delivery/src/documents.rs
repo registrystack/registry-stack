@@ -371,7 +371,11 @@ impl Grant {
     }
     pub(crate) fn matches(&self, approval: &Approval) -> bool {
         self.ready.subject == approval.identity
-            && self.receipt.grantee.subject == approval.application.target.grantee
+            && approval
+                .application
+                .target
+                .selected()
+                .is_ok_and(|address| self.receipt.grantee.subject == address.grantee)
             && self.receipt.grantee.kind == ActorKind::Human
             && self.receipt.document_id == self.document()
             && self.receipt.version_id == self.version()
@@ -585,7 +589,7 @@ impl Store {
         let request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
-                subject: approval.application.target.grantee.clone(),
+                subject: approval.application.target.selected()?.grantee.clone(),
                 kind: ActorKind::Human,
             },
             expiry_hours: Some(self.expiry_hours),

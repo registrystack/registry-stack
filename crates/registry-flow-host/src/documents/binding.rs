@@ -10,7 +10,7 @@ pub(super) const STORE: &str = "store.reserve_and_upload";
 pub(super) const GRANT: &str = "store.grant";
 pub(super) const NOTICE: &str = "notices.send";
 
-fn destination(operation: &str) -> Result<&'static str> {
+pub(super) fn destination(operation: &str) -> Result<&'static str> {
     match operation {
         REVIEW => Ok("casework.municipal"),
         RENDER => Ok("render.certificates"),
@@ -176,7 +176,7 @@ pub(super) fn proof<'a, T: DeserializeOwned>(
     })
 }
 
-impl DocumentOwner {
+impl Delivery {
     pub(super) fn effect<'a>(
         &'a self,
         run: &'a str,

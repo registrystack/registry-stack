@@ -120,13 +120,14 @@ impl Template {
         } else {
             Channel::Sms
         };
-        if channel != application.target.contact.channel() {
+        let address = application.target.selected()?;
+        if channel != address.contact.channel() {
             return Err(Failure::Binding);
         }
         let key = effect.key("message")?;
         let request = SubmitMessageRequest {
             sender_profile: self.sender.to_string(),
-            to: application.target.contact.clone(),
+            to: address.contact.clone(),
             template: Some(self.template.clone()),
             locale: Some(self.locale.to_string()),
             data: Some(data),

@@ -43,23 +43,77 @@ impl Origin {
     }
 }
 
-/// One original, validated grantee and one approved contact. Neither one
-/// can be supplied again when preparing a message.
+/// A contact is resolved only by the installed directory.
 #[derive(Serialize)]
-pub struct Target {
+pub(crate) struct Address {
     pub(crate) grantee: ExternalId,
     pub(crate) contact: Recipient,
 }
+
+/// The direct case keeps its original serialized binding. A counter
+/// operation can narrow an approved directory only at the grant or notice
+/// boundary. Earlier content is bound to the entire authorized set.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Audience {
+    Direct(Address),
+    Directory {
+        readers: BTreeMap<String, Address>,
+        #[serde(skip)]
+        selected: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct Target(Audience);
 
 impl Target {
     pub fn new(subject: &str, contact: Recipient) -> Result<Self, Failure> {
         if !contact.is_well_formed() {
             return Err(Failure::Binding);
         }
-        Ok(Self {
+        Ok(Self(Audience::Direct(Address {
             grantee: identifier(subject)?,
             contact,
-        })
+        })))
+    }
+
+    pub fn directory(
+        choices: BTreeMap<String, Target>,
+        selected: Option<&str>,
+    ) -> Result<Self, Failure> {
+        if choices.is_empty() || selected.is_some_and(|name| !choices.contains_key(name)) {
+            return Err(Failure::Denied);
+        }
+        let mut readers = BTreeMap::new();
+        for (key, Target(audience)) in choices {
+            local(&key)?;
+            let Audience::Direct(address) = audience else {
+                return Err(Failure::Binding);
+            };
+            if readers
+                .values()
+                .any(|reader: &Address| reader.grantee == address.grantee)
+            {
+                return Err(Failure::Binding);
+            }
+            readers.insert(key, address);
+        }
+        Ok(Self(Audience::Directory {
+            readers,
+            selected: selected.map(str::to_owned),
+        }))
+    }
+
+    pub(crate) fn selected(&self) -> Result<&Address, Failure> {
+        match &self.0 {
+            Audience::Direct(address) => Ok(address),
+            Audience::Directory { readers, selected } => selected
+                .as_ref()
+                .and_then(|name| readers.get(name))
+                .ok_or(Failure::Denied),
+        }
     }
 }
 

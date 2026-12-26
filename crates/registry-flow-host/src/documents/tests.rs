@@ -4,6 +4,9 @@ use super::*;
 use registry_review_protocol::{ContentDigest, PolicyBinding, ReviewResultStatus};
 use uuid::Uuid;
 
+#[path = "publication_tests.rs"]
+mod publication;
+
 fn request() -> Invocation {
     Invocation {
         run: Uuid::new_v4(),

@@ -23,7 +23,7 @@ pub(super) enum Message {
 }
 
 impl Message {
-    fn notice<'a>(&'a self, owner: &DocumentOwner, r: &Invocation) -> Result<Notice<'a>> {
+    fn notice<'a>(&'a self, owner: &Delivery, r: &Invocation) -> Result<Notice<'a>> {
         let run = r.run.to_string();
         let effect = owner.effect(&run, &r.operation_key, NOTICE)?;
         match self {
@@ -35,11 +35,9 @@ impl Message {
 }
 
 impl Command<'_> {
-    pub(super) fn digest(&self, owner: &DocumentOwner, r: &Invocation) -> Result<String> {
+    pub(super) fn digest(&self, owner: &Delivery, r: &Invocation) -> Result<String> {
         let value = match self {
-            Self::Review(submission) => {
-                return Ok(owner.office.digest(submission)?.as_str().into())
-            }
+            Self::Review(_) => return Err(Error::Invalid),
             Self::Render(cmd) => cmd.digest(),
             Self::Store(_, cmd) => cmd.digest(),
             Self::Grant(cmd) => cmd.digest(),
@@ -62,7 +60,7 @@ fn grant_output(grant: &Grant) -> Result<Value> {
     Ok(json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?}))
 }
 
-fn check_call(
+pub(super) fn check_call(
     r: &Invocation,
     mut settings: Value,
     values: Value,
@@ -73,26 +71,37 @@ fn check_call(
     settings["values"] = values;
     require(
         r.call == settings
-            && r.protected["steps"]
-                .as_object()
-                .is_some_and(|s| s.len() == predecessors),
+            && r.protected["steps"].as_object().is_some_and(|s| {
+                if r.protected.get("producer").is_none() {
+                    return s.len() == predecessors;
+                }
+                s.values()
+                    .filter(|v| {
+                        matches!(
+                            v["operation"].as_str(),
+                            Some(REVIEW | RENDER | STORE | GRANT | NOTICE)
+                        )
+                    })
+                    .count()
+                    == predecessors
+            }),
     )
 }
 
-fn check_message(
+pub(super) fn check_message(
     r: &Invocation,
     template: &str,
     version: &str,
     values: Value,
     prior: usize,
+    selector: Option<&str>,
 ) -> Result<()> {
-    check_call(
-        r,
-        json!({"sender":"counter","template":template,"version":version,
-        "locale":"en","evidence":"delivered"}),
-        values,
-        prior,
-    )
+    let mut settings = json!({"sender":"counter","template":template,"version":version,
+        "locale":"en","evidence":"delivered"});
+    if let Some(selector) = selector {
+        settings["selector"] = json!(selector);
+    }
+    check_call(r, settings, values, prior)
 }
 
 impl DocumentOwner {
@@ -121,12 +130,13 @@ impl DocumentOwner {
                     json!({"contact":start.contact,
                     "reason":decision["publicReason"]}),
                     1,
+                    None,
                 )?;
                 return Ok(Command::Message(Box::new(Message::Refused(refusal))));
             }
         };
         let run = r.run.to_string();
-        let effect = self.effect(&run, &r.operation_key, &r.operation)?;
+        let effect = self.delivery.effect(&run, &r.operation_key, &r.operation)?;
         if r.operation == RENDER {
             check_call(
                 r,
@@ -140,11 +150,55 @@ impl DocumentOwner {
                 .map(Command::Render)
                 .map_err(failure);
         }
+        self.delivery.custody(
+            r,
+            bound,
+            approval,
+            RecipientRoute::Applicant(start),
+            std::slice::from_ref(&self.certificate),
+        )
+    }
+}
+
+pub(super) enum RecipientRoute<'a> {
+    Applicant(&'a registry_flow::DocumentStart),
+    Counter {
+        application: &'a str,
+        selector: Option<&'a str>,
+    },
+}
+
+impl RecipientRoute<'_> {
+    pub(super) fn bound(&self, original: &Bound) -> Result<Bound> {
+        match self {
+            Self::Counter {
+                selector: Some(selector),
+                ..
+            } => digest(&(original, selector)),
+            _ => Ok(original.clone()),
+        }
+    }
+}
+
+impl Delivery {
+    pub(super) fn custody<'a>(
+        &'a self,
+        r: &Invocation,
+        bound: &Bound,
+        approval: Approval,
+        route: RecipientRoute<'_>,
+        templates: &'a [DocumentTemplate],
+    ) -> Result<Command<'a>> {
+        let run = r.run.to_string();
+        let effect = self.effect(&run, &r.operation_key, &r.operation)?;
         let make = proof::<ContentRef>(r, bound, RENDER)?;
-        let render = self
-            .certificate
-            .prepare(self.effect(&run, &make.trace.key, RENDER)?, &approval)
-            .map_err(failure)?;
+        let original = self.effect(&run, &make.trace.key, RENDER)?;
+        let mut matches = templates
+            .iter()
+            .filter_map(|template| template.prepare(original, &approval).ok())
+            .filter(|command| command.digest() == make.trace.digest);
+        let render = matches.next().ok_or(Error::Invalid)?;
+        require(matches.next().is_none())?;
         let content = make.receipt;
         render.validate_reference(&content).map_err(failure)?;
         require(
@@ -179,14 +233,28 @@ impl DocumentOwner {
                 && reservation.digest() == stored.trace.digest
                 && *stored.output == ready_output(&ready),
         )?;
+        let mut grant_settings = json!({"granteeKind":"human","expiryHours":"48"});
+        let mut grant_values = json!({"document":ready.document(),"version":ready.version()});
+        let mut notice_values = json!({"document":ready.document()});
+        let selector = match &route {
+            RecipientRoute::Applicant(start) => {
+                grant_values["recipient"] = json!(start.recipient);
+                notice_values["contact"] = json!(start.contact);
+                None
+            }
+            RecipientRoute::Counter {
+                application,
+                selector,
+            } => {
+                let selected = selector.ok_or(Error::Invalid)?;
+                grant_settings["selector"] = json!(selected);
+                grant_values["application"] = json!(application);
+                notice_values["application"] = json!(application);
+                Some(selected)
+            }
+        };
         if r.operation == GRANT {
-            check_call(
-                r,
-                json!({"granteeKind":"human","expiryHours":"48"}),
-                json!({
-                "document":ready.document(),"version":ready.version(),"recipient":start.recipient}),
-                3,
-            )?;
+            check_call(r, grant_settings, grant_values, 3)?;
             let cmd = self
                 .store
                 .prepare_grant(effect, &approval, &ready)
@@ -194,7 +262,7 @@ impl DocumentOwner {
             return Ok(Command::Grant(Box::new(cmd)));
         }
         require(r.operation == NOTICE)?;
-        let access = proof::<Grant>(r, bound, GRANT)?;
+        let access = proof::<Grant>(r, &route.bound(bound)?, GRANT)?;
         let grant_op = self
             .store
             .prepare_grant(
@@ -208,19 +276,15 @@ impl DocumentOwner {
                 && grant_op.digest() == access.trace.digest
                 && *access.output == grant_output(&access.receipt)?,
         )?;
-        check_message(
-            r,
-            "ready",
-            "2",
-            json!({"contact":start.contact,"document":ready.document()}),
-            4,
-        )?;
+        check_message(r, "ready", "2", notice_values, 4, selector)?;
         Ok(Command::Message(Box::new(Message::Ready(
             approval,
             Box::new(access.receipt),
         ))))
     }
+}
 
+impl Delivery {
     pub(super) async fn dispatch(
         &self,
         r: &Invocation,

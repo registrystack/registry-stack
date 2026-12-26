@@ -113,6 +113,72 @@ fn the_accepted_review_and_the_observed_decision_must_bind_the_same_projection_a
 }
 
 #[test]
+fn content_is_bound_to_the_authorized_directory_and_contact_requires_a_selection() {
+    let target = |selected, other: &str| {
+        Target::directory(
+            [
+                ("counter".to_string(), target()),
+                (
+                    "relief".to_string(),
+                    Target::new(other, Recipient::Phone("+15555550100".into())).unwrap(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            selected,
+        )
+    };
+    let original = |t| Application::new(scope(), origin(), t, [("name", json!("Ada"))]).unwrap();
+    let application = original(target(None, "reader-2").unwrap());
+    let binding = application.binding().unwrap();
+    let second = original(target(Some("relief"), "reader-2").unwrap());
+    assert_eq!(binding.as_str(), second.binding().unwrap().as_str());
+    assert!(target(Some("unknown"), "reader-2").is_err());
+    assert!(target(Some("counter"), "reader-1").is_err());
+    assert_ne!(
+        binding.as_str(),
+        original(target(None, "reader-3").unwrap())
+            .binding()
+            .unwrap()
+            .as_str()
+    );
+    let Reviewed::Refused(refused) = application
+        .resolve(
+            &binding,
+            &origin(),
+            completed_at(),
+            Decision::Refused("Missing details".into()),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let template = Template::new(
+        "counter",
+        "refused",
+        "1",
+        "en",
+        ResultKind::Refusal,
+        Transport::SmsReports,
+        Evidence::Delivered,
+    )
+    .unwrap();
+    assert!(template.refusal(scope(), &refused).is_err());
+    let Reviewed::Refused(selected) = second
+        .resolve(
+            &binding,
+            &origin(),
+            completed_at(),
+            Decision::Refused("Missing details".into()),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(template.refusal(scope(), &selected).is_ok());
+}
+
+#[test]
 fn renders_only_reviewed_fields_with_the_recorded_issue_time() {
     let identity = original().binding().unwrap();
     let Reviewed::Approved(approval) = original()
