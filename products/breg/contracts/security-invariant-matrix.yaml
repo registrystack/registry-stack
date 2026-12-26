@@ -711,3 +711,19 @@ invariants:
     refusal: "Refuse Apply without changing a Record."
     negativeId: BREG-NEG-348
     negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one}
+  - id: BREG-SEC-349
+    state: enforced
+    targetWave: W5
+    threat: "The service invoking an Action supplies a person's identity as if that person submitted the Record."
+    enforcementPoint: "immediate_actions/approval.rs checks writers of the protected fields. mutation/action/approval.rs takes the human identity only from the verified caller."
+    refusal: "Refuse a mixed or caller-supplied source at compile time, or a missing verified human identity before writing."
+    negativeId: BREG-NEG-349
+    negativeTest: {path: crates/registry-breg/tests/immediate_action_compiler.rs, name: submission_values_are_host_owned_and_restricted}
+  - id: BREG-SEC-350
+    state: enforced
+    targetWave: W5
+    threat: "A caller supplies a receipt without approval from the configured authority over this Record revision and snapshot."
+    enforcementPoint: "mutation/action/approval.rs reconstructs the accepted binding, reads the authoritative result outside the transaction and verifies the binding again with the Record locked."
+    refusal: "Leave the Record and all related effects unchanged if the binding or a fresh approved result cannot be established."
+    negativeId: BREG-NEG-350
+    negativeTest: {path: crates/registry-breg/tests/support/submitted_revisions.rs, name: an_unbound_review_cannot_authorize_an_immediate_action}

@@ -1130,7 +1130,11 @@ fn current_revision_refuses_a_function_plan_that_writes_an_existing_record() {
 
 fn submitted_record_source() -> serde_json::Value {
     let source = include_bytes!("../../../products/breg/examples/event-permits/registry.yaml");
-    serde_json::to_value(registry_breg::parse_project_yaml(source).unwrap()).unwrap()
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(source)
+        .unwrap()
+        .unwrap()
+        .to_json_value()
 }
 
 #[test]

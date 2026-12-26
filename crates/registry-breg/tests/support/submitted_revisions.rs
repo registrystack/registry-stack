@@ -27,6 +27,7 @@ const RESIDENTS: &[u8] =
     include_bytes!("../../../../products/breg/examples/residents/registry.yaml");
 const EVENTS: &[u8] =
     include_bytes!("../../../../products/breg/examples/event-permits/registry.yaml");
+const ISSUER: &str = "https://identity.municipal.example.test";
 const AUDIENCE: &str = "urn:breg:submissions";
 
 struct Submission {
@@ -50,7 +51,7 @@ impl Submission {
             ("permit-worker".to_owned(), ActorKind::Service),
             ("other-worker".to_owned(), ActorKind::Service),
         ]);
-        let mut verifier = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]);
+        let mut verifier = oidc_verifier_config(ISSUER.to_owned(), vec![AUDIENCE.to_owned()]);
         verifier.allowed_clients = clients.keys().cloned().collect();
         let jwks = Arc::new(JwksFetcher::new_with_fetch_url_policy(
             idp.jwks_uri(),
@@ -71,9 +72,9 @@ impl Submission {
     }
 
     fn client(&self, client: &str, person: &str, scope: &str) -> BaseRegistryClient {
-        let token = self
-            .idp
-            .mint_token(json!({"aud":AUDIENCE,"sub":person,"azp":client,"scope":scope}));
+        let token = self.idp.mint_token(
+            json!({"iss":ISSUER,"aud":AUDIENCE,"sub":person,"azp":client,"scope":scope}),
+        );
         let config =
             BaseRegistryClientConfig::new_without_peer_policy(self.http.base_url.parse().unwrap())
                 .with_maximum_mutation_retries(0);
@@ -248,7 +249,7 @@ async fn committed_submissions_capture_verified_identity_and_predecessor_once() 
     assert_eq!(initial.revision_id, "2");
     assert_eq!(initial.domain_data["status"], "submitted");
     assert_eq!(initial.domain_data["socialLevel"], 3);
-    assert_eq!(initial.domain_data["submitterIssuer"], service.idp.issuer());
+    assert_eq!(initial.domain_data["submitterIssuer"], ISSUER);
     assert_eq!(initial.domain_data["submitterSubject"], "clerk-8");
     assert_eq!(initial.domain_data["submitterClaim"], "sub");
     assert!(wrong.get_record("applications", &id, &view).await.is_err());
@@ -289,5 +290,73 @@ async fn committed_submissions_capture_verified_identity_and_predecessor_once() 
         assert!(!event.data.to_string().contains("social"));
     }
     assert_eq!(events[1].data["values"]["replaces-revision"], 2);
+    service.finish().await;
+}
+
+#[tokio::test]
+async fn an_unbound_review_cannot_authorize_an_immediate_action() {
+    let service = Submission::start(EVENTS, "submissions", |service| service).await;
+    let clerk = service.client("counter", "clerk-8", "registry:events:file");
+    let worker = service.client("permit-worker", "worker", "registry:events:issue");
+    let draft = invoke(
+        &clerk,
+        "save_draft",
+        json!({"venue":"East Hall","day":"2027-05-04"}),
+    )
+    .await;
+    let id = draft.results()["application"]
+        .record_identifier()
+        .to_string();
+    invoke(
+        &clerk,
+        "submit_application",
+        json!({"applicationId":id,"venue":"East Hall","day":"2027-05-04","socialLevel":3}),
+    )
+    .await;
+    let binding = worker
+        .registry_contract(Some("permit_issuer"))
+        .await
+        .unwrap()
+        .value
+        .select_action("issue_permit", "permit_issuer")
+        .unwrap();
+    let target = BRegActionTargetConditionsRequest::new(
+        &binding,
+        json!({"applicationId":id}).as_object().unwrap().clone(),
+    )
+    .unwrap();
+    let conditions = worker
+        .action_target_conditions(&binding, &target)
+        .await
+        .unwrap()
+        .value;
+    let inputs = json!({"applicationId":id,"band":"higher","approvalRequestId":Uuid::new_v4(),
+        "approvalResultId":Uuid::new_v4(),"approvalSubmission":"{}"});
+    let request = BRegActionInvocationRequest::new(
+        &binding,
+        inputs.as_object().unwrap().clone(),
+        Some(&conditions),
+    )
+    .unwrap();
+    let denied = worker
+        .invoke_action(&binding, &request, &key())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.status(), Some(503));
+    let after = clerk
+        .get_record(
+            "applications",
+            &id,
+            &BRegRecordOptions::default()
+                .access_profile("counter")
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(after.revision_id, "2");
+    assert_eq!(after.domain_data["status"], "submitted");
+    assert_eq!(service.fixture.committed_events().await.len(), 1);
     service.finish().await;
 }
