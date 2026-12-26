@@ -1076,3 +1076,153 @@ fn inspection_shows_actual_prerequisite_edges_and_the_finite_default_cases() {
     let unknown = Index::from([("read".to_owned(), json!({"status":"other"}))]);
     assert!(p.plan.advance(&e.process, &e.input, &unknown).is_err());
 }
+
+#[test]
+fn office_contract_checks_the_bound_subject_and_the_complete_answer() {
+    let p = starter("office");
+    let ask = &p.plan.contracts["offices"].operations["ask"][0];
+    assert_eq!(ask.settings["policy"], "fire_safety");
+    assert_eq!(ask.settings["version"], "1");
+    let sample = &p.examples["examples/answered.json"];
+    let replay = |response: Value| {
+        p.plan.advance(
+            "inspection",
+            &sample.input,
+            &Index::from([("fire".into(), response)]),
+        )
+    };
+    let mut answer = sample.responses["fire"].clone();
+    assert_eq!(answer["subject"], sample.input["subject"]);
+    for conditions in [String::new(), "水".repeat(200)] {
+        answer["conditions"] = json!(conditions);
+        let result = replay(answer.clone()).unwrap();
+        assert_eq!(result.end.as_deref(), Some("clear"));
+        assert_eq!(result.calls[0].values, sample.input);
+    }
+    for (key, bad) in [
+        ("subject", json!("fixture:unrelated")),
+        ("conditions", json!("a".repeat(201))),
+        ("capacity", json!(10001)),
+        ("capacity", json!(-1)),
+        ("access", json!("approved")),
+        ("status", json!("unable")),
+        ("receipt", json!("fixture:approval")),
+    ] {
+        let mut response = answer.clone();
+        response[key] = bad;
+        assert!(replay(response).is_err(), "{key}");
+    }
+    let mut unable = p.examples["examples/unable.json"].responses["fire"].clone();
+    assert_eq!(
+        replay(unable.clone()).unwrap().end.as_deref(),
+        Some("unavailable")
+    );
+    unable["subject"] = json!("fixture:other");
+    assert!(replay(unable).is_err());
+    let mut input = sample.input.clone();
+    input["venue"] = json!("水".repeat(81));
+    assert!(p
+        .plan
+        .advance("inspection", &input, &sample.responses)
+        .is_err());
+    let mut input = sample.input.clone();
+    input["attendance"] = json!(500);
+    assert!(p
+        .plan
+        .advance("inspection", &input, &sample.responses)
+        .is_err());
+}
+
+#[test]
+fn catalogue_rejects_unconfirmed_office_facts_and_approval_outcomes() {
+    for patch in [
+        json!({"basis":"derived"}),
+        json!({"basis":"proposed"}),
+        json!({"on":[]}),
+        json!({"on":["answered","unable"]}),
+        json!({"codes":["answered","unable","approved"]}),
+    ] {
+        let mut files = starter("office").sources().clone();
+        update(&mut files, OFFICES, |v| {
+            let outputs = &mut v["operations"]["ask"][0]["outputs"];
+            let field = if patch.get("codes").is_some() {
+                "status"
+            } else {
+                "capacity"
+            };
+            outputs[field]
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+        });
+        assert!(load_sources(files).is_err());
+    }
+}
+
+#[test]
+fn evidence_is_owner_confirmed_and_exact_on_every_incoming_route() {
+    const RENDER: &str = "contracts/providers/render.certificates.json";
+    let mut files = starter("documents").sources().clone();
+    update(&mut files, RENDER, |v| {
+        let proof = &mut v["operations"]["render"][0]["requires"][0];
+        proof["field"] = json!("status");
+        proof["code"] = json!("approved");
+    });
+    let p = load_sources(files.clone()).unwrap();
+    assert_eq!(
+        p.objects()["approve_document.make"]["evidenceSources"],
+        json!(["review.status"])
+    );
+    assert_eq!(
+        p.plan.processes["approve_document"].steps["make"].evidence_sources(),
+        ["review.status"]
+    );
+    let run = p.test();
+    assert!(run.diagnostics.is_empty());
+    for response in run.examples.values() {
+        for call in response.calls.iter().filter(|call| call.step == "make") {
+            assert!(call.values.get("status").is_none());
+        }
+    }
+    update(&mut files, RENDER, |v| {
+        v["operations"]["render"][0]["requires"][0]["code"] = json!("rejected")
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "make.reviewed");
+    let mut files = starter("documents").sources().clone();
+    update(
+        &mut files,
+        "contracts/providers/documents.municipal.json",
+        |v| v["operations"]["grant"][0]["outputs"]["grant"]["basis"] = json!("derived"),
+    );
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "notice.access");
+}
+
+#[test]
+fn standalone_export_import_checks_original_bytes_identity_and_unused_choices() {
+    use registry_flow_core::verify_provider;
+    use registry_platform_config::sha256_uri;
+    let office = starter("office");
+    let bytes = &office.sources()[OFFICES];
+    let digest = sha256_uri(bytes);
+    let owner = "casework.municipal";
+    let imported = verify_provider(bytes, owner, &digest).unwrap();
+    assert_eq!(imported.provider, owner);
+    assert!(verify_provider(bytes, "casework.other", &digest).is_err());
+    let mut changed = bytes.clone();
+    changed.push(b' ');
+    assert!(verify_provider(&changed, owner, &digest).is_err());
+    let mut files = office.sources().clone();
+    update(&mut files, OFFICES, |v| {
+        let mut hidden = v["operations"]["ask"][0].clone();
+        hidden["outputs"]["capacity"]["basis"] = json!("proposed");
+        v["operations"]["alternative"] = json!([hidden]);
+    });
+    let bad = &files[OFFICES];
+    assert!(verify_provider(bad, owner, &sha256_uri(bad)).is_err());
+    let mut files = office.sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["ask"][0]["correlates"] = json!({});
+    });
+    let bad = &files[OFFICES];
+    assert!(verify_provider(bad, owner, &sha256_uri(bad)).is_err());
+}

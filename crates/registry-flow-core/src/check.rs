@@ -61,6 +61,7 @@ fn valid_settings(settings: &crate::Settings) -> bool {
 fn valid_origin(o: &Origin, depth: usize) -> bool {
     if depth > 16
         || !field_name(&o.field)
+        || o.code.is_some() && o.provider.is_none()
         || !valid_settings(&o.settings)
         || o.inputs.len() > 128
         || !o
@@ -84,6 +85,30 @@ fn valid_origin(o: &Origin, depth: usize) -> bool {
         (false, None, None, None, Some(_)) => o.settings.is_empty(),
         _ => false,
     }
+}
+
+fn valid_answer(op: &Operation) -> bool {
+    let reference =
+        |field: &Field| field.kind == Type::Reference && !field.optional && field.on.is_empty();
+    op.inputs.get("subject").is_some_and(reference)
+        && op.origins.contains_key("subject")
+        && op.outputs.get("subject").is_some_and(reference)
+        && op.correlates.get("subject").is_some_and(|k| k == "subject")
+        && op.outputs.iter().all(|(name, f)| {
+            f.basis == Basis::Confirmed
+                && match name.as_str() {
+                    "subject" | "status" => true,
+                    "completedAt" => f.kind == Type::Instant,
+                    _ => f.on.len() == 1 && f.on[0].as_str() == "answered",
+                }
+        })
+        && op.outputs.get("status").is_some_and(|status| {
+            status.codes.iter().any(|v| v.as_str() == "answered")
+                && status
+                    .codes
+                    .iter()
+                    .all(|v| matches!(v.as_str(), "answered" | "unable" | "superseded"))
+        })
 }
 
 pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
@@ -169,6 +194,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     })
                 || op.enforces_expiry && !op.activity.human()
                 || op.initiator.is_some() && !op.activity.human()
+                || op.activity == Activity::AskAnOffice && !valid_answer(op)
                 || op.inputs.values().any(|f| !f.on.is_empty())
                 || op.origins.keys().any(|key| !op.inputs.contains_key(key))
                 || op.outputs.get("status").is_none_or(|f| {
@@ -347,6 +373,7 @@ impl Plan {
     fn origin(
         &self,
         p: &Process,
+        fields: &Fields,
         bindings: &mut Index<String>,
         required: &Origin,
         actual: &str,
@@ -406,6 +433,15 @@ impl Plan {
         };
         if !matches
             || required.field != field
+            || required.code.as_ref().is_some_and(|code| {
+                available(fields, actual).is_none_or(|f| {
+                    f.kind != Type::Code
+                        || f.optional
+                        || f.basis != Basis::Confirmed
+                        || f.codes.len() != 1
+                        || &f.codes[0] != code
+                })
+            })
             || required.settings != producer.settings && !required.start
             || bindings
                 .insert(required.group.to_string(), id.to_owned())
@@ -420,7 +456,7 @@ impl Plan {
                 .get(name)
                 .and_then(Mapping::source)
                 .ok_or_else(|| origin_error(&at))?;
-            self.origin(p, bindings, upstream, source, &at)?;
+            self.origin(p, fields, bindings, upstream, source, &at)?;
         }
         Ok(())
     }
@@ -461,7 +497,7 @@ impl Plan {
                 None if f.optional => continue,
                 Some(Mapping::From(source)) => {
                     if let Some(required) = constraint {
-                        self.origin(p, &mut groups, required, source, &at)?
+                        self.origin(p, fields, &mut groups, required, source, &at)?
                     }
                     let from = available(fields, source).ok_or_else(|| invalid(&at))?;
                     if !f.accepts_type(from) {
@@ -480,13 +516,16 @@ impl Plan {
         for required in &op.requires {
             let at = format!("{id}.{}", required.group);
             let mut candidates = fields.keys().filter_map(|source| {
-                if source.split_once('.')?.1 != required.field
-                    || available(fields, source)?.optional
-                {
+                if source.split_once('.')?.1 != required.field {
+                    return None;
+                }
+                let field = available(fields, source)?;
+                if field.optional || field.basis != Basis::Confirmed {
                     return None;
                 }
                 let mut candidate = groups.clone();
-                self.origin(p, &mut candidate, required, source, &at).ok()?;
+                self.origin(p, fields, &mut candidate, required, source, &at)
+                    .ok()?;
                 Some(candidate)
             });
             let chosen = candidates.next().ok_or_else(|| origin_error(&at))?;
@@ -501,7 +540,7 @@ impl Plan {
                 .get(source.group.as_str())
                 .ok_or_else(|| origin_error(&at))?;
             let key = format!("{producer}.{}", source.field);
-            self.origin(p, &mut groups, source, &key, &at)?;
+            self.origin(p, fields, &mut groups, source, &key, &at)?;
             if available(fields, &key).is_none_or(|f| {
                 f.kind != Type::Reference || f.basis != Basis::Confirmed || f.optional
             }) {

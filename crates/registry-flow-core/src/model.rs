@@ -159,6 +159,9 @@ pub struct Operation {
 pub struct Origin {
     pub group: LocalId,
     pub field: String,
+    /// The named provider output must be confirmed as this exact code on every route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<LocalId>,
     #[serde(default)]
     pub start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,6 +412,15 @@ pub struct Step {
     pub(crate) evidence_sources: Vec<String>,
     #[serde(skip)]
     pub(crate) exit_codes: Index<UniqueList<LocalId>>,
+}
+
+impl Step {
+    /// Qualified fields satisfying the selected operation's prerequisites,
+    /// in declaration order. The host must verify the corresponding owner
+    /// receipts in protected state. These names never enter the call payload.
+    pub fn evidence_sources(&self) -> &[String] {
+        &self.evidence_sources
+    }
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
