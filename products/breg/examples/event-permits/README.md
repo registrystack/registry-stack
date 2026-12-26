@@ -27,6 +27,10 @@ its new digest in the project before activation.
 
 Grant the human clerk the `counter` profile and `registry:events:file`.
 Only a clerk authorised to verify the level should receive this scope.
+For this development example the issuer must also supply the purpose
+`event-permits` in the signed `registry_purpose` claim. Map the runtime’s
+`authentication.authorityClaims.purpose` to that claim. This limits the
+clerk’s session to the purpose configured for the filing desk.
 
 1. Call `save_draft` with `venue` and `day`. Keep the returned application ID.
 2. Request the application's target condition. Invoke `submit_application`

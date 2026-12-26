@@ -60,10 +60,14 @@ impl Submission {
         ));
         let issuer = AuthenticatorIssuer::new("primary", verifier, jwks)
             .with_declared_kinds(DeclaredKinds::Clients(clients));
+        let purpose = registry_breg::authority::authority_inventory(&fixture.registry)
+            .unwrap()
+            .purpose_required
+            .then(|| "registry_purpose".to_owned());
         let auth = RegistryAuthenticator::with_issuers(
             &fixture.registry,
             vec![issuer],
-            AuthorityClaimConfig::new("sub", None),
+            AuthorityClaimConfig::new("sub", purpose),
         )
         .unwrap();
         let http =
@@ -72,9 +76,23 @@ impl Submission {
     }
 
     fn client(&self, client: &str, person: &str, scope: &str) -> BaseRegistryClient {
-        let token = self.idp.mint_token(
-            json!({"iss":ISSUER,"aud":AUDIENCE,"sub":person,"azp":client,"scope":scope}),
-        );
+        let purpose = (scope == "registry:events:file").then_some("event-permits");
+        self.client_with_purpose(client, person, scope, purpose)
+    }
+
+    fn client_with_purpose(
+        &self,
+        client: &str,
+        person: &str,
+        scope: &str,
+        purpose: Option<&str>,
+    ) -> BaseRegistryClient {
+        let mut claims =
+            json!({"iss":ISSUER,"aud":AUDIENCE,"sub":person,"azp":client,"scope":scope});
+        if let Some(purpose) = purpose {
+            claims["registry_purpose"] = json!(purpose);
+        }
+        let token = self.idp.mint_token(claims);
         let config =
             BaseRegistryClientConfig::new_without_peer_policy(self.http.base_url.parse().unwrap())
                 .with_maximum_mutation_retries(0);
@@ -246,6 +264,22 @@ async fn committed_submissions_capture_verified_identity_and_predecessor_once() 
         .unwrap()
         .value
         .data;
+    let counter = BRegRecordOptions::default()
+        .access_profile("counter")
+        .unwrap();
+    assert!(clerk
+        .get_record("applications", &id, &counter)
+        .await
+        .is_ok());
+    for purpose in [None, Some("registry-administration")] {
+        let denied =
+            service.client_with_purpose("counter", "clerk-8", "registry:events:file", purpose);
+        let error = denied
+            .get_record("applications", &id, &counter)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(403));
+    }
     assert_eq!(initial.revision_id, "2");
     assert_eq!(initial.domain_data["status"], "submitted");
     assert_eq!(initial.domain_data["socialLevel"], 3);
