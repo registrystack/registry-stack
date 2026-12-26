@@ -38,6 +38,26 @@ pub async fn activate_as_v062(
         .await
         .unwrap();
     restore_v062_schema(migration).await;
+    record_activation(
+        migration,
+        runtime_role,
+        database_id,
+        registry,
+        package_digest,
+        registry_revision,
+    )
+    .await
+}
+
+/// Record the package and served revision against the schema the fixture installed.
+pub async fn record_activation(
+    migration: &tokio_postgres::Client,
+    runtime_role: &SqlIdentifier,
+    database_id: &str,
+    registry: &CompiledRegistry,
+    package_digest: &str,
+    registry_revision: &str,
+) -> ExpectedRegistryIdentity {
     let identity = initialize_compiled_registry_state_for_test(
         migration,
         runtime_role,

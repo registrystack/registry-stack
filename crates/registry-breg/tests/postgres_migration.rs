@@ -61,7 +61,7 @@ use registry_breg::postgres::{
     RuntimeWriteAuthority, SuccessorMigrationRehearsal, MANAGED_SCHEMAS,
 };
 use registry_breg::unattended::{unattended_reasons, SuccessorTrial};
-use registry_breg::CompiledRegistry;
+use registry_breg::{CompiledRegistry, ACTION_CONTINUATIONS_TABLE as CONTINUATIONS};
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{write_sum_file, PackageLimits};
@@ -72,7 +72,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
-use v062_register::{activate_as_v062, restore_v062_schema};
+use v062_register::{activate_as_v062, record_activation, restore_v062_schema};
 
 const ENVIRONMENT: &str = "local";
 const INSTANCE: &str = "migration-instance";
@@ -5539,7 +5539,7 @@ async fn rebuild_of(
     let fingerprint = initial_fingerprint(&database, &registry).await;
     let earlier_fingerprint =
         fingerprint_named_by(lacks_the_table.then_some(release), &database, &registry).await;
-    // `activate_as_v062` records this posture.
+    // `record_activation` records this posture.
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Production,
     };
@@ -5556,7 +5556,11 @@ async fn rebuild_of(
     let predecessor = load_predecessor_package(&root, &context).expect("it loads as a predecessor");
     let active = if lacks_the_table {
         let (migration, task) = database.connect_migration().await;
-        let active = activate_as_v062(
+        install_compiled_schema(&migration, &registry, &database.runtime_role)
+            .await
+            .expect("the stand-in schema installs");
+        restore_stand_in_schema(&migration).await;
+        let active = record_activation(
             &migration,
             &database.runtime_role,
             DATABASE,
@@ -11099,6 +11103,15 @@ async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistr
     fingerprint_named_by(None, database, registry).await
 }
 
+/// The synthetic step names only the continuations table. Keep every other
+/// column and constraint of this release in the starting schema.
+async fn restore_stand_in_schema(migration: &impl tokio_postgres::GenericClient) {
+    migration
+        .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
+        .await
+        .expect("the stand-in schema lacks the continuations table");
+}
+
 /// The fingerprint a package of `release` seals, or of this release when none
 /// is given. A v0.62.0 package seals the schema of that release.
 async fn fingerprint_named_by(
@@ -11115,8 +11128,10 @@ async fn fingerprint_named_by(
     install_compiled_schema(&transaction, registry, &database.runtime_role)
         .await
         .expect("initial schema rehearses");
-    if release.is_some() {
-        restore_v062_schema(&transaction).await;
+    match release {
+        Some(STAND_IN) => restore_stand_in_schema(&transaction).await,
+        Some(_) => restore_v062_schema(&transaction).await,
+        None => {}
     }
     let fingerprint = managed_schema_fingerprint(
         &transaction,

@@ -4042,6 +4042,14 @@
           "production"
         ]
       },
+      "AttachmentDocumentTypeSource": {
+        "members": {
+          "id": {
+            "type": "LocalId"
+          },
+          "label": "text"
+        }
+      },
       "BatchSource": {
         "members": {
           "maximumBytes": "number",
@@ -4471,15 +4479,48 @@
       },
       "CompiledAttachmentSlot": {
         "members": {
+          "allowedWhen": {
+            "one-of": [
+              {
+                "type": "Predicate"
+              },
+              "null"
+            ]
+          },
           "classification": {
             "type": "Classification"
           },
           "contentTypes": {
             "list": "text"
           },
+          "description": {
+            "one-of": [
+              "text",
+              "null"
+            ]
+          },
+          "documentTypes": {
+            "list": {
+              "type": "AttachmentDocumentTypeSource"
+            }
+          },
           "id": "text",
+          "label": {
+            "one-of": [
+              "text",
+              "null"
+            ]
+          },
           "maximumBytes": "number",
-          "required": "boolean"
+          "required": "boolean",
+          "requiredWhen": {
+            "one-of": [
+              {
+                "type": "Predicate"
+              },
+              "null"
+            ]
+          }
         }
       },
       "CompiledBboxQueryCapability": {
