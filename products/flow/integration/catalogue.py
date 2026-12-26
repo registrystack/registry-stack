@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from services import STACK
 
 RESOURCES = STACK / "products/flow/examples/permit-resources/contracts/providers"
 ROLE = "permit-worker"
+REPORT = "d11fa9874f617582f7122a1fdfee2590f4aa29b832cd45150b5866e31ded7fbc"
 PINS = {
     "breg.events": "9828a45a65bd38a41272dacdd7b3dbc94d089faacb56d2010fbf6717c76566db",
     "casework.municipal": "716045096e8ffb569fa6a24db655589a974488a4e70e7fbc58561f586b417a4b",
@@ -47,9 +49,10 @@ def check_catalogue(report):
 
 def catalogue(host):
     # There is no package, network call, listener or token in this test.
-    # References to credentials are deliberately unresolved.
+    # The host validates the local hook key. Service tokens stay unresolved.
     env = {name: os.environ[name] for name in ("HOME", "PATH", "LD_LIBRARY_PATH", "TMPDIR")
            if name in os.environ}
+    env["EVENT_KEY"] = secrets.token_hex(32)
     providers, profiles = {}, {}
     for alias, (identity, audience, operations) in GRANTS.items():
         raw = (RESOURCES / (identity + ".json")).read_bytes()
@@ -60,6 +63,7 @@ def catalogue(host):
         name = alias.upper() + "_EXPORT"
         env[name] = raw.decode()
         providers[alias] = dict(provider=identity, expectedDigest="sha256:" + PINS[identity],
+                                endpoint="http://127.0.0.1:1",
                                 contractRef="secret:env/" + name, audience="urn:example:" + audience,
                                 operations={op: grant(profile, ROLE, op.upper() + "_TOKEN")
                                             for op, profile in operations.items()})
@@ -78,6 +82,8 @@ def catalogue(host):
                    "catalogue", "--service", root / "service.yaml"]
         result = subprocess.run(command, env=env, capture_output=True, timeout=90, check=True)
         check_catalogue(json.loads(result.stdout))
+        if hashlib.sha256(result.stdout).hexdigest() != REPORT:
+            raise ValueError("the host report bytes differ from the reviewed catalogue")
         for key in (alias.upper() + "_EXPORT" for alias in GRANTS):
             denied = subprocess.run(command, env={**env, key: env[key] + " "}, capture_output=True,
                                     timeout=90)
