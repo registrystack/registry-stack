@@ -60,6 +60,7 @@ fn normalize(schema: &mut Value, key: &str) {
     }
     if m.get("additionalProperties")
         .is_some_and(|v| v.is_object() || v == true)
+        || m.get("patternProperties").is_some_and(Value::is_object)
     {
         let key_type = if matches!(
             key,

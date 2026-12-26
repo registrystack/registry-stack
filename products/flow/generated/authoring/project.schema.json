@@ -148,6 +148,9 @@
           "type": "string"
         }
       },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
       "type": "object"
     },
     "copies": {
@@ -157,6 +160,9 @@
         "^[a-z][a-z0-9_-]{0,63}$": {
           "$ref": "#/$defs/CopyOrigin"
         }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
       },
       "type": "object"
     },
@@ -180,6 +186,9 @@
         "^[a-z][a-z0-9_-]{0,63}$": {
           "$ref": "#/$defs/ProcessFile"
         }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
       },
       "type": "object"
     },
