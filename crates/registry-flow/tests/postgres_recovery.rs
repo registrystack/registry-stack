@@ -320,6 +320,24 @@ async fn durable_admission_wait_recovery_and_finalization() {
         Default::default(),
         Default::default(),
     ));
+    // A host must pin an explicit retention policy before activation.
+    assert!(matches!(
+        db.activate(
+            left.package(),
+            &left.package().binding_revision().unwrap(),
+            "fixture",
+            None,
+            "operator"
+        )
+        .await,
+        Err(Error::Incompatible)
+    ));
+    let db = db.with_retention(
+        serde_json::from_value(json!({
+            "payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400
+        }))
+        .unwrap(),
+    );
     // Rehashing a modified package must not confer approval.
     let mut altered = left.package().clone();
     altered.bytes.push(b' ');
@@ -354,6 +372,27 @@ async fn durable_admission_wait_recovery_and_finalization() {
             "fixture",
             Some(active),
             "operator"
+        )
+        .await,
+        Err(Error::Incompatible)
+    ));
+    // The active policy is part of the approved deployment. A service
+    // restart cannot alter retention, even within safe recovery bounds.
+    let changed = db.clone().with_retention(
+        serde_json::from_value(json!({
+            "payloadSeconds":7200,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400
+        }))
+        .unwrap(),
+    );
+    assert!(matches!(
+        Flow::open(
+            changed,
+            "fixture",
+            first.clone(),
+            vec![],
+            receiver.clone(),
+            journal.clone(),
+            keys.clone(),
         )
         .await,
         Err(Error::Incompatible)

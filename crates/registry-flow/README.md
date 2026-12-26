@@ -56,6 +56,16 @@ The `lookup` and `command RUN_ID` commands read their typed JSON document from s
 
 For an exhausted notification, `cancel` requires a blocked item or a retired definition. After one last authorized receipt lookup, a still-uncertain delivery retains the reason `delivery-unknown` and its original operation identity. Use `reconcile` on that cancelled run with fresh operator authority. An authenticated receipt changes the reason to `delivery-accounted`. The original cancellation receipt remains and no new send occurs. This exception applies only to notifications.
 
+## Retention
+
+The operator plan includes the four retention periods and the policy for admission keys. Each period must cover at least 60 seconds and the longest installed recovery window. Activation records these settings. Changing them requires a new approval. A host opening a database directly through `Database::local` or `Database::verified` must call `with_retention` before activation and startup. The runtime configuration does this automatically.
+
+Run `migrate`, `plan` and `apply` before serving an installation upgraded from schema version 3. Records without a previously approved retention policy remain intact. A new policy never applies retroactively.
+
+The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. A notification with reason `delivery-unknown` remains recoverable until owner reconciliation. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, request digests and receipts indefinitely. An expired output is no longer available. Replaying its admission returns the original receipt.
+
+Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
+
 ## Backup and recovery
 
 Stop incoming work and fence all writers before a consistent snapshot of both PostgreSQL schemas. Retain the matching packages, approved bindings, role versions and audit keys. Restore both schemas in a single transaction to an empty database. Verify the ledger identity and compatible histories with `plan` before restarting. Never run two writable restored copies. A snapshot older than acknowledged commands or product effects requires separate recovery of the missing interval from retained evidence before enabling any dispatch.
@@ -69,7 +79,7 @@ cargo run --locked --manifest-path crates/registry-flow/Cargo.toml --features sc
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features schema
 ```
 
-For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test.
+For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test. Set `FLOW_TEST_RETENTION=1` on the notification test to exercise two real 60-second retention periods.
 
 ```sh
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test postgres_recovery -- --nocapture

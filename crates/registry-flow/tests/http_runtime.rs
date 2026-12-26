@@ -107,6 +107,8 @@ async fn standalone_quote_via_machine_http_after_restart() {
     run(&["migrate"]);
     let plan = run(&["plan"]);
     assert_eq!(plan["inventory"]["open"], json!([]));
+    assert_eq!(plan["retention"], config["retention"]);
+    assert_eq!(plan["admissionKeyRetention"], "indefinite");
     assert_eq!(plan["exclusiveTargets"], json!([]));
     assert_eq!(plan["exclusiveScope"], "one-ledger");
     assert!(!command()

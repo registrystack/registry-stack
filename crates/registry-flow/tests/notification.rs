@@ -123,6 +123,12 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
+    let db = db.with_retention(
+        serde_json::from_value(json!({
+            "payloadSeconds":60,"historySeconds":60,"auditSeconds":60,"backupSeconds":120
+        }))
+        .unwrap(),
+    );
     db.migrate().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let log = AuditWriter::open(
@@ -168,17 +174,12 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     )
     .await
     .unwrap();
-    let run = flow
-        .admit(
-            &operator,
-            "notify",
-            "original",
-            json!({"eventId":"test:event","recordRef":"test:record"}),
-            None,
-        )
+    let input = json!({"eventId":"test:event","recordRef":"test:record"});
+    let original_admission = flow
+        .admit(&operator, "notify", "original", input.clone(), None)
         .await
-        .unwrap()
-        .run;
+        .unwrap();
+    let run = original_admission.run;
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
@@ -191,6 +192,15 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     assert_eq!(cancelled.reason.as_deref(), Some("delivery-unknown"));
     assert!(cancelled.receipt.is_some());
     engine.stop().await.unwrap();
+    // An optional wall-clock test runs through both actual retention
+    // windows. Neither a timestamp nor an engine record is edited.
+    let expiry = std::env::var_os("FLOW_TEST_RETENTION").is_some();
+    if expiry {
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        engine.sweep().await.unwrap();
+        let held=db.protected_session().await.unwrap().query_one("SELECT payload_erased_at IS NULL AND input->>'eventId'='test:event' FROM flow_runs WHERE run_id=$1",&[&run]).await.unwrap();
+        assert!(held.get::<_, bool>(0));
+    }
     drop(engine);
     drop(flow);
     let current = install("2");
@@ -241,4 +251,52 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id) WHERE run_id=$1 AND phase='confirmed'",&[&run]).await.unwrap();
     assert_eq!(saved.get::<_, i16>(0), 1);
     assert_eq!(saved.get::<_, String>(1), saved.get::<_, String>(2));
+    if expiry {
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        let engine = Engine::start(flow.clone(), Duration::from_secs(10))
+            .await
+            .unwrap();
+        engine.sweep().await.unwrap();
+        engine.stop().await.unwrap();
+        let ledger = db.protected_session().await.unwrap();
+        let erased=ledger.query_one("SELECT r.payload_erased_at IS NOT NULL AND r.history_erased_at IS NOT NULL,
+            r.input='{}'::jsonb AND r.producer IS NULL AND r.reference_key IS NULL AND r.output IS NULL,
+            e.request='{}'::jsonb AND e.acceptance IS NULL AND e.evidence->>'key' IS NULL AND e.output IS NULL AND e.evidence->>'digest' IS NOT NULL
+            FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE run_id=$1",&[&run]).await.unwrap();
+        for i in 0..3 {
+            assert!(erased.get::<_, bool>(i));
+        }
+        assert_eq!(
+            ledger
+                .query_one(
+                    "SELECT COUNT(*) FROM registry_flow_engine.history WHERE instance_id=$1",
+                    &[&run.to_string()]
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        assert_eq!(
+            flow.admit(&operator, "notify", "original", input, None)
+                .await
+                .unwrap(),
+            original_admission
+        );
+        assert!(matches!(
+            flow.admit(
+                &operator,
+                "notify",
+                "original",
+                json!({"eventId":"other","recordRef":"test:record"}),
+                None
+            )
+            .await,
+            Err(Error::Conflict)
+        ));
+        assert_eq!(
+            flow.status(&operator, run).await.unwrap().receipt,
+            cancelled.receipt
+        );
+    }
 }

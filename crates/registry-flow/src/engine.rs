@@ -23,7 +23,7 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
-    fn instance(self) -> String {
+    pub(crate) fn instance(self) -> String {
         if self.generation == 1 {
             self.run.to_string()
         } else {
@@ -291,6 +291,9 @@ impl Engine {
         match self.flow.export_audit().await {
             Ok(n) => report.audit_exported = n,
             Err(_) => report.unavailable += 1,
+        }
+        if self.flow.db.expire(&self.client).await.is_err() {
+            report.unavailable += 1;
         }
         Ok(report)
     }

@@ -30,12 +30,13 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
 pub struct Database {
     pool: Pool,
+    retention: Option<crate::runtime::Retention>,
     url: Arc<Zeroizing<String>>,
     database: String,
     _ca: Option<Arc<tempfile::NamedTempFile>>,
@@ -75,6 +76,13 @@ pub(crate) async fn audit(
 }
 
 impl Database {
+    /// Pin retention at activation. A schema-only or read-only connection
+    /// never retroactively sets retention on existing installations.
+    pub fn with_retention(mut self, policy: crate::runtime::Retention) -> Self {
+        self.retention = Some(policy);
+        self
+    }
+
     /// Explicit local development transport. Both database drivers must use
     /// the identical numeric loopback host, role and named database.
     pub async fn local(url: &str) -> Result<Self> {
@@ -176,6 +184,7 @@ impl Database {
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             pool,
+            retention: None,
             url: Arc::new(Zeroizing::new(endpoint.into())),
             database,
             _ca: certificate,
@@ -293,10 +302,14 @@ impl Database {
             tx.batch_execute(include_str!("../migrations/002.sql"))
                 .await?;
         }
-        if schema.applied.len() < SCHEMA_VERSIONS.len() {
+        if schema.applied.len() < 3 {
             tx.batch_execute(include_str!("../migrations/003.sql"))
                 .await?;
             ownership::backfill(&tx).await?;
+        }
+        if schema.applied.len() < 4 {
+            tx.batch_execute(include_str!("../migrations/004.sql"))
+                .await?;
         }
         for migration in migrations {
             let expected = migration.digest()?;
@@ -378,6 +391,8 @@ impl Database {
         {
             return Err(Error::Incompatible);
         }
+        let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
+        policy.check(&package.bindings)?;
         let verified = InstalledPlan::restore(package)?;
         self.provider(false).await?;
         let mut client = self.client().await?;
@@ -468,6 +483,19 @@ impl Database {
         )
         .await?;
         ownership::reserve(&tx, id, &verified, false).await?;
+        tx.execute(
+            "INSERT INTO flow_retention
+                (activation_id,payload_seconds,history_seconds,audit_seconds,backup_seconds)
+                VALUES ($1,$2,$3,$4,$5)",
+            &[
+                &id,
+                &i64::from(policy.payload_seconds.get()),
+                &i64::from(policy.history_seconds.get()),
+                &i64::from(policy.audit_seconds.get()),
+                &i64::from(policy.backup_seconds.get()),
+            ],
+        )
+        .await?;
         if tx.commit().await.is_err() {
             drop(client);
             let fresh = self.client().await?;
@@ -483,6 +511,7 @@ impl Database {
 
     pub(crate) async fn verify(&self, package: &Package, database_id: &str) -> Result<Uuid> {
         let client = self.client().await?;
+        let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
         let a = activation::check_active_package(
             &**client,
             &layout(),
@@ -494,9 +523,10 @@ impl Database {
         .map_err(|_| Error::Incompatible)?;
         if client
             .query_opt(
-                "SELECT 1 FROM flow_packages WHERE activation_id=$1
-             AND package=$2 AND bindings=$3 AND binding_revision=$4 AND NOT closed
-             AND current_user=$5 AND institution=$6 AND project=$7 AND version=$8",
+                "SELECT 1 FROM flow_packages JOIN flow_retention USING(activation_id)
+             WHERE activation_id=$1 AND package=$2 AND bindings=$3 AND binding_revision=$4 AND NOT closed
+             AND current_user=$5 AND institution=$6 AND project=$7 AND version=$8
+             AND payload_seconds=$9 AND history_seconds=$10 AND audit_seconds=$11 AND backup_seconds=$12",
                 &[
                     &a.activation_id,
                     &package.bytes,
@@ -506,6 +536,10 @@ impl Database {
                     &package.institution,
                     &package.project,
                     &package.version,
+                    &i64::from(policy.payload_seconds.get()),
+                    &i64::from(policy.history_seconds.get()),
+                    &i64::from(policy.audit_seconds.get()),
+                    &i64::from(policy.backup_seconds.get()),
                 ],
             )
             .await?
