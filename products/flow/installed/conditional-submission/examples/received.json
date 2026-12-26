@@ -1,0 +1,8 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "conditional_submit",
+  "input": {"proposalId": "fixture:application-1", "revision": 3, "submissionVersion": 1},
+  "responses": {},
+  "expect": {"calls": [], "end": "received", "output": {}}
+}

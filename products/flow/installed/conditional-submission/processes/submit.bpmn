@@ -1,0 +1,12 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:licence-intake">
+  <message id="submitted" name="Licence application submitted"/>
+  <process id="conditional_submit" isExecutable="true">
+    <startEvent id="start" name="Application submitted">
+      <extensionElements><flow:event ref="source.submitted" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submitted"/>
+    </startEvent>
+    <endEvent id="received" name="Application received"/>
+    <sequenceFlow id="finish" sourceRef="start" targetRef="received"/>
+  </process>
+</definitions>

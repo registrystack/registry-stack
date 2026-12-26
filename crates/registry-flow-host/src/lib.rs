@@ -25,3 +25,5 @@ pub struct PermitInstallation {
     pub issue_token: Arc<dyn TokenProvider>,
     pub office_token: Arc<dyn TokenProvider>,
 }
+
+pub mod installation;
