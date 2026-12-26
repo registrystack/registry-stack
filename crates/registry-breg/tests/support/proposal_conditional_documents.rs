@@ -25,7 +25,13 @@ struct Applicant {
 impl Applicant {
     async fn start(source: Value, input: Value) -> Self {
         Self::start_over(
-            client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await,
+            client_http::ClientFixture::observing(
+                compile(source),
+                claims("author", "zone-a"),
+                "submissions",
+                |service| service,
+            )
+            .await,
             input,
         )
         .await
@@ -462,9 +468,10 @@ async fn a_draft_file_whose_type_is_missing_or_retired_is_named_before_an_empty_
 async fn an_unfinished_or_rejected_file_answers_before_any_condition() {
     let verification = proposal_required_attachment::silent_verification();
     let policy = verification.binding_digest();
-    let fixture = client_http::ClientFixture::start_with_mutations(
+    let fixture = client_http::ClientFixture::observing(
         compile(source()),
         claims("author", "zone-a"),
+        "submissions",
         move |mutations| mutations.with_attachment_verification(verification),
     )
     .await;
@@ -514,9 +521,10 @@ async fn the_stated_type_is_frozen_and_follows_the_file_through_revise() {
     reviewed["actions"]["apply-licence"]["execution"]["proposal"]["review"] = json!({
         "type":"required","authority":"local-review","source":"proposal-test",
         "policy":{"id":"licence","version":"1","digest":format!("sha256:{}","b".repeat(64))}});
-    let fixture = client_http::ClientFixture::start_with_mutations(
+    let fixture = client_http::ClientFixture::observing(
         compile(reviewed),
         claims("author", "zone-a"),
+        "submissions",
         |mutations| mutations.with_review_result_source(local_review_binding()),
     )
     .await;
@@ -665,10 +673,13 @@ async fn a_reviewer_reads_and_opens_the_document_the_applicant_stated() {
 /// submissions keep the answer they were given. Drafts meet the new rules.
 #[tokio::test]
 async fn an_activation_judges_drafts_again_and_carries_what_was_submitted() {
-    let source = source();
+    // This upgrade fixture has no external delivery service or destination.
+    let mut source = source();
+    source["actions"]["apply-licence"]["execution"]["proposal"]["hooks"] = json!([]);
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims("author", "zone-a"),
+        "submissions",
         |mutations| mutations,
         None,
     )
@@ -735,11 +746,7 @@ async fn an_activation_judges_drafts_again_and_carries_what_was_submitted() {
 
 #[tokio::test]
 async fn one_committed_submission_after_conditional_upload_and_retry() {
-    let mut project = source();
-    project["actions"]["apply-licence"]["execution"]["proposal"]["hooks"] = json!([{
-        "id":"notify-submitted","transitions":["submitted"],
-        "handler":{"type":"url","destinationId":"submissions"}
-    }]);
+    let project = source();
     let fixture = client_http::ClientFixture::observing(
         compile(project),
         claims("author", "zone-a"),

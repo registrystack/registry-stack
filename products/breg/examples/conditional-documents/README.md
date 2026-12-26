@@ -24,15 +24,12 @@ cargo run --locked -p registry-bregctl -- explain proposals products/breg/exampl
 
 ## Notify a service on submission
 
-For a deployment with a receiving service, place the following list under
-`actions.apply-licence.execution.proposal` and bind `submissions` to an
-authenticated URL in the runtime settings.
+Bind the `submissions` destination to an authenticated URL in the runtime
+settings before activating this project. To inspect the synthetic request
+without sending it, run this command from the repository root.
 
-```yaml
-hooks:
-  - id: notify-submitted
-    transitions: [submitted]
-    handler: {type: url, destinationId: submissions}
+```sh
+cargo run --locked -p registry-bregctl -- hook sample products/breg/examples/conditional-documents --event notify-submitted --format json
 ```
 
 Upload and edit requests leave the Proposal in draft. A successful Submit
