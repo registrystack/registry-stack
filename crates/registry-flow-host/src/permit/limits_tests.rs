@@ -248,3 +248,109 @@ fn the_exact_reviewed_limits_reach_registration_and_excess_attendance_never_issu
         json!(999);
     assert!(check(&wrong).is_err());
 }
+
+fn registered(r: &Invocation) -> (Value, Value) {
+    let id = Uuid::new_v4();
+    let original = &r.protected["steps"]["load"]["evidence"]["subject"]["id"];
+    let receipt = json!({"action":"issue_permit","applicationId":Uuid::new_v4(),"results":{
+       "application":{"recordType":"application","recordId":original,"revision":3},
+       "permit":{"recordType":"permit","recordId":id,"revision":1}}});
+    let document = json!({"meta":{"registryId":"events","datasetId":"events","recordTypeId":"permit"},
+        "data":{"recordId":id,"revisionId":"1","mutationKind":"create","createdAt":"2026-12-01T10:20:01Z",
+            "domainData":{"applicationId":original,"band":"higher","access":"clear","site":"free",
+            "capacity":240,"conditions":"Keep the east exit open"},"createdBy":"restricted"}});
+    (receipt, document)
+}
+
+#[test]
+fn publication_uses_the_committed_revision_and_never_an_unbound_time_or_swapped_document() {
+    let owner = office_owner();
+    let mut r = action(&owner, 240);
+    let (receipt, document) = registered(&r);
+    let call::Call::Issue(input) = owner.call(&r).unwrap() else {
+        panic!()
+    };
+    let command = owner.command(&r, &input).unwrap();
+    for (path, value) in [
+        ("/data/revisionId", json!("2")),
+        ("/data/recordId", json!(Uuid::new_v4())),
+        ("/data/createdAt", Value::Null),
+        ("/data/domainData/conditions", json!("no conditions")),
+        ("/data/domainData/capacity", json!(241)),
+        ("/data/domainData/applicationId", json!(Uuid::new_v4())),
+        ("/data/domainData/band", json!("lower")),
+        ("/meta/registryId", json!("another")),
+    ] {
+        let mut wrong = document.clone();
+        *wrong.pointer_mut(path).unwrap() = value;
+        assert!(
+            owner.creation(&r, &command, &receipt, &wrong).is_err(),
+            "{path}"
+        );
+    }
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = owner.creation(&r, &command, &receipt, &document).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(output["issuedAt"], "2026-12-01T10:20:01Z");
+    assert!(!evidence.to_string().contains("restricted"));
+    r.protected["steps"]["issue"] =
+        json!({"operation":r.operation,"output":output,"evidence":evidence});
+    r.step = "make_pdf".into();
+    r.operation = "renderer.render".into();
+    let publication = owner.publication(&r).unwrap();
+    let committed = publication.committed.unwrap();
+    assert_eq!(committed.permit, output["permit"]);
+    assert_eq!(committed.capacity, 240);
+    assert_eq!(committed.conditions, "Keep the east exit open");
+    for (path, value) in [
+        (
+            "/steps/issue/evidence/receipt/results/permit/recordId",
+            json!(Uuid::new_v4()),
+        ),
+        (
+            "/steps/issue/output/issuedAt",
+            json!("2026-12-01T10:20:05Z"),
+        ),
+        ("/steps/issue/evidence/fields/conditions", json!("new")),
+        ("/steps/question_fire/output/capacity", json!(500)),
+        (
+            "/steps/assess/evidence/result/resultId",
+            json!(Uuid::new_v4()),
+        ),
+    ] {
+        let mut wrong = r.clone();
+        *wrong.protected.pointer_mut(path).unwrap() = value;
+        assert!(owner.publication(&wrong).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn refusal_preserves_the_public_reason_and_excludes_any_issuance() {
+    let owner = office_owner();
+    let mut r = decision(&owner, 500);
+    let decision = round(&owner, &r);
+    let mut response = approval(&decision);
+    response.status = ReviewResultStatus::Rejected;
+    response.outcome = Some("rejected".into());
+    response.public_reason = Some("The site cannot hold that many people".into());
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = decision.terminal(response, None).unwrap()
+    else {
+        panic!()
+    };
+    r.protected["steps"]["assess"] = json!({"operation":"offices.review","acceptance":decision.acceptance().unwrap(),"output":output,"evidence":evidence});
+    r.step = "explain".into();
+    r.operation = "notices.send".into();
+    let evidence = owner.publication(&r).unwrap();
+    assert!(evidence.committed.is_none());
+    assert_eq!(
+        evidence.review.public_reason.as_deref(),
+        Some("The site cannot hold that many people")
+    );
+    r.protected["steps"]["issue"] = json!({"operation":"register.action"});
+    assert!(owner.publication(&r).is_err());
+}

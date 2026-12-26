@@ -21,7 +21,7 @@ pub(super) struct Decision {
 }
 
 pub(super) struct Command {
-    original: Submission,
+    pub original: Submission,
     key: BRegIdempotencyKey,
     pub inputs: Map<String, Value>,
 }
@@ -245,7 +245,14 @@ impl PermitOwner {
             Mode::Close => return Err(Error::Invalid),
         };
         match response {
-            Ok(answer) => confirmed(&self.config, &command.original, answer.value),
+            Ok(answer) => {
+                let observation = confirmed(&self.config, &command.original, answer.value)?;
+                if self.with_attendance() {
+                    self.read_creation(request, &command, observation).await
+                } else {
+                    Ok(observation)
+                }
+            }
             Err(error)
                 if matches!(
                     error.problem_code(),
