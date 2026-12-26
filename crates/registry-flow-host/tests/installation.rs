@@ -147,3 +147,60 @@ fn explicit_empty_operation_ceiling_is_refused() {
     doc["providers"]["receiver"]["operations"] = json!({});
     assert!(serde_json::from_value::<Installation>(doc).is_err());
 }
+
+#[test]
+fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let mut doc = install();
+    doc["providers"]["register"] = json!({"provider":"breg.events","contractRef":"secret:env/REGISTER","expectedDigest":sha256_uri(READ)});
+    doc["hooks"]["permit_issue"] = json!({
+        "provider":"register", "source":"events", "eventType":"application_submitted",
+        "schema":"urn:example:event", "replaySeconds":3600,
+        "objectType":"application","hmacSha256KeyRef":"secret:env/EVENT_KEY",
+        "projection":{"recordId":"data.recordId","revision":"revision"}
+    });
+    let roles=decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {partner: [notify]}\n").unwrap();
+    let report = |v: Value| {
+        serde_json::from_value::<Installation>(v)
+            .unwrap()
+            .catalogue(&roles, |provider| {
+                Ok(if provider.provider.as_str() == "breg.events" {
+                    READ.to_vec()
+                } else {
+                    PARTNER.to_vec()
+                })
+            })
+    };
+    assert_eq!(
+        report(doc.clone()).unwrap(),
+        json!({
+            "providers":{"receiver":{"provider":"partner.local_office","expectedDigest":sha256_uri(PARTNER),
+                "operations":{"notify":{"role":"address-notifier"}}},
+                "register":{"provider":"breg.events","expectedDigest":sha256_uri(READ),"operations":{}}},
+            "hooks":{"permit_issue":{"provider":"register","eventType":"application_submitted","version":"1"}}
+        })
+    );
+    for (field, value) in [
+        (
+            "/providers/register/expectedDigest",
+            json!(sha256_uri(PARTNER)),
+        ),
+        (
+            "/providers/receiver/operations/notify/profile",
+            json!("elevated"),
+        ),
+        (
+            "/providers/receiver/operations/notify/role",
+            json!("someone-else"),
+        ),
+        (
+            "/hooks/permit_issue/eventType",
+            json!("application_deleted"),
+        ),
+        ("/hooks/permit_issue/provider", json!("receiver")),
+    ] {
+        let mut wrong = doc.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert!(report(wrong).is_err(), "{field}");
+    }
+}

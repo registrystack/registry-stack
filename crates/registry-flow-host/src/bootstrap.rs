@@ -404,6 +404,35 @@ impl Owner for Dispatch {
     }
 }
 
+/// Export authoring choices before a process exists. Never serialize the
+/// installation itself or open a connection to an owner on the editor's behalf.
+pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
+    let posture = declared(posture).map_err(|_| Error::Invalid)?;
+    cfg::require_trusted_runtime_path(service, posture.posture).map_err(|_| Error::Invalid)?;
+    let roles = cfg::service_roles::read_service_roles(service).map_err(|_| Error::Invalid)?;
+    let site = Site::load(installation, posture)?;
+    for (alias, provider) in &site.config.providers {
+        if !provider.operations.is_empty() {
+            site.endpoint(alias.as_str())?;
+        }
+        for grant in provider.operations.values() {
+            site.config
+                .secret_providers
+                .check_reference("tokenRef", grant.token_ref.as_str())
+                .map_err(|_| Error::Invalid)?;
+        }
+    }
+    for hook in site.config.hooks.values() {
+        hook.source(&site.resolver)?;
+    }
+    site.config.catalogue(&roles, |provider| {
+        site.resolver
+            .resolve_public_document_reference(&provider.contract_ref)
+            .map(|v| v.expose_secret().to_vec())
+            .map_err(|_| Error::Unavailable)
+    })
+}
+
 pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
     let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
