@@ -348,7 +348,7 @@ const fn evaluation(id: &'static str, product: &'static str) -> OperationDescrip
     }
 }
 
-// One registration feeds the public Operation constants, execution catalog and
+// One registration feeds the public Operation variants, execution catalog and
 // schema factories. Keep this order stable: identities and schema enums expose it.
 macro_rules! operation_catalog {
     ($consumer:ident) => {
@@ -610,6 +610,26 @@ mod tests {
                 descriptor.id
             );
             assert_eq!(operation.keeps_spent_key(), named.0, "{}", descriptor.id);
+            for declared in [None, Some(24)] {
+                use crate::protocol::RepeatWindow;
+                let expected = match descriptor.id {
+                    "breg.invoke-action/v1"
+                    | "breg.start-proposal/v1"
+                    | "breg.submit-proposal/v1"
+                    | "breg.cancel-proposal/v1"
+                    | "casework.submit-review-request/v1" => Some(RepeatWindow::Product),
+                    "external.command/v1" | "service.invoke-function/v1" => {
+                        declared.map(RepeatWindow::Declared)
+                    }
+                    _ => None,
+                };
+                assert_eq!(
+                    operation.repeat_window(declared),
+                    expected,
+                    "{}",
+                    descriptor.id
+                );
+            }
             assert!(!named.0 || operation.requires_key(), "{}", descriptor.id);
         }
         assert_eq!(keeps.len() + waits.len(), 21);

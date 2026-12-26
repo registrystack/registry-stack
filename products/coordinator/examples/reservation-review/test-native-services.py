@@ -1135,7 +1135,7 @@ class ReservationJourney(native.Journey):
         assert scheduling_proxy.lost
         assert "book" in reconciled["request-only-success"]
         assert source_proxy.lost
-        assert "record-confirmed" in reconciled["request-only-success"]
+        assert "record-confirmed" not in reconciled["request-only-success"]
 
         rejected = reservations["request-only-rejected"]
         self.decide_workflow_review(

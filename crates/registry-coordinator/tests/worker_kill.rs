@@ -23,6 +23,7 @@ use axum::{
     http::{Request, Response},
     Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use facility_register::{registry, ACTION};
 use registry_casework_client::{submission_digest, ReviewCreateRequest};
 use registry_coordinator::{
@@ -153,6 +154,7 @@ fn action_input() -> Value {
 /// is received and never answered.
 #[derive(Clone, Default)]
 struct Products {
+    named_caller: Arc<AtomicBool>,
     hang: Arc<Mutex<Option<&'static str>>>,
     /// How many requests to that path are answered first.
     answered_first: Arc<AtomicUsize>,
@@ -199,11 +201,22 @@ async fn answer(State(products): State<Products>, request: Request<Body>) -> Res
         std::future::pending::<()>().await;
     }
     let (status, body) = match path.as_str() {
-        TOKEN => (
-            200,
-            json!({"access_token": "fixture-token", "token_type": "Bearer", "expires_in": 3600,
+        TOKEN => {
+            let token = if products.named_caller.load(Ordering::SeqCst) {
+                let claims = json!({"iss":"https://issuer.example.invalid","sub":"worker"});
+                format!(
+                    "fixture.{}.test",
+                    URL_SAFE_NO_PAD.encode(claims.to_string())
+                )
+            } else {
+                "fixture-token".to_owned()
+            };
+            (
+                200,
+                json!({"access_token": token, "token_type": "Bearer", "expires_in": 3600,
                 "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}),
-        ),
+            )
+        }
         "/v1/review-requests" => {
             products.reviews.fetch_add(1, Ordering::SeqCst);
             (201, accepted())
@@ -481,8 +494,33 @@ async fn an_action_whose_worker_is_killed_before_it_is_sent_goes_out_once() {
     installation.stop();
 }
 
-/// The register has the Action and its answer is lost. A person decides, and
-/// nothing is sent again until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_action_with_a_known_caller_goes_again_with_the_same_key() {
+    let installation = Installation::new("facilities").await;
+    installation
+        .products
+        .named_caller
+        .store(true, Ordering::SeqCst);
+    let run = installation.start(action_project(), &action_input());
+    installation.kill_during(ACTION).await;
+    installation.pass_the_lease().await;
+    let mut restarted = Process::worker(&installation.runtime);
+    let pending = installation.failure_until(&run, "lease-lapsed").await;
+    assert_eq!(pending["state"], "running");
+    assert_eq!(pending["uncertain"], true);
+    assert_eq!(installation.products.registered.lock().unwrap().len(), 1);
+    installation.pass_the_pause().await;
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "registered");
+    let keys = installation.products.registered.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+    installation.stop();
+}
+
+/// The register has the Action and its answer is lost. The first credential
+/// named no caller, so a person decides and nothing is sent again until then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person() {
     let installation = Installation::new("facilities").await;

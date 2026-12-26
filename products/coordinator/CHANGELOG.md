@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- After a lost answer or a worker crash, Coordinator can repeat a BReg Action,
+  the start, submission or cancellation of a BReg Proposal, or a Casework review
+  request with the original content, caller and key. Without a recorded caller
+  the command waits for a person. Automatic repeats stop after ten attempts
+  in all or one hour from the first send, whichever comes first.
+  `inspect` shows `recovery.repeatableUntil`, `doctor` reports
+  `automaticRepeatSeconds` and `coordinator_automatic_repeats_total` counts
+  repeats by product.
+  Stop Coordinator before restoring BReg or Casework. Start in recovery-only
+  mode, place the restore hold and check commands in doubt before releasing
+  the holds. A restored product may have lost the key for work it already did.
+
 - BREAKING: the history of a run lists what happened as `items` instead of
   `entries`, like every other list. This covers `GET /v1/runs/{runId}/history`,
   the JSON output of `coordinatorctl history`, the OpenAPI document and the

@@ -1012,6 +1012,31 @@ impl Store {
         self.note_state(tx, run).await?;
         Ok(untold)
     }
+    /// Either the deferred cancel or the lost reply can come first. Once
+    /// both are recorded, let a person settle this command before onCancel.
+    /// A retry just requested by a person still has zero attempts.
+    pub(super) async fn hold_cancelled_repeat(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+    ) -> std::result::Result<bool, DispatchError> {
+        let held = tx
+            .execute(
+                &format!(
+                    "UPDATE {0}.jobs j SET state='unknown',next_attempt_at=NULL,
+                        attempt_started_at=NULL,updated_at=transaction_timestamp()
+                 FROM {0}.runs r WHERE j.run_id=$1 AND j.step=$2 AND j.state='pending'
+                   AND j.uncertain AND j.attempt>0 AND r.run_id=j.run_id
+                   AND r.authored_cancel_pending_step=j.step",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await?;
+        Ok(held == 1)
+    }
+
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
     pub async fn cancel_owned(
@@ -1183,8 +1208,21 @@ impl Store {
                 )
                 .await
                 .map_err(unavailable)?;
+                let product = definition.as_deref().is_some_and(|definition| {
+                    matches!(definition.workflow.steps.get(&step), Some(Step::Call { call, .. })
+                        if call.operation.repeat_window(None) == Some(RepeatWindow::Product))
+                });
+                let stopped = if state=="pending" && product
+                    && self.hold_cancelled_repeat(&tx,run,&step).await.map_err(unavailable)? {
+                    tx.execute(&format!("UPDATE {}.runs SET state='attention',state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+                    let cause = row.get::<_,Option<&str>>(12).unwrap_or("remote-uncertain");
+                    self.note_lost(&tx,run,&step,cause).await.map_err(unavailable)?;
+                    self.note_state(&tx,run).await.map_err(unavailable)?;
+                    self.stopped_run(&tx,run,"attention").await.map_err(unavailable)?
+                } else { None };
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
+                if let Some(line)=stopped { self.stops.write(&line); }
                 return self.status(run).await;
             }
             // Stopping observation does not withdraw a review. Without a route

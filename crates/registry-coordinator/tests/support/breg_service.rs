@@ -257,7 +257,7 @@ impl Breg {
         }
         registry["accessProfiles"]["writer"]["permissions"]["proposals"] = json!([
             {"action":"propose-item","operations":["get","submit","cancel"],"party":"owner","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]},
-            {"action":"manual-item","operations":["get","submit","cancel","apply"],"party":"owner","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]}
+            {"action":"manual-item","operations":["get","list","submit","cancel","apply"],"party":"owner","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]}
         ]);
         let mut task_status = None;
         if let Some((citizen_project, status, status_key)) = citizen_project {
@@ -857,7 +857,7 @@ impl LostResponse {
         Self::start_for(origin, "/v1/appointments", false)
     }
 
-    fn start_for(origin: &str, mutation_path: &str, observe_only: bool) -> Self {
+    pub(crate) fn start_for(origin: &str, mutation_path: &str, observe_only: bool) -> Self {
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/scripts/test-breg-action.py");
         let mut command = Command::new("python3");

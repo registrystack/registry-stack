@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the mark of a command remembers: when it was first sent, as whom, from
-//! which database, and how long the service recognises its key when the operator
-//! declared that. A step in doubt goes out again only as the caller of the first
+//! which database, and how long the key covers automatic repeats. A step
+//! in doubt goes out again only as the caller of the first
 //! send, and only from the database that marked it.
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -13,7 +13,10 @@ use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
 use super::{refused, unavailable, FrozenCommand, Job, Store};
-use crate::{protocol::Operation, Result};
+use crate::{
+    protocol::{Operation, RepeatWindow, PRODUCT_REPEAT_HOURS},
+    Result,
+};
 
 /// The step is in doubt, and nobody knows when or as whom it was sent.
 const RECORD_MISSING: &str = "send-record-missing";
@@ -75,6 +78,25 @@ const REPEATS_FOR: TimeDelta = TimeDelta::days(1);
 /// to forget a key are not ours, so a part of each declared hour stays unused.
 const USED_OF_AN_HOUR: TimeDelta = TimeDelta::minutes(54);
 
+impl RepeatWindow {
+    /// Products retain their keys at least a day. Their shorter one-hour
+    /// limit already includes a margin. Only a declaration needs one here.
+    fn hours(self) -> u32 {
+        match self {
+            Self::Product => PRODUCT_REPEAT_HOURS,
+            Self::Declared(hours) => hours,
+        }
+    }
+
+    fn duration(self, hours: u32) -> TimeDelta {
+        let unit = match self {
+            Self::Product => TimeDelta::hours(1),
+            Self::Declared(_) => USED_OF_AN_HOUR,
+        };
+        unit * i32::try_from(hours.min(self.hours())).expect("bounded recognition interval")
+    }
+}
+
 /// The call that the mark is for.
 #[derive(Clone, Copy)]
 pub(crate) struct Sending {
@@ -98,17 +120,16 @@ struct SentRecord {
     /// What a person named with `retry-same`. The next send uses it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named: Option<Named>,
-    /// Only while every send had the declaration `repeatedCommand` on its
-    /// connection.
+    /// Only while every send had a product or declared repeat window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recognized: Option<Recognized>,
 }
 
-/// How long the service recognises the key.
+/// The interval used to limit repeats of the first send.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Recognized {
-    /// The shortest time that was declared at any send.
+    /// The product limit or the shortest time declared at any send.
     hours: u32,
     /// The clock of the database at the latest mark.
     last_sent_at: DateTime<Utc>,
@@ -206,8 +227,7 @@ impl SentRecord {
         })
     }
 
-    /// The rule for a service whose key the operator declared something about,
-    /// after all checks of `next`. `hours` is what the connection declares now.
+    /// The rule for the current operation after all checks of `next`.
     /// A changed declaration never gives a command in doubt more time: a send
     /// without one counts as no time at all.
     ///
@@ -217,21 +237,28 @@ impl SentRecord {
     fn recognized(
         self,
         sent_before: bool,
-        hours: Option<u32>,
+        window: Option<RepeatWindow>,
         by_itself: Option<TimeDelta>,
         now: DateTime<Utc>,
     ) -> std::result::Result<Self, &'static str> {
+        // Without a known first caller the same key can mean a new command.
+        // A later credential cannot retroactively identify the first sender.
+        let hours = window
+            .filter(|w| *w != RepeatWindow::Product || self.caller.is_some())
+            .map(RepeatWindow::hours);
         let shortest = match self.recognized {
             Some(saved) => hours.map(|hours| hours.min(saved.hours)),
             None if sent_before => None,
             None => hours,
         };
-        let declared = self.recognized.is_some() || hours.is_some();
+        let declared = self.recognized.is_some() || window.is_some();
         if let Some(lasts) = by_itself.filter(|_| declared) {
             let clock_went_back = self
                 .recognized
                 .is_some_and(|saved| now < saved.last_sent_at);
-            let in_time = shortest.is_some_and(|hours| now + lasts <= self.recognized_until(hours));
+            let in_time = window.zip(shortest).is_some_and(|(window, hours)| {
+                now + lasts <= self.first_sent_at + window.duration(hours)
+            });
             if clock_went_back || !in_time {
                 return Err(REPEAT_TOO_LATE);
             }
@@ -245,8 +272,11 @@ impl SentRecord {
         })
     }
 
-    fn recognized_until(&self, hours: u32) -> DateTime<Utc> {
-        self.first_sent_at + USED_OF_AN_HOUR * i32::try_from(hours).unwrap_or(i32::MAX)
+    fn recognized_until(&self, window: RepeatWindow) -> Option<DateTime<Utc>> {
+        if window == RepeatWindow::Product && self.caller.is_none() {
+            return None;
+        }
+        Some(self.first_sent_at + window.duration(self.recognized?.hours))
     }
 }
 
@@ -254,8 +284,9 @@ impl SentRecord {
 pub(super) struct Mark {
     /// The sealed record.
     pub(super) sent: Value,
-    /// Until when the declaration of the connection covers a repeat.
+    /// Until when the service or product covers a repeat.
     pub(super) repeatable_until: Option<DateTime<Utc>>,
+    pub(super) repeated_product: Option<&'static str>,
 }
 
 impl Store {
@@ -285,6 +316,15 @@ impl Store {
         // first one, and for the first send after a name.
         let by_itself = (uncertain && job.attempt > 1 && !named)
             .then(|| TimeDelta::from_std(job.policy.attempt_timeout).unwrap_or(TimeDelta::MAX));
+        // A queue or a pause can use up the time left when the repeat was
+        // scheduled. Check the database clock again under the send fence.
+        let product_repeat = by_itself.filter(|_| job.job.repeat == Some(RepeatWindow::Product));
+        if product_repeat.is_some() && row.get::<_, bool>(5) {
+            return Ok(Err("cancelled"));
+        }
+        if product_repeat.is_some_and(|lasts| now + lasts > job.job.deadline_at) {
+            return Ok(Err("deadline-reached"));
+        }
         let record = SentRecord::next(
             saved,
             uncertain,
@@ -294,30 +334,48 @@ impl Store {
             database,
             now,
         )
-        .and_then(|record| {
-            record.recognized(sent_before, job.job.key_recognized_hours, by_itself, now)
-        });
+        .and_then(|record| record.recognized(sent_before, job.job.repeat, by_itself, now));
         let record = match record {
             Ok(record) => record,
             Err(refusal) => return Ok(Err(refusal)),
         };
         Ok(Ok(Mark {
             sent: self.seal(fence.id, "sent", fence.part, &record)?,
-            repeatable_until: record
-                .recognized
-                .map(|recognized| record.recognized_until(recognized.hours)),
+            repeatable_until: job
+                .job
+                .repeat
+                .and_then(|window| record.recognized_until(window)),
+            repeated_product: product_repeat.map(|_| sending.operation.product()),
         }))
     }
 
-    /// Until when the same command of this step can go again without a second
-    /// effect, when the operator declared that for each send and for `hours`
-    /// now.
+    /// Do not schedule work that lacks a known caller, a covered first send
+    /// or time for another attempt. The mark checks the record afresh.
+    pub(super) fn lapsed_product_repeat(
+        &self,
+        run: Uuid,
+        step: &str,
+        sealed: Option<&Value>,
+        now: DateTime<Utc>,
+        job: &Job,
+    ) -> bool {
+        let Some(record) = sealed.and_then(|value| self.sent_record(run, step, value)) else {
+            return false;
+        };
+        let needed = TimeDelta::from_std(job.pause_before_repeat() + job.attempt_timeout)
+            .expect("bounded pause and attempt");
+        record
+            .recognized_until(RepeatWindow::Product)
+            .is_some_and(|until| now + needed <= until.min(job.deadline_at))
+    }
+
+    /// Until when the current rule and every prior send cover this command.
     pub(super) async fn repeatable_until(
         &self,
         tx: &Transaction<'_>,
         run: Uuid,
         step: &str,
-        hours: u32,
+        window: RepeatWindow,
     ) -> std::result::Result<Option<DateTime<Utc>>, tokio_postgres::Error> {
         let row = tx
             .query_one(
@@ -329,10 +387,7 @@ impl Store {
             )
             .await?;
         let record = self.open_sent(run, step, &row).flatten();
-        Ok(record.and_then(|record| {
-            let hours = record.recognized?.hours.min(hours);
-            Some(record.recognized_until(hours))
-        }))
+        Ok(record.and_then(|record| record.recognized_until(window)))
     }
 
     /// Names this database by one digest, which only a restore from a whole
@@ -448,8 +503,13 @@ impl Store {
     /// read.
     fn open_sent(&self, run: Uuid, step: &str, row: &Row) -> Option<Option<SentRecord>> {
         let sealed = row.get::<_, Option<Value>>(0)?;
-        let record = self.open_value::<SentRecord>(run, "sent", step, &sealed);
-        Some(record.ok().filter(|record| record.version == VERSION))
+        Some(self.sent_record(run, step, &sealed))
+    }
+
+    fn sent_record(&self, run: Uuid, step: &str, sealed: &Value) -> Option<SentRecord> {
+        self.open_value::<SentRecord>(run, "sent", step, sealed)
+            .ok()
+            .filter(|record| record.version == VERSION)
     }
 
     /// Whether `retry-same` may go on, given the code that holds the step and
@@ -1037,6 +1097,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_product_repeat_needs_the_first_caller_and_time_for_the_whole_attempt() {
+        let window = Some(RepeatWindow::Product);
+        let lasts = TimeDelta::seconds(16);
+        let latest = at(1) - lasts;
+        let first = record(ONE).recognized(false, window, None, at(0)).unwrap();
+        let last = first.recognized(true, window, Some(lasts), latest).unwrap();
+        assert_eq!(last.recognized_until(RepeatWindow::Product), Some(at(1)));
+        assert_eq!(
+            last.recognized(
+                true,
+                window,
+                Some(lasts),
+                latest + TimeDelta::milliseconds(1)
+            ),
+            Err(REPEAT_TOO_LATE)
+        );
+
+        let opaque = record(None).recognized(false, window, None, at(0)).unwrap();
+        assert_eq!(opaque.recognized_until(RepeatWindow::Product), None);
+        assert_eq!(
+            opaque.recognized(true, window, Some(lasts), latest),
+            Err(REPEAT_TOO_LATE)
+        );
+        // Even a later manual send with a known caller cannot start the clock.
+        let old = record(ONE).recognized(true, window, None, latest).unwrap();
+        assert_eq!(old.recognized_until(RepeatWindow::Product), None);
+    }
+
     /// The first send is at hour 0 and an attempt lasts 16 seconds. Of 10
     /// declared hours 9 are used.
     #[test]
@@ -1074,9 +1163,12 @@ mod tests {
                 }),
                 ..record(ONE)
             };
-            let next = sent
-                .clone()
-                .recognized(true, now_declared, Some(lasts), now);
+            let next = sent.clone().recognized(
+                true,
+                now_declared.map(RepeatWindow::Declared),
+                Some(lasts),
+                now,
+            );
             let expected = hours.map(|hours| SentRecord {
                 recognized: Some(Recognized {
                     hours,
@@ -1086,13 +1178,15 @@ mod tests {
             });
             assert_eq!(next, expected.ok_or(REPEAT_TOO_LATE), "{name}");
             // A person can always send again, and it gives no more time.
-            let asked = sent.recognized(true, now_declared, None, now).unwrap();
+            let asked = sent
+                .recognized(true, now_declared.map(RepeatWindow::Declared), None, now)
+                .unwrap();
             let shortest = then.zip(now_declared).map(|(then, now)| then.min(now));
             assert_eq!(asked.recognized.map(|kept| kept.hours), shortest, "{name}");
         }
         // The first send takes what is declared, and nothing is late without a
         // declaration.
-        let first = record(ONE).recognized(false, Some(10), None, at(0));
+        let first = record(ONE).recognized(false, Some(RepeatWindow::Declared(10)), None, at(0));
         assert_eq!(first.unwrap().recognized.unwrap().hours, 10);
         let undeclared = record(ONE).recognized(true, None, Some(lasts), at(90));
         assert_eq!(undeclared, Ok(record(ONE)));

@@ -1285,17 +1285,44 @@ async fn assert_unrouted_refusal(accepted_start: bool) {
 
 #[tokio::test]
 async fn mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held() {
+    assert_mandate_refusal_after_doubt(true).await;
+}
+
+#[tokio::test]
+async fn mandate_refusal_on_automatic_retry_keeps_an_unknown_submit_held() {
+    assert_mandate_refusal_after_doubt(false).await;
+}
+
+async fn assert_mandate_refusal_after_doubt(last_attempt: bool) {
     let run = routed_party_submit().await;
+    if last_attempt {
+        run.h.sql(
+            "UPDATE {schema}.jobs SET attempt=9 WHERE run_id=$1 AND step='call' AND state='pending'",
+            run.id,
+        ).await;
+    }
     // The draft was accepted, but the submit receipt cannot be decoded.
     run.refuse_write(true, response(200, json!({}))).await;
     run.h.drain(&run.worker).await;
     let keys = run.assert_submit_writes(true).await;
-    let held = run.inspect().await;
-    assert_unknown_submit(&held, "transport-uncertain");
-    assert!(held.recovery.retry_allowed);
+    let lost = run.inspect().await;
     run.server.reset().await;
-
-    run.retry_same_owned(&held).await;
+    if last_attempt {
+        assert_unknown_submit(&lost, "transport-uncertain");
+        assert!(lost.recovery.retry_allowed);
+        run.retry_same_owned(&lost).await;
+    } else {
+        assert_eq!(lost.run.state, "running");
+        assert!(lost.run.uncertain && lost.run.next_due_at.is_some());
+        assert_eq!(
+            lost.run.failure_code.as_deref(),
+            Some("transport-uncertain")
+        );
+        run.h.sql(
+            "UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND state='pending'",
+            run.id,
+        ).await;
+    }
     run.refuse_write(true, problem(BRegProblemCode::ActingForNotHeld))
         .await;
     run.h.drain(&run.worker).await;

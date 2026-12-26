@@ -97,6 +97,7 @@ pub struct Metrics {
     admitted: CounterVec,
     finished: CounterVec,
     attempts: CounterVec,
+    automatic_repeats: CounterVec,
     refusals: CounterVec,
     sample_failures: CounterVec,
     refusals_by_check: Arc<RefusalRecorder>,
@@ -135,6 +136,12 @@ impl Default for Metrics {
                 "Step attempts the worker made, by what each came to.",
                 "outcome",
                 StepAttempt::ALL.map(StepAttempt::as_str),
+            ),
+            automatic_repeats: closed_counter(
+                "coordinator_automatic_repeats_total",
+                "Automatic repeats of commands in doubt marked for sending, by product.",
+                "product",
+                ["breg", "casework"],
             ),
             refusals: closed_counter(
                 "coordinator_authentication_refusals_total",
@@ -360,6 +367,10 @@ impl Metrics {
         count(&self.attempts, &[attempt.as_str()]);
     }
 
+    pub(crate) fn record_automatic_repeat(&self, product: &str) {
+        count(&self.automatic_repeats, &[product]);
+    }
+
     /// Count one authentication refusal by its reason.
     pub fn record_authentication_refusal(&self, refusal: AuthenticationRefusal) {
         count(&self.refusals, &[refusal.as_str()]);
@@ -434,6 +445,7 @@ impl Metrics {
             &self.admitted,
             &self.finished,
             &self.attempts,
+            &self.automatic_repeats,
             &self.refusals,
             &self.sample_failures,
         ] {
@@ -780,6 +792,9 @@ mod tests {
                 a.as_str()
             )
         }));
+        expected.extend(["breg", "casework"].map(|product| {
+            format!("coordinator_automatic_repeats_total{{product=\"{product}\"}}")
+        }));
         expected.extend(AuthenticationRefusal::ALL.map(|r| {
             format!(
                 "coordinator_authentication_refusals_total{{reason=\"{}\"}}",
@@ -919,6 +934,10 @@ coordinator_step_attempts_total{outcome=\"permanent\"} 0
 coordinator_step_attempts_total{outcome=\"maybe-sent\"} 0
 coordinator_step_attempts_total{outcome=\"unavailable\"} 0
 coordinator_step_attempts_total{outcome=\"crashed\"} 0
+# HELP coordinator_automatic_repeats_total Automatic repeats of commands in doubt marked for sending, by product.
+# TYPE coordinator_automatic_repeats_total counter
+coordinator_automatic_repeats_total{product=\"breg\"} 0
+coordinator_automatic_repeats_total{product=\"casework\"} 0
 # HELP coordinator_authentication_refusals_total Bearer credentials refused before a caller was resolved.
 # TYPE coordinator_authentication_refusals_total counter
 coordinator_authentication_refusals_total{reason=\"refused\"} 0

@@ -842,6 +842,22 @@ impl NativeCasework {
             .value
     }
 
+    pub async fn check_reservation(&self, id: Uuid, body: &[u8]) {
+        let accepted = self.review_request(id).await;
+        let input = serde_json::from_slice(body).unwrap();
+        let answer = self
+            .client
+            .create_or_recover_review_request(
+                self.producer_auth(),
+                "independent-reservation-check",
+                &input,
+                &accepted.submission_digest,
+            )
+            .await
+            .expect("recover the same request under a different key");
+        assert_eq!(answer.value.request_id, id);
+    }
+
     pub async fn producer_accepted_for_request(
         &self,
         request_id: Uuid,

@@ -764,6 +764,9 @@ class LostResponseProxy:
             valid_origin = False
         if not valid_origin:
             raise ValueError("fixture proxy origin must be an HTTP numeric loopback origin with an explicit port")
+        # Submit starts its own draft. Its ID is unknown when the proxy starts.
+        mutation_route = re.compile(re.escape(mutation_path).replace(
+            re.escape("{proposal_id}"), r"[0-9a-f-]{36}"))
         self.commands = []
         self.lost = False
         proxy = self
@@ -798,7 +801,7 @@ class LostResponseProxy:
                     response = error
                 raw = response.read(1_048_577)
                 assert len(raw) <= 1_048_576
-                mutation = self.command == "POST" and self.path == mutation_path
+                mutation = self.command == "POST" and mutation_route.fullmatch(self.path) is not None
                 if mutation:
                     bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
                     encoded = bearer.split(".")[1]

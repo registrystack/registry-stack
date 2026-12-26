@@ -12,8 +12,8 @@ use registry_coordinator::{
     completion::receive_review_completion,
     definition::Definition,
     protocol::{
-        AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation,
-        ReconciliationOutcome,
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, Operation,
+        ReadyCall, ReconciliationOutcome,
     },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{Actor, ExpectedCancel, Job, RunListFilter, Store, JOB_COLUMNS},
@@ -174,6 +174,8 @@ struct Fake {
     completion_keys: DeliveryKeys,
     reads: Mutex<VecDeque<CompletionObservation>>,
     submit_results: Mutex<VecDeque<CallOutcome>>,
+    submit_caller: Option<[u8; 32]>,
+    pause_before_repeat: Option<Semaphore>,
     cancel_results: Mutex<VecDeque<CallOutcome>>,
     message_results: Mutex<VecDeque<CallOutcome>>,
     unresolved_reminder: Option<&'static str>,
@@ -226,6 +228,8 @@ impl Fake {
             completion_keys: keys(KEY, None),
             reads: Mutex::new(reads.into()),
             submit_results: Mutex::new(VecDeque::new()),
+            submit_caller: None,
+            pause_before_repeat: None,
             cancel_results: Mutex::new(cancel_results.into()),
             message_results: Mutex::new(VecDeque::new()),
             unresolved_reminder: None,
@@ -279,6 +283,27 @@ fn observation_failure(outcome: CallOutcome) -> CompletionObservation {
 impl AdapterSet for Fake {
     fn binding_digest(&self) -> &str {
         "binding-a"
+    }
+
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        if let Some(gate) = &self.pause_before_repeat {
+            if request.operation == Operation::SubmitReviewRequest && !self.operations().is_empty()
+            {
+                self.entered.notify_one();
+                gate.acquire().await.unwrap().forget();
+            }
+        }
+        let call = self.call_attempt_as(request, prepared, final_attempt, caller);
+        Ok(
+            ReadyCall::new(request.operation, std::time::Duration::ZERO, call)
+                .signed_in_as(self.submit_caller),
+        )
     }
 
     async fn call(&self, request: &CallRequest) -> CallOutcome {
@@ -5058,6 +5083,10 @@ impl GatedSubmit {
         cancel_results: Vec<CallOutcome>,
     ) -> Self {
         let fake = Fake::with_submit(submit_results, cancel_results, Some(Semaphore::new(0)));
+        Self::start_fake(h, fake).await
+    }
+
+    async fn start_fake(h: &Harness, fake: Arc<Fake>) -> Self {
         let worker = Arc::new(Worker::new(h.store.clone(), fake.clone()));
         let run = h.admit().await;
         let tick = tokio::spawn({
@@ -5279,57 +5308,90 @@ async fn cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows
         requests[0].idempotency_key, requests[1].idempotency_key,
         "same-command retry keeps the original submit idempotency key"
     );
+}
 
-    // An automatic uncertain-busy retry continues unchanged under deferred cancel.
-    let gated = GatedSubmit::start(
-        &h,
-        vec![
-            CallOutcome::UncertainRetryable {
-                code: "transport-uncertain".into(),
-                retry_after: Some(std::time::Duration::from_secs(0)),
-            },
-            CallOutcome::Success(accepted()),
-        ],
-        vec![],
-    )
-    .await;
-    let deferred = cancel_request(&h, gated.run, "synthetic-cancel-uncertain-retryable").await;
-    assert!(deferred.authored_cancel_requested);
-    assert!(!deferred.cancel_requested);
-    let (retry_fake, retry_worker, retry_run) = gated.release_tick(2).await;
-    let retrying = h.store.status(retry_run).await.unwrap();
-    assert_eq!(retrying.step, "submit-review");
-    assert_eq!(retrying.state, "running");
-    assert!(retrying.authored_cancel_requested);
-    assert!(!retrying.cancel_requested);
-    h.client()
-        .await
-        .execute(
-            &format!(
-                "UPDATE {}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND step='submit-review' AND state='pending'",
-                h.namespace
-            ),
-            &[&retry_run],
+#[tokio::test]
+async fn a_cancel_stops_a_review_repeat_in_flight_or_already_pending() {
+    let lost = || CallOutcome::Uncertain {
+        code: "transport-uncertain".into(),
+    };
+    let busy = CallOutcome::UncertainRetryable {
+        code: "transport-uncertain".into(),
+        retry_after: Some(std::time::Duration::ZERO),
+    };
+    for (when, caller, outcome) in [
+        ("sending", Some([1; 32]), lost()),
+        ("pending", Some([1; 32]), lost()),
+        ("claimed", Some([1; 32]), lost()),
+        ("sending", None, busy),
+    ] {
+        let h = harness_with_cancel(true, true).await;
+        let mut fake = Fake::with_submit(
+            vec![outcome, CallOutcome::Success(accepted())],
+            vec![],
+            Some(Semaphore::new(0)),
+        );
+        let setup = Arc::get_mut(&mut fake).unwrap();
+        setup.submit_caller = caller;
+        setup.pause_before_repeat = (when == "claimed").then(|| Semaphore::new(0));
+        let gated = GatedSubmit::start_fake(&h, fake).await;
+        if when == "sending" {
+            let deferred = cancel_request(&h, gated.run, "synthetic-cancel-during-send").await;
+            assert!(deferred.authored_cancel_requested);
+            assert!(!deferred.cancel_requested);
+        }
+        let (retry_fake, retry_worker, retry_run) = gated.release_tick(2).await;
+        if when != "sending" {
+            let pending = h.store.status(retry_run).await.unwrap();
+            assert_eq!(pending.state, "running");
+            assert!(pending.uncertain && pending.next_due_at.is_some());
+            if let Some(gate) = &retry_fake.pause_before_repeat {
+                let changed = h.client().await.execute(
+                    &format!("UPDATE {}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND step='submit-review' AND state='pending'", h.namespace),
+                    &[&retry_run],
+                ).await.unwrap();
+                assert_eq!(changed, 1);
+                let (tick, ()) = tokio::join!(retry_worker.tick(), async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        retry_fake.entered.notified(),
+                    )
+                    .await
+                    .unwrap();
+                    cancel_request(&h, retry_run, "synthetic-cancel-before-mark").await;
+                    gate.add_permits(2);
+                });
+                assert!(tick.unwrap());
+            } else {
+                cancel_request(&h, retry_run, "synthetic-cancel-before-repeat").await;
+            }
+        }
+        let held = h.store.status(retry_run).await.unwrap();
+        assert_eq!(held.step, "submit-review");
+        assert_eq!(held.state, "attention");
+        assert!(held.authored_cancel_requested);
+        assert!(!held.cancel_requested);
+        assert!(held.uncertain && held.next_due_at.is_none());
+        assert_eq!(retry_fake.operations(), [Operation::SubmitReviewRequest]);
+        h.store.retry_same(retry_run, "binding-a").await.unwrap();
+        h.drain(retry_worker.as_ref()).await;
+        assert_withdrawn_without_read(
+            &h,
+            retry_run,
+            &retry_fake,
+            &[
+                Operation::SubmitReviewRequest,
+                Operation::SubmitReviewRequest,
+                Operation::CancelReviewRequest,
+            ],
         )
-        .await
-        .unwrap();
-    h.drain(retry_worker.as_ref()).await;
-    assert_withdrawn_without_read(
-        &h,
-        retry_run,
-        &retry_fake,
-        &[
-            Operation::SubmitReviewRequest,
-            Operation::SubmitReviewRequest,
-            Operation::CancelReviewRequest,
-        ],
-    )
-    .await;
-    let retry_requests = retry_fake.requests();
-    assert_eq!(
-        retry_requests[0].idempotency_key, retry_requests[1].idempotency_key,
-        "automatic uncertain-busy retry preserves the original submit idempotency key"
-    );
+        .await;
+        let retry_requests = retry_fake.requests();
+        assert_eq!(
+            retry_requests[0].idempotency_key, retry_requests[1].idempotency_key,
+            "operator retry after cancellation preserves the original submit idempotency key"
+        );
+    }
 }
 
 #[tokio::test]

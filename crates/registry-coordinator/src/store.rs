@@ -12,7 +12,9 @@ use crate::{
     kept::in_lane,
     metrics::{ConnectionLoad, DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
-    protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck, RegisterChange},
+    protocol::{
+        CallRequest, HoldDetail, ProposalObservation, ReceiptCheck, RegisterChange, RepeatWindow,
+    },
     runtime::ConnectionConfig,
     stop_log::{StopLog, StoppedRun},
     CoordinatorError, Result,
@@ -201,7 +203,7 @@ const SELECT: SelectSql = SelectSql {
 const SELECT_LAPSED: SelectSql = SelectSql {
     columns: concat!(
         job_columns!(),
-        ", wait.not_before AS wait_not_before, wait.timeout_at AS wait_timeout_at, transaction_timestamp() AS lapsed_now"
+        ", wait.not_before AS wait_not_before, wait.timeout_at AS wait_timeout_at, transaction_timestamp() AS lapsed_now, state.sent AS lapsed_sent"
     ),
     joins: concat!(
         job_joins!(),
@@ -717,9 +719,8 @@ pub struct RecoveryStatus {
     /// The connection of the current step, as on its `StepStatus`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
-    /// Until when the same command can go again without a second effect, by
-    /// what the operator declared about the service. It is there only for a
-    /// step in doubt whose sends all had that declaration.
+    /// Time limit for automatic repeats of a command in doubt. Every send
+    /// must be covered by the product rule or the service declaration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) repeatable_until: Option<DateTime<Utc>>,
 }
@@ -912,9 +913,8 @@ pub struct Job {
     pub(crate) heard: Arc<OnceLock<Heard>>,
     /// How long one attempt for the connection may last.
     attempt_timeout: Duration,
-    /// How long the service of the connection recognises the key of a command,
-    /// when the operator declared it.
-    pub(crate) key_recognized_hours: Option<u32>,
+    /// What permits this particular command to go again without a person.
+    pub(crate) repeat: Option<RepeatWindow>,
 }
 
 impl Job {
@@ -927,7 +927,7 @@ impl Job {
     /// Whether the step is in doubt and its service recognises the key, so the
     /// command may go again without a person.
     pub(crate) fn repeats_by_itself(&self) -> bool {
-        self.uncertain && self.key_recognized_hours.is_some()
+        self.uncertain && self.repeat.is_some()
     }
 
     /// The shortest pause before a command in doubt goes again by itself. The
@@ -1072,8 +1072,7 @@ pub struct CallPermit<'a> {
     marked: bool,
     /// The sealed record of the sends before this one, which the mark replaced.
     before: Option<Value>,
-    /// Until when the declaration of the connection covers a repeat of this
-    /// command.
+    /// Until when the product or service covers a repeat of this command.
     pub(crate) repeatable_until: Option<DateTime<Utc>>,
 }
 
@@ -1654,9 +1653,45 @@ impl Store {
             .and_then(|name| self.connections.get(name))
         {
             job.attempt_timeout = facts.attempt_timeout;
-            job.key_recognized_hours = facts.key_recognized_hours;
         }
         Ok(job)
+    }
+
+    fn repeat_window(
+        &self,
+        snapshot: &RunSnapshot,
+        definition: &Definition,
+        step: &str,
+    ) -> Option<RepeatWindow> {
+        let Step::Call { call, .. } = definition.workflow.steps.get(step)? else {
+            return None;
+        };
+        if snapshot.receipt_only(call.operation) {
+            return None;
+        }
+        let hours = self
+            .connections
+            .get(&call.connection)
+            .and_then(|facts| facts.key_recognized_hours);
+        call.operation.repeat_window(hours)
+    }
+
+    /// Both a claim and a lapsed lease take their policy from the pinned
+    /// operation. A connection can serve a review request and its withdrawal.
+    fn dispatch_definition(
+        &self,
+        run: Uuid,
+        step: &str,
+        job: &mut Job,
+    ) -> std::result::Result<Option<Arc<Definition>>, DispatchError> {
+        let snapshot: RunSnapshot = self
+            .open_value(run, "snapshot", "", &job.snapshot)
+            .map_err(|_| DispatchError::Unavailable)?;
+        let definition = self.definition(&snapshot).ok();
+        job.repeat = definition
+            .as_deref()
+            .and_then(|d| self.repeat_window(&snapshot, d, step));
+        Ok(definition)
     }
 
     /// The due and the running steps of each configured connection, in the
@@ -3648,13 +3683,16 @@ impl Store {
             .failure_code
             .as_deref()
             .is_some_and(|code| SEND_REFUSALS.contains(&code));
-        let hours = connection
+        let window = restored
             .as_ref()
+            .zip(definition.as_deref())
             .filter(|_| status.uncertain && !refused_to_go)
-            .and_then(|name| self.connections.get(name)?.key_recognized_hours);
-        let repeatable_until = match hours {
-            Some(hours) => self
-                .repeatable_until(&tx, run, &status.step, hours)
+            .and_then(|(snapshot, definition)| {
+                self.repeat_window(snapshot, definition, &status.step)
+            });
+        let repeatable_until = match window {
+            Some(window) => self
+                .repeatable_until(&tx, run, &status.step, window)
                 .await
                 .map_err(unavailable)?,
             None => None,
@@ -4625,7 +4663,9 @@ impl Store {
         let row = tx
             .query_opt(
                 &format!(
-                    "SELECT j.sent,j.uncertain,j.command,clock_timestamp(),CASE WHEN r.restore_review_required THEN 'restore-review-required' WHEN r.cancel_requested THEN 'cancelled' WHEN r.deadline_at<=clock_timestamp() THEN 'deadline-reached' END FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
+                    "SELECT j.sent,j.uncertain,j.command,clock_timestamp(),CASE WHEN r.restore_review_required THEN 'restore-review-required' WHEN r.cancel_requested THEN 'cancelled' WHEN r.deadline_at<=clock_timestamp() THEN 'deadline-reached' END,
+                            COALESCE(r.authored_cancel_pending_step=j.step,false)
+                     FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
                     self.namespace, self.namespace
                 ),
                 &[
@@ -4682,6 +4722,9 @@ impl Store {
                 .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
+        if let Some(product) = mark.as_ref().and_then(|mark| mark.repeated_product) {
+            self.metrics.record_automatic_repeat(product);
+        }
         Ok(Ok(CallPermit {
             fence,
             marked: mark.is_some(),
@@ -5109,7 +5152,7 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         let_go: Arc::default(),
         heard: Arc::default(),
         attempt_timeout: ATTEMPT_TIMEOUT,
-        key_recognized_hours: None,
+        repeat: None,
     })
 }
 /// The pause that the read of this attempt asks for, counted from the record of
@@ -5179,8 +5222,8 @@ fn withdrawal_policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
 /// holds after the last one. A passed run limit does not hold it: the step is
 /// due again, and the expiry sweep then ends the run and hands its work over.
 ///
-/// A command that may have reached its service goes on only when the operator
-/// declared that the service recognises its key. After the last attempt, and
+/// A command that may have reached its service goes on only under the product
+/// rule or a service declaration. After the last attempt, and
 /// when the run limit comes first, it holds.
 ///
 /// Any other command in doubt holds, and so does a step whose
@@ -5329,14 +5372,18 @@ impl DispatchStore for Store {
         row: &Row,
         first: usize,
     ) -> std::result::Result<Decoded<Job>, ClaimRefusal> {
-        let job = self
+        let mut job = self
             .decode_job(row, first)
             .map_err(|_| ClaimRefusal::Unavailable)?;
         let run: Uuid = row.try_get(0).map_err(|_| ClaimRefusal::Unavailable)?;
         let step: String = row.try_get(1).map_err(|_| ClaimRefusal::Unavailable)?;
         // Only a reply that is not about this request is reported as maybe
         // sent, and it holds. An unclear reply is reported as transient.
-        let policy = if self.is_withdrawal(run, &step, &job) {
+        let definition = self
+            .dispatch_definition(run, &step, &mut job)
+            .ok()
+            .flatten();
+        let policy = if definition.is_some_and(|d| d.workflow.withdraws(&step).is_some()) {
             withdrawal_policy(&job, UncertainOutcome::Hold)
         } else {
             policy(&job, UncertainOutcome::Hold)
@@ -5351,18 +5398,35 @@ impl DispatchStore for Store {
         row: &Row,
         first: usize,
     ) -> std::result::Result<Decoded<Job>, DispatchError> {
-        let job = self.decode_job(row, first)?;
+        let mut job = self.decode_job(row, first)?;
         let run: Uuid = row.try_get(0)?;
         let step: String = row.try_get(1)?;
-        let snapshot: RunSnapshot = self
-            .open_value(run, "snapshot", "", &job.snapshot)
-            .map_err(|_| DispatchError::Unavailable)?;
-        let definition = self.definition(&snapshot).ok();
-        let mut policy = if self.is_withdrawal(run, &step, &job) {
+        let definition = self.dispatch_definition(run, &step, &mut job)?;
+        let now: DateTime<Utc> = row.try_get("lapsed_now")?;
+        if job.uncertain && job.repeat == Some(RepeatWindow::Product) {
+            let sealed: Option<Value> = row.try_get("lapsed_sent")?;
+            if !self.lapsed_product_repeat(run, &step, sealed.as_ref(), now, &job) {
+                job.repeat = None;
+            }
+        }
+        let mut policy = if definition
+            .as_ref()
+            .is_some_and(|d| d.workflow.withdraws(&step).is_some())
+        {
             withdrawal_policy(&job, UncertainOutcome::Retry)
         } else {
             lapsed_policy(&job, definition.as_deref(), &step)
         };
+        if job.uncertain && job.repeat == Some(RepeatWindow::Product) {
+            // Equal jitter can halve the first pause. A lost send may still
+            // be in progress at the receiver, even after the lease lapsed.
+            policy.retry = no_sooner_than(
+                policy.retry,
+                row.try_get(3)?,
+                chrono::Duration::from_std(job.pause_before_repeat())
+                    .map_err(|_| DispatchError::Unavailable)?,
+            )?;
+        }
         // A wait reserves its next read before the read goes out. A claim
         // before that time only pauses, and a pause gives the attempts back, so
         // the retry waits at least that long. It also waits that long when the
@@ -5370,7 +5434,6 @@ impl DispatchStore for Store {
         // claim that is too early takes the timeout route without a last read.
         let not_before: Option<DateTime<Utc>> = row.try_get("wait_not_before")?;
         let timeout_at: Option<DateTime<Utc>> = row.try_get("wait_timeout_at")?;
-        let now: DateTime<Utc> = row.try_get("lapsed_now")?;
         if let (Some(definition), Some(not_before), Some(timeout_at)) =
             (&definition, not_before, timeout_at)
         {
@@ -5635,14 +5698,19 @@ impl DispatchStore for Store {
             )
             .await?;
         let cancelled: bool = cancellation.get(0);
+        let authored_cancel_step: Option<String> = cancellation.get(1);
+        let cancel = StepCancelIntent::for_step(cancelled, authored_cancel_step.as_deref(), step);
         // A cancelled run sends nothing again, so its unclear attempt is held.
-        let state = if cancelled && detail.uncertain && disposition == Disposition::RetryPending {
+        let stop_repeat = cancel == StepCancelIntent::AuthoredPending
+            && job.job.repeat == Some(RepeatWindow::Product);
+        let state = if (cancelled || stop_repeat)
+            && detail.uncertain
+            && disposition == Disposition::RetryPending
+        {
             "attention"
         } else {
             state
         };
-        let authored_cancel_step: Option<String> = cancellation.get(1);
-        let cancel = StepCancelIntent::for_step(cancelled, authored_cancel_step.as_deref(), step);
         if authored_cancel_step.as_deref() == Some(step) {
             let payload = self
                 .payload(id, step, &job.job)
@@ -5837,6 +5905,9 @@ impl DispatchStore for Store {
             return Ok(());
         }
         if disposition == Disposition::RetryPending {
+            if job.job.repeat == Some(RepeatWindow::Product) {
+                self.hold_cancelled_repeat(tx, run, step).await?;
+            }
             if self.is_withdrawal(run, step, &job.job) {
                 // The last attempt starts shortly before the run limit. After
                 // it, the job is due at the limit, where it expires.
@@ -6675,7 +6746,7 @@ mod tests {
             let_go: Arc::default(),
             heard: Arc::default(),
             attempt_timeout: ATTEMPT_TIMEOUT,
-            key_recognized_hours: None,
+            repeat: None,
         }
     }
 
@@ -6690,7 +6761,7 @@ mod tests {
             let job = Job {
                 attempt_timeout: Duration::from_secs(attempt),
                 uncertain,
-                key_recognized_hours: hours,
+                repeat: hours.map(RepeatWindow::Declared),
                 ..job(false)
             };
             let RetrySchedule::Backoff(backoff) = policy(&job, UncertainOutcome::Hold).retry else {

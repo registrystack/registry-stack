@@ -4,7 +4,10 @@
 use super::*;
 use registry_coordinator::{
     definition::CompletionDefinition,
-    protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    protocol::{
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, Operation,
+        ReadyCall,
+    },
     worker::Worker,
 };
 use std::sync::{
@@ -28,6 +31,7 @@ struct Products {
     wrong_record: AtomicBool,
     changed: AtomicBool,
     bad_receipt: AtomicBool,
+    lose_action_reply: AtomicBool,
     lose_assessment: AtomicBool,
 }
 
@@ -65,6 +69,20 @@ impl Products {
 
 #[async_trait::async_trait]
 impl AdapterSet for Products {
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        let call = self.call_attempt_as(request, prepared, final_attempt, caller);
+        Ok(
+            ReadyCall::new(request.operation, std::time::Duration::ZERO, call)
+                .signed_in_as(Some([1; 32])),
+        )
+    }
+
     fn late_decision_grant(
         &self,
         workflow: &str,
@@ -153,6 +171,11 @@ impl AdapterSet for Products {
             && matches!(outcome, CallOutcome::Success(_))
         {
             self.applied_writes.lock().unwrap().push(request.clone());
+            if self.lose_action_reply.swap(false, Ordering::SeqCst) {
+                return CallOutcome::Uncertain {
+                    code: "transport-uncertain".into(),
+                };
+            }
         }
         outcome
     }
@@ -321,6 +344,11 @@ async fn a_receipt_for_another_application_cannot_close_the_original_handover() 
 }
 
 #[tokio::test]
+async fn a_lost_late_action_requires_a_receipt_even_with_a_known_caller() {
+    rehearse(7, "permits", Some("lost-action")).await;
+}
+
+#[tokio::test]
 async fn a_late_refusal_receipt_recovers_using_the_requested_action() {
     rehearse(8, "expedited", Some("rejected-mismatch")).await;
 }
@@ -388,6 +416,7 @@ fn permit_products(
         wrong_record: AtomicBool::new(false),
         changed: AtomicBool::new(false),
         bad_receipt: AtomicBool::new(false),
+        lose_action_reply: AtomicBool::new(false),
         lose_assessment: AtomicBool::new(false),
     })
 }
@@ -1049,7 +1078,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
             return;
         }
         let is_rejected = matches!(kind, "rejected" | "rejected-mismatch");
-        let is_mismatch = matches!(kind, "mismatch" | "rejected-mismatch");
+        let needs_receipt = matches!(kind, "mismatch" | "rejected-mismatch" | "lost-action");
         let is_changed = matches!(kind, "changed" | "reverted");
         products.changed.store(false, Ordering::SeqCst);
         if kind == "lost-assessment" {
@@ -1110,7 +1139,10 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
             *products.revert_on_prepare.lock().unwrap() = Some(applications[1]);
         }
         products.reject.store(is_rejected, Ordering::SeqCst);
-        products.bad_receipt.store(is_mismatch, Ordering::SeqCst);
+        products.bad_receipt.store(needs_receipt, Ordering::SeqCst);
+        products
+            .lose_action_reply
+            .store(kind == "lost-action", Ordering::SeqCst);
         let (left, right) = tokio::join!(authorize(&readonly), authorize(&readonly));
         let mut ids = vec![];
         for reply in [left, right] {
@@ -1149,7 +1181,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
             serde_json::to_value(&follow).unwrap()["continuation"],
             json!(child)
         );
-        assert_eq!(follow.resolved_at.is_some(), !(is_mismatch || is_changed));
+        assert_eq!(follow.resolved_at.is_some(), !(needs_receipt || is_changed));
         let completed = reopened.status(child).await.unwrap();
         assert_eq!(completed.workflow_revision, short.digest);
         assert_eq!(
@@ -1157,7 +1189,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
             json!({"label": "Application", "value": applications[1]})
         );
         // A linked run that stopped belongs to the office that authorised it.
-        let held = is_changed || is_mismatch;
+        let held = is_changed || needs_receipt;
         assert_eq!(completed.office.as_deref(), held.then_some(office));
         let filter = registry_coordinator::store::RunListFilter {
             office: Some(office.into()),
@@ -1226,7 +1258,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
                 Some("review-timed-out")
             );
             assert!(reopened.doctor().await.unwrap().revisions.is_empty());
-        } else if is_mismatch {
+        } else if needs_receipt {
             assert!(completed.outcome.is_none());
             let held = reopened
                 .inspect(child, &products.binding_digest_for(&short.workflow))
@@ -1237,6 +1269,15 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
                 if is_rejected { "refuse" } else { "approve" }
             );
             assert!(!held.recovery.retry_allowed);
+            if kind == "lost-action" {
+                assert_eq!(held.run.state, "attention");
+                assert_eq!(
+                    held.run.failure_code.as_deref(),
+                    Some("transport-uncertain")
+                );
+                assert!(held.run.next_due_at.is_none());
+                assert!(json!(held.recovery).get("repeatableUntil").is_none());
+            }
             assert_eq!(
                 serde_json::to_value(&held.recovery).unwrap()["nextAction"],
                 "reconcile"

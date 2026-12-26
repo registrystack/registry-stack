@@ -940,7 +940,9 @@ Neither reaches the Transform. See [service function connections](../../referenc
 
 ### May Coordinator repeat a command?
 
-When the answer to a command is lost, Coordinator does not know whether the service did the work. A person then has to look. If the service does the work only once for one key, Coordinator can send the same command again by itself. The operator declares that with [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands) on the connection.
+For [five BReg and Casework commands](../../operate/coordinator/#lost-answers-from-breg-or-casework), Coordinator can repeat a request automatically after a lost answer.
+For an outside service or function, first check that the service does the work only once for one key.
+The operator declares this with [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands) on the connection.
 
 First ask the provider about the real service, and ask again when the service is replaced:
 

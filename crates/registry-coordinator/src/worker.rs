@@ -9,7 +9,7 @@ use crate::{
     metrics::StepAttempt,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, ReadyCall,
-        SubmitFailure,
+        RepeatWindow, SubmitFailure,
     },
     store::{
         Detail, FrozenCommand, Job, RunSnapshot, Store, NOTICE_UNCONFIRMED, RESULT_EXPIRED,
@@ -384,35 +384,52 @@ fn repeat_withdrawal(result: CallOutcome, uncertain: bool) -> CallOutcome {
     }
 }
 
-/// The operator declared that the service does the work once for one key, so an
-/// answer that leaves the result open is asked for again by itself: no answer,
-/// a lost connection, a busy service, or a Transform that found no result
-/// (`no_result`). After an unclear attempt a definite failure settles nothing,
-/// so the command never takes the route of a failure.
+/// A product command can go again after a timeout or a lost connection.
+/// A service with a declaration also covers a busy service or a Transform
+/// that found no result (`no_result`). After an unclear attempt a definite
+/// failure settles nothing, so the command never takes the route of a failure.
 ///
 /// Any other unclear answer holds. A service that keeps an error under the key
 /// would repeat only that error. The command holds with the same code when no
 /// attempt is left, or when the next one could end after the run limit or after
 /// the time that the service recognises the key.
-fn repeat_declared(
+fn repeat_command(
+    window: RepeatWindow,
     result: CallOutcome,
     no_result: bool,
     job: &LeasedJob<Job>,
     repeatable_until: Option<SystemTime>,
 ) -> CallOutcome {
+    let product = window == RepeatWindow::Product;
     let (code, retry_after) = match result {
         CallOutcome::Uncertain { code }
-            if no_result || matches!(code.as_str(), "attempt-timeout" | "transport-uncertain") =>
+            if (!product && no_result)
+                || matches!(code.as_str(), "attempt-timeout" | "transport-uncertain") =>
         {
             (code, None)
         }
-        CallOutcome::UncertainRetryable { code, retry_after } => (code, retry_after),
-        CallOutcome::Retryable { code, retry_after } if job.job.uncertain => (code, retry_after),
+        CallOutcome::UncertainRetryable { code, retry_after } if !product => (code, retry_after),
+        CallOutcome::UncertainRetryable { code, .. } => return CallOutcome::Uncertain { code },
+        CallOutcome::Retryable { code, retry_after } if !product && job.job.uncertain => {
+            (code, retry_after)
+        }
         result => return result,
     };
     let pause = job.job.pause_before_repeat();
     let retry_after = Some(retry_after.map_or(pause, |asked| asked.max(pause)));
-    let last_start = repeatable_until.map(|until| {
+    let until = if product {
+        let Some(until) = repeatable_until else {
+            return CallOutcome::Uncertain { code };
+        };
+        Some(
+            job.policy
+                .expires_at
+                .map_or(until, |deadline| until.min(deadline)),
+        )
+    } else {
+        repeatable_until
+    };
+    let last_start = until.map(|until| {
         until
             .checked_sub(job.policy.attempt_timeout)
             .unwrap_or(SystemTime::UNIX_EPOCH)
@@ -1586,6 +1603,17 @@ impl Worker {
                         || reason == crate::store::AUDIT_UNAVAILABLE
                     {
                         try_later(reason, job.job.uncertain)
+                    } else if reason == "cancelled"
+                        && job.job.uncertain
+                        && job.job.repeat == Some(RepeatWindow::Product)
+                    {
+                        failed(
+                            safe_code(
+                                job.job.failure_code.as_deref().unwrap_or_default(),
+                                "remote-uncertain",
+                            ),
+                            true,
+                        )
                     } else if crate::store::SEND_REFUSALS.contains(&reason) {
                         // An accepted Proposal draft can be behind this without
                         // any doubt, so the run is held and never fails.
@@ -1713,8 +1741,7 @@ impl Worker {
                             out_of_time()
                         } else {
                             went_out = true;
-                            // A send that the declaration does not cover is
-                            // not repeated.
+                            // A send without a covered window cannot repeat.
                             repeatable_until = Some(
                                 permit
                                     .repeatable_until
@@ -1954,12 +1981,10 @@ impl Worker {
                     );
                 let result = if withdraws {
                     repeat_withdrawal(result, job.job.uncertain)
-                } else if request.operation.has_dispatch_risk()
-                    && job.job.key_recognized_hours.is_some()
-                {
+                } else if let Some(window) = job.job.repeat {
                     let no_result = interpreted
                         && matches!(&result, CallOutcome::Uncertain { code } if code == "external-uncertain");
-                    repeat_declared(result, no_result, job, repeatable_until)
+                    repeat_command(window, result, no_result, job, repeatable_until)
                 } else {
                     retry_or_hold(result, job)
                 };

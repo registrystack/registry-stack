@@ -48,13 +48,17 @@ If a service may have acted but the reply never arrived, the run can stop for [o
 For example, the operator can use the original Messaging receipt to check whether a notice was accepted.
 Starting the workflow again could send a second notice.
 
+For [five BReg and Casework commands](../../operate/coordinator/#lost-answers-from-breg-or-casework), Coordinator can repeat the request with its original key for up to one hour from the first send. Without a recorded caller, it waits for an operator.
+
 :::danger
-Never start an ordinary worker on a restored database.
+Stop Coordinator before restoring its database, BReg or Casework. Keep ordinary workers stopped until the restore hold is in place.
 A backup can predate effects that downstream products already accepted, and Coordinator cannot detect a restore automatically.
 Start `coordinator --recovery-only` first so nothing is admitted or dispatched, then follow [Back up and restore](../../operate/coordinator/#back-up-and-restore).
 :::
 
-{/* Evidence: crates/registry-coordinator/src/store/recovery.rs, uncertain;
+{/* Evidence: crates/registry-coordinator/tests/read_lease_recovery.rs a_register_command_goes_again_only_within_the_first_hour,
+    crates/registry-coordinator/tests/worker_kill.rs an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person,
+    crates/registry-coordinator/src/store/recovery.rs, uncertain,
     crates/registry-coordinator/src/operations.rs, read_receipt, EvaluateDecision;
     crates/registry-coordinator/src/service.rs, recovery_only;
     crates/registry-coordinator/src/cli.rs, RestoreHold, ReleaseRestoreHold;

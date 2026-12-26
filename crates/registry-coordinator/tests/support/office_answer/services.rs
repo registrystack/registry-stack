@@ -450,14 +450,21 @@ pub struct RecordedCaseworkCall {
     pub method: String,
     pub path: String,
     pub idempotency_key: Option<String>,
+    pub caller: Option<[u8; 32]>,
+    pub accepted_request: Option<Uuid>,
     pub body: Vec<u8>,
+}
+
+pub enum FirstCreateReply {
+    GatewayError,
+    AfterTimeout,
 }
 
 struct ProxyState {
     upstream_origin: String,
     client: reqwest::Client,
     recorded_calls: Mutex<Vec<RecordedCaseworkCall>>,
-    drop_next_create: AtomicBool,
+    next_create: Mutex<Option<FirstCreateReply>>,
     drop_next_cancel: AtomicBool,
     /// The request whose withdrawal waits here before Casework sees it.
     held_cancel: watch::Sender<Option<Uuid>>,
@@ -485,7 +492,7 @@ impl CaseworkProxy {
             upstream_origin: upstream_origin.trim_end_matches('/').to_owned(),
             client,
             recorded_calls: Mutex::new(Vec::new()),
-            drop_next_create: AtomicBool::new(false),
+            next_create: Mutex::new(None),
             drop_next_cancel: AtomicBool::new(false),
             held_cancel: watch::channel(None).0,
             cancel_arrived: Notify::new(),
@@ -514,9 +521,9 @@ impl CaseworkProxy {
         }
     }
 
-    pub fn arm_drop_first_create_response(&self) {
+    pub fn first_create_reply(&self, reply: FirstCreateReply) {
         self.state.dropped_create_tx.send_replace(None);
-        self.state.drop_next_create.store(true, Ordering::SeqCst);
+        *self.state.next_create.lock().unwrap() = Some(reply);
     }
 
     /// Lose the reply to the next withdrawal after Casework has committed it.
@@ -717,6 +724,12 @@ async fn proxy_request(
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let caller = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|token| registry_platform_httputil::BearerToken::new(token).ok())
+        .and_then(|token| token.caller_digest());
 
     let mut forward_headers = HeaderMap::new();
     for (name, value) in &headers {
@@ -755,6 +768,18 @@ async fn proxy_request(
         .await
         .expect("read upstream Casework response bytes");
 
+    let accepted_request = (method == Method::POST
+        && path == "/v1/review-requests"
+        && matches!(status, StatusCode::CREATED | StatusCode::OK))
+    .then(|| {
+        let accepted: Value = serde_json::from_slice(&upstream_bytes)
+            .expect("upstream Casework create response must be JSON");
+        let request_id_str = accepted["requestId"]
+            .as_str()
+            .expect("upstream Casework create response carries requestId");
+        Uuid::parse_str(request_id_str).expect("upstream Casework create requestId is a valid UUID")
+    });
+
     state
         .recorded_calls
         .lock()
@@ -763,28 +788,25 @@ async fn proxy_request(
             method: method.as_str().to_owned(),
             path: path.clone(),
             idempotency_key,
+            caller,
+            accepted_request,
             body: body.to_vec(),
         });
 
-    if method == Method::POST
-        && path == "/v1/review-requests"
-        && matches!(status, StatusCode::CREATED | StatusCode::OK)
-        && state.drop_next_create.swap(false, Ordering::SeqCst)
-    {
-        let accepted: Value = serde_json::from_slice(&upstream_bytes)
-            .expect("upstream Casework create response must be JSON");
-        let request_id_str = accepted["requestId"]
-            .as_str()
-            .expect("upstream Casework create response carries requestId");
-        let request_id = Uuid::parse_str(request_id_str)
-            .expect("upstream Casework create requestId is a valid UUID");
-        state.dropped_create_tx.send_replace(Some(request_id));
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(CONTENT_TYPE, "text/plain")],
-            "simulated dropped create response after upstream Casework commit",
-        )
-            .into_response();
+    let injected = accepted_request.and_then(|_| state.next_create.lock().unwrap().take());
+    if let Some(reply) = injected {
+        state.dropped_create_tx.send_replace(accepted_request);
+        match reply {
+            FirstCreateReply::AfterTimeout => tokio::time::sleep(Duration::from_secs(3)).await,
+            FirstCreateReply::GatewayError => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(CONTENT_TYPE, "text/plain")],
+                    "simulated dropped create response after upstream Casework commit",
+                )
+                    .into_response()
+            }
+        }
     }
 
     if method == Method::POST
