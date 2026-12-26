@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
-  "version": "2",
+  "version": "3",
   "operations": {
     "review": [
       {
@@ -122,6 +122,7 @@
             "projection": "permit_review"
           }
         },
+        "enforcesExpiry": true,
         "recovery": {
           "method": "lookup",
           "protection": "none",

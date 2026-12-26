@@ -657,22 +657,7 @@ fn next_call_exposes_only_installed_settings_and_business_arguments() {
 }
 
 fn timed_fixture() -> Index<Vec<u8>> {
-    let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/examples/permit-timed");
-    let mut files = starter("permit").sources().clone();
-    files.retain(|name, _| !name.starts_with("examples/"));
-    for e in std::fs::read_dir(source.join("examples")).unwrap() {
-        let e = e.unwrap();
-        files.insert(
-            format!("examples/{}", e.file_name().to_str().unwrap()),
-            std::fs::read(e.path()).unwrap(),
-        );
-    }
-    files.insert(PERMIT.into(), std::fs::read(source.join(PERMIT)).unwrap());
-    update(&mut files, OFFICES, |v| {
-        v["operations"]["review"][0]["enforcesExpiry"] = json!(true)
-    });
-    files
+    starter("permit-timed").sources().clone()
 }
 
 #[test]
