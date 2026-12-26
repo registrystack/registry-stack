@@ -7,6 +7,9 @@ use registry_platform_dispatch::idempotency_key;
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::Serialize;
 
+pub mod delivery;
+pub mod documents;
+pub mod notices;
 pub mod notification;
 
 /// All values come from the pinned run and its installed binding. Destination
@@ -75,6 +78,8 @@ pub enum Failure {
     InvalidEvidence,
     #[error("the configured operation is not available")]
     Unavailable,
+    #[error("the required document access is no longer active")]
+    InactiveGrant,
 }
 
 fn digest(value: &impl Serialize) -> Result<String, Failure> {

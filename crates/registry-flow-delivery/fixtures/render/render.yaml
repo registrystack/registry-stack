@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: certificates
+  version: "2"
+documentTypes:
+  - id: certificate
+    version: 2
+    entryFile: templates/certificate.typ
+    schemaFile: schemas/certificate.schema.json
+    labels: [en]
+  - id: permit
+    version: 1
+    entryFile: templates/permit.typ
+    schemaFile: schemas/permit.schema.json
+    labels: [en]

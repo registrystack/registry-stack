@@ -12,6 +12,8 @@ description = "Typed Flow activities for acknowledgements, custody and notices"
 workspace = true
 
 [dependencies]
+base64.workspace = true
+zeroize.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-dispatch.workspace = true
@@ -20,7 +22,7 @@ registry-platform-yaml.workspace = true
 registry-documents-client.workspace = true
 registry-messaging-client.workspace = true
 registry-render-client.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["serde"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,10 +31,14 @@ url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+serde_norway.workspace = true
+registry-documents-core.workspace = true
+registry-platform-crypto.workspace = true
+registry-platform-postgres.workspace = true
+tokio-postgres.workspace = true
+hex.workspace = true
 axum.workspace = true
 jsonwebtoken.workspace = true
-registry-platform-authcommon.workspace = true
-registry-platform-oidc.workspace = true
 registry-platform-testing = { workspace = true, features = ["test-utils"] }
 rusqlite.workspace = true
 tempfile.workspace = true
@@ -45,3 +51,7 @@ postgres-test = []
 [[test]]
 name = "receiver"
 required-features = ["receiver-test"]
+
+[[test]]
+name = "owner_delivery"
+required-features = ["postgres-test"]

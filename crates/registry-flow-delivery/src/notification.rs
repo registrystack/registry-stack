@@ -12,6 +12,7 @@ use registry_platform_httputil::{
 use registry_platform_yaml::{ExternalId, LocalId};
 use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
 
@@ -113,6 +114,14 @@ pub struct Acknowledgement {
     pub record: String,
 }
 
+impl Acknowledgement {
+    /// The public result correlates the signed event. Keep the receiver's
+    /// own acknowledgement ID in protected evidence.
+    pub fn output(&self) -> Value {
+        json!({"status":"acknowledged","ack":self.event_ref})
+    }
+}
+
 pub struct Connection {
     base: ServiceBaseUrl,
     destination: ExternalId,
@@ -188,6 +197,33 @@ impl Connection {
             &effect.key("notification")?,
             payload,
         )
+    }
+
+    /// Map a checked call. Neither a URL nor operation settings may be
+    /// supplied by the caller. Compare the independently reserved step,
+    /// qualified operation and owner before selecting the installation.
+    pub fn prepare_call(
+        &self,
+        destination: &str,
+        step: &str,
+        operation: &str,
+        version: u32,
+        key: &str,
+        call: &Value,
+    ) -> Result<Prepared, Failure> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Call {
+            step: String,
+            operation: String,
+            values: Notification,
+        }
+        let call: Call = serde_json::from_value(call.clone()).map_err(|_| Failure::Binding)?;
+        let (alias, name) = operation.split_once('.').ok_or(Failure::Binding)?;
+        if call.step != step || call.operation != operation || alias.is_empty() || step.is_empty() {
+            return Err(Failure::Binding);
+        }
+        self.prepare_key(destination, name, version, key, call.values)
     }
 
     /// Use the original worker reservation verbatim for both routes. A

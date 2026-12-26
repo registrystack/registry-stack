@@ -110,3 +110,37 @@ fn operation_key_belongs_to_the_worker_and_is_one_safe_path_segment() {
     }
     assert!(Notification::new(&"e".repeat(161), "r").is_err());
 }
+
+#[test]
+fn checked_call_must_match_the_installed_operation_and_only_its_two_fields() {
+    let owner = install(4500);
+    let bind = |call| {
+        owner.prepare_call(
+            effect().destination,
+            "send",
+            "receiver.notify",
+            1,
+            "key",
+            &call,
+        )
+    };
+    let call =
+        json!({"step":"send","operation":"receiver.notify","values":{"eventRef":"e","record":"r"}});
+    let valid = bind(call.clone()).unwrap();
+    assert_eq!(valid.key(), "key");
+    for (field, wrong) in [
+        ("step", json!("different")),
+        ("operation", json!("partner.notify")),
+        ("url", json!("other")),
+        (
+            "values",
+            json!({"eventRef":"e","record":"r","address":"restricted"}),
+        ),
+    ] {
+        let mut bad = call.clone();
+        bad[field] = wrong;
+        assert!(bind(bad).is_err());
+    }
+    assert!(matches!(owner.prepare_call(effect().destination,"send","receiver.remind",1,"key",
+        &json!({"step":"send","operation":"receiver.remind","values":{"eventRef":"e","record":"r"}})),Err(Failure::Unavailable)));
+}

@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Separate owner processes, each with a fresh project, private secrets,
+//! loopback listener and isolated schema. Test code reads owner counts but
+//! uses public clients for all business actions.
+use chrono::Utc;
+use registry_documents_client::{DocumentsClient, DocumentsClientConfig, LocalId, PolicyBinding};
+use registry_documents_core::DocumentsProject;
+use registry_flow_delivery::{documents::Store, notices::Sender};
+use registry_messaging_client::MessagingClientConfig;
+use registry_platform_config::package::{verify_package, PackageLimits};
+use registry_platform_crypto::PrivateJwk;
+use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+use registry_platform_testing::{
+    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+};
+use registry_render_client::{RenderClient, RenderClientConfig};
+use serde_json::json;
+use std::{
+    fs,
+    net::SocketAddr,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+mod gateway;
+pub use gateway::Gateway;
+
+const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
+const ISSUER: &str = "https://issuer.example.test";
+
+pub struct Issuer(PrivateJwk);
+
+impl Issuer {
+    pub fn new() -> Self {
+        Self(access_token_test_key(jsonwebtoken::Algorithm::ES256))
+    }
+
+    fn token(
+        &self,
+        product: &str,
+        sub: &str,
+        client: &str,
+        scope: &str,
+        kind: &str,
+    ) -> BearerToken {
+        let now = Utc::now().timestamp();
+        let token = sign_compact_jwt_with_key(
+            &self.0,
+            "at+jwt",
+            self.0.kid.as_deref().unwrap(),
+            json!({
+                "iss":ISSUER,"aud":format!("urn:example:{product}"),"client_id":client,"sub":sub,
+                "iat":now,"exp":now+300,"scope":scope,"registry_actor_kind":kind,
+            }),
+        );
+        BearerToken::new(token).unwrap()
+    }
+    pub fn render(&self) -> BearerToken {
+        self.token(
+            "render",
+            "city-office",
+            "certificate-worker",
+            "render:render",
+            "service",
+        )
+    }
+    pub fn store(&self) -> BearerToken {
+        self.token(
+            "documents",
+            "city-office",
+            "certificate-worker",
+            "documents:custody",
+            "service",
+        )
+    }
+    pub fn reader(&self, subject: &str) -> BearerToken {
+        self.token(
+            "documents",
+            subject,
+            "counter-portal",
+            "documents:read",
+            "human",
+        )
+    }
+    pub fn notices(&self) -> BearerToken {
+        self.token(
+            "messaging",
+            "city-office",
+            "certificate-worker",
+            "messaging:send",
+            "service",
+        )
+    }
+}
+
+fn private_file(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+pub fn secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn copy(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let e = entry.unwrap();
+        let p = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &p)
+        } else {
+            fs::copy(e.path(), p).unwrap();
+        }
+    }
+}
+
+fn binary(name: &str) -> Command {
+    let dir = std::env::var_os("FLOW_TEST_BIN_DIR")
+        .expect("set FLOW_TEST_BIN_DIR to the built product binaries");
+    Command::new(Path::new(&dir).join(name))
+}
+
+fn run(cmd: &mut Command) {
+    let out = cmd.output().expect("run product CLI");
+    assert!(
+        out.status.success(),
+        "{} failed: {}",
+        cmd.get_program().to_string_lossy(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+struct Service(Child);
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct Deployment {
+    service: Service,
+    root: TempDir,
+    url: String,
+    digest: String,
+    db: Option<(tokio_postgres::Client, String)>,
+}
+
+impl Deployment {
+    pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let home = root.path();
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+        let secrets = home.join("secrets");
+        fs::create_dir(&secrets).unwrap();
+        fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(home.join("audit")).unwrap();
+        let jwks = jwks_from_private_jwk(&issuer.0);
+        private_file(
+            &secrets.join("jwks.json"),
+            &serde_json::to_vec(&jwks).unwrap(),
+        );
+        private_file(&secrets.join("audit-key"), secret().as_bytes());
+        let bind = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let source = home.join("source");
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        copy(&project.join("fixtures").join(name), &source);
+        if name == "messaging" {
+            copy(
+                &project.join("../../products/messaging/examples/starter/providers/sms-gateway"),
+                &source.join("providers/sms-gateway"),
+            );
+        }
+        let package = home.join("package");
+        let cfg = home.join("runtime.yaml");
+        let tool = if name == "render" {
+            "registry-render".to_owned()
+        } else {
+            format!("{name}ctl")
+        };
+        let mut package_cmd = binary(&tool);
+        package_cmd.arg("package");
+        if name == "render" {
+            package_cmd.arg("--bundle");
+        }
+        run(package_cmd.arg(&source).arg("--output").arg(&package));
+        let digest = verify_package(
+            &package,
+            &PackageLimits::default(),
+            &format!("{tool} package"),
+        )
+        .unwrap()
+        .digest()
+        .to_owned();
+        let mut runtime = json!({
+            "apiVersion":format!("id.registrystack.org/formats/{name}/runtime/v1alpha1"),
+            "kind":match name{"documents"=>"DocumentsRuntimeConfig","messaging"=>"MessagingRuntimeConfig",_=>"RenderRuntimeConfig"},
+            "listener":{"bind":bind.to_string()},
+            "package":{"root":package,"expectedDigest":digest},
+            "secretProviders":{"file":{"root":secrets}},
+            "authentication":{"oidc":{"issuers":{"main":{
+                "issuer":ISSUER,"audience":format!("urn:example:{name}"),
+                "allowedClients":"from-package","scopeClaim":"scope",
+                "jwksSource":{"type":"static","documentRef":"secret:file/jwks.json"}
+            }}}},
+            "audit":{"path":home.join("audit/records.ndjson"),"retentionDays":90}
+        });
+        let db = if name == "render" {
+            runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+                json!(["certificate-worker"]);
+            None
+        } else {
+            let base = std::env::var("FLOW_DELIVERY_TEST_DATABASE_URL")
+                .expect("supply a disposable loopback PostgreSQL database");
+            let schema = format!("delivery_{name}_{}", Uuid::new_v4().simple());
+            let mut url = url::Url::parse(&base).expect("a PostgreSQL URL");
+            assert!(
+                url.query().is_none(),
+                "supply a local test URL without options"
+            );
+            url.query_pairs_mut()
+                .append_pair("options", &format!("-csearch_path={schema}"));
+            let config = registry_platform_postgres::loopback_postgres_connection(
+                url.as_str()
+                    .parse()
+                    .expect("parse PostgreSQL configuration"),
+                &registry_platform_config::resolve_database_host,
+            )
+            .expect("disposable loopback database");
+            let (db, driver) = config
+                .connect(tokio_postgres::NoTls)
+                .await
+                .expect("connect disposable database");
+            tokio::spawn(async move {
+                let _ = driver.await;
+            });
+            db.batch_execute(&format!("CREATE SCHEMA {schema}"))
+                .await
+                .unwrap();
+            private_file(&secrets.join("database"), url.as_str().as_bytes());
+            runtime["identity"] = json!({"databaseId":format!("{name}-test")});
+            runtime["listener"]["tlsTermination"] = json!("loopback-plaintext");
+            runtime["listener"]["networkExposure"] = json!("private-address");
+            runtime["database"] = json!({"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport":"loopback-plaintext"});
+            runtime["audit"]["hashKeyRef"] = json!("secret:file/audit-key");
+            if name == "documents" {
+                runtime["storage"] = json!({"type":"database"});
+                runtime["contentVerification"] = json!({"type":"disabled"});
+                runtime["cleanup"] = json!({"erasure":"active"});
+            } else {
+                let gateway = gateway.expect("isolated SMS gateway");
+                private_file(&secrets.join("gateway"), gateway.authorization.as_bytes());
+                private_file(&secrets.join("callback"), gateway.key.as_bytes());
+                runtime["providers"] = json!({"sms-gateway":{
+                    "type":"http","baseUrl":format!("http://{}/v1/",gateway.bind),
+                    "attemptTimeoutMilliseconds":5000,"maximumResponseBytes":16384,
+                    "maximumConcurrentRequests":4,"redirects":"deny",
+                    "authentication":{"type":"static-authorization","tokenRef":"secret:file/gateway"},
+                    "callbackVerifier":{"type":"hmac-sha256-body","header":"x-gateway-signature",
+                        "encoding":"hex","secretRef":"secret:file/callback"}
+                }});
+            }
+            Some((db, schema))
+        };
+        fs::write(&cfg, serde_norway::to_string(&runtime).unwrap()).unwrap();
+        let mut cmd = if name == "render" {
+            let mut render = binary(&tool);
+            render.arg("serve");
+            render
+        } else {
+            run(binary(&tool)
+                .args(["apply", "--runtime-config"])
+                .arg(&cfg)
+                .args(["--posture", "development"]));
+            binary(name)
+        };
+        cmd.arg("--runtime-config")
+            .arg(&cfg)
+            .args(["--posture", "development"]);
+        if name != "render" {
+            cmd.arg("serve");
+        }
+        let mut service = Service(
+            cmd.stdout(Stdio::null())
+                .spawn()
+                .expect("start installed service"),
+        );
+        wait_for_bind(bind, &mut service).await;
+        Self {
+            service,
+            root,
+            url: format!("http://{bind}"),
+            digest,
+            db,
+        }
+    }
+
+    pub fn render_client(&self) -> RenderClient {
+        RenderClient::new(RenderClientConfig::new(&self.url), PEER).unwrap()
+    }
+
+    pub fn package_digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn documents_client(&self) -> DocumentsClient {
+        DocumentsClient::new(DocumentsClientConfig::new(self.url.parse().unwrap(), PEER)).unwrap()
+    }
+
+    pub fn store(&self) -> Store {
+        let project = DocumentsProject::decode(
+            "documents.yaml",
+            include_bytes!("../../fixtures/documents/documents.yaml"),
+        )
+        .unwrap()
+        .value;
+        let id = LocalId::new("issued_certificates").unwrap();
+        let policy: PolicyBinding = project.document_policies[&id].binding(&id).unwrap();
+        Store::new(
+            self.documents_client(),
+            "documents.municipal",
+            "city-office",
+            policy,
+            48,
+        )
+        .unwrap()
+    }
+
+    pub fn sender(&self) -> Sender {
+        Sender::new(
+            "messaging.counter",
+            MessagingClientConfig::new(self.url.parse().unwrap(), PEER),
+        )
+        .unwrap()
+    }
+
+    pub async fn count(&self, table: &str) -> i64 {
+        assert!(table.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        self.db
+            .as_ref()
+            .unwrap()
+            .0
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    pub fn audit(&self) -> String {
+        fs::read_to_string(self.root.path().join("audit/records.ndjson")).unwrap_or_default()
+    }
+
+    pub async fn finish(mut self) {
+        let _ = self.service.0.kill();
+        let _ = self.service.0.wait();
+        if let Some((db, schema)) = self.db {
+            db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+async fn wait_for_bind(addr: SocketAddr, service: &mut Service) {
+    for _ in 0..300 {
+        assert!(
+            service.0.try_wait().unwrap().is_none(),
+            "service exited before listening"
+        );
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("service did not bind")
+}

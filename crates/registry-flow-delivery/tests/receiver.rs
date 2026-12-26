@@ -28,7 +28,7 @@ impl Drop for Server {
     }
 }
 
-fn start(dir: &Path, token: &str) -> (Server, String) {
+fn start(dir: &Path, token: &str, ttl: u32) -> (Server, String) {
     let source = std::env::var_os("FLOW_INTEGRATION_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -43,12 +43,13 @@ fn start(dir: &Path, token: &str) -> (Server, String) {
 from pathlib import Path
 from receiver import receiver
 import sys
-with receiver(Path(sys.argv[1]), input(), receipt_ttl=1) as port:
+with receiver(Path(sys.argv[1]), input(), receipt_ttl=int(sys.argv[2])) as port:
     print(port, flush=True)
     sys.stdin.read()
 "#,
         ])
         .arg(dir)
+        .arg(ttl.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -95,7 +96,7 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let secret = Uuid::new_v4().simple().to_string();
     let token = BearerToken::new(secret.clone()).unwrap();
-    let (server, url) = start(home, &secret);
+    let (server, url) = start(home, &secret, 300);
     let office = installed(&url, Protection::UniqueEvent);
     let message = || Notification::new("event-1", "record-1").unwrap();
     let key = "sha256:flow-1";
@@ -129,7 +130,7 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
         [("event-1".into(), "record-1".into(), key.into())]
     );
     drop(server);
-    let (_server, url) = start(home, &secret);
+    let (_server, url) = start(home, &secret, 1);
     let office = installed(&url, Protection::UniqueEvent);
     // Standalone test restart may change the port. Never present the stale
     // deployment binding to recover across an unapproved destination.
@@ -137,6 +138,10 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
         .prepare_key(DEST, "notify", 1, key, message())
         .unwrap();
     let ack = office.exchange(&cmd, &token, Mode::Lookup).await.unwrap();
+    assert_eq!(
+        ack.output(),
+        serde_json::json!({"status":"acknowledged","ack":"event-1"})
+    );
     let replay = office.exchange(&cmd, &token, Mode::Repeat).await.unwrap();
     assert_eq!(ack.acknowledgement, replay.acknowledgement);
     let other = office
@@ -159,12 +164,14 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
 
     // The same installed projection can be used by a second reviewed operation.
     let reminder = office
-        .prepare_key(
+        .prepare_call(
             DEST,
-            "remind",
+            "reminder",
+            "receiver.remind",
             1,
             "flow-2",
-            Notification::new("event-2", "record-1").unwrap(),
+            &serde_json::json!({"step":"reminder","operation":"receiver.remind",
+              "values":{"eventRef":"event-2","record":"record-1"}}),
         )
         .unwrap();
     assert!(matches!(
@@ -190,6 +197,19 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
             .exchange(&reminder, &token, Mode::Repeat)
             .await
             .unwrap();
+        let changed = office
+            .prepare_key(
+                DEST,
+                "remind",
+                1,
+                "flow-2",
+                Notification::new("event-2", "wrong").unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(
+            office.exchange(&changed, &token, Mode::Lookup).await,
+            Err(Failure::InvalidEvidence)
+        ));
         sleep(Duration::from_millis(1100)).await;
         assert!(matches!(
             office.exchange(&reminder, &token, Mode::Lookup).await,
