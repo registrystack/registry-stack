@@ -1240,3 +1240,27 @@ fn approval_requires_each_filing_to_record_a_complete_trusted_identity() {
         );
     }
 }
+
+#[test]
+fn approval_uses_local_references_for_members_including_the_issuer_field() {
+    let source = submitted_record_source();
+    let guard = &source["actions"]["issue_permit"]["commitGuards"]["approval"];
+    for pointer in [
+        "/authority",
+        "/initiator/issuer",
+        "/initiator/principalClaim",
+        "/initiator/subject",
+        "/subjectFields/0",
+        "/contextInputs/0",
+        "/target",
+        "/firstSubmittedAt",
+    ] {
+        let mut changed = guard.clone();
+        *changed.pointer_mut(pointer).unwrap() = serde_json::json!("https://other.example.test");
+        assert!(
+            serde_json::from_value::<registry_breg::contract::ApprovalGuardSource>(changed)
+                .is_err(),
+            "{pointer}"
+        );
+    }
+}
