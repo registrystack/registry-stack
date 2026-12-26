@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{
+    db::{audit, intent},
+    model::{digest, identity},
+    *,
+};
+use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Arc};
+use tokio_postgres::Row;
+use uuid::Uuid;
+
+const SCHEMA: &str = "registry.flow.audit/v1";
+
+#[derive(Clone)]
+pub struct Flow {
+    pub(crate) db: Database,
+    pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
+    pub(crate) owner: Arc<dyn Owner>,
+    active: Uuid,
+    journal: AuditWriter,
+    hasher: AuditKeyHasher,
+}
+
+impl Flow {
+    /// All loaded projects have been checked from the approved artifacts.
+    /// Keeping old packages loaded allows in-flight work to retain its plan.
+    pub async fn open(
+        db: Database,
+        database_id: &str,
+        current: Arc<dyn Plan>,
+        prior: Vec<Arc<dyn Plan>>,
+        owner: Arc<dyn Owner>,
+        journal: AuditWriter,
+        hasher: AuditKeyHasher,
+    ) -> Result<Self> {
+        let active = db.verify(current.package(), database_id).await?;
+        let mut plans = HashMap::from([(active, current.clone())]);
+        let client = db.client().await?;
+        let open = client
+            .query(
+                "SELECT DISTINCT p.activation_id,p.package,p.bindings,p.version,p.binding_revision,
+            p.institution,p.project,a.package_digest,r.engine_version,r.interpreter_version
+            FROM flow_runs r JOIN flow_packages p USING (activation_id)
+            JOIN flow_activations a USING (activation_id) WHERE r.ended_at IS NULL",
+                &[],
+            )
+            .await?;
+        for row in open {
+            if row.get::<_, String>("engine_version") != ENGINE_VERSION
+                || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
+            {
+                return Err(Error::Incompatible);
+            }
+            let plan = std::iter::once(&current)
+                .chain(&prior)
+                .find(|plan| {
+                    let p = plan.package();
+                    row.get::<_, Vec<u8>>("package") == p.bytes
+                        && row.get::<_, String>("version") == p.version
+                        && row.get::<_, String>("package_digest") == p.package_digest
+                        && row.get::<_, String>("institution") == p.institution
+                        && row.get::<_, String>("project") == p.project
+                        && p.binding_revision()
+                            .is_ok_and(|r| r == row.get::<_, String>("binding_revision"))
+                        && serde_json::to_value(&p.bindings)
+                            .is_ok_and(|b| b == row.get::<_, Value>("bindings"))
+                })
+                .ok_or(Error::Incompatible)?;
+            plans.insert(row.get("activation_id"), plan.clone());
+        }
+        Ok(Self {
+            db,
+            plans: Arc::new(plans),
+            owner,
+            active,
+            journal,
+            hasher,
+        })
+    }
+
+    pub fn package(&self) -> &Package {
+        self.plans[&self.active].package()
+    }
+    pub(crate) fn pseudonym(&self, class: &str, value: &str) -> Result<String> {
+        let active = self.plans[&self.active].package();
+        self.hasher
+            .audit_reference_hash(
+                class,
+                &format!("{}/{}", active.institution, active.project),
+                value,
+            )
+            .map_err(|_| Error::Invalid)
+    }
+
+    pub(crate) async fn before(&self, action: &str, actor: &str) -> Result<()> {
+        self.journal
+            .append(AuditEntry::request(
+                SCHEMA,
+                Uuid::new_v4().to_string(),
+                json!({"action":action,"principal":actor}),
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+
+    /// The post-commit exporter can be replayed independently of product I/O.
+    /// Event IDs let downstream storage deduplicate an uncertain writer ack.
+    pub async fn export_audit(&self) -> Result<usize> {
+        let client = self.db.client().await?;
+        let pending = client
+            .query(
+                "SELECT * FROM flow_audit_intents WHERE exported_at IS NULL
+            ORDER BY recorded_at LIMIT 100",
+                &[],
+            )
+            .await?;
+        for row in &pending {
+            let id: Uuid = row.get("event_id");
+            let run: Uuid = row.get("run_id");
+            self.journal.append(AuditEntry::response(SCHEMA,id.to_string(),json!({
+                "action":row.get::<_,String>("action"), "actor":row.get::<_,String>("actor_key"),
+                "run":self.pseudonym("run",&run.to_string())?, "detail":row.get::<_,Value>("detail")
+            }))).await.map_err(|_|Error::Unavailable)?;
+            client
+                .execute(
+                    "UPDATE flow_audit_intents SET exported_at=clock_timestamp()
+                WHERE event_id=$1 AND exported_at IS NULL",
+                    &[&id],
+                )
+                .await?;
+        }
+        Ok(pending.len())
+    }
+
+    pub async fn admit(
+        &self,
+        caller: &Principal,
+        trigger: &str,
+        key: &str,
+        input: Value,
+        reference: Option<&Reference>,
+    ) -> Result<Admission> {
+        self.admit_projected(caller, trigger, key, input, reference, None)
+            .await
+    }
+
+    pub(crate) async fn admit_projected(
+        &self,
+        caller: &Principal,
+        trigger: &str,
+        key: &str,
+        input: Value,
+        reference: Option<&Reference>,
+        event_digest: Option<String>,
+    ) -> Result<Admission> {
+        caller.require(Permission::Start)?;
+        if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+            return Err(Error::Malformed);
+        }
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("admit", &actor).await?;
+        let current = &self.plans[&self.active];
+        let p = current.package();
+        let scoped = identity(
+            b"flow-admission-v1",
+            &[&p.institution, &p.project, trigger, &actor, key],
+        );
+        let input_digest = digest(&input)?;
+        let request = event_digest.as_ref().unwrap_or(&input_digest);
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&scoped],
+        )
+        .await?;
+        let prior = tx
+            .query_opt(
+                "SELECT r.run_id,r.admission_receipt,r.request_digest,p.version
+            FROM flow_runs r JOIN flow_packages p USING (activation_id) WHERE r.admission_key=$1",
+                &[&scoped],
+            )
+            .await?;
+        if let Some(row) = prior {
+            // Validate current permission before revealing even an old receipt.
+            current.authorize(trigger, &caller.role)?;
+            if row.get::<_, String>("request_digest") != *request {
+                return Err(Error::Conflict);
+            }
+            return Ok(admission(row.get(0), row.get(1), row.get(3)));
+        }
+        current.authorize(trigger, &caller.role)?;
+        current.validate_admission(trigger, &caller.role, &input)?;
+        if tx
+            .query_opt(
+                "SELECT 1 FROM flow_packages WHERE activation_id=$1 AND NOT closed
+            AND binding_revision=$2 FOR SHARE",
+                &[&self.active, &p.binding_revision()?],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(Error::Conflict);
+        }
+        let reference = reference.map(|r| self.reference_key(r)).transpose()?;
+        let run = Uuid::new_v4();
+        let receipt = Uuid::new_v4();
+        tx.execute("INSERT INTO flow_runs (run_id,admission_key,request_digest,admission_receipt,
+            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",&[&run,&scoped,&request,&receipt,&self.active,
+            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&INTERPRETER_VERSION,&input_digest]).await?;
+        intent(&tx, run, "start:1").await?;
+        audit(
+            &tx,
+            run,
+            "admitted",
+            &actor,
+            json!({"version":p.version,"role":caller.role}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(admission(run, receipt, p.version.clone()))
+    }
+
+    fn reference_key(&self, r: &Reference) -> Result<String> {
+        if [&r.source, &r.object_type, &r.reference]
+            .iter()
+            .any(|s| s.is_empty() || s.len() > 256)
+        {
+            return Err(Error::Invalid);
+        }
+        self.pseudonym("reference", &digest(&serde_json::to_value(r)?)?)
+    }
+
+    fn visible(&self, caller: &Principal, actor: &str, row: &Row) -> Result<()> {
+        if caller.require(Permission::ReadAll).is_ok()
+            || (caller.require(Permission::ReadOwn).is_ok()
+                && row.get::<_, String>("source_key") == actor)
+        {
+            Ok(())
+        } else {
+            Err(Error::Missing)
+        }
+    }
+
+    pub async fn status(&self, caller: &Principal, run: Uuid) -> Result<Status> {
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("status", &actor).await?;
+        let row = self
+            .db
+            .client()
+            .await?
+            .query_opt(&format!("{SELECT} WHERE r.run_id=$1"), &[&run])
+            .await?
+            .ok_or(Error::Missing)?;
+        self.visible(caller, &actor, &row)?;
+        Ok(status(&row))
+    }
+
+    pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("lookup", &actor).await?;
+        let rows = self
+            .db
+            .client()
+            .await?
+            .query(
+                &format!("{SELECT} WHERE r.reference_key=$1 ORDER BY r.admitted_at"),
+                &[&self.reference_key(reference)?],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter(|row| self.visible(caller, &actor, row).is_ok())
+            .map(status)
+            .collect())
+    }
+
+    /// A verified completion hint grants no authority. The next activity
+    /// reads the bound result through the product client.
+    pub async fn wake(&self, caller: &Principal, run: Uuid, event_id: &str) -> Result<()> {
+        caller.require(Permission::Wake)?;
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("wake", &actor).await?;
+        let key = identity(b"flow-wake-v1", &[&actor, event_id]);
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let row = tx
+            .query_opt(
+                "SELECT generation,ended_at IS NULL FROM flow_runs WHERE run_id=$1 FOR UPDATE",
+                &[&run],
+            )
+            .await?
+            .ok_or(Error::Missing)?;
+        if row.get::<_, bool>(1)
+            && tx
+                .execute(
+                    "INSERT INTO flow_signals VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    &[&run, &key],
+                )
+                .await?
+                == 1
+        {
+            intent(
+                &tx,
+                run,
+                &format!("wake:{}:{}", row.get::<_, i64>(0), Uuid::new_v4()),
+            )
+            .await?;
+            audit(&tx, run, "wake", &actor, json!({})).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn command(
+        &self,
+        caller: &Principal,
+        run: Uuid,
+        command: &Command,
+    ) -> Result<Status> {
+        caller.require(match command.action {
+            Action::Withdraw => Permission::Withdraw,
+            Action::Cancel => Permission::Cancel,
+            Action::Reconcile => Permission::Reconcile,
+        })?;
+        if !matches!(
+            command.reason_code.as_str(),
+            "requested" | "incident" | "receiver-recovered" | "superseded"
+        ) {
+            return Err(Error::Invalid);
+        }
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("command", &actor).await?;
+        let hash = digest(&serde_json::to_value(command)?)?;
+        let key = identity(
+            b"flow-command-v1",
+            &[&actor, &command.command_id.to_string()],
+        );
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let select = format!("{SELECT} WHERE r.run_id=$1 FOR UPDATE OF r");
+        let row = tx
+            .query_opt(&select, &[&run])
+            .await?
+            .ok_or(Error::Missing)?;
+        self.visible(caller, &actor, &row)?;
+        if let Some(repeat) = tx
+            .query_opt(
+                "SELECT request_digest,result FROM flow_commands
+            WHERE run_id=$1 AND command_key=$2",
+                &[&run, &key],
+            )
+            .await?
+        {
+            if repeat.get::<_, String>(0) != hash {
+                return Err(Error::Conflict);
+            }
+            return Ok(serde_json::from_value(repeat.get(1))?);
+        }
+        let before = status(&row);
+        let mut generation: i64 = row.get("generation");
+        let action = match command.action {
+            Action::Withdraw => "withdraw",
+            Action::Cancel => "cancel",
+            Action::Reconcile => "reconcile",
+        };
+        if before.receipt.is_none() {
+            if before.revision != command.expected_revision {
+                return Err(Error::Conflict);
+            }
+            let mut start = false;
+            match command.action {
+                Action::Reconcile => {
+                    if row.get::<_, bool>("interrupted") {
+                        // Fencing and a new durable start are one commit. A
+                        // prior reservation always enters recovery via lookup.
+                        generation += 1;
+                        start = true;
+                    }
+                    tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
+                        started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
+                        check_expected_at=NULL,wait_revision=NULL,state='running',reason='reconciling'
+                        WHERE run_id=$1",&[&run,&generation,&start]).await?;
+                }
+                Action::Cancel | Action::Withdraw => {
+                    if command.action == Action::Cancel
+                        && before.state != "blocked"
+                        && !row.get::<_, bool>("closed")
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    let irrevocable = tx
+                        .query_opt(
+                            "SELECT 1 FROM flow_effects WHERE run_id=$1
+                        AND kind='exclusive' AND phase <> 'unsent' LIMIT 1",
+                            &[&run],
+                        )
+                        .await?
+                        .is_some();
+                    if !irrevocable && row.get::<_, Option<String>>("stopping").is_none() {
+                        tx.execute(
+                            "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                            state='waiting',reason='withdrawal-pending' WHERE run_id=$1",
+                            &[&run, &action],
+                        )
+                        .await?;
+                    }
+                }
+            }
+            let part = if start {
+                format!("start:{generation}")
+            } else {
+                format!("wake:{generation}:{}", command.command_id)
+            };
+            intent(&tx, run, &part).await?;
+        }
+        let result = status(&tx.query_one(&select, &[&run]).await?);
+        tx.execute(
+            "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[
+                &run,
+                &key,
+                &hash,
+                &actor,
+                &action,
+                &command.reason_code,
+                &serde_json::to_value(&result)?,
+            ],
+        )
+        .await?;
+        audit(
+            &tx,
+            run,
+            action,
+            &actor,
+            json!({"reasonCode":command.reason_code}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+}
+
+fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
+    Admission {
+        run,
+        receipt,
+        version,
+        status_link: format!("/v1/runs/{run}"),
+    }
+}
+
+const SELECT:&str="SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+    r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
+    r.stopping,p.version,p.closed FROM flow_runs r JOIN flow_packages p USING (activation_id)";
+
+fn status(row: &Row) -> Status {
+    let state: String = row.get("state");
+    let next_action = match state.as_str() {
+        "blocked" => Some("operator-reconcile".to_owned()),
+        "waiting" => Some("await-owner".to_owned()),
+        _ => None,
+    };
+    Status {
+        run: row.get("run_id"),
+        revision: row.get("revision"),
+        version: row.get("version"),
+        state,
+        reason: row.get("reason"),
+        outcome: row.get("outcome"),
+        last_confirmed_step: row.get("last_step"),
+        admitted_at: row.get("admitted_at"),
+        checked_at: row.get("checked_at"),
+        check_expected_at: row.get("check_expected_at"),
+        due_at: row.get("due_at"),
+        receipt: row.get("terminal_receipt"),
+        next_action,
+    }
+}

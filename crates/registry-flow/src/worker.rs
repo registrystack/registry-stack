@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{
+    db::audit,
+    engine::{Ticket, Turn},
+    model::{digest, identity},
+    *,
+};
+use chrono::{DateTime, Utc};
+use registry_platform_dispatch::UncertainOutcome;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use tokio_postgres::{Row, Transaction};
+use uuid::Uuid;
+
+struct Attempt {
+    request: Invocation,
+    binding: Binding,
+    mode: Mode,
+    acceptance: Option<Acceptance>,
+    revision: i64,
+    attempts: i16,
+    first: bool,
+    recovery_until: DateTime<Utc>,
+}
+
+async fn cached(tx: &Transaction<'_>, ticket: Ticket) -> Result<Option<Turn>> {
+    let row = tx
+        .query_opt(
+            "SELECT receipt FROM flow_activity_receipts WHERE run_id=$1
+        AND generation=$2 AND invocation=$3",
+            &[&ticket.run, &ticket.generation, &ticket.invocation],
+        )
+        .await?;
+    row.map(|r| serde_json::from_value(r.get(0)).map_err(Error::from))
+        .transpose()
+}
+
+async fn commit(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    turn: Turn,
+) -> Result<Turn> {
+    tx.execute(
+        "INSERT INTO flow_activity_receipts VALUES ($1,$2,$3,$4)",
+        &[
+            &ticket.run,
+            &ticket.generation,
+            &ticket.invocation,
+            &serde_json::to_value(turn)?,
+        ],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(turn)
+}
+
+async fn lock(tx: &Transaction<'_>, ticket: Ticket) -> Result<Row> {
+    Ok(tx
+        .query_one(
+            "SELECT r.*,clock_timestamp() AS observed FROM flow_runs r WHERE run_id=$1 FOR UPDATE",
+            &[&ticket.run],
+        )
+        .await?)
+}
+
+fn fence(row: &Row, ticket: Ticket) -> Option<Turn> {
+    if row.get::<_, i64>("generation") != ticket.generation || row.get::<_, bool>("interrupted") {
+        return Some(Turn::Fenced);
+    }
+    row.get::<_, Option<Uuid>>("terminal_receipt")
+        .map(Turn::Done)
+}
+
+async fn block(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    reason: &str,
+) -> Result<Turn> {
+    tx.execute(
+        "UPDATE flow_runs SET revision=revision+1, state='blocked',reason=$2,
+        check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
+        &[&ticket.run, &reason],
+    )
+    .await?;
+    audit(
+        &tx,
+        ticket.run,
+        "blocked",
+        "worker",
+        json!({"reason":reason}),
+    )
+    .await?;
+    commit(tx, ticket, Turn::Blocked).await
+}
+
+async fn finalize(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    stopping: Option<String>,
+    outcome: String,
+    output: Value,
+) -> Result<Turn> {
+    if tx.query_opt("SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase NOT IN ('confirmed','closed','unsent') LIMIT 1",
+        &[&ticket.run]).await?.is_some() {
+        return block(tx,ticket,"unresolved-effect").await;
+    }
+    let receipt = Uuid::new_v4();
+    let state = if stopping.is_some() {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,reason=NULL,
+        terminal_receipt=$5,ended_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL,due_at=NULL
+        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt]).await?;
+    if let Some(reason) = stopping {
+        tx.execute(
+            "INSERT INTO flow_notices (run_id,reason) VALUES ($1,$2)",
+            &[&ticket.run, &reason],
+        )
+        .await?;
+    }
+    audit(&tx, ticket.run, state, "worker", json!({})).await?;
+    commit(tx, ticket, Turn::Done(receipt)).await
+}
+
+impl Flow {
+    /// Called only by registered engine activities. A replay uses immutable
+    /// activity receipts, and a crash inside an attempt recovers by its key.
+    pub(crate) async fn tick(&self, ticket: Ticket, finalizing: bool) -> Result<Turn> {
+        let run = ticket.run;
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let row = lock(&tx, ticket).await?;
+        if let Some(t) = fence(&row, ticket) {
+            return Ok(t);
+        }
+        if let Some(t) = cached(&tx, ticket).await? {
+            return Ok(t);
+        }
+        if row.get::<_, String>("state") == "blocked" {
+            return commit(tx, ticket, Turn::Blocked).await;
+        }
+        let Some(plan) = self.plans.get(&row.get::<_, Uuid>("activation_id")) else {
+            return block(tx, ticket, "missing-package").await;
+        };
+        let p = plan.package();
+        if row.get::<_, String>("engine_version") != ENGINE_VERSION
+            || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
+        {
+            return block(tx, ticket, "unsupported-history").await;
+        }
+        tx.execute(
+            "UPDATE flow_runs SET started_at=COALESCE(started_at,clock_timestamp()),
+            checked_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
+            &[&run],
+        )
+        .await?;
+        let stopping: Option<String> = row.get("stopping");
+        let input: Value = row.get("input");
+        if digest(&input)? != row.get::<_, String>("input_digest") {
+            return block(tx, ticket, "input-mismatch").await;
+        }
+        let effects = tx
+            .query("SELECT * FROM flow_effects WHERE run_id=$1", &[&run])
+            .await?;
+        let mut replies = BTreeMap::new();
+        let mut pending = None;
+        for effect in &effects {
+            let phase: String = effect.get("phase");
+            if phase == "confirmed" {
+                replies.insert(
+                    effect.get::<_, String>("step"),
+                    effect.get::<_, Value>("output"),
+                );
+            } else if phase != "closed"
+                && !(stopping.is_some() && phase == "unsent")
+                && pending.replace(effect).is_some()
+            {
+                return block(tx, ticket, "ambiguous-effect").await;
+            }
+        }
+        if stopping.is_some() && pending.is_none() {
+            if !finalizing {
+                return commit(tx, ticket, Turn::Finalize).await;
+            }
+            let end = if stopping.as_deref() == Some("withdraw") {
+                "withdrawn"
+            } else {
+                "cancelled"
+            };
+            return finalize(tx, ticket, stopping, end.to_owned(), json!({})).await;
+        }
+        let trigger: String = row.get("trigger_id");
+        let call = match plan.advance(&trigger, &input, &replies) {
+            Ok(Advance::Call(c)) => c,
+            Ok(Advance::End { outcome, output }) if pending.is_none() => {
+                if !finalizing {
+                    return commit(tx, ticket, Turn::Finalize).await;
+                }
+                return finalize(tx, ticket, None, outcome, output).await;
+            }
+            _ => return block(tx, ticket, "unverified-result").await,
+        };
+        if finalizing {
+            return commit(tx, ticket, Turn::Continue).await;
+        }
+        let Some(binding) = p.bindings.get(&call.operation).cloned() else {
+            return block(tx, ticket, "missing-binding").await;
+        };
+        if call.deadline_seconds.is_some_and(|s| {
+            s <= 0 || !binding.owner_expiry || !matches!(binding.kind, Kind::Review | Kind::Answer)
+        }) || replies.contains_key(&call.step)
+        {
+            return block(tx, ticket, "unsupported-call").await;
+        }
+        let policy = binding.policy()?;
+        let operation_key = identity(
+            b"flow-operation-v1",
+            &[
+                &p.institution,
+                &p.project,
+                &run.to_string(),
+                &call.step,
+                &call.operation,
+                &binding.destination,
+            ],
+        );
+        let request = Invocation {
+            run,
+            step: call.step,
+            operation: call.operation,
+            operation_key,
+            destination: binding.destination.clone(),
+            audience: binding.audience.clone(),
+            service_role: binding.role.clone(),
+            binding_revision: p.binding_revision()?,
+            call: call.call,
+            protected: call.protected,
+            deadline_seconds: call.deadline_seconds,
+        };
+        let hash = digest(&serde_json::to_value(&request)?)?;
+        let now: DateTime<Utc> = row.get("observed");
+        let mut a = Attempt {
+            request,
+            binding: binding.clone(),
+            mode: Mode::Dispatch,
+            acceptance: None,
+            revision: row.get("revision"),
+            attempts: 0,
+            first: pending.is_none(),
+            recovery_until: now + chrono::Duration::seconds(binding.recovery_seconds),
+        };
+        if let Some(e) = pending {
+            if e.get::<_, String>("request_digest") != hash
+                || e.get::<_, Value>("request") != serde_json::to_value(&a.request)?
+            {
+                return block(tx, ticket, "request-mismatch").await;
+            }
+            a.attempts = e.get("attempts");
+            a.recovery_until = e.get("recovery_until");
+            a.acceptance = e
+                .get::<_, Option<Value>>("acceptance")
+                .map(serde_json::from_value)
+                .transpose()?;
+            if a.acceptance
+                .as_ref()
+                .is_some_and(|x| now >= x.available_until)
+            {
+                return block(tx, ticket, "evidence-expired").await;
+            }
+            let phase: String = e.get("phase");
+            a.mode = if stopping.is_some()
+                && a.acceptance.is_some()
+                && matches!(binding.kind, Kind::Review | Kind::Answer)
+            {
+                Mode::Close
+            } else if phase == "unsent" && stopping.is_none() {
+                if a.attempts >= policy.maximum_attempts {
+                    return block(tx, ticket, "attempts-exhausted").await;
+                }
+                Mode::Dispatch
+            } else {
+                Mode::Lookup
+            };
+            if now >= a.recovery_until
+                && row.get::<_, Option<String>>("reason").as_deref() != Some("reconciling")
+            {
+                return block(tx, ticket, "recovery-expired").await;
+            }
+            if now >= a.recovery_until {
+                a.mode = Mode::Lookup;
+            }
+        }
+        tx.commit().await?;
+        drop(client);
+        // No PostgreSQL transaction is held across audit fsync, a live
+        // permissions check, a client request or a receipt lookup.
+        let actor = self.pseudonym("service", &a.request.service_role)?;
+        let audited = self.before("owner-attempt", &actor).await.is_ok();
+        let allowed = audited
+            && tokio::time::timeout(policy.attempt_timeout, self.owner.permits(&a.request))
+                .await
+                .unwrap_or(false);
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let row = lock(&tx, ticket).await?;
+        if let Some(t) = fence(&row, ticket) {
+            return Ok(t);
+        }
+        if let Some(t) = cached(&tx, ticket).await? {
+            return Ok(t);
+        }
+        if row.get::<_, i64>("revision") != a.revision {
+            return commit(tx, ticket, Turn::Continue).await;
+        }
+        if !audited {
+            return block(tx, ticket, "audit-unavailable").await;
+        }
+        if !allowed {
+            return block(tx, ticket, "authority-denied").await;
+        }
+        if a.first {
+            let kind = serde_json::to_value(binding.kind)?;
+            tx.execute("INSERT INTO flow_effects (run_id,step,operation_key,request_digest,request,kind,phase,recovery_until)
+              VALUES ($1,$2,$3,$4,$5,$6,'reserved',$7)",&[&run,&a.request.step,&a.request.operation_key,&hash,
+                &serde_json::to_value(&a.request)?,&kind.as_str().ok_or(Error::Invalid)?,&a.recovery_until]).await?;
+        } else if a.mode == Mode::Dispatch {
+            tx.execute("UPDATE flow_effects SET phase='reserved',attempts=attempts+1 WHERE run_id=$1 AND step=$2",
+                &[&run,&a.request.step]).await?;
+        }
+        if a.mode == Mode::Dispatch {
+            a.attempts += 1;
+        }
+        tx.execute(
+            "UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",
+            &[&run],
+        )
+        .await?;
+        audit(&tx,run,"owner-attempt",&actor,json!({"step":a.request.step,"operation":a.request.operation,
+            "destination":self.pseudonym("destination",&a.request.destination)?,
+            "operationKey":self.pseudonym("operation",&a.request.operation_key)?,
+            "fields":a.request.call.get("values").and_then(Value::as_object).map(|v|v.keys().collect::<Vec<_>>())})).await?;
+        tx.commit().await?;
+        drop(client);
+        let observation = tokio::time::timeout(
+            policy.attempt_timeout,
+            self.owner
+                .observe(&a.request, a.mode, a.acceptance.as_ref()),
+        )
+        .await
+        .unwrap_or(Observation::Unknown);
+        self.record(ticket, a, observation).await
+    }
+
+    async fn record(&self, ticket: Ticket, a: Attempt, observation: Observation) -> Result<Turn> {
+        let run = ticket.run;
+        let step = &a.request.step;
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let row = lock(&tx, ticket).await?;
+        if let Some(t) = fence(&row, ticket) {
+            return Ok(t);
+        }
+        if let Some(t) = cached(&tx, ticket).await? {
+            return Ok(t);
+        }
+        let stopping = row.get::<_, Option<String>>("stopping").is_some();
+        let now: DateTime<Utc> = row.get("observed");
+        let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
+        let policy = a.binding.policy()?;
+        let mut due = a.acceptance.as_ref().and_then(|x| x.due_at);
+        let mut reason = if stopping {
+            "withdrawal-pending"
+        } else if human {
+            "checking-review-outcome"
+        } else {
+            "awaiting-evidence"
+        };
+        let mut delay = a.binding.retry_delay_seconds * 1000;
+        let mut confirmed = None;
+        let mut closed = false;
+        match observation {
+            Observation::Accepted(acceptance) => {
+                let expected_due = a
+                    .request
+                    .deadline_seconds
+                    .and_then(|s| chrono::Duration::try_seconds(s))
+                    .and_then(|d| acceptance.created_at.checked_add_signed(d));
+                if acceptance.binding.is_null()
+                    || acceptance.available_until <= now
+                    || acceptance.due_at != expected_due
+                    || (a.request.deadline_seconds.is_some() && expected_due.is_none())
+                    || expected_due.is_some_and(|d| d >= acceptance.available_until)
+                    || a.acceptance.as_ref().is_some_and(|old| old != &acceptance)
+                {
+                    return block(tx, ticket, "acceptance-mismatch").await;
+                }
+                due = acceptance.due_at;
+                tx.execute("UPDATE flow_effects SET acceptance=$3,phase='accepted' WHERE run_id=$1 AND step=$2",
+                    &[&run,&step,&serde_json::to_value(&acceptance)?]).await?;
+                if a.acceptance.is_none() {
+                    delay = 0;
+                }
+            }
+            Observation::Confirmed {
+                output,
+                evidence,
+                completed_at,
+            } => {
+                if evidence.is_null()
+                    || !output.is_object()
+                    || (human
+                        && (a.acceptance.is_none()
+                            || completed_at.is_none_or(|t| {
+                                t < a.acceptance.as_ref().unwrap().created_at
+                                    || due.is_some_and(|d| t >= d)
+                            })
+                            || output["status"] == "expired"))
+                    || (a.binding.kind == Kind::Answer && output.get("receipt").is_some())
+                {
+                    return block(tx, ticket, "evidence-mismatch").await;
+                }
+                confirmed = Some((evidence, output));
+            }
+            Observation::Expired {
+                evidence,
+                expired_at,
+            } => {
+                if !human || evidence.is_null() || due.is_none_or(|d| expired_at < d) {
+                    return block(tx, ticket, "expiry-mismatch").await;
+                }
+                confirmed = Some((evidence, json!({"status":"expired"})));
+            }
+            Observation::Closed { evidence }
+                if stopping && a.mode == Mode::Close && !evidence.is_null() =>
+            {
+                closed = true;
+                confirmed = Some((evidence, json!({})));
+            }
+            Observation::NotDispatched if a.acceptance.is_none() => {
+                tx.execute(
+                    "UPDATE flow_effects SET phase='unsent' WHERE run_id=$1 AND step=$2",
+                    &[&run, &step],
+                )
+                .await?;
+                if stopping {
+                    delay = 0;
+                } else if a.attempts >= policy.maximum_attempts {
+                    return block(tx, ticket, "attempts-exhausted").await;
+                } else {
+                    delay = policy
+                        .retry
+                        .delay_after(a.attempts, None, 0)
+                        .map_err(|_| Error::Invalid)?;
+                }
+            }
+            Observation::Unknown => {
+                if !stopping {
+                    reason = "outcome-unknown";
+                }
+                // Lookup first after every uncertain dispatch. Only a
+                // receiver-enforced durable business key permits a repeat.
+                if a.acceptance.is_none() {
+                    let repeat = a.mode == Mode::Lookup
+                        && !stopping
+                        && a.attempts < policy.maximum_attempts
+                        && policy.on_uncertain == UncertainOutcome::RetryThenHold;
+                    let phase = if repeat { "unsent" } else { "unknown" };
+                    tx.execute(
+                        "UPDATE flow_effects SET phase=$3 WHERE run_id=$1 AND step=$2",
+                        &[&run, &step, &phase],
+                    )
+                    .await?;
+                }
+            }
+            Observation::Pending => {}
+            Observation::Denied => return block(tx, ticket, "authority-denied").await,
+            _ => return block(tx, ticket, "invalid-evidence").await,
+        }
+        if let Some((evidence, output)) = confirmed {
+            let phase = if closed { "closed" } else { "confirmed" };
+            tx.execute("UPDATE flow_effects SET phase=$3,evidence=$4,output=$5,confirmed_at=clock_timestamp()
+                WHERE run_id=$1 AND step=$2",&[&run,&step,&phase,&evidence,&output]).await?;
+            tx.execute("UPDATE flow_runs SET last_step=$2,revision=revision+1,checked_at=clock_timestamp(),
+                state='running',reason=NULL,due_at=NULL WHERE run_id=$1",&[&run,&step]).await?;
+            audit(
+                &tx,
+                run,
+                "owner-confirmed",
+                "worker",
+                json!({"step":step,"evidence":self.pseudonym("receipt",&digest(&evidence)?)?}),
+            )
+            .await?;
+            return commit(tx, ticket, Turn::Continue).await;
+        }
+        if now >= a.recovery_until {
+            return block(tx, ticket, "recovery-expired").await;
+        }
+        if let Some(d) = due.filter(|d| *d > now) {
+            delay = delay.min((d - now).num_milliseconds().max(1));
+        }
+        delay = delay.min((a.recovery_until - now).num_milliseconds().max(1));
+        tx.execute(
+            "UPDATE flow_runs SET revision=revision+1,wait_revision=revision+1,
+            check_expected_at=clock_timestamp()+($2::bigint*interval '1 millisecond'),
+            checked_at=clock_timestamp(),due_at=$3,state='waiting',reason=$4 WHERE run_id=$1",
+            &[&run, &delay, &due, &reason],
+        )
+        .await?;
+        audit(
+            &tx,
+            run,
+            "waiting",
+            "worker",
+            json!({"step":step,"reason":reason}),
+        )
+        .await?;
+        commit(
+            tx,
+            ticket,
+            if delay == 0 {
+                Turn::Continue
+            } else {
+                Turn::Wait(delay as u64)
+            },
+        )
+        .await
+    }
+}

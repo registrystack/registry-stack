@@ -36,6 +36,7 @@ registry-platform-canonical-json = { path = "../registry-platform-canonical-json
 registry-platform-config = { path = "../registry-platform-config" }
 registry-platform-dispatch = { path = "../registry-platform-dispatch", features = ["postgres"] }
 registry-platform-hooks = { path = "../registry-platform-hooks", features = ["receiver"] }
+registry-platform-httpsec = { path = "../registry-platform-httpsec", features = ["server"] }
 registry-platform-metrics = { path = "../registry-platform-metrics" }
 registry-platform-oidc = { path = "../registry-platform-oidc" }
 registry-platform-postgres = { path = "../registry-platform-postgres" }
@@ -51,6 +52,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+registry-platform-crypto = { path = "../registry-platform-crypto" }
 tempfile = { version = "3" }
 tower = { version = "0.5" }
 

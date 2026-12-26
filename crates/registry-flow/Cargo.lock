@@ -2593,8 +2593,10 @@ dependencies = [
  "registry-platform-authcommon",
  "registry-platform-canonical-json",
  "registry-platform-config",
+ "registry-platform-crypto",
  "registry-platform-dispatch",
  "registry-platform-hooks",
+ "registry-platform-httpsec",
  "registry-platform-metrics",
  "registry-platform-oidc",
  "registry-platform-postgres",
@@ -2602,6 +2604,8 @@ dependencies = [
  "registry-platform-yaml",
  "serde",
  "serde_json",
+ "sqlx",
+ "syn 2.0.119",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2741,6 +2745,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-platform-httpsec"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "http",
+ "registry-platform-loopback",
+ "registry-platform-posture",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "ulid",
+]
+
+[[package]]
 name = "registry-platform-httputil"
 version = "0.63.0"
 dependencies = [
@@ -2870,7 +2891,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower",
- "tower-http",
+ "tower-http 0.6.11",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -2906,7 +2927,7 @@ dependencies = [
  "tokio-native-tls",
  "tokio-util",
  "tower",
- "tower-http",
+ "tower-http 0.6.11",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -3887,6 +3908,26 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "url",
+]
+
+[[package]]
+name = "tower-http"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "percent-encoding",
+ "pin-project-lite",
+ "tokio",
+ "tower-layer",
+ "tower-service",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

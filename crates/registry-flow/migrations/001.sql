@@ -31,6 +31,7 @@ CREATE TABLE flow_runs (
     run_id uuid PRIMARY KEY,
     admission_key text NOT NULL UNIQUE,
     request_digest text NOT NULL,
+    input_digest text NOT NULL,
     admission_receipt uuid NOT NULL UNIQUE,
     activation_id uuid NOT NULL REFERENCES flow_packages,
     trigger_id text NOT NULL,
@@ -109,4 +110,13 @@ CREATE TABLE flow_signals (
     run_id uuid NOT NULL REFERENCES flow_runs,
     signal_key text NOT NULL,
     PRIMARY KEY (run_id, signal_key)
+);
+-- Delivery receipts for individual Duroxide activity invocations. These
+-- never select work and are not an execution cursor.
+CREATE TABLE flow_activity_receipts (
+    run_id uuid NOT NULL REFERENCES flow_runs,
+    generation bigint NOT NULL,
+    invocation bigint NOT NULL,
+    receipt jsonb NOT NULL,
+    PRIMARY KEY (run_id, generation, invocation)
 );

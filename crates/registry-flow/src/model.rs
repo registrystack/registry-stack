@@ -175,6 +175,7 @@ pub enum Advance {
 /// Arguments are the exact stored projection and immutable owner results.
 pub trait Plan: Send + Sync {
     fn package(&self) -> &Package;
+    fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
     fn advance(
         &self,

@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::*;
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use registry_platform_authcommon::{parse_bearer_token, validate_compact_access_token};
+use registry_platform_hooks::{
+    verify_hook_delivery, DeliveryFreshness, DeliveryKeys, EventSubject, HookDelivery,
+};
+use registry_platform_httpsec as http;
+use registry_platform_metrics::{Exposition, MetricKind, CONTENT_TYPE};
+use registry_platform_oidc::{caller_kind, ActorKind, ClaimNames, DeclaredKinds, TokenVerifier};
+use registry_platform_posture::Posture;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use uuid::Uuid;
+
+pub struct Machine {
+    pub role: String,
+    pub scopes: BTreeMap<String, Permission>,
+}
+
+pub struct Api {
+    pub flow: Flow,
+    pub verifier: TokenVerifier,
+    pub machines: BTreeMap<String, Machine>,
+    pub hooks: BTreeMap<String, HookSource>,
+}
+
+pub enum HookField {
+    Id,
+    Revision,
+    Data(String),
+}
+pub struct HookSource {
+    pub keys: DeliveryKeys,
+    pub source: String,
+    pub event_type: String,
+    pub schema: String,
+    pub replay_seconds: i64,
+    pub object_type: String,
+    pub projection: BTreeMap<String, HookField>,
+}
+
+pub struct Event {
+    pub id: String,
+    pub input: Value,
+    pub reference: Reference,
+    digest: String,
+}
+
+/// Verify the supplied bytes, then project only installed fields. An alias
+/// in the event cannot choose a recipient, credential, service role or schema.
+pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Result<Event> {
+    let now = SystemTime::now();
+    let verified = verify_hook_delivery(
+        HookDelivery {
+            keys: &source.keys,
+            body,
+            headers: headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
+        },
+        DeliveryFreshness::default_at(now),
+    )
+    .map_err(|_| Error::Unauthenticated)?;
+    let e = verified.envelope;
+    let age = chrono::DateTime::<chrono::Utc>::from(now).timestamp() - e.time.unix_timestamp();
+    if e.source != source.source
+        || e.event_type != source.event_type
+        || e.dataschema != source.schema
+        || !matches!(e.subject, EventSubject::Record { .. })
+        || !(0..=source.replay_seconds).contains(&age)
+        || !e.data.is_object()
+        || source.projection.is_empty()
+    {
+        return Err(Error::Denied);
+    }
+    let mut input = json!({});
+    for (name, selection) in &source.projection {
+        input[name] = match selection {
+            HookField::Data(k) => e
+                .data
+                .get(k)
+                .filter(|v| !v.is_null())
+                .cloned()
+                .ok_or(Error::Invalid)?,
+            HookField::Id => json!(e.id),
+            HookField::Revision => json!(e.subject.revision()),
+        };
+    }
+    let reference = Reference {
+        source: e.source,
+        object_type: source.object_type.clone(),
+        reference: e.subject.reference().to_owned(),
+    };
+    Ok(Event {
+        id: e.id,
+        input,
+        reference,
+        digest: model::digest(&decode(body)?)?,
+    })
+}
+
+impl Api {
+    async fn caller(&self, headers: &HeaderMap) -> Result<Principal> {
+        let value = http::single_header(headers, "authorization")
+            .map_err(|_| Error::Unauthenticated)?
+            .ok_or(Error::Unauthenticated)?;
+        let bearer = parse_bearer_token(value).map_err(|_| Error::Unauthenticated)?;
+        validate_compact_access_token(bearer).map_err(|_| Error::Unauthenticated)?;
+        let token = self
+            .verifier
+            .verify(bearer)
+            .await
+            .map_err(|_| Error::Unauthenticated)?;
+        let id = token
+            .matched_client_id()
+            .map_err(|_| Error::Denied)?
+            .ok_or(Error::Denied)?;
+        let machine = self.machines.get(id).ok_or(Error::Denied)?;
+        caller_kind(
+            &DeclaredKinds::Issuer(ActorKind::Service),
+            Some(id),
+            &token.claims,
+            &ClaimNames::default(),
+        )
+        .map_err(|_| Error::Denied)?;
+        if machine.role.contains(':') || machine.role.is_empty() {
+            return Err(Error::Denied);
+        }
+        let issuer = token.claims.iss.as_deref().ok_or(Error::Denied)?;
+        let permissions = token
+            .scopes
+            .iter()
+            .filter_map(|s| machine.scopes.get(s).copied())
+            .collect::<Vec<_>>();
+        if permissions.is_empty() {
+            return Err(Error::Denied);
+        }
+        Ok(Principal {
+            subject: model::identity(b"flow-machine-v1", &[issuer, id]),
+            role: machine.role.clone(),
+            permissions,
+        })
+    }
+
+    pub fn router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route(START, post(start))
+            .route(EVENT, post(event))
+            .route(LOOKUP, post(lookup))
+            .route(STATUS, get(status))
+            .route(COMMAND, post(command))
+            .route(METRICS, get(metrics))
+            .route(CAPABILITIES, get(capabilities))
+            .layer(DefaultBodyLimit::max(1_048_576))
+            .layer(http::security_headers(
+                http::CspBuilder::deny_by_default(),
+                Posture::Development,
+            ))
+            .with_state(self)
+    }
+
+    /// The same embedded worker is used by the standalone binary and
+    /// integrations that install additional owner implementations.
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: tokio::net::TcpListener,
+        interval: Duration,
+        margin: Duration,
+    ) -> Result<()> {
+        if interval.is_zero()
+            || !listener
+                .local_addr()
+                .map_err(|_| Error::Invalid)?
+                .ip()
+                .is_loopback()
+        {
+            return Err(Error::Invalid);
+        }
+        let stop = http::shutdown_signal().map_err(|_| Error::Unavailable)?;
+        let engine = Engine::start(self.flow.clone(), margin).await?;
+        let serve = axum::serve(listener, self.router()).with_graceful_shutdown(stop);
+        let mut serve = std::pin::pin!(std::future::IntoFuture::into_future(serve));
+        let mut sweep = tokio::time::interval(interval);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let result = loop {
+            tokio::select! {
+                outcome=&mut serve=>break outcome.map_err(|_|Error::Unavailable),
+                _=sweep.tick()=>{if engine.sweep().await.is_err(){break Err(Error::Unavailable);}}
+            }
+        };
+        engine.stop().await?;
+        result
+    }
+}
+
+pub const START: &str = "/v1/flows/{flow}/runs";
+pub const EVENT: &str = "/v1/triggers/{trigger}/events";
+pub const LOOKUP: &str = "/v1/runs/lookup";
+pub const STATUS: &str = "/v1/runs/{run}";
+pub const COMMAND: &str = "/v1/runs/{run}/commands";
+pub const METRICS: &str = "/metrics";
+pub const CAPABILITIES: &str = "/v1/capabilities";
+
+async fn start(
+    State(api): State<Arc<Api>>,
+    Path(trigger): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Admission>)> {
+    let caller = api.caller(&headers).await?;
+    let key = http::extract_idempotency_key(&headers).map_err(|_| Error::Malformed)?;
+    if api.hooks.contains_key(&trigger) {
+        return Err(Error::Denied);
+    }
+    let result = api
+        .flow
+        .admit(&caller, &trigger, key, decode(&body)?, None)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+async fn event(
+    State(api): State<Arc<Api>>,
+    Path(trigger): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Admission>)> {
+    let source = api.hooks.get(&trigger).ok_or(Error::Unauthenticated)?;
+    let e = verify_event(source, &headers, &body)?;
+    let caller = Principal {
+        subject: format!("hook:{}", source.source),
+        role: format!("source:{}", source.source),
+        permissions: vec![Permission::Start],
+    };
+    let result = api
+        .flow
+        .admit_projected(
+            &caller,
+            &trigger,
+            &e.id,
+            e.input,
+            Some(&e.reference),
+            Some(e.digest),
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+async fn status(
+    State(api): State<Arc<Api>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Status>> {
+    let caller = api.caller(&headers).await?;
+    Ok(Json(
+        api.flow
+            .status(&caller, run.parse().map_err(|_| Error::Missing)?)
+            .await?,
+    ))
+}
+
+async fn lookup(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Vec<Status>>> {
+    let caller = api.caller(&headers).await?;
+    let reference: Reference = serde_json::from_value(decode(&body)?)?;
+    Ok(Json(api.flow.lookup(&caller, &reference).await?))
+}
+
+async fn command(
+    State(api): State<Arc<Api>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Status>> {
+    let caller = api.caller(&headers).await?;
+    let command: Command = serde_json::from_value(decode(&body)?)?;
+    Ok(Json(
+        api.flow
+            .command(&caller, run.parse().map_err(|_| Error::Missing)?, &command)
+            .await?,
+    ))
+}
+
+async fn capabilities(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<Json<Value>> {
+    let caller = api.caller(&headers).await?;
+    caller.require(Permission::ReadAll)?;
+    api.flow
+        .before(
+            "capabilities",
+            &api.flow.pseudonym("principal", &caller.subject)?,
+        )
+        .await?;
+    let p = api.flow.package();
+    Ok(Json(
+        json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
+        "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
+        "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+        "eventTriggers":api.hooks.keys().collect::<Vec<_>>() }),
+    ))
+}
+
+async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl IntoResponse> {
+    let caller = api.caller(&headers).await?;
+    caller.require(Permission::ReadAll)?;
+    api.flow
+        .before(
+            "metrics",
+            &api.flow.pseudonym("principal", &caller.subject)?,
+        )
+        .await?;
+    let mut view = Exposition::new();
+    view.header("flow_runs", Some("Runs by state"), MetricKind::Gauge)
+        .map_err(|_| Error::Unavailable)?;
+    let rows = api
+        .flow
+        .db
+        .client()
+        .await?
+        .query(
+            "SELECT state,count(*) FROM flow_runs GROUP BY state ORDER BY state",
+            &[],
+        )
+        .await?;
+    for row in rows {
+        view.sample(
+            "flow_runs",
+            &[("state", row.get::<_, &str>(0))],
+            row.get::<_, i64>(1),
+        )
+        .map_err(|_| Error::Unavailable)?;
+    }
+    Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Error::Malformed => StatusCode::BAD_REQUEST,
+            Error::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::Unauthenticated => StatusCode::UNAUTHORIZED,
+            Error::Denied => StatusCode::FORBIDDEN,
+            Error::Missing => StatusCode::NOT_FOUND,
+            Error::Conflict => StatusCode::CONFLICT,
+            Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        let code = self.to_string();
+        let mut response = http::Problem::new(
+            &format!("https://id.registrystack.org/problems/flow/{code}"),
+            status.canonical_reason().unwrap_or("Flow request failed"),
+            status,
+        )
+        .detail(if status == StatusCode::SERVICE_UNAVAILABLE {
+            "Retry with the same request identity."
+        } else {
+            "Check current authority, the request contract and the expected revision."
+        })
+        .with_extra("code", json!(code))
+        .with_extra("traceId", json!(Uuid::new_v4().simple().to_string()))
+        .into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, http::bearer_challenge());
+        }
+        response
+    }
+}
