@@ -283,6 +283,10 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
             "/v1/review-requests/{request_id}/expire",
             post(settle_review_expiry),
         )
+        .route(
+            "/v1/review-submissions/acceptance",
+            get(lookup_review_acceptance),
+        )
         .route("/v1/review-results", get(review_result_feed))
         .route("/v1/review-requests/{request_id}", get(get_review_request))
         .route(
@@ -1282,6 +1286,31 @@ async fn get_review_request(
         None => state.service.review_request(&actor, request_id).await,
     }?;
     Ok(Json(view))
+}
+
+async fn lookup_review_acceptance(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    let key = idempotency_key(&headers).map_err(|_| HttpError::Invalid)?;
+    if headers
+        .get_all(REVIEW_SUBMISSION_DIGEST_HEADER)
+        .iter()
+        .count()
+        != 1
+    {
+        return Err(HttpError::Invalid);
+    }
+    let digest = SubmissionDigest::parse(header(&headers, REVIEW_SUBMISSION_DIGEST_HEADER)?)
+        .map_err(|_| HttpError::Invalid)?;
+    let (producer, receipt) = state
+        .service
+        .lookup_review_acceptance(&actor, key, &digest)
+        .await?;
+    Ok(([(REVIEW_PRODUCER_HEADER, producer)], Json(receipt)).into_response())
 }
 
 async fn get_review_acceptance(

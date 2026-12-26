@@ -3492,3 +3492,63 @@ async fn acceptance_requires_exact_id_and_separates_recovery_from_result_retenti
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn lost_acceptance_lookup_requires_the_original_producer_digest_and_interval() {
+    use registry_review_client::{timed_submission_digest, TimedReviewCreateRequest};
+    let timed = TimedReviewCreateRequest {
+        request: create_request(),
+        expires_after_seconds: 60,
+    };
+    let digest = timed_submission_digest("worker", "registry", &timed).unwrap();
+    let token = BearerToken::new("one-call-secret").unwrap();
+    let auth = || ReviewAuth::new(&token, "producer");
+    let due = Some("2026-09-19T00:00:00Z");
+    for (status, producer, deadline, valid) in [
+        (StatusCode::OK, Some("worker"), due, true),
+        (StatusCode::CREATED, Some("worker"), due, false),
+        (StatusCode::OK, None, due, false),
+        (StatusCode::OK, Some("other"), due, false),
+        (StatusCode::OK, Some("worker"), None, false),
+        (
+            StatusCode::OK,
+            Some("worker"),
+            Some("2026-09-19T00:00:01Z"),
+            false,
+        ),
+    ] {
+        let mut binding = accepted_json(Uuid::from_u128(7));
+        binding["submissionDigest"] = json!(digest);
+        let wire = json!({"accepted":binding,"createdAt":"2026-09-18T23:59:00Z",
+            "dueAt":deadline,"recoveryDeadline":"2026-10-19T00:00:00Z"});
+        let expected = digest.clone();
+        let app = Router::new().route(
+            "/v1/review-submissions/acceptance",
+            get(move |req: Request<Body>| async move {
+                assert_eq!(req.uri().query(), Some("accessProfile=producer"));
+                assert_eq!(req.headers()["idempotency-key"], "original");
+                assert_eq!(
+                    req.headers()["registry-review-submission-digest"],
+                    expected.as_str()
+                );
+                assert!(axum::body::to_bytes(req.into_body(), 0)
+                    .await
+                    .unwrap()
+                    .is_empty());
+                let mut reply = json_response(status, wire);
+                if let Some(name) = producer {
+                    reply
+                        .headers_mut()
+                        .insert("registry-review-producer", HeaderValue::from_static(name));
+                }
+                reply
+            }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .lookup_timed_acceptance(auth(), "original", &timed, &digest)
+            .await;
+        assert_eq!(response.is_ok(), valid);
+        server.abort();
+    }
+}

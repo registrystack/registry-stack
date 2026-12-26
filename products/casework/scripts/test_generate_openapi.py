@@ -53,6 +53,21 @@ class PublishedReleaseContractTests(unittest.TestCase):
         self.assertNotIn("content", settle["responses"]["202"])
         self.assertNotIn("Idempotency-Key", {p["name"] for p in settle["parameters"]})
 
+    def test_lost_acceptance_is_a_read_bound_to_two_required_headers(self):
+        paths = json.loads(GEN.OUTPUT.read_text())["paths"]
+        route = paths["/v1/review-submissions/acceptance"]
+        self.assertEqual(set(route), {"get"})
+        op = route["get"]
+        self.assertNotIn("requestBody", op)
+        self.assertEqual({p["name"] for p in op["parameters"] if p.get("required")},
+                         {"Idempotency-Key", "Registry-Review-Submission-Digest"})
+        self.assertEqual(op["responses"]["200"]["content"]["application/json"]["schema"],
+                         GEN.ref("ReviewAcceptance"))
+        self.assertTrue(op["responses"]["200"]["headers"]["Registry-Review-Producer"]["required"])
+        self.assertNotIn("201", op["responses"])
+        self.assertIn("404", op["responses"])
+        self.assertIn("410", op["responses"])
+
     def test_single_redelivery_requires_a_reason_key_and_observed_generation(self):
         doc = json.loads(GEN.OUTPUT.read_text())
         route = "/v1/operator/completion-deliveries/{eventId}/redeliver"

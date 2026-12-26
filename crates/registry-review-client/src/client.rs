@@ -23,6 +23,7 @@ use registry_review_protocol::{
     ReviewResultFeedPage, ReviewResultStatus, SubjectBinding, SubmissionDigest,
     ACCESS_PROFILE_QUERY_PARAM, REVIEW_ASKS_FEED_PATH, REVIEW_ASK_NOT_OPEN_PROBLEM,
     REVIEW_PRODUCER_HEADER, REVIEW_REQUESTS_PATH, REVIEW_RESULTS_FEED_PATH,
+    REVIEW_SUBMISSION_ACCEPTANCE_PATH, REVIEW_SUBMISSION_DIGEST_HEADER,
     REVIEW_VALIDATION_PATH_HEADER, REVIEW_VALIDATION_REASON_HEADER,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -539,16 +540,23 @@ impl ReviewClient {
         path: &str,
         request: &impl Serialize,
     ) -> Result<(T, StatusCode, String, Option<String>), ReviewClientError> {
-        validate_idempotency_key(idempotency_key)?;
-        let key = HeaderValue::from_str(idempotency_key)
-            .map_err(|_| ReviewClientError::invalid_request("the idempotency key is invalid"))?;
+        let key = submission_key(idempotency_key)?;
         let url = self.url_from_constant(path)?;
         let outgoing = self
             .authorized(self.http.post(url).json(request), &auth)?
             .header(HeaderName::from_static(IDEMPOTENCY_KEY_HEADER), key);
+        self.send_acceptance(outgoing, &[StatusCode::OK, StatusCode::CREATED])
+            .await
+    }
+
+    async fn send_acceptance<T: ClientResponse>(
+        &self,
+        outgoing: RequestBuilder,
+        allowed: &[StatusCode],
+    ) -> Result<(T, StatusCode, String, Option<String>), ReviewClientError> {
         let response = self.send(outgoing).await?;
         let status = response.status();
-        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
+        if !allowed.contains(&status) {
             return Err(self.problem_or_status(response, None).await);
         }
         let trace_id = response_trace(status, response.headers())?;
@@ -603,6 +611,106 @@ impl ReviewClient {
             || timed_submission_digest(&producer, &request.request.subject.source, request).as_ref()
                 != Ok(expected_submission_digest)
         {
+            return Err(protocol(
+                status,
+                ReviewProtocolFailure::Body,
+                Some(trace_id),
+            ));
+        }
+        Ok(ReviewComplete { value, trace_id })
+    }
+
+    /// Retrieve an existing receipt after a lost response. A missing receipt
+    /// leaves the original submission unresolved. This only sends a GET.
+    pub async fn lookup_acceptance(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        request: &ReviewCreateRequest,
+        expected_submission_digest: &SubmissionDigest,
+    ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
+        request
+            .check()
+            .map_err(|_| ReviewClientError::invalid_request("the review request is invalid"))?;
+        self.lookup_submission(
+            auth,
+            idempotency_key,
+            request,
+            None,
+            expected_submission_digest,
+        )
+        .await
+    }
+
+    /// Recover the exact timed receipt without creating work or settling it.
+    pub async fn lookup_timed_acceptance(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &SubmissionDigest,
+    ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
+        request.check().map_err(|_| {
+            ReviewClientError::invalid_request("the timed review request is invalid")
+        })?;
+        self.lookup_submission(
+            auth,
+            idempotency_key,
+            &request.request,
+            Some(request),
+            expected_submission_digest,
+        )
+        .await
+    }
+
+    async fn lookup_submission(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        request: &ReviewCreateRequest,
+        timed: Option<&TimedReviewCreateRequest>,
+        expected: &SubmissionDigest,
+    ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
+        let url = self.url_from_constant(REVIEW_SUBMISSION_ACCEPTANCE_PATH)?;
+        let mut digest = HeaderValue::from_str(expected.as_str())
+            .map_err(|_| ReviewClientError::invalid_request("the submission digest is invalid"))?;
+        digest.set_sensitive(true);
+        let outgoing = self
+            .authorized(self.http.get(url), &auth)?
+            .header(IDEMPOTENCY_KEY_HEADER, submission_key(idempotency_key)?)
+            .header(REVIEW_SUBMISSION_DIGEST_HEADER, digest);
+        let (value, status, trace_id, producer) = self
+            .send_acceptance::<ReviewAcceptance>(outgoing, &[StatusCode::OK])
+            .await?;
+        check_accepted(
+            &value.accepted,
+            &request.policy,
+            &request.subject,
+            &trace_id,
+            status,
+        )?;
+        let producer = producer.ok_or_else(|| {
+            protocol(
+                status,
+                ReviewProtocolFailure::ProducerIdentity,
+                Some(trace_id.clone()),
+            )
+        })?;
+        let source = &request.subject.source;
+        let matches = match (timed, value.timed_binding()) {
+            (Some(original), Some(binding)) => {
+                binding
+                    .check_duration(original.expires_after_seconds)
+                    .is_ok()
+                    && timed_submission_digest(&producer, source, original).as_ref() == Ok(expected)
+            }
+            (None, None) => {
+                registry_review_protocol::submission_digest(&producer, source, request).as_ref()
+                    == Ok(expected)
+            }
+            _ => false,
+        };
+        if !matches || value.check().is_err() || value.accepted.submission_digest != *expected {
             return Err(protocol(
                 status,
                 ReviewProtocolFailure::Body,
@@ -1542,6 +1650,14 @@ fn check_ask_input(
     subject
         .check()
         .map_err(|_| ReviewClientError::invalid_request("the ask subject binding is invalid"))
+}
+
+fn submission_key(value: &str) -> Result<HeaderValue, ReviewClientError> {
+    validate_idempotency_key(value)?;
+    let mut key = HeaderValue::from_str(value)
+        .map_err(|_| ReviewClientError::invalid_request("the idempotency key is invalid"))?;
+    key.set_sensitive(true);
+    Ok(key)
 }
 
 fn validate_idempotency_key(value: &str) -> Result<(), ReviewClientError> {

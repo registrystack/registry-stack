@@ -995,6 +995,15 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
     },
     OperationContract {
         method: "GET",
+        path: "/v1/review-submissions/acceptance",
+        success_statuses: &[200],
+        extracts_path: false,
+        extracts_query: false,
+        accepts_json: false,
+        problems: READ,
+    },
+    OperationContract {
+        method: "GET",
         path: "/v1/review-requests/{request_id}/acceptance",
         success_statuses: &[200],
         extracts_path: true,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::audit::review_read_outcome;
 
 use registry_casework_core::{DelegatedCredentialContext, IssuerPrincipal};
 use registry_platform_oidc::{Audience, ASSERTION_ISSUER_CLAIM};
@@ -87,7 +88,7 @@ impl crate::CaseworkService {
                 }
                 page
             });
-        let terminal = delegated_audit_outcome(&outcome);
+        let terminal = review_read_outcome(&outcome);
         audit.conclude_without_change(terminal).await?;
         outcome
     }
@@ -140,27 +141,9 @@ impl crate::CaseworkService {
             Ok(_) => Err(crate::ReviewRuntimeError::NotHeldByReader),
             Err(error) => Err(error),
         };
-        let terminal = delegated_audit_outcome(&outcome);
+        let terminal = review_read_outcome(&outcome);
         audit.conclude_without_change(terminal).await?;
         outcome
-    }
-}
-
-fn delegated_audit_outcome<T>(
-    outcome: &Result<T, crate::ReviewRuntimeError>,
-) -> crate::audit::AuditOutcome {
-    match outcome {
-        Ok(_) => crate::audit::AuditOutcome::Succeeded,
-        Err(
-            crate::ReviewRuntimeError::Forbidden(_)
-            | crate::ReviewRuntimeError::NotFound
-            | crate::ReviewRuntimeError::SourceConcealed
-            | crate::ReviewRuntimeError::NotHeldByReader
-            | crate::ReviewRuntimeError::SourceProfileRequired
-            | crate::ReviewRuntimeError::ResultExpired
-            | crate::ReviewRuntimeError::Invalid,
-        ) => crate::audit::AuditOutcome::Refused,
-        Err(_) => crate::audit::AuditOutcome::Failed,
     }
 }
 
@@ -387,7 +370,7 @@ fn strict_actor(
 
 #[cfg(test)]
 mod tests {
-    use super::{delegated_audit_outcome, delegated_recheck};
+    use super::{delegated_recheck, review_read_outcome};
     use crate::audit::AuditOutcome;
     use crate::{ReviewRuntimeError, StoreError};
     use registry_platform_authcommon::FailedCheck;
@@ -403,17 +386,17 @@ mod tests {
             ReviewRuntimeError::Invalid,
         ] {
             assert_eq!(
-                delegated_audit_outcome(&Err::<(), _>(error)),
+                review_read_outcome(&Err::<(), _>(error)),
                 AuditOutcome::Refused
             );
         }
         assert_eq!(
-            delegated_audit_outcome(&Err::<(), _>(ReviewRuntimeError::Store(
+            review_read_outcome(&Err::<(), _>(ReviewRuntimeError::Store(
                 StoreError::Unavailable
             ))),
             AuditOutcome::Failed
         );
-        assert_eq!(delegated_audit_outcome(&Ok(())), AuditOutcome::Succeeded);
+        assert_eq!(review_read_outcome(&Ok(())), AuditOutcome::Succeeded);
     }
 
     #[test]

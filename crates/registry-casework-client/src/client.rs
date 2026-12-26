@@ -272,6 +272,50 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Read an existing acceptance under the original producer, key and digest.
+    /// A miss leaves the outcome unresolved. This method never submits work.
+    pub async fn lookup_review_acceptance(
+        &self,
+        auth: CaseworkAuth<'_>,
+        idempotency_key: &str,
+        request: &ReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .lookup_acceptance(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Read an existing acceptance under the original producer, key and digest.
+    /// A miss leaves the outcome unresolved. This method never submits work.
+    pub async fn lookup_timed_review_acceptance(
+        &self,
+        auth: CaseworkAuth<'_>,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .lookup_timed_acceptance(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     /// Read the creation receipt window separately from terminal retention.
     pub async fn review_acceptance(
         &self,

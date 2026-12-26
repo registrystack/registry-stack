@@ -986,6 +986,12 @@ async fn retained_results_and_feed_require_current_policy_and_namespace_grants_i
             client.settle_review_expiry(auth(), &timed).await.unwrap(),
             ReviewResultResponse::ConcealedOrUnknown { .. }
         ));
+        assert!(matches!(
+            client
+                .lookup_review_acceptance(auth(), "ordinary", &original, &digest)
+                .await,
+            Err(CaseworkClientError::Problem { status: 404, .. })
+        ));
         assert!(client
             .create_or_recover_review_request(auth(), "ordinary", &original, &digest)
             .await
@@ -1231,4 +1237,236 @@ async fn municipal_examples_keep_their_signed_policy_bindings_for_decisions_answ
         assert_eq!(retained.available_until, Some(result.available_until));
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn lookup_recovers_only_the_exact_recorded_submission_without_creating_or_settling_work() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (app, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let timed = submission(&idp, "lost-create", false, 259200);
+    let digest = timed_submission_digest("registry", "events", &timed).unwrap();
+    let lookup =
+        |router: &axum::Router, token: String, profile: &str, key: &str, hash: &ContentDigest| {
+            router.clone().oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(with_profile("/v1/review-submissions/acceptance", profile))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("idempotency-key", key)
+                    .header("registry-review-submission-digest", hash.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+    let read = |key: &str, hash: &ContentDigest| lookup(&app, token(&idp), "producer", key, hash);
+    assert_eq!(
+        read("lost-create", &digest).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let count = || async {
+        let row = db
+            .query_one(
+                "SELECT
+          (SELECT count(*) FROM casework_review_requests),
+          (SELECT count(*) FROM casework_review_tasks),
+          (SELECT count(*) FROM casework_idempotency),
+          (SELECT count(*) FROM casework_review_results),
+          (SELECT count(*) FROM casework_review_history),
+          (SELECT count(*) FROM casework_review_submission_reservations)",
+                &[],
+            )
+            .await
+            .unwrap();
+        std::array::from_fn::<i64, 6, _>(|i| row.get(i))
+    };
+    assert_eq!(count().await, [0; 6]);
+    let response = post(
+        &app,
+        &idp,
+        TIMED_REVIEW_REQUESTS_PATH,
+        "lost-create",
+        &serde_json::to_value(&timed).unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    drop(response);
+    let before = count().await;
+    let response = read("lost-create", &digest).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let receipt: ReviewAcceptance = serde_json::from_slice(&body).unwrap();
+    receipt.check().unwrap();
+    let accepted = receipt.timed_binding().unwrap();
+    accepted.check_duration(259200).unwrap();
+    assert_eq!(receipt.accepted.submission_digest, digest);
+    assert_eq!(receipt.accepted.subject, timed.request.subject);
+    assert!(!String::from_utf8_lossy(&body).contains("East Hall"));
+    for response in [
+        read("different", &digest).await.unwrap(),
+        read("lost-create", &ContentDigest::for_bytes(b"different"))
+            .await
+            .unwrap(),
+        lookup(
+            &app,
+            alternate_producer_token(&idp),
+            "producer-alternate",
+            "lost-create",
+            &digest,
+        )
+        .await
+        .unwrap(),
+    ] {
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(
+        lookup(&app, reviewer_token(&idp), "staff", "lost-create", &digest)
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    // A read only releases the receipt after both audit records are durable.
+    for (lines, status) in [
+        (0, StatusCode::SERVICE_UNAVAILABLE),
+        (1, StatusCode::SERVICE_UNAVAILABLE),
+        (2, StatusCode::OK),
+    ] {
+        let (audit, capture) = CaseworkAudit::capture();
+        let audited = restart_with_project(
+            &idp,
+            &service.store().clone().with_audit(audit),
+            project.clone(),
+        );
+        capture.refuse_after(lines);
+        let res = lookup(&audited, token(&idp), "producer", "lost-create", &digest)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status);
+        assert_eq!(capture.entries().len(), lines);
+        let evidence = serde_json::to_string(&capture.entries()).unwrap();
+        assert!(!evidence.contains("lost-create"));
+        assert!(!evidence.contains(digest.as_str()));
+        if lines == 2 {
+            assert_eq!(capture.entries()[1]["record"]["outcome"], "succeeded");
+        } else {
+            assert!(
+                !String::from_utf8_lossy(&to_bytes(res.into_body(), 8192).await.unwrap())
+                    .contains(digest.as_str())
+            );
+        }
+    }
+    for values in [vec![], vec!["bad"], vec![digest.as_str(), digest.as_str()]] {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(with_profile(REVIEW_SUBMISSION_ACCEPTANCE_PATH, "producer"))
+            .header("authorization", format!("Bearer {}", token(&idp)))
+            .header("idempotency-key", "lost-create");
+        for value in values {
+            req = req.header(REVIEW_SUBMISSION_DIGEST_HEADER, value);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+    let (client, server) = native_review_client(app.clone()).await;
+    let producer = BearerToken::new(token(&idp)).unwrap();
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    assert_eq!(
+        client
+            .lookup_timed_review_acceptance(auth(), "lost-create", &timed, &digest)
+            .await
+            .unwrap()
+            .value,
+        receipt
+    );
+    assert!(client
+        .lookup_review_acceptance(auth(), "lost-create", &timed.request, &digest)
+        .await
+        .is_err());
+    let mut changed = timed.clone();
+    changed.expires_after_seconds += 1;
+    assert!(client
+        .lookup_timed_review_acceptance(auth(), "lost-create", &changed, &digest)
+        .await
+        .is_err());
+    changed = timed.clone();
+    changed.request.requester_reference = "another-filing".into();
+    assert!(client
+        .lookup_timed_review_acceptance(auth(), "lost-create", &changed, &digest)
+        .await
+        .is_err());
+    let mut revoked = project;
+    revoked.trusted_producers[0].review_policies = vec!["fire_safety".into()];
+    let other = restart_with_project(&idp, service.store(), revoked);
+    assert_eq!(
+        lookup(&other, token(&idp), "producer", "lost-create", &digest)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(count().await, before);
+
+    let reviewer = human_token(&idp, "reviewer", "staff");
+    let held = claim(&client, &reviewer, &accepted).await;
+    client
+        .decide_review_task(
+            CaseworkAuth::new(&reviewer, "staff"),
+            held.task_id,
+            held.revision,
+            "decide",
+            &approve(),
+        )
+        .await
+        .unwrap();
+    let terminal = client
+        .lookup_timed_review_acceptance(auth(), "lost-create", &timed, &digest)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(terminal.timed_binding(), Some(accepted));
+    assert_eq!(terminal.recovery_deadline, receipt.recovery_deadline);
+    assert!(terminal.available_until.is_some());
+
+    let original = submission(&idp, "lost-ordinary", true, 60).request;
+    let ordinary_digest = submission_digest("registry", "events", &original).unwrap();
+    let ordinary = client
+        .create_or_recover_review_request(auth(), "lost-ordinary", &original, &ordinary_digest)
+        .await
+        .unwrap()
+        .value;
+    let before = count().await;
+    let recovered = client
+        .lookup_review_acceptance(auth(), "lost-ordinary", &original, &ordinary_digest)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(recovered.accepted, ordinary);
+    assert!(recovered.due_at.is_none());
+    // Limit recovery in this disposable schema only. No new acceptance may
+    // be inferred once the original receipt has passed its deadline.
+    assert_eq!(
+        db.execute(
+            "UPDATE casework_review_submission_reservations
+        SET recovery_deadline=clock_timestamp() WHERE request_id=$1",
+            &[&ordinary.request_id]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        read("lost-ordinary", &ordinary_digest)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::GONE
+    );
+    assert_eq!(count().await, before);
+    server.abort();
+    idp.stop().await;
 }

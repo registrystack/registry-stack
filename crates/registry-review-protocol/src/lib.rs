@@ -28,6 +28,10 @@ pub const MAXIMUM_JSON_DEPTH: usize = 32;
 pub const MAXIMUM_JSON_NODES: usize = 4096;
 pub const MAXIMUM_PORTABLE_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub const REVIEW_REQUESTS_PATH: &str = "/v1/review-requests";
+/// Read the retained acceptance after losing the original create response.
+/// Requires the original idempotency key and exact submission digest.
+pub const REVIEW_SUBMISSION_ACCEPTANCE_PATH: &str = "/v1/review-submissions/acceptance";
+pub const REVIEW_SUBMISSION_DIGEST_HEADER: &str = "registry-review-submission-digest";
 pub const REVIEW_RESULTS_FEED_PATH: &str = "/v1/review-results";
 pub const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
 pub const REVIEW_ASKS_FEED_PATH: &str = "/v1/review-asks";

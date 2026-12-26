@@ -114,6 +114,20 @@ later cancellation and result access. Creation and recovery responses include
 `Registry-Review-Producer`, naming the admitted producer explicitly so a source
 can diagnose a producer-ID configuration mismatch without guessing from a digest.
 
+### Read a lost acceptance
+
+If the create response is lost, use `CaseworkClient::lookup_review_acceptance`
+or `lookup_timed_review_acceptance` with the original key, request and digest.
+The client sends only a `GET /v1/review-submissions/acceptance` with the
+original access profile, `Idempotency-Key` and
+`Registry-Review-Submission-Digest`. It checks the admitted producer and
+recomputes the digest locally, including any deadline. The request body
+stays with the caller. The read cannot create a task or settle an overdue review.
+
+Keep the submission unresolved after a missing response, refusal or missing
+receipt. A concurrent create might still commit. Use a successful receipt to
+read the exact result by request ID. A 410 reports lost evidence.
+
 ### Limit a public refusal reason
 
 The [certificate review example](examples/certificate-review/casework.yaml)

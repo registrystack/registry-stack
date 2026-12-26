@@ -37,6 +37,33 @@ pub(super) async fn owner_time(tx: &Transaction<'_>) -> Result<DateTime<Utc>, Re
     Ok(tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0))
 }
 
+async fn read_acceptance(
+    tx: &Transaction<'_>,
+    record: &ReviewRequestRecord,
+) -> Result<ReviewAcceptance, ReviewRuntimeError> {
+    let reservation = tx
+        .query_opt(
+            "SELECT recovery_deadline FROM casework_review_submission_reservations
+             WHERE request_id=$1 AND producer_id=$2 AND submission_digest=$3",
+            &[
+                &record.request_id,
+                &record.producer_id,
+                &record.submission_digest.as_str(),
+            ],
+        )
+        .await?
+        .ok_or(ReviewRuntimeError::ResultExpired)?;
+    let value = ReviewAcceptance {
+        accepted: accepted(record),
+        created_at: record.created_at,
+        due_at: record.expires_at,
+        recovery_deadline: reservation.get(0),
+        available_until: record.result_available_until,
+    };
+    value.check().map_err(|_| ReviewRuntimeError::Corrupt)?;
+    Ok(value)
+}
+
 impl CaseworkService {
     pub async fn create_timed_review_request(
         &self,
@@ -91,28 +118,88 @@ impl CaseworkService {
         let tx = client.transaction().await?;
         let record = load_request(&tx, &admission.producer, request_id, true).await?;
         ensure_review_result_retained(&record)?;
-        let reservation = tx
+        let value = read_acceptance(&tx, &record).await?;
+        tx.commit().await?;
+        Ok(value)
+    }
+
+    /// Recover an already committed acceptance after a lost acknowledgement.
+    /// A miss cannot establish that a concurrent submission did not commit.
+    pub async fn lookup_review_acceptance(
+        &self,
+        actor: &ActorContext,
+        idempotency_key: &str,
+        digest: &SubmissionDigest,
+    ) -> Result<(String, ReviewAcceptance), ReviewRuntimeError> {
+        let audit = self
+            .store
+            .begin_audit(crate::audit::request_record(
+                "review-acceptance-read",
+                Some(actor),
+                &actor.profile_id,
+                json!({}),
+            ))
+            .await?;
+        let outcome = self
+            .read_recorded_acceptance(actor, idempotency_key, digest)
+            .await;
+        audit
+            .conclude_without_change(crate::audit::review_read_outcome(&outcome))
+            .await?;
+        outcome
+    }
+
+    async fn read_recorded_acceptance(
+        &self,
+        actor: &ActorContext,
+        idempotency_key: &str,
+        digest: &SubmissionDigest,
+    ) -> Result<(String, ReviewAcceptance), ReviewRuntimeError> {
+        let producer = self.producer_for_actor(actor)?.producer;
+        let resource = format!("review-producer:{}", producer.id);
+        let mut client = self.store.client().await?;
+        // Match one retained receipt, request and reservation in a single
+        // read-only snapshot. Never run the creation or settlement path.
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let row = tx
             .query_opt(
-                "SELECT recovery_deadline FROM casework_review_submission_reservations
-             WHERE request_id=$1 AND producer_id=$2 AND submission_digest=$3",
+                "SELECT review_request_id,response FROM casework_idempotency
+             WHERE issuer=$1 AND subject=$2 AND profile_id=$3 AND operation='review.create'
+               AND resource=$4 AND idempotency_key=$5 AND request_hash=$6
+               AND response IS NOT NULL AND review_request_id IS NOT NULL",
                 &[
-                    &request_id,
-                    &admission.producer.id,
-                    &record.submission_digest.as_str(),
+                    &actor.principal.issuer,
+                    &actor.principal.subject,
+                    &actor.profile_id,
+                    &resource,
+                    &idempotency_key,
+                    &digest.as_str(),
                 ],
             )
             .await?
-            .ok_or(ReviewRuntimeError::ResultExpired)?;
-        let value = ReviewAcceptance {
-            accepted: accepted(&record),
-            created_at: record.created_at,
-            due_at: record.expires_at,
-            recovery_deadline: reservation.get(0),
-            available_until: record.result_available_until,
-        };
-        value.check().map_err(|_| ReviewRuntimeError::Corrupt)?;
+            .ok_or(ReviewRuntimeError::NotFound)?;
+        let record = load_request(&tx, &producer, row.get(0), false).await?;
+        if record.result_erased_at.is_some()
+            || &record.submission_digest != digest
+            || row.get::<_, Value>(1) != serde_json::to_value(accepted(&record))?
+        {
+            return Err(ReviewRuntimeError::NotFound);
+        }
+        let value = read_acceptance(&tx, &record).await?;
+        let now = owner_time(&tx).await?;
+        if value.recovery_deadline <= now
+            || (record.lifecycle != ReviewRequestLifecycle::Reviewing
+                && value.available_until.is_none_or(|end| end <= now))
+        {
+            return Err(ReviewRuntimeError::ResultExpired);
+        }
         tx.commit().await?;
-        Ok(value)
+        Ok((producer.id, value))
     }
 
     /// The caller can only present the original acceptance. It cannot provide
