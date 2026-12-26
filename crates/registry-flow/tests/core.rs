@@ -59,3 +59,82 @@ fn an_offline_provider_contract_alone_cannot_activate_a_permit() {
     let digest = source.build(&pkg).unwrap();
     assert!(InstalledPlan::verify(&pkg, &digest, installation()).is_err());
 }
+
+#[test]
+fn office_answers_cannot_supply_a_permit_approval() {
+    use registry_flow::{Binding, Kind};
+    use registry_flow_core::{Activity, Protection};
+    for (name, expected) in [("permit", Kind::Review), ("office", Kind::Answer)] {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("package");
+        let project =
+            registry_flow_core::load(format!("../../products/flow/examples/{name}")).unwrap();
+        let digest = project.build(&package).unwrap();
+        let p = &project.plan;
+        let mut deployment = installation();
+        deployment.roles=serde_json::from_value(json!({
+            "permit-worker":{"actorKind":"service","accessProfiles":{"register":["permit_review","permit_issuer"],"offices":["producer"]}},
+            "inspection-worker":{"actorKind":"service","accessProfiles":{"offices":["producer"]}},
+            "inspection-intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}}
+        })).unwrap();
+        deployment.providers = p.provider_digests.clone();
+        let mut human = None;
+        for process in p.processes.values() {
+            if name == "permit" {
+                deployment
+                    .event_sources
+                    .insert(process.id.clone(), "events".into());
+            }
+            for step in process.steps.values() {
+                let Some(op) = p.operation(step) else {
+                    continue;
+                };
+                let kind = match op.activity {
+                    Activity::ReadRecord => Kind::Read,
+                    Activity::RunRegistryAction => Kind::Exclusive,
+                    Activity::RequestDecision | Activity::AskAnOffice => {
+                        human = Some(step.reference.clone());
+                        expected
+                    }
+                    _ => panic!("unexpected activity"),
+                };
+                let policy = &op.recovery;
+                deployment.bindings.insert(
+                    step.reference.clone(),
+                    Binding {
+                        destination: "installed".into(),
+                        audience: "service".into(),
+                        role: process
+                            .definition
+                            .as_service
+                            .as_ref()
+                            .unwrap()
+                            .role
+                            .to_string(),
+                        kind,
+                        owner_expiry: op.enforces_expiry,
+                        maximum_attempts: policy.maximum_attempts.get().try_into().unwrap(),
+                        retry_delay_seconds: policy.retry_delay_seconds.get().into(),
+                        attempt_timeout_milliseconds: 3000,
+                        recovery_seconds: policy.window_seconds.get().into(),
+                        receipt_seconds: policy.evidence_seconds.get().into(),
+                        business_uniqueness: policy.protection == Protection::BusinessKey,
+                    },
+                );
+            }
+        }
+        let operation = human.unwrap();
+        let mut wrong = deployment.clone();
+        wrong.bindings.get_mut(&operation).unwrap().kind = if expected == Kind::Review {
+            Kind::Answer
+        } else {
+            Kind::Review
+        };
+        assert!(
+            InstalledPlan::verify(&package, &digest, wrong).is_err(),
+            "reversed {name} binding must fail"
+        );
+        let installed = InstalledPlan::verify(&package, &digest, deployment).unwrap();
+        assert!(installed.package().bindings[&operation].kind == expected);
+    }
+}

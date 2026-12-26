@@ -15,7 +15,7 @@ use std::{
 /// The host obtains the capability digests from the installed providers, never
 /// from the authoring examples. The policy revision covers the authenticated
 /// clients, issuer, scopes, destinations, keys and event projections.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deployment {
     pub institution: String,
@@ -36,8 +36,8 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     use core::Activity::*;
     let kind = match op.activity {
         ReadRecord => Kind::Read,
-        AskAnOffice => Kind::Review,
-        RequestDecision => Kind::Answer,
+        AskAnOffice => Kind::Answer,
+        RequestDecision => Kind::Review,
         RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
         NotifyASystem | SendMessage => Kind::Notification,
         _ => Kind::Other,
