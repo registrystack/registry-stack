@@ -313,6 +313,72 @@
       ],
       "type": "object"
     },
+    "Publication": {
+      "additionalProperties": false,
+      "properties": {
+        "budgetSeconds": {
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "contactsDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "contactsRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "custodian": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "documentPolicy": {
+          "$ref": "#/$defs/Policy"
+        },
+        "readers": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ReaderBinding"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "renderPackageDigest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "renderPackageDigest",
+        "documentPolicy",
+        "custodian",
+        "contactsRef",
+        "contactsDigest",
+        "budgetSeconds",
+        "readers"
+      ],
+      "type": "object"
+    },
+    "ReaderBinding": {
+      "additionalProperties": false,
+      "description": "A selector identifies a reviewed recipient and contact, never an address.",
+      "properties": {
+        "contact": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "recipient",
+        "contact"
+      ],
+      "type": "object"
+    },
     "SecretMountPolicy": {
       "enum": [
         "compose-native"
@@ -424,6 +490,16 @@
         "$ref": "#/$defs/LocalId"
       },
       "type": "object"
+    },
+    "publication": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Publication"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"

@@ -3,7 +3,7 @@
 //! neither a recovered request nor an example can choose a credential source.
 
 use crate::{
-    documents::{DocumentInstallation, DocumentOwner},
+    documents::{DocumentInstallation, DocumentOwner, PublicationInstallation, PublicationOwner},
     permit::PermitOwner,
     PermitInstallation,
 };
@@ -102,6 +102,7 @@ pub struct ProductOwner {
     recipients: BTreeMap<String, Recipient>,
     permit: Option<PermitOwner>,
     documents: Option<DocumentOwner>,
+    publication: Option<PublicationOwner>,
 }
 
 impl ProductOwner {
@@ -117,6 +118,7 @@ impl ProductOwner {
             recipients: BTreeMap::new(),
             permit: None,
             documents: None,
+            publication: None,
         })
     }
 
@@ -188,9 +190,30 @@ impl ProductOwner {
     /// Install only the reviewed destinations and service identity. The
     /// supervisor and the counter do not receive these product grants.
     pub fn install_documents(&mut self, config: DocumentInstallation) -> Result<()> {
-        if self.permit.is_some() || self.documents.is_some() {
+        if self.permit.is_some() || self.documents.is_some() || self.publication.is_some() {
             return Err(Error::Incompatible);
         }
+        self.delivery_bindings("certificate-worker")?;
+        self.documents = Some(DocumentOwner::install(config)?);
+        Ok(())
+    }
+
+    pub fn install_publication(&mut self, config: PublicationInstallation) -> Result<()> {
+        if self.documents.is_some()
+            || self.publication.is_some()
+            || !self
+                .permit
+                .as_ref()
+                .is_some_and(|p| p.accepts_questions() && p.with_attendance())
+        {
+            return Err(Error::Incompatible);
+        }
+        self.delivery_bindings("permit-worker")?;
+        self.publication = Some(PublicationOwner::install(config)?);
+        Ok(())
+    }
+
+    fn delivery_bindings(&self, role: &str) -> Result<()> {
         for (name, destination, kind) in [
             ("offices.review", "casework.municipal", Kind::Review),
             ("renderer.render", "render.certificates", Kind::Other),
@@ -205,14 +228,23 @@ impl ProductOwner {
             let binding = self.bindings.get(name).ok_or(Error::Incompatible)?;
             if binding.destination != destination
                 || binding.kind != kind
-                || binding.role != "certificate-worker"
+                || binding.role != role
+                || binding.business_uniqueness
                 || self.recipients.contains_key(name)
             {
                 return Err(Error::Incompatible);
             }
         }
-        self.documents = Some(DocumentOwner::install(config)?);
         Ok(())
+    }
+
+    fn publication_for(&self, operation: &str) -> Option<(&PublicationOwner, &PermitOwner)> {
+        match operation {
+            "renderer.render" | "store.reserve_and_upload" | "store.grant" | "notices.send" => {
+                self.publication.as_ref().zip(self.permit.as_ref())
+            }
+            _ => None,
+        }
     }
 
     fn documents_for(&self, operation: &str) -> Option<&DocumentOwner> {
@@ -237,6 +269,7 @@ impl ProductOwner {
             || binding.business_uniqueness != install.business_uniqueness
             || self.recipients.contains_key(operation)
             || self.documents_for(operation).is_some()
+            || self.publication_for(operation).is_some()
         {
             return Err(Error::Incompatible);
         }
@@ -267,6 +300,7 @@ impl ProductOwner {
             self.recipients.contains_key(op)
                 || self.permit_for(op).is_some()
                 || self.documents_for(op).is_some()
+                || self.publication_for(op).is_some()
         }) {
             Ok(())
         } else {
@@ -290,6 +324,9 @@ impl ProductOwner {
 #[async_trait]
 impl Owner for ProductOwner {
     fn migrations(&self) -> &'static [registry_flow::Migration] {
+        if let Some(owner) = &self.publication {
+            return owner.migrations();
+        }
         self.documents
             .as_ref()
             .map_or(&[], |owner| owner.migrations())
@@ -304,6 +341,9 @@ impl Owner for ProductOwner {
         }
         if let Some(documents) = self.documents_for(&request.operation) {
             return documents.prepare(request).await;
+        }
+        if let Some((owner, permit)) = self.publication_for(&request.operation) {
+            return owner.prepare(request, permit.publication(request)?).await;
         }
         let recipient = self
             .recipients
@@ -321,6 +361,12 @@ impl Owner for ProductOwner {
         }
         if let Some(documents) = self.documents_for(&request.operation) {
             return documents.permits(request).await;
+        }
+        if let Some((owner, permit)) = self.publication_for(&request.operation) {
+            let Ok(proof) = permit.publication(request) else {
+                return false;
+            };
+            return owner.permits(request, proof).await;
         }
         self.recipients
             .get(&request.operation)
@@ -341,6 +387,12 @@ impl Owner for ProductOwner {
         }
         if let Some(documents) = self.documents_for(&request.operation) {
             return documents.observe(request, mode, accepted).await;
+        }
+        if let Some((owner, permit)) = self.publication_for(&request.operation) {
+            let Ok(proof) = permit.publication(request) else {
+                return Observation::Invalid;
+            };
+            return owner.observe(request, mode, accepted, proof).await;
         }
         if accepted.is_some() {
             return Observation::Denied;

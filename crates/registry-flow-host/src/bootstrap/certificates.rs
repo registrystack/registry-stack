@@ -3,7 +3,10 @@
 //! the worker. Delivery is resolved separately from access to the document.
 
 use super::{contacts::Directory, Site};
-use crate::{documents::DocumentInstallation, installation::Documents};
+use crate::{
+    documents::{DocumentInstallation, PublicationInstallation, Reader},
+    installation::{Documents, Policy, Publication},
+};
 use registry_documents_client::{DocumentsClient, DocumentsClientConfig, PolicyBinding};
 use registry_flow::{Database, Error, Plan, Result};
 use registry_messaging_client::MessagingClientConfig;
@@ -19,7 +22,6 @@ impl Site {
         database: &Database,
     ) -> Result<DocumentInstallation> {
         let plan = runtime.plan.checked();
-        let package = runtime.plan.package();
         let peer = PeerPolicy::from_posture(self.posture.posture);
         if self.config.permit.is_some()
             || self.provider("intake")?.provider.as_str() != "service.counter"
@@ -40,6 +42,59 @@ impl Site {
         {
             return Err(Error::Incompatible);
         }
+        // Certificates select recipients from the authenticated intake.
+        // Publication uses an operator-managed reader directory instead.
+        let delivery = self.publication(
+            &Publication {
+                render_package_digest: config.render_package_digest.clone(),
+                document_policy: Policy {
+                    id: config.document_policy.id.clone(),
+                    version: config.document_policy.version.clone(),
+                    digest: config.document_policy.digest.clone(),
+                },
+                custodian: config.custodian.clone(),
+                contacts_ref: config.contacts_ref.clone(),
+                contacts_digest: config.contacts_digest.clone(),
+                budget_seconds: config.budget_seconds,
+                readers: Default::default(),
+            },
+            runtime,
+            database,
+        )?;
+        Ok(DocumentInstallation {
+            database: delivery.database,
+            institution: delivery.institution,
+            office_url: self.endpoint("offices")?,
+            office_peer: peer,
+            office_token: self.token("offices.review")?,
+            office_policy: config.office_policy.binding()?,
+            producer_id: config.producer_id.to_string(),
+            producer_profile: self.grant("offices.review")?.profile.to_string(),
+            source: config.source.to_string(),
+            review_step: review.id.clone(),
+            render: delivery.render,
+            documents: delivery.documents,
+            messaging: delivery.messaging,
+            render_token: delivery.render_token,
+            store_token: delivery.store_token,
+            grant_token: delivery.grant_token,
+            message_token: delivery.message_token,
+            render_package_digest: delivery.render_package_digest,
+            policy: delivery.policy,
+            custodian: delivery.custodian,
+            contacts: delivery.contacts,
+            budget_seconds: delivery.budget_seconds,
+        })
+    }
+
+    pub(super) fn publication(
+        &self,
+        config: &Publication,
+        runtime: &registry_flow::runtime::Runtime,
+        database: &Database,
+    ) -> Result<PublicationInstallation> {
+        let peer = PeerPolicy::from_posture(self.posture.posture);
+        let package = runtime.plan.package();
         let contacts = Arc::new(Directory::new(
             self.resolver.clone(),
             config.contacts_ref.clone(),
@@ -54,16 +109,9 @@ impl Site {
             DocumentsClient::new(DocumentsClientConfig::new(self.endpoint("store")?, peer))
                 .map_err(|_| Error::Incompatible)?;
         let messaging = MessagingClientConfig::new(self.endpoint("notices")?, peer);
-        Ok(DocumentInstallation {
+        Ok(PublicationInstallation {
             database: Arc::new(database.clone()),
             institution: package.institution.clone(),
-            office_url: self.endpoint("offices")?,
-            office_peer: peer,
-            office_token: self.token("offices.review")?,
-            office_policy: config.office_policy.binding()?,
-            producer_id: config.producer_id.to_string(),
-            producer_profile: self.grant("offices.review")?.profile.to_string(),
-            source: config.source.to_string(),
             render,
             documents,
             messaging,
@@ -79,7 +127,19 @@ impl Site {
             },
             custodian: config.custodian.to_string(),
             contacts,
-            review_step: review.id.clone(),
+            readers: config
+                .readers
+                .iter()
+                .map(|(name, binding)| {
+                    (
+                        name.to_string(),
+                        Reader {
+                            recipient: binding.recipient.to_string(),
+                            contact: binding.contact.to_string(),
+                        },
+                    )
+                })
+                .collect(),
             budget_seconds: i64::from(config.budget_seconds.get()),
         })
     }

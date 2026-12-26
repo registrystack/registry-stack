@@ -23,6 +23,7 @@ pub struct Installation {
     pub hooks: BTreeMap<LocalId, Hook>,
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
+    pub publication: Option<Publication>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +96,28 @@ pub struct Documents {
     pub contacts_ref: cfg::SecretReference,
     pub contacts_digest: Digest,
     pub budget_seconds: BoundedU32<1, 3600>,
+}
+
+/// A selector identifies a reviewed recipient and contact, never an address.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReaderBinding {
+    pub recipient: ExternalId,
+    pub contact: ExternalId,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Publication {
+    pub render_package_digest: Digest,
+    pub document_policy: Policy,
+    pub custodian: ExternalId,
+    pub contacts_ref: cfg::SecretReference,
+    pub contacts_digest: Digest,
+    pub budget_seconds: BoundedU32<1, 3600>,
+    pub readers: BTreeMap<LocalId, ReaderBinding>,
 }
 
 fn operations<'de, D: serde::Deserializer<'de>>(
@@ -233,12 +256,16 @@ impl Installation {
             for grant in provider.operations.values() {
                 let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
                     .map_err(|_| Error::Denied)?;
+                let profiles = roles
+                    .profiles
+                    .get(product)
+                    .or_else(|| roles.profiles.get(alias.as_str()))
+                    .ok_or(Error::Denied)?;
                 if roles.actor_kind != cfg::identity_facts::ActorKind::Service
-                    || !roles
-                        .profiles
-                        .get(product)
-                        .or_else(|| roles.profiles.get(alias.as_str()))
-                        .is_some_and(|profiles| profiles.contains(grant.profile.as_str()))
+                    || !profiles.contains(grant.profile.as_str())
+                    || (product == "breg"
+                        && grant.profile.as_str() == "permit_review_attendance"
+                        && !profiles.contains("permit_readback"))
                 {
                     return Err(Error::Denied);
                 }
@@ -369,6 +396,9 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         json!({"$ref":"#/$defs/LocalId"});
     doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"] =
         json!({"$ref":"#/$defs/ExternalId"});
+    doc["$defs"]["Publication"]["properties"]["readers"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
+    doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)

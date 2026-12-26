@@ -204,3 +204,32 @@ fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
         assert!(report(wrong).is_err(), "{field}");
     }
 }
+
+#[test]
+fn permit_publication_has_only_operator_bound_selectors_and_requires_revision_readback() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let mut config = install();
+    config["publication"] = json!({
+        "renderPackageDigest":sha256_uri(b"render"),"documentPolicy":{
+            "id":"issued_certificates","version":"1","digest":sha256_uri(b"policy")},
+        "custodian":"counter","contactsRef":"secret:env/CONTACTS","contactsDigest":sha256_uri(b"contacts"),
+        "budgetSeconds":3600,"readers":{"counter":{"recipient":"first","contact":"ref-1"},
+           "relief":{"recipient":"cover","contact":"ref-2"}}
+    });
+    let mut invalid = config.clone();
+    invalid["publication"]["readers"]["counter"]["phone"] = json!("unauthorised");
+    assert!(serde_json::from_value::<Installation>(invalid).is_err());
+    config["providers"] = json!({"register":{"provider":"breg.events","contractRef":"secret:env/REGISTER",
+        "endpoint":"http://127.0.0.1:44001","audience":"urn:breg",
+        "expectedDigest":sha256_uri(READ),"operations":{"read":{"profile":"permit_review_attendance",
+        "role":"permit-worker","tokenRef":"secret:env/READ_TOKEN","attemptTimeoutMilliseconds":2000}}}});
+    let site = serde_json::from_value::<Installation>(config).unwrap();
+    let report = |profiles: &str| {
+        let role=format!("apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  permit-worker:\n    actorKind: service\n    accessProfiles: {{breg: [{profiles}]}}\n");
+        let roles = decode_service_roles("service.yaml", role.as_bytes()).unwrap();
+        site.catalogue(&roles, |_| Ok(READ.to_vec()))
+    };
+    assert!(report("permit_review_attendance").is_err());
+    let valid = report("permit_review_attendance, permit_readback").unwrap();
+    assert!(valid.get("publication").is_none());
+}

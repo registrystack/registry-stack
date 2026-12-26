@@ -63,7 +63,7 @@ pub(super) enum Call {
 }
 
 impl PermitOwner {
-    pub(super) fn with_attendance(&self) -> bool {
+    pub(crate) fn with_attendance(&self) -> bool {
         self.config.read_profile == ATTENDANCE
     }
 
