@@ -2,6 +2,7 @@
 //! Bind each checked operation to exactly one installation. In particular,
 //! neither a recovered request nor an example can choose a credential source.
 
+use crate::{permit::PermitOwner, PermitInstallation};
 use async_trait::async_trait;
 use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Package, Result,
@@ -95,6 +96,7 @@ pub struct ProductOwner {
     revision: String,
     bindings: BTreeMap<String, Binding>,
     recipients: BTreeMap<String, Recipient>,
+    permit: Option<PermitOwner>,
 }
 
 impl ProductOwner {
@@ -108,7 +110,44 @@ impl ProductOwner {
             revision,
             bindings: package.bindings.clone(),
             recipients: BTreeMap::new(),
+            permit: None,
         })
+    }
+
+    /// Keep record reads and conditional writes on the same installed
+    /// register. The office is a separate authority with its own audience.
+    pub fn install_permit(
+        &mut self,
+        install: PermitInstallation,
+        peer: registry_platform_httputil::PeerPolicy,
+    ) -> Result<()> {
+        let binding = |operation: &str| self.bindings.get(operation).ok_or(Error::Incompatible);
+        let read = binding("register.read")?;
+        let review = binding("offices.review")?;
+        let write = binding("register.action")?;
+        if self.permit.is_some()
+            || read.kind != Kind::Read
+            || review.kind != Kind::Review
+            || write.kind != Kind::Exclusive
+            || read.destination != format!("breg.{}", install.source)
+            || write.destination != read.destination
+            || write.audience != read.audience
+            || !review.destination.starts_with("casework.")
+            || read.role != review.role
+            || read.role != write.role
+            || !write.business_uniqueness
+        {
+            return Err(Error::Incompatible);
+        }
+        self.permit = Some(PermitOwner::install_with_peer_policy(install, peer)?);
+        Ok(())
+    }
+
+    fn permit_for(&self, operation: &str) -> Option<&PermitOwner> {
+        match operation {
+            "register.read" | "offices.review" => self.permit.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn install_notification(
@@ -150,7 +189,7 @@ impl ProductOwner {
         if self
             .bindings
             .keys()
-            .all(|op| self.recipients.contains_key(op))
+            .all(|op| self.recipients.contains_key(op) || self.permit_for(op).is_some())
         {
             Ok(())
         } else {
@@ -177,6 +216,9 @@ impl Owner for ProductOwner {
         if !self.authorized(request) || request.protected.get("prepared").is_some() {
             return Err(Error::Denied);
         }
+        if let Some(permit) = self.permit_for(&request.operation) {
+            return permit.prepare(request).await;
+        }
         let recipient = self
             .recipients
             .get(&request.operation)
@@ -185,11 +227,15 @@ impl Owner for ProductOwner {
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
-        self.authorized(request)
-            && self
-                .recipients
-                .get(&request.operation)
-                .is_some_and(|recipient| recipient.permitted(request))
+        if !self.authorized(request) {
+            return false;
+        }
+        if let Some(permit) = self.permit_for(&request.operation) {
+            return permit.permits(request).await;
+        }
+        self.recipients
+            .get(&request.operation)
+            .is_some_and(|recipient| recipient.permitted(request))
     }
 
     async fn observe(
@@ -198,7 +244,13 @@ impl Owner for ProductOwner {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        if !self.authorized(request) || accepted.is_some() {
+        if !self.authorized(request) {
+            return Observation::Denied;
+        }
+        if let Some(permit) = self.permit_for(&request.operation) {
+            return permit.observe(request, mode, accepted).await;
+        }
+        if accepted.is_some() {
             return Observation::Denied;
         }
         match self.recipients.get(&request.operation) {

@@ -137,3 +137,105 @@ async fn missing_or_malformed_reservation_cannot_dispatch() {
         ));
     }
 }
+
+#[tokio::test]
+async fn permit_dispatch_refuses_stale_installations_and_wrong_products_before_io() {
+    use registry_flow_host::PermitInstallation;
+    use registry_review_protocol::{ContentDigest, PolicyBinding};
+    let project = registry_flow_core::load("../../products/flow/examples/permit").unwrap();
+    let input = json!({"recordId": Uuid::new_v4().to_string(), "revision": 2});
+    let call = project
+        .plan
+        .advance("permit_issue", &input, &BTreeMap::new())
+        .unwrap()
+        .next
+        .unwrap();
+    let body = project.plan.invocation("permit_issue", &call).unwrap();
+    let binding = |dest: &str, kind: Kind| Binding {
+        destination: dest.into(),
+        audience: format!("urn:{dest}"),
+        role: "permit-worker".into(),
+        kind,
+        owner_expiry: false,
+        maximum_attempts: 1,
+        retry_delay_seconds: 5,
+        attempt_timeout_milliseconds: 2000,
+        recovery_seconds: 3600,
+        receipt_seconds: 86400,
+        business_uniqueness: kind == Kind::Exclusive,
+    };
+    let mut package = Package {
+        institution: "city".into(),
+        project: "event_permits".into(),
+        version: "1".into(),
+        package_digest: project.digest().unwrap(),
+        bytes: vec![10],
+        bindings: BTreeMap::from([
+            ("register.read".into(), binding("breg.events", Kind::Read)),
+            (
+                "register.action".into(),
+                binding("breg.events", Kind::Exclusive),
+            ),
+            (
+                "offices.review".into(),
+                binding("casework.municipal", Kind::Review),
+            ),
+        ]),
+    };
+    let revision = package.binding_revision().unwrap();
+    let mut owner = ProductOwner::new(&package, &revision).unwrap();
+    let token = || Arc::new(StaticToken::new("not-used-by-preparation").unwrap());
+    let permit = || PermitInstallation {
+        register_url: "http://127.0.0.1:38001/".parse().unwrap(),
+        office_url: "http://127.0.0.1:38002/".parse().unwrap(),
+        read_profile: "permit_review".into(),
+        issue_profile: "permit_issuer".into(),
+        producer_profile: "producer".into(),
+        producer_id: "registry".into(),
+        source: "events".into(),
+        record_type: "application".into(),
+        record_route: "applications".into(),
+        policy: PolicyBinding {
+            id: "street_event".into(),
+            version: "1".into(),
+            digest: ContentDigest::for_bytes(b"test policy"),
+        },
+        initiator_issuer: "https://identity.example.test".into(),
+        initiator_claim: "sub".into(),
+        read_token: token(),
+        issue_token: token(),
+        office_token: token(),
+    };
+    assert!(owner.validate().is_err());
+    let peer = registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer;
+    owner.install_permit(permit(), peer).unwrap();
+    assert!(owner.install_permit(permit(), peer).is_err());
+    let mut request = Invocation {
+        run: Uuid::new_v4(),
+        step: call.step,
+        operation: call.operation,
+        operation_key: "read-2".into(),
+        destination: "breg.events".into(),
+        audience: "urn:breg.events".into(),
+        service_role: "permit-worker".into(),
+        binding_revision: revision,
+        call: body,
+        protected: json!({"steps":{}}),
+        deadline_seconds: None,
+    };
+    assert_eq!(owner.prepare(&request).await.unwrap(), None);
+    request.binding_revision = "unapproved".into();
+    assert!(owner.prepare(&request).await.is_err());
+    assert!(!owner.permits(&request).await);
+    assert!(matches!(
+        owner.observe(&request, Mode::Lookup, None).await,
+        Observation::Denied
+    ));
+    package
+        .bindings
+        .get_mut("register.action")
+        .unwrap()
+        .destination = "breg.other".into();
+    let mut wrong = ProductOwner::new(&package, &package.binding_revision().unwrap()).unwrap();
+    assert!(wrong.install_permit(permit(), peer).is_err());
+}

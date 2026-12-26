@@ -27,3 +27,4 @@ pub struct PermitInstallation {
 }
 
 pub mod installation;
+pub mod permit;
