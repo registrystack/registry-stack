@@ -27,9 +27,17 @@ fn runtime() -> serde_json::Result<Value> {
     }
     doc["properties"]["package"] =
         json!({"allOf":[{"$ref":"#/$defs/PackageConfig"},{"required":["expectedDigest"]}]});
-    doc["properties"]["issuer"] = json!({"allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
-        {"required":["jwksSource"],"properties":{"jwksSource":{"properties":{"type":{"const":"static"}}}}}]});
-    doc["properties"]["database"] = json!({"allOf":[{"$ref":"#/$defs/DatabaseConfig"},
+    doc["properties"]["authentication"] = json!({
+        "unevaluatedProperties":false,
+        "allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
+        {"required":["jwksSource"],"properties":{"jwksSource":{
+            "type":"object", "additionalProperties":false,
+            "required":["type","documentRef"],
+            "properties":{"type":{"const":"static"},"documentRef":{"$ref":"#/$defs/SecretReference"}}
+        }}}]
+    });
+    doc["properties"]["database"] = json!({"unevaluatedProperties":false,
+        "allOf":[{"$ref":"#/$defs/DatabaseConfig"},
         {"properties":{"transport":{"enum":["loopback-plaintext","verified-tls"]}}}]});
     doc["$defs"]["ExternalId"] = serde_json::to_value(ExternalId::json_schema(
         &mut schemars::SchemaGenerator::default(),

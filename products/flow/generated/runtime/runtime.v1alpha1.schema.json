@@ -459,6 +459,37 @@
       "pattern": "^/",
       "type": "string"
     },
+    "authentication": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OidcIssuerConfig"
+        },
+        {
+          "properties": {
+            "jwksSource": {
+              "additionalProperties": false,
+              "properties": {
+                "documentRef": {
+                  "$ref": "#/$defs/SecretReference"
+                },
+                "type": {
+                  "const": "static"
+                }
+              },
+              "required": [
+                "type",
+                "documentRef"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "jwksSource"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "clients": {
       "additionalProperties": false,
       "minProperties": 1,
@@ -487,34 +518,14 @@
             }
           }
         }
-      ]
+      ],
+      "unevaluatedProperties": false
     },
     "databaseId": {
       "$ref": "#/$defs/LocalId"
     },
     "institution": {
       "$ref": "#/$defs/LocalId"
-    },
-    "issuer": {
-      "allOf": [
-        {
-          "$ref": "#/$defs/OidcIssuerConfig"
-        },
-        {
-          "properties": {
-            "jwksSource": {
-              "properties": {
-                "type": {
-                  "const": "static"
-                }
-              }
-            }
-          },
-          "required": [
-            "jwksSource"
-          ]
-        }
-      ]
     },
     "kind": {
       "const": "FlowRuntimeConfig",
@@ -566,7 +577,7 @@
     "package",
     "service",
     "listener",
-    "issuer",
+    "authentication",
     "clients",
     "audit",
     "auditFile",

@@ -153,7 +153,7 @@ impl Flow {
         key: &str,
         input: Value,
         reference: Option<&Reference>,
-        event_digest: Option<String>,
+        producer: Option<admission::Producer>,
     ) -> Result<Admission> {
         caller.require(Permission::Start)?;
         if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
@@ -167,8 +167,10 @@ impl Flow {
             b"flow-admission-v1",
             &[&p.institution, &p.project, trigger, &actor, key],
         );
-        let input_digest = digest(&input)?;
-        let request = event_digest.as_ref().unwrap_or(&input_digest);
+        let request = match &producer {
+            Some(admission::Producer::Hook { event }) => event.digest.clone(),
+            _ => digest(&input)?,
+        };
         let mut client = self.db.client().await?;
         let tx = client.transaction().await?;
         tx.execute(
@@ -186,7 +188,7 @@ impl Flow {
         if let Some(row) = prior {
             // Validate current permission before revealing even an old receipt.
             current.authorize(trigger, &caller.role)?;
-            if row.get::<_, String>("request_digest") != *request {
+            if row.get::<_, String>("request_digest") != request {
                 return Err(Error::Conflict);
             }
             return Ok(admission(row.get(0), row.get(1), row.get(3)));
@@ -204,13 +206,18 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
+        if let Some(origin) = &producer {
+            origin.protect(&input, &mut json!({}))?;
+        }
+        let producer = producer.map(serde_json::to_value).transpose()?;
+        let input_digest = admission::protected_digest(&input, producer.as_ref())?;
         let reference = reference.map(|r| self.reference_key(r)).transpose()?;
         let run = Uuid::new_v4();
         let receipt = Uuid::new_v4();
         tx.execute("INSERT INTO flow_runs (run_id,admission_key,request_digest,admission_receipt,
-            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",&[&run,&scoped,&request,&receipt,&self.active,
-            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&INTERPRETER_VERSION,&input_digest]).await?;
+            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",&[&run,&scoped,&request,&receipt,&self.active,
+            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&INTERPRETER_VERSION,&input_digest,&producer]).await?;
         intent(&tx, run, "start:1").await?;
         audit(
             &tx,
@@ -400,7 +407,24 @@ impl Flow {
                         )
                         .await?
                         .is_some();
-                    if !irrevocable && row.get::<_, Option<String>>("stopping").is_none() {
+                    if irrevocable {
+                        // A potentially committed issue wins against withdrawal.
+                        // Invalidate a candidate replay still checking authority
+                        // and query the original receipt again on this wake.
+                        if tx
+                            .execute(
+                                "UPDATE flow_effects SET phase='unknown'
+                            WHERE run_id=$1 AND kind='exclusive' AND phase='retryable'",
+                                &[&run],
+                            )
+                            .await?
+                            != 0
+                        {
+                            tx.execute("UPDATE flow_runs SET revision=revision+1,
+                                wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
+                                WHERE run_id=$1", &[&run]).await?;
+                        }
+                    } else if row.get::<_, Option<String>>("stopping").is_none() {
                         tx.execute(
                             "UPDATE flow_runs SET stopping=$2,revision=revision+1,
                             state='waiting',reason='withdrawal-pending' WHERE run_id=$1",

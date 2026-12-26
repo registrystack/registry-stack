@@ -71,7 +71,7 @@ async fn standalone_quote_via_machine_http_after_restart() {
         "database":{"runtimeUrlRef":"secret:env/DATABASE","migrationUrlRef":"secret:env/DATABASE","transport":"loopback-plaintext"},
         "databaseId":"quote-demo","institution":"town","package":{"root":pkg,"expectedDigest":digest},
         "service":service, "listener":{"bind":address.to_string(),"tlsTermination":"development-loopback"},
-        "issuer":{"issuer":"https://issuer.example/flow","audience":"registry-flow","jwksSource":{"type":"static","documentRef":"secret:env/JWKS"}},
+        "authentication":{"issuer":"https://issuer.example/flow","audience":"registry-flow","jwksSource":{"type":"static","documentRef":"secret:env/JWKS"}},
         "clients":{"counter":{"role":"counter-intake","scopes":{"start":"start","read":"read-own","result":"read-result","operator":"read-all"}}},
         "audit":{"hashKeyRef":"secret:env/AUDIT_KEY"},"auditFile":dir.path().join("audit.jsonl"),
         "sweepSeconds":1,"maximumDelaySeconds":10,
@@ -168,6 +168,22 @@ async fn standalone_quote_via_machine_http_after_restart() {
     let admission = response.json::<Admission>().await.unwrap();
     // Abrupt termination immediately after the HTTP ack. No graceful drain.
     drop(service);
+    let (inspect, connection) = tokio_postgres::connect(&database, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let saved = inspect
+        .query_one(
+            "SELECT producer FROM registry_flow.flow_runs WHERE run_id=$1",
+            &[&admission.run],
+        )
+        .await
+        .unwrap()
+        .get::<_, Value>(0);
+    assert_eq!(
+        saved,
+        json!({"kind":"machine","caller":{"issuer":"https://issuer.example/flow","subject":"counter"}})
+    );
     let mut resume = command();
     if let Ok(target) = std::env::var("FLOW_TEST_RESTORE_URL") {
         // Explicit, empty test database. Snapshot both schemas together

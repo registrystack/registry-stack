@@ -16,7 +16,7 @@ service: "${FLOW_SERVICE_FILE:?Set the absolute path to the service file}"
 listener:
   bind: "127.0.0.1:8129"
   tlsTermination: development-loopback
-issuer:
+authentication:
   issuer: https://issuer.example/flow
   audience: registry-flow
   jwksSource:

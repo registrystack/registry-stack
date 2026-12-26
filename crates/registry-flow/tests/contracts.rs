@@ -17,6 +17,16 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
     );
     let runtime: serde_json::Value =
         serde_json::from_slice(&docs["runtime/runtime.v1alpha1.schema.json"]).unwrap();
+    assert!(runtime["properties"].get("issuer").is_none());
+    for key in ["database", "authentication"] {
+        assert_eq!(runtime["properties"][key]["unevaluatedProperties"], false);
+    }
+    let keys = &runtime["properties"]["authentication"]["allOf"][1]["properties"]["jwksSource"];
+    assert_eq!(keys["additionalProperties"], false);
+    assert_eq!(
+        keys["properties"]["documentRef"]["$ref"],
+        "#/$defs/SecretReference"
+    );
     let shared: serde_json::Value =
         serde_json::from_str(&registry_platform_config::schema::shared_blocks_document().unwrap())
             .unwrap();

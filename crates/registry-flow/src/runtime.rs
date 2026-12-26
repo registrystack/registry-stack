@@ -38,7 +38,7 @@ pub struct RuntimeConfig {
     package: cfg::PackageConfig,
     service: PathBuf,
     listener: cfg::PrivateListenerConfig,
-    issuer: cfg::OidcIssuerConfig,
+    authentication: cfg::OidcIssuerConfig,
     clients: BTreeMap<ExternalId, ClientAccess>,
     audit: cfg::AuditKeyConfig,
     audit_file: PathBuf,
@@ -134,7 +134,7 @@ impl Runtime {
         c.secret_providers.check().map_err(invalid)?;
         c.audit.check(&c.secret_providers).map_err(invalid)?;
         c.package.check().map_err(invalid)?;
-        c.issuer.check("issuer").map_err(invalid)?;
+        c.authentication.check("authentication").map_err(invalid)?;
         c.retention.check(&providers.bindings)?;
         cfg::require_trusted_runtime_path(&c.service, Posture::Development).map_err(invalid)?;
         if !c.listener.is_valid()
@@ -185,7 +185,7 @@ impl Runtime {
                 },
             );
         }
-        let cfg::JwksSource::Static { document_ref } = &c.issuer.jwks_source else {
+        let cfg::JwksSource::Static { document_ref } = &c.authentication.jwks_source else {
             return Err(Error::Incompatible);
         };
         let public = resolver
@@ -194,8 +194,8 @@ impl Runtime {
         let jwks = parse_static_jwks(public.expose_secret()).map_err(invalid)?;
         let fetcher = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
         let policy = TokenVerifierConfig::access_token_profile(
-            c.issuer.issuer.as_str(),
-            vec![c.issuer.audience.clone()],
+            c.authentication.issuer.as_str(),
+            vec![c.authentication.audience.clone()],
             vec![Algorithm::ES256, Algorithm::RS256, Algorithm::RS384],
             vec!["at+jwt".into()],
         )

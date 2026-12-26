@@ -104,3 +104,28 @@ fn signed_proposals_require_the_selected_action_and_subject() {
     let event = verify_event(&source, &headers, &raw).unwrap();
     assert_eq!(event.input, json!({"reference":"submission","revision":4}));
 }
+
+#[test]
+fn document_projection_requires_opaque_contact_and_verified_identity() {
+    let input = json!({"application":"fixture:application-32","name":"Test Applicant",
+        "recipient":"fixture:person-1","contact":"fixture:mobile-1"});
+    let valid: registry_flow::DocumentStart = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(valid).unwrap(), input);
+    for field in ["recipient", "contact"] {
+        for raw in [
+            "+12025550123",
+            "2025550123",
+            "person@example.test",
+            "mailto:person@example.test",
+            "tel:+12025550123",
+            "(202) 555-0123",
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = json!(raw);
+            assert!(serde_json::from_value::<registry_flow::DocumentStart>(invalid).is_err());
+        }
+    }
+    let mut spoof = input;
+    spoof["caller"] = json!({"issuer":"fake","subject":"fake"});
+    assert!(serde_json::from_value::<registry_flow::DocumentStart>(spoof).is_err());
+}

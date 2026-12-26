@@ -2,6 +2,8 @@
 //! Embedded Registry Flow worker. All decisions are made by the checked
 //! project. Only Duroxide delivers activities, timers and buffered signals.
 
+mod admission;
+pub use admission::{DocumentStart, VerifiedCaller, VerifiedEvent};
 mod db;
 mod engine;
 pub mod http;

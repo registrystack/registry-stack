@@ -159,9 +159,10 @@ impl Flow {
         .await?;
         let stopping: Option<String> = row.get("stopping");
         let input: Value = row.get("input");
-        if digest(&input)? != row.get::<_, String>("input_digest") {
+        let Ok(producer) = admission::restore(&input, row.get("producer"), row.get("input_digest"))
+        else {
             return block(tx, ticket, "input-mismatch").await;
-        }
+        };
         let effects = tx
             .query("SELECT * FROM flow_effects WHERE run_id=$1", &[&run])
             .await?;
@@ -181,6 +182,7 @@ impl Flow {
                     return block(tx, ticket, "request-mismatch").await;
                 }
                 proofs[&prior.step] = json!({"operation":prior.operation,
+                    "output":effect.get::<_,Value>("output"),
                     "acceptance":effect.get::<_,Option<Value>>("acceptance"),
                     "evidence":effect.get::<_,Value>("evidence")});
                 replies.insert(
@@ -253,7 +255,13 @@ impl Flow {
             protected: call.protected,
             deadline_seconds: call.deadline_seconds,
         };
-        if !request.protected.is_object() || request.protected.get("prepared").is_some() {
+        if !request.protected.is_object()
+            || ["prepared", "caller", "start", "producer", "steps"]
+                .iter()
+                .any(|k| request.protected.get(k).is_some())
+            || producer
+                .is_some_and(|origin| origin.protect(&input, &mut request.protected).is_err())
+        {
             return block(tx, ticket, "invalid-protection").await;
         }
         request.protected["steps"] = proofs;

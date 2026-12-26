@@ -69,7 +69,7 @@ pub struct Event {
     pub id: String,
     pub input: Value,
     pub reference: Reference,
-    digest: String,
+    pub producer: VerifiedEvent,
 }
 
 /// Verify the supplied bytes, then project only installed fields. An alias
@@ -125,15 +125,32 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         reference: e.subject.reference().to_owned(),
     };
     Ok(Event {
-        id: e.id,
+        id: e.id.clone(),
         input,
+        producer: VerifiedEvent {
+            source: reference.source.clone(),
+            event_id: e.id.clone(),
+            event_type: e.event_type,
+            schema: e.dataschema,
+            object_type: reference.object_type.clone(),
+            reference: reference.reference.clone(),
+            revision: e.subject.revision(),
+            digest: model::digest(&decode(body)?)?,
+            action_id: match &source.subject {
+                HookSubject::Proposal { action_id } => Some(action_id.clone()),
+                HookSubject::Record => None,
+            },
+        },
         reference,
-        digest: model::digest(&decode(body)?)?,
     })
 }
 
 impl Api {
     async fn caller(&self, headers: &HeaderMap) -> Result<Principal> {
+        Ok(self.authenticate(headers).await?.0)
+    }
+
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<(Principal, VerifiedCaller)> {
         let value = http::single_header(headers, "authorization")
             .map_err(|_| Error::Unauthenticated)?
             .ok_or(Error::Unauthenticated)?;
@@ -168,11 +185,28 @@ impl Api {
         if permissions.is_empty() {
             return Err(Error::Denied);
         }
-        Ok(Principal {
-            subject: model::identity(b"flow-machine-v1", &[issuer, id]),
-            role: machine.role.clone(),
-            permissions,
-        })
+        let subject = token
+            .claims
+            .sub
+            .as_deref()
+            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+            .ok_or(Error::Denied)?;
+        let actor = if subject == id {
+            model::identity(b"flow-machine-v1", &[issuer, id])
+        } else {
+            model::identity(b"flow-machine-subject-v1", &[issuer, id, subject])
+        };
+        Ok((
+            Principal {
+                subject: actor,
+                role: machine.role.clone(),
+                permissions,
+            },
+            VerifiedCaller {
+                issuer: issuer.to_owned(),
+                subject: subject.to_owned(),
+            },
+        ))
     }
 
     pub fn router(self: Arc<Self>) -> Router {
@@ -240,14 +274,21 @@ async fn start(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Admission>)> {
-    let caller = api.caller(&headers).await?;
+    let (caller, verified) = api.authenticate(&headers).await?;
     let key = http::extract_idempotency_key(&headers).map_err(|_| Error::Malformed)?;
     if api.hooks.contains_key(&trigger) {
         return Err(Error::Denied);
     }
     let result = api
         .flow
-        .admit(&caller, &trigger, key, decode(&body)?, None)
+        .admit_projected(
+            &caller,
+            &trigger,
+            key,
+            decode(&body)?,
+            None,
+            Some(admission::Producer::Machine { caller: verified }),
+        )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
 }
@@ -273,7 +314,7 @@ async fn event(
             &e.id,
             e.input,
             Some(&e.reference),
-            Some(e.digest),
+            Some(admission::Producer::Hook { event: e.producer }),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))

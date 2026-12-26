@@ -135,13 +135,26 @@ impl Owner for Receiver {
         if r.step == "write" && r.call["values"]["case"] == "before" {
             self.pause().await;
         }
+        // Stop after the owner has committed and both the original
+        // response and the first receipt reply were lost. The next
+        // dispatch is still only a candidate, not yet authorized.
+        if r.step == "write" && r.call["values"]["case"] == "ambiguous"
+            && self.1.query_opt("SELECT 1 FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='retryable'", &[&r.operation_key]).await.unwrap().is_some()
+        {
+            self.pause().await;
+        }
         r.destination == "test-office"
             && r.service_role == "worker"
             && !self.0.lock().unwrap().revoked
     }
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
         if r.operation == "register.action" {
-            assert_eq!(r.protected["steps"]["review"]["operation"], "office.review");
+            let review = &r.protected["steps"]["review"];
+            assert_eq!(review["operation"], "office.review");
+            assert_eq!(review["output"]["status"], "approved");
+            assert_eq!(review["acceptance"]["binding"], review["evidence"]);
+            assert!(review["acceptance"]["dueAt"].is_string());
+            assert_eq!(review["evidence"]["request"]["expiresAfterSeconds"], 10);
             self.0
                 .lock()
                 .unwrap()
@@ -205,7 +218,7 @@ impl Owner for Receiver {
                 f.reviews += 1;
                 let created = Utc::now();
                 Observation::Accepted(Acceptance {
-                    binding: json!({"key":r.operation_key}),
+                    binding: json!({"key":r.operation_key,"request":{"request":{"subject":"protected-only"},"expiresAfterSeconds":10}}),
                     created_at: created,
                     due_at: Some(created + chrono::Duration::seconds(10)),
                     available_until: created + chrono::Duration::seconds(60),
@@ -246,7 +259,11 @@ impl Owner for Receiver {
             }
             ("write", Mode::Lookup) => {
                 assert!(f.writes.contains(&r.operation_key));
+                let first = !f.lookups.contains(&r.operation_key);
                 f.lookups.push(r.operation_key.clone());
+                if case == "ambiguous" && first {
+                    return Observation::Unknown;
+                }
                 Observation::Confirmed {
                     output: json!({"status":"committed"}),
                     evidence: json!({"key":r.operation_key}),
@@ -615,6 +632,52 @@ async fn durable_admission_wait_recovery_and_finalization() {
             i64::from(case == "after")
         );
     }
+    let ambiguous = flow
+        .admit(
+            &user,
+            "test",
+            "ambiguous",
+            json!({"case":"ambiguous"}),
+            None,
+        )
+        .await
+        .unwrap();
+    engine.sweep().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+        .await
+        .unwrap();
+    let current = flow.status(&user, ambiguous.run).await.unwrap();
+    assert_eq!(current.reason.as_deref(), Some("outcome-unknown"));
+    let withdraw = command(Action::Withdraw, &current);
+    let ongoing = flow.command(&user, ambiguous.run, &withdraw).await.unwrap();
+    assert_eq!(ongoing.reason.as_deref(), Some("outcome-unknown"));
+    assert!(ongoing.receipt.is_none());
+    let state = inspect.query_one("SELECT phase,stopping FROM registry_flow.flow_effects JOIN registry_flow.flow_runs USING(run_id) WHERE run_id=$1 AND step='write'", &[&ambiguous.run]).await.unwrap();
+    assert_eq!(state.get::<_, String>(0), "unknown");
+    assert_eq!(state.get::<_, Option<String>>(1), None);
+    receiver.3.notify_one();
+    let terminal = wait(&flow, &engine, ambiguous.run, "completed").await;
+    assert_eq!(terminal.outcome.as_deref(), Some("committed"));
+    assert!(terminal.receipt.is_some());
+    let recovered = inspect.query_one("SELECT attempts, e.evidence->>'key', e.request->'protected'->'prepared'->>'key', r.operation_key
+        FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id) WHERE run_id=$1 AND step='write'", &[&ambiguous.run]).await.unwrap();
+    assert_eq!(recovered.get::<_, i16>(0), 1);
+    assert_eq!(recovered.get::<_, String>(1), recovered.get::<_, String>(3));
+    assert_eq!(recovered.get::<_, String>(2), recovered.get::<_, String>(3));
+    assert_eq!(
+        flow.command(&user, ambiguous.run, &withdraw)
+            .await
+            .unwrap()
+            .revision,
+        ongoing.revision
+    );
+    assert_eq!(
+        flow.command(&user, ambiguous.run, &command(Action::Withdraw, &terminal))
+            .await
+            .unwrap()
+            .receipt,
+        terminal.receipt
+    );
     let lost = flow
         .admit(&user, "test", "poison", json!({"case":"poison"}), None)
         .await
