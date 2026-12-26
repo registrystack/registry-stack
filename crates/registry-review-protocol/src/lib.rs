@@ -5,6 +5,9 @@
 
 use std::fmt;
 
+mod timed;
+pub use timed::*;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -608,10 +611,10 @@ impl ReviewCreateRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct SubmissionIdentity<'a> {
+pub struct SubmissionIdentity<'a, T = ReviewCreateRequest> {
     pub producer: &'a str,
     pub source_namespace: &'a str,
-    pub request: &'a ReviewCreateRequest,
+    pub request: &'a T,
 }
 
 pub fn submission_digest(
@@ -620,6 +623,14 @@ pub fn submission_digest(
     request: &ReviewCreateRequest,
 ) -> Result<SubmissionDigest, ProtocolError> {
     request.check()?;
+    digest_submission(producer, source_namespace, request)
+}
+
+fn digest_submission<T: Serialize>(
+    producer: &str,
+    source_namespace: &str,
+    request: &T,
+) -> Result<SubmissionDigest, ProtocolError> {
     check_bounded_text(producer, MAXIMUM_IDENTIFIER_BYTES)?;
     check_bounded_text(source_namespace, MAXIMUM_IDENTIFIER_BYTES)?;
     let bytes = canonical_bytes(&SubmissionIdentity {
@@ -651,6 +662,7 @@ pub enum ReviewRequestLifecycle {
     Answered,
     Cancelled,
     Superseded,
+    Expired,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -686,13 +698,13 @@ pub enum ReviewResultStatus {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReviewResult {
+pub struct ReviewResult<S = ReviewResultStatus> {
     pub result_id: Uuid,
     pub request_id: Uuid,
     pub subject: SubjectBinding,
     pub policy: PolicyBinding,
     pub submission_digest: SubmissionDigest,
-    pub status: ReviewResultStatus,
+    pub status: S,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     /// Text the decision gives for release to the subject's owner. It is
@@ -708,7 +720,7 @@ pub struct ReviewResult {
     pub available_until: DateTime<Utc>,
 }
 
-impl ReviewResult {
+impl<S: Copy + Into<TimedReviewResultStatus>> ReviewResult<S> {
     pub fn check(&self) -> Result<(), ProtocolError> {
         // A nil result identifier cannot anchor the unique stored result a
         // later reconciliation or duplicate feed entry correlates against.
@@ -736,25 +748,24 @@ impl ReviewResult {
         }
         // Every decided status names the policy outcome that settled it; a
         // closed request was never decided, so it carries no decision text.
-        match self.status {
-            ReviewResultStatus::Cancelled | ReviewResultStatus::Superseded
+        use TimedReviewResultStatus::{Expired, Review};
+        match self.status.into() {
+            Expired | Review(ReviewResultStatus::Cancelled | ReviewResultStatus::Superseded)
                 if self.outcome.is_some()
                     || self.public_reason.is_some()
                     || self.result.is_some() =>
             {
                 Err(ProtocolError::TerminalPayload)
             }
-            ReviewResultStatus::Approved if self.result.is_some() => {
+            Review(ReviewResultStatus::Approved) if self.result.is_some() => {
                 Err(ProtocolError::TerminalPayload)
             }
-            ReviewResultStatus::Approved
-            | ReviewResultStatus::Rejected
-            | ReviewResultStatus::ChangesRequested
-            | ReviewResultStatus::Answered
-                if self.outcome.is_none() =>
-            {
-                Err(ProtocolError::TerminalPayload)
-            }
+            Review(
+                ReviewResultStatus::Approved
+                | ReviewResultStatus::Rejected
+                | ReviewResultStatus::ChangesRequested
+                | ReviewResultStatus::Answered,
+            ) if self.outcome.is_none() => Err(ProtocolError::TerminalPayload),
             _ => Ok(()),
         }
     }
@@ -986,9 +997,9 @@ impl ReviewAskAnswer {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub enum ReviewCancelResponse {
-    Cancelled { result: ReviewResult },
-    AlreadyTerminal { result: ReviewResult },
+pub enum ReviewCancelResponse<S = ReviewResultStatus> {
+    Cancelled { result: ReviewResult<S> },
+    AlreadyTerminal { result: ReviewResult<S> },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1067,6 +1078,8 @@ fn check_bounded_text(value: &str, maximum: usize) -> Result<(), ProtocolError> 
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum ProtocolError {
+    #[error("the review deadline or terminal evidence does not match the timed submission")]
+    Deadline,
     #[error("a policy pin requires both version and digest")]
     PolicySelection,
     #[error("digest must be a lowercase sha256 digest")]

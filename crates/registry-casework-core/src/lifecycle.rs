@@ -118,6 +118,7 @@ fn review_lifecycle_state_id(state: ReviewRequestLifecycle) -> &'static str {
         ReviewRequestLifecycle::Answered => "answered",
         ReviewRequestLifecycle::Cancelled => "cancelled",
         ReviewRequestLifecycle::Superseded => "superseded",
+        ReviewRequestLifecycle::Expired => "expired",
     }
 }
 
@@ -132,10 +133,10 @@ const EVERY_REVIEW_EVENT: &[&str] = &[
 ];
 
 /// The layers the runtime runs around a review request transition, in the
-/// order a decision meets them. `settle` is one event with six targets, and
+/// order a decision meets them. `settle` is one event with seven targets, and
 /// only four of them are raised by a decision: `cancelled` is the producer
-/// withdrawing its request and `superseded` is the producer replacing it, and
-/// both reach the persist filter directly. A layer that runs only on the
+/// withdrawing its request and `superseded` is the producer replacing it.
+/// Expiry comes from the provider clock. All three reach the persist filter directly. A layer that runs only on the
 /// decision path therefore says so in its description rather than pretending
 /// a reviewer check gates a requester's cancellation.
 fn review_enforcement() -> Vec<EnforcementLayer> {
@@ -143,7 +144,7 @@ fn review_enforcement() -> Vec<EnforcementLayer> {
         EnforcementLayer {id:"caller-authentication",description:"Authenticate the exact caller and Casework profile. Reviewers must be humans with the governed review scopes; producer authority never supplies reviewer authority.",events:EVERY_REVIEW_EVENT},
         EnforcementLayer {id:"producer-or-reviewer-admission",description:"Producer admission binds exact profile, issuer, subject, source namespace, and original policy selector. Acceptance freezes the concrete PolicyBinding atomically with idempotent response. Human admission checks Directory membership, queue service, exclusions, and current task authority.",events:EVERY_REVIEW_EVENT},
         EnforcementLayer {id:"review-context",description:"Submitted context uses the admitted schema-valid snapshot. Current-source visibility uses only the exact human's credential; decision and service rechecks bind the exact subject and producer contract to the named purpose.",events:EVERY_REVIEW_EVENT},
-        EnforcementLayer {id:"transaction",description:"Revision and idempotency fences, task ownership, and the pinned policy are checked before recording a decision. One terminal winner stores the result, receipt, and result-feed event atomically.",events:EVERY_REVIEW_EVENT},
+        EnforcementLayer {id:"transaction",description:"Revision and idempotency fences, task ownership, and the pinned policy are checked before recording a decision. On a timed request the provider samples its own clock under the request lock. At or beyond the deadline only expiry can settle. One terminal winner stores the result, receipt, and result-feed event atomically.",events:EVERY_REVIEW_EVENT},
         EnforcementLayer {id:"threshold",description:"The reducer counts independent reviewers within a stage, enforces initiator and prior-stage exclusions, advances ordered stages on quorum, and settles a configured negative outcome immediately.",events:EVERY_REVIEW_EVENT},
     ]
 }
@@ -157,6 +158,7 @@ pub fn review_lifecycle() -> LifecycleDescription {
         ReviewRequestLifecycle::Answered,
         ReviewRequestLifecycle::Cancelled,
         ReviewRequestLifecycle::Superseded,
+        ReviewRequestLifecycle::Expired,
     ]
     .into_iter()
     .map(review_lifecycle_state_id)
@@ -210,6 +212,12 @@ pub fn review_lifecycle() -> LifecycleDescription {
             event: REVIEW_SETTLE_EVENT,
             to: review_lifecycle_state_id(ReviewRequestLifecycle::Superseded),
             guard: "the same admitted producer, matched on its id, issuer and subject, created a replacement request for the same subject, type, and policy, so a request one producer creates never supersedes another producer's; no reviewer, stage, or quorum is consulted",
+        },
+        LifecycleTransition {
+            from: reviewing,
+            event: REVIEW_SETTLE_EVENT,
+            to: review_lifecycle_state_id(ReviewRequestLifecycle::Expired),
+            guard: "the request has an accepted deadline and the provider clock has reached it before another settlement",
         },
     ];
     describe(
