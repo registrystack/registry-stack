@@ -21,6 +21,15 @@ resubmission. The submitted event contains no attendance or applicant details.
 The original `permit_review` projection stays unchanged. The service client
 `permit-worker` with `registry:events:read` can select
 `permit_review_attendance` to read the additional field.
+When the reader already has the previous revision from the trusted notice,
+it can use the same profile and select only the following fields.
+
+```text
+$select=status,venue,day,socialLevel,attendance,firstSubmittedAt,submitterIssuer,submitterClaim,submitterSubject
+```
+
+This projection omits `replacesRevision`. The notice still identifies any
+revision this application replaces.
 
 Use the application's exact ID and numeric revision from the event. Bind the
 review subject to the canonical JSON digest of `recordId`, numeric `revision`,

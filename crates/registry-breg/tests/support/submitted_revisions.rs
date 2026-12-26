@@ -485,6 +485,31 @@ async fn attendance_requires_the_additional_projection_and_is_absent_from_the_no
         .unwrap()
         .value
         .data;
+    let reduced = options("permit_review_attendance")
+        .select([
+            "status",
+            "venue",
+            "day",
+            "socialLevel",
+            "attendance",
+            "firstSubmittedAt",
+            "submitterIssuer",
+            "submitterClaim",
+            "submitterSubject",
+        ])
+        .unwrap();
+    let current = worker
+        .get_record("applications", &id, &reduced)
+        .await
+        .unwrap()
+        .value
+        .data;
+    let mut expected = extended.clone();
+    assert_eq!(
+        expected.domain_data.remove("replacesRevision"),
+        Some(Value::Null)
+    );
+    assert_eq!(current, expected);
     assert_eq!(extended.domain_data.remove("attendance"), Some(json!(240)));
     assert_eq!(extended, ordinary);
     let events = service.fixture.committed_events().await;
