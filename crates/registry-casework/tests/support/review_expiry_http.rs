@@ -4,6 +4,15 @@
 use super::*;
 use chrono::{TimeDelta, Utc};
 
+fn municipal_project() -> CaseworkProject {
+    CaseworkProject::read(
+        "casework.yaml",
+        include_bytes!("../../../../products/casework/examples/municipal-review/casework.yaml"),
+    )
+    .unwrap()
+    .value
+}
+
 fn policies(issuer: &str) -> CaseworkProject {
     let mut project = project(issuer);
     for producer in &mut project.trusted_producers {
@@ -14,14 +23,9 @@ fn policies(issuer: &str) -> CaseworkProject {
         destination_id: "registry-completion".into(),
         recipient_binding: "registry-service".into(),
     });
-    // Use the example's closed policies with this test issuer and directory.
-    project.review_policies = CaseworkProject::read(
-        "casework.yaml",
-        include_bytes!("../../../../products/casework/examples/municipal-review/casework.yaml"),
-    )
-    .unwrap()
-    .value
-    .review_policies;
+    // These variants exercise an alternate producer, test directory and
+    // completion outbox. The exact example bindings run separately below.
+    project.review_policies = municipal_project().review_policies;
     for policy in &mut project.review_policies {
         policy.stages[0].queue = "review".into();
     }
@@ -1046,5 +1050,160 @@ async fn unavailable_owner_yields_no_terminal_evidence_and_restart_recovers_the_
     assert_eq!(recovered, binding);
     let expired = available(client.settle_review_expiry(auth(), &binding).await.unwrap());
     assert_single_expiry(&db, &binding, &expired).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn municipal_examples_keep_their_signed_policy_bindings_for_decisions_answers_and_expiry() {
+    use super::municipal_http::{bearer, municipal_router, ISSUER, MUNICIPAL};
+    let idp = MockIdp::start().await;
+    let project = municipal_project();
+    project.check().unwrap();
+    let (app, db) = municipal_router(&idp, &project).await;
+    let (client, server) = native_review_client(app).await;
+    let worker = "permit-worker";
+    let producer = bearer(
+        &idp,
+        worker,
+        worker,
+        "service",
+        "casework:request",
+        MUNICIPAL,
+    );
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    let public = "🟢".repeat(500);
+    let refusal = |text: String| ReviewTaskDecisionRequest {
+        decision: DecisionKind::Reject {
+            outcome: "rejected".into(),
+            reason: Some("Internal only".into()),
+            public_reason: Some(text),
+            result: None,
+        },
+    };
+    let approved = TimedReviewResultStatus::from(ReviewResultStatus::Approved);
+    let answered = TimedReviewResultStatus::from(ReviewResultStatus::Answered);
+    let rejected = TimedReviewResultStatus::from(ReviewResultStatus::Rejected);
+    let expired = TimedReviewResultStatus::Expired;
+    for (office, expected, decision) in [
+        (false, approved, approve()),
+        (false, rejected, refusal(public.clone())),
+        (true, answered, answer("found", Some(facts()))),
+        (false, expired, approve()),
+        (true, expired, answer("found", Some(facts()))),
+    ] {
+        let (policy, team) = if office {
+            ("fire_safety", "fire-office")
+        } else {
+            ("street_event", "permit-office")
+        };
+        let staff_token = |person| bearer(&idp, team, person, "human", "casework:staff", MUNICIPAL);
+        let officer = staff_token("officer");
+        let initiator = staff_token("initiator");
+        let staff = || CaseworkAuth::new(&officer, "staff");
+        let seconds = if expected == expired { 5 } else { 2_592_000 };
+        let mut timed = submission(&idp, &Uuid::new_v4().to_string(), office, seconds);
+        // Producer timestamps on either side of the owner clock must not
+        // start, extend or shorten an elapsed review deadline.
+        if office {
+            timed.request.first_submitted_at = Some(Utc::now() + TimeDelta::days(60));
+        }
+        timed.request.policy = project.compile_policy(policy).unwrap().binding().into();
+        timed.request.initiator = Some(HumanIdentity {
+            issuer: ISSUER.into(),
+            principal_claim: "sub".into(),
+            subject: "initiator".into(),
+        });
+        let accepted = admit(&client, &producer, &timed).await;
+        let read = client
+            .review_acceptance(auth(), &accepted.accepted)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(read.timed_binding().as_ref(), Some(&accepted));
+        assert_eq!(read.available_until, None);
+        // Team membership grants discovery. The pinned initiator still
+        // cannot claim the work or supply the answer under a staff profile.
+        let initiator_auth = || CaseworkAuth::new(&initiator, "staff");
+        let page = client
+            .review_tasks(initiator_auth(), &ReviewStaffingQuery::default())
+            .await
+            .unwrap()
+            .value;
+        let open = page
+            .items
+            .iter()
+            .find(|t| t.request_id == accepted.accepted.request_id)
+            .unwrap();
+        assert!(matches!(
+            client
+                .claim_review_task(initiator_auth(), open.task_id, open.revision, "own")
+                .await,
+            Err(CaseworkClientError::Problem { status: 403, .. })
+        ));
+        let held = claim(&client, &officer, &accepted).await;
+        if office {
+            assert_eq!(held.first_submitted_at, Some(accepted.created_at));
+        } else {
+            assert!(held.first_submitted_at.unwrap() < accepted.created_at - TimeDelta::days(59));
+        }
+        assert_eq!(held.queue, if office { "fire" } else { "permits" });
+        assert!(client
+            .decide_review_task(
+                initiator_auth(),
+                held.task_id,
+                held.revision,
+                "own-decision",
+                &decision
+            )
+            .await
+            .is_err());
+        if expected == rejected {
+            let bad = refusal(public.clone() + "a");
+            assert!(client
+                .decide_review_task(staff(), held.task_id, held.revision, "long", &bad)
+                .await
+                .is_err());
+        }
+        if expected == expired {
+            wait_until(&db, accepted.due_at).await;
+        }
+        let reply = client
+            .decide_review_task(staff(), held.task_id, held.revision, "decide", &decision)
+            .await;
+        if expected == expired {
+            assert!(matches!(
+                reply,
+                Err(CaseworkClientError::Problem { status: 404, .. })
+            ));
+        } else {
+            reply.unwrap();
+        }
+        let result = available(client.timed_review_result(auth(), &accepted).await.unwrap());
+        result.check_for(&accepted).unwrap();
+        assert_eq!(result.status, expected);
+        assert_eq!(result.result, (expected == answered).then(facts));
+        assert_eq!(
+            result.public_reason,
+            (expected == rejected).then(|| public.clone())
+        );
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("Internal only"));
+        assert_eq!(
+            result,
+            available(
+                client
+                    .settle_review_expiry(auth(), &accepted)
+                    .await
+                    .unwrap()
+            )
+        );
+        let retained = client
+            .review_acceptance(auth(), &accepted.accepted)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(retained.available_until, Some(result.available_until));
+    }
     server.abort();
 }

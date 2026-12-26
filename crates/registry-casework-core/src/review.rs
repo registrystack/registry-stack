@@ -6071,11 +6071,10 @@ mod tests {
     #[test]
     fn a_public_reason_can_have_a_tighter_pinned_character_bound() {
         let mut policy = approval_policy(vec![stage("review", 1)]);
+        policy.outcomes[1].public_reason = ReviewPublicReasonRule::Required;
         let before = policy.closure_with(Default::default()).unwrap();
-        let rule = &mut policy.outcomes[1];
-        rule.public_reason = ReviewPublicReasonRule::Required;
-        rule.maximum_public_reason_length = Some(128);
-        let encoded = serde_json::to_value(&*rule).unwrap();
+        policy.outcomes[1].maximum_public_reason_length = Some(128);
+        let encoded = serde_json::to_value(&policy.outcomes[1]).unwrap();
         for bad in [json!(0), json!(2001), json!("128"), Value::Null] {
             let mut invalid = encoded.clone();
             invalid["maximumPublicReasonLength"] = bad;

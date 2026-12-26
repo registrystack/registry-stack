@@ -72,6 +72,7 @@ reason. Check delivery separately even if the command succeeds.
 - **Posture**: run one posture stack-wide. Development adds `Registry-Posture: development`, `posture` audit fields, and `registry_posture: "development"` on task assertions. Production refuses development-marked primary/source tokens (`401`, or `404` on single-target pair reads) and development-marked completion responses.
 
 {/* Evidence: crates/registry-casework/tests/support/review_expiry_http.rs,
+    municipal_examples_keep_their_signed_policy_bindings_for_decisions_answers_and_expiry,
     late_answer_or_approval_expires_under_the_request_lock_even_without_a_wake,
     owner_settlement_and_maintenance_are_idempotent_and_preserve_pre_deadline_evidence,
     retained_results_and_feed_require_current_policy_and_namespace_grants_in_both_modes */}

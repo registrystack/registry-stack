@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Exercise the example policy with its actual issuer, producer and profiles.
-use super::*;
+use super::{
+    municipal_http::{bearer, municipal_router, MUNICIPAL},
+    *,
+};
 use registry_casework_client::ReviewResultResponse;
 
-const ISSUER: &str = "https://identity.municipal.example.test";
-const MUNICIPAL: &str = "urn:example:municipal";
 const PROJECT: &[u8] =
     include_bytes!("../../../../products/casework/examples/certificate-review/casework.yaml");
-
-fn bearer(idp: &MockIdp, identity: &str, kind: &str, scope: &str, audience: &str) -> BearerToken {
-    BearerToken::new(idp.mint_token(json!({
-        "iss": ISSUER, "aud": audience, "sub": identity, "scope": scope,
-        "registry_actor_kind": kind
-    })))
-    .unwrap()
-}
 
 fn refusal(public_reason: Option<String>) -> ReviewTaskDecisionRequest {
     ReviewTaskDecisionRequest {
@@ -36,43 +29,33 @@ async fn certificate_approval_and_refusal_use_the_signed_worker_and_release_only
         .value;
     project.check().unwrap();
     let expected = project.compile_policy("certificate").unwrap();
-    let (_, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
-    db.batch_execute(
-        "INSERT INTO casework_teams(team_id,revision) VALUES('certificate-office',1);
-         INSERT INTO casework_queue_service(queue_id,team_id,revision)
-            VALUES('certificates','certificate-office',1);",
-    )
-    .await
-    .unwrap();
-    db.execute(
-        "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind)
-            VALUES('certificate-office',$1,'officer','staff')",
-        &[&ISSUER],
-    )
-    .await
-    .unwrap();
-    let mut issuer = issuer_verifier("municipal", &idp, false);
-    issuer.verifier = oidc_verifier_config(ISSUER.to_owned(), vec![MUNICIPAL.to_owned()]);
-    let app = router(HttpState {
-        posture: PostureReport::new(DeclaredPosture {
-            posture: Posture::Production,
-            source: PostureSource::Flag,
-        }),
-        service: CaseworkService::new(service.store().clone(), project.clone(), []).unwrap(),
-        authenticator: Arc::new(CaseworkAuthenticator::new(&project, vec![issuer]).unwrap()),
-        project: Arc::new(project),
-    });
+    let (app, _db) = municipal_router(&idp, &project).await;
     let (client, server) = native_review_client(app).await;
     let worker = "certificate-worker";
     let scope = "casework:request";
-    let producer = bearer(&idp, worker, "service", scope, MUNICIPAL);
-    let officer = bearer(&idp, "officer", "human", "casework:staff", MUNICIPAL);
+    let producer = bearer(&idp, worker, worker, "service", scope, MUNICIPAL);
+    let officer = bearer(
+        &idp,
+        "certificate-office",
+        "officer",
+        "human",
+        "casework:staff",
+        MUNICIPAL,
+    );
     let auth = || CaseworkAuth::new(&producer, "producer");
     let staff = || CaseworkAuth::new(&officer, "staff");
     for denied in [
-        bearer(&idp, "permit-worker", "service", scope, MUNICIPAL),
-        bearer(&idp, worker, "service", scope, "urn:example:documents"),
-        bearer(&idp, worker, "service", "casework:staff", MUNICIPAL),
+        bearer(&idp, "other-worker", worker, "service", scope, MUNICIPAL),
+        bearer(&idp, worker, "permit-worker", "service", scope, MUNICIPAL),
+        bearer(
+            &idp,
+            worker,
+            worker,
+            "service",
+            scope,
+            "urn:example:documents",
+        ),
+        bearer(&idp, worker, worker, "service", "casework:staff", MUNICIPAL),
     ] {
         assert!(client
             .review_policy(CaseworkAuth::new(&denied, "producer"), "certificate")
