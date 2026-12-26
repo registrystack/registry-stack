@@ -15,7 +15,7 @@ impl ClientFixture {
         name: &str,
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
-        let destinations = Arc::new(destination(&registry, name));
+        let destinations = Arc::new(destination(&registry, name, None));
         Self::start_with_services(
             registry,
             claims,
@@ -49,22 +49,35 @@ impl ClientFixture {
             .collect()
     }
 }
-fn destination(registry: &CompiledRegistry, name: &str) -> ActivatedEventDestinationRegistry {
+pub(super) const SIGNING_KEY: [u8; 32] = [0x4b; 32];
+
+pub(super) fn destination(
+    registry: &CompiledRegistry,
+    name: &str,
+    port: Option<u16>,
+) -> ActivatedEventDestinationRegistry {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let key = directory.path().join("notices");
-    std::fs::write(&key, hex::encode([0x4bu8; 32])).unwrap();
+    std::fs::write(&key, SIGNING_KEY).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let config = include_str!("../../../../products/breg/examples/minimal/runtime.example.yaml")
         .replace("/var/lib/breg/secrets", directory.path().to_str().unwrap());
+    let (origin, profile) = match port {
+        Some(port) => (format!("http://127.0.0.1:{port}/"), "loopback-http"),
+        None => (
+            "https://events.example.test/".to_owned(),
+            "production-https",
+        ),
+    };
     let config = format!(
         "{config}
 destinations:
   hooks:
     {name}:
-      origin: https://events.example.test/
+      origin: {origin}
       path: /records
-      networkProfile: production-https
+      networkProfile: {profile}
       dnsFamily: dual-stack-strict
       allowedPrivateCidrs: []
       hmacSha256KeyRef: secret:file/notices

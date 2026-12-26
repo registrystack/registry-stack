@@ -745,14 +745,60 @@ async fn an_activation_judges_drafts_again_and_carries_what_was_submitted() {
 
 #[tokio::test]
 async fn one_committed_submission_after_conditional_upload_and_retry() {
-    let project = source();
-    let fixture = client_http::ClientFixture::observing(
-        compile(project),
-        claims("author", "zone-a"),
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, StatusCode},
+    };
+    use registry_breg::hooks::{HookDeliveryService, HookWorkOutcome};
+    use registry_platform_crypto::delivery_signature::{
+        verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
+    };
+    use std::{sync::Arc, time::Duration};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, mut received) = tokio::sync::mpsc::channel(2);
+    let app = axum::Router::new().route(
+        "/records",
+        axum::routing::post(move |headers: HeaderMap, body: Bytes| async move {
+            send.send((headers, body)).await.unwrap();
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let receiver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let registry = compile(source());
+    let destinations = Arc::new(committed_events::destination(
+        &registry,
         "submissions",
+        Some(port),
+    ));
+    let fixture = client_http::ClientFixture::start_with_services(
+        registry,
+        claims("author", "zone-a"),
+        8,
+        registry_breg::attachment_storage::AttachmentStorage::Database,
+        Some(destinations.clone()),
         |service| service,
     )
     .await;
+    let delivery = HookDeliveryService::new(
+        fixture.pool.clone(),
+        destinations,
+        Arc::new(registry_breg::hooks::local_hook_handlers(
+            &fixture.registry,
+            &fixture.identity.activation_id,
+        )),
+        fixture.registry.clone(),
+        fixture.identity.clone(),
+        "client-capability-test",
+        registry_breg::postgres::RegistryLockKey::derive(fixture.registry.registry_id()).unwrap(),
+        Duration::from_secs(2),
+        fixture.database.audit(
+            registry_platform_audit::AuditProfile::production_from_secret_bytes(
+                vec![0x61; 32].into(),
+            )
+            .unwrap(),
+        ),
+    );
     let mut applicant = Applicant::start_over(fixture, foreign()).await;
     applicant.upload("proof-of-identity", &["passport"]).await;
     applicant
@@ -779,5 +825,37 @@ async fn one_committed_submission_after_conditional_upload_and_retry() {
     );
     assert!(!event.data.to_string().contains("passport"));
     assert!(!event.data.to_string().contains("P-1"));
+    assert_eq!(
+        delivery.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    assert_eq!(delivery.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    let (headers, body) = received.try_recv().unwrap();
+    assert!(received.try_recv().is_err());
+    assert_eq!(
+        body.as_ref(),
+        event.to_canonical_bytes(&Default::default()).unwrap()
+    );
+    assert_eq!(
+        headers["webhook-id"].to_str().unwrap(),
+        event.id.to_string()
+    );
+    verify(
+        &DeliveryKeys::new(
+            DeliveryKey::new(&committed_events::SIGNING_KEY).unwrap(),
+            None,
+        )
+        .unwrap(),
+        SignedContent {
+            id: headers["webhook-id"].to_str().unwrap(),
+            timestamp: headers["webhook-timestamp"].to_str().unwrap(),
+            signature: headers["webhook-signature"].to_str().unwrap(),
+            body: &body,
+        },
+        std::time::SystemTime::now(),
+        DELIVERY_TOLERANCE,
+    )
+    .unwrap();
+    receiver.abort();
     applicant.fixture.finish().await;
 }
