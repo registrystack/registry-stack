@@ -148,6 +148,10 @@ pub struct Operation {
     pub exclusive_key: Option<String>,
     #[serde(default)]
     pub enforces_expiry: bool,
+    /// When a deadline is present, restrict it to these elapsed durations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
+    pub permitted_deadline_seconds: Option<UniqueList<BoundedU32<1, 31536000>>>,
     pub recovery: Recovery,
 }
 
@@ -174,6 +178,13 @@ pub struct Origin {
     pub decision: Option<LocalId>,
     #[serde(default)]
     pub settings: Settings,
+    /// Each additional permitted selection is a complete tuple.
+    #[serde(
+        rename = "alternativeSettings",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 127)))]
+    pub alternative_settings: Option<UniqueList<Settings>>,
     #[serde(default)]
     pub inputs: Index<Origin>,
 }

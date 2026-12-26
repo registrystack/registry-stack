@@ -1226,3 +1226,96 @@ fn standalone_export_import_checks_original_bytes_identity_and_unused_choices() 
     let bad = &files[OFFICES];
     assert!(verify_provider(bad, owner, &sha256_uri(bad)).is_err());
 }
+
+#[test]
+fn a_provider_can_restrict_elapsed_time_to_a_finite_set() {
+    let mut files = timed_fixture();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["permittedDeadlineSeconds"] = json!([172800, 259200, 345600])
+    });
+    for (duration, seconds) in [("P2D", 172800), ("PT72H", 259200), ("P4D", 345600)] {
+        let mut allowed = files.clone();
+        replace(&mut allowed, PERMIT, "PT720H", duration);
+        let p = load_sources(allowed).unwrap();
+        assert_eq!(
+            p.plan.processes["permit_issue"].timers["review"].seconds,
+            seconds
+        );
+    }
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.timer.selection"
+    );
+    for choices in [json!([]), json!([0]), json!([31536001]), json!([1, 1])] {
+        let mut invalid = timed_fixture();
+        update(&mut invalid, OFFICES, |v| {
+            v["operations"]["review"][0]["permittedDeadlineSeconds"] = choices
+        });
+        assert!(load_sources(invalid).is_err());
+    }
+    let mut untimed = starter("permit").sources().clone();
+    update(&mut untimed, OFFICES, |v| {
+        v["operations"]["review"][0]["permittedDeadlineSeconds"] = json!([259200])
+    });
+    assert!(load_sources(untimed).is_err());
+}
+
+#[test]
+fn an_alternative_render_binding_is_an_exact_tuple() {
+    const RENDER: &str = "contracts/providers/render.certificates.json";
+    const STORE: &str = "contracts/providers/documents.municipal.json";
+    const PROCESS: &str = "processes/approve_document.bpmn";
+    let mut files = starter("documents").sources().clone();
+    let other = json!({"template":"certificate","version":"3","documentType":"summary"});
+    update(&mut files, RENDER, |v| {
+        let choices = v["operations"]["render"].as_array_mut().unwrap();
+        let mut alternate = choices[0].clone();
+        alternate["settings"] = other.clone();
+        choices.push(alternate.clone());
+        alternate["settings"]["documentType"] = json!("certificate");
+        choices.push(alternate);
+    });
+    update(&mut files, STORE, |v| {
+        let origins = v["operations"]["reserve_and_upload"][0]["origins"]
+            .as_object_mut()
+            .unwrap();
+        for origin in origins.values_mut() {
+            origin["alternativeSettings"] = json!([other]);
+        }
+    });
+    assert!(load_sources(files.clone()).is_ok());
+    for invalid in [
+        json!([]),
+        json!([{"version":"3"}]),
+        json!([other, other]),
+        json!([{"template":"certificate","version":"2","documentType":"certificate"}]),
+    ] {
+        let mut bad = files.clone();
+        update(&mut bad, STORE, |v| {
+            v["operations"]["reserve_and_upload"][0]["origins"]["content"]["alternativeSettings"] =
+                invalid;
+        });
+        assert!(load_sources(bad).is_err());
+    }
+    replace(
+        &mut files,
+        PROCESS,
+        r#"version="2" documentType="certificate""#,
+        r#"version="3" documentType="summary""#,
+    );
+    let p = load_sources(files.clone()).unwrap();
+    assert_eq!(
+        p.objects()["approve_document.store"]["eligibleInputs"]["content"],
+        json!(["make.content"])
+    );
+    replace(
+        &mut files,
+        PROCESS,
+        r#"documentType="summary""#,
+        r#"documentType="certificate""#,
+    );
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.mapping.origin"
+    );
+}

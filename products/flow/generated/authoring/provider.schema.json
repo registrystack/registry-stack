@@ -186,6 +186,19 @@
           },
           "type": "object"
         },
+        "permittedDeadlineSeconds": {
+          "description": "When a deadline is present, restrict it to these elapsed durations.",
+          "items": {
+            "format": "uint32",
+            "maximum": 31536000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "purpose": {
           "$ref": "#/$defs/LocalId"
         },
@@ -229,6 +242,22 @@
       "additionalProperties": false,
       "description": "Repeated group names must bind the same task occurrence. A nested constraint\nfollows a producer's actual input, not a value or a user-selected label.",
       "properties": {
+        "alternativeSettings": {
+          "description": "Each additional permitted selection is a complete tuple.",
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": "object"
+          },
+          "maxItems": 127,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "code": {
           "$ref": "#/$defs/LocalId",
           "description": "The named provider output must be confirmed as this exact code on every route."

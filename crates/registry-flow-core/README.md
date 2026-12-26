@@ -45,6 +45,8 @@ Run `flow init inspection --template office` and `flow test inspection` to try t
 
 An installer can call `verify_provider(bytes, provider, approved_digest)` to check an original export before any process uses it. Supply the identity and digest from independent approval. Check the installed roles and all provider pins again with `Plan::check_installation`. An operation's `requires` list binds confirmed evidence without disclosing extra fields. An origin with `code` requires that exact confirmed provider value on every incoming route. The host uses `Step::evidence_sources()` in declaration order to find the corresponding protected owner receipts and verify their identity and subject. A matching field value alone cannot authenticate a receipt.
 
+An expiry-capable operation can limit deadline choices with `permittedDeadlineSeconds`. For example, `[172800, 259200, 345600]` permits two, three or four elapsed days. The task can still omit the timer. A provider origin can list `alternativeSettings` alongside `settings`. Each entry names one complete selection with the same keys. A template version and its document type must match a single permitted selection together.
+
 ## Bounds and tests
 
 Provider string fields use `maximumLength` for Unicode scalar values. An optional `maximumUtf8Bytes` also limits the decoded string in UTF-8. With `nonblankWithoutControls` set to true, strings must contain a non-whitespace character and no Unicode control characters. This constraint excludes `allowEmpty`. The checker verifies both length limits before accepting a mapping and preserves the original text. The permit starter uses this contract for a refusal reason of up to 2,000 UTF-8 bytes. Review a changed provider export and package independently before activation.
