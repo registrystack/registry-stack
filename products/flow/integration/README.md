@@ -8,7 +8,7 @@ runtime must be able to verify ownership of all parent directories.
 ```sh
 cd products/flow/integration
 ./build.sh
-python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres test_hosted test_permit_runs
+python3 -m unittest discover -v
 python3 smoke.py move
 python3 smoke.py submission
 python3 smoke.py certificate
@@ -143,3 +143,14 @@ advances the owner cluster clock by 30 days and one second, and attempts
 a late decision. It requires a matching authenticated Casework expiry
 before restarting Flow. The timed route must end without a permit. No
 deadline, history or owner record is edited by the test.
+
+## Lost review creation response
+
+Use `python3 hosted.py permits --review-recovery` with an installation
+supporting read-only recovery of a review admission. Add `--timed` for the
+720-hour variant. The test drops the real creation reply before the host
+sees the request ID. The officer decides the task through Casework.
+Recovery must match that exact subject, policy and submission digest and
+issue one permit against the original result. Another creation attempt
+fails the check even if the owner deduplicates it. A host that remains
+uncertain cannot pass this exercise.

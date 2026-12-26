@@ -22,3 +22,16 @@ class PermitRecovery(unittest.TestCase):
                 assert_recovery(wrong, "original")
         with self.assertRaises(AssertionError):
             assert_recovery([issue, receipt, receipt], "other")
+
+    def test_review_recovery_needs_one_creation_and_the_original_binding(self):
+        from permit_loss import check_review_recovery
+        accepted = dict(requestId="one", submissionDigest="digest", policy={"id": "review"},
+                        subject={"id": "application"})
+        result = dict(accepted, status="approved", resultId="original")
+        check_review_recovery([accepted], result)
+        for replies in ([], [accepted, accepted]):
+            with self.assertRaises(AssertionError):
+                check_review_recovery(replies, result)
+        for field in accepted:
+            with self.assertRaises(AssertionError):
+                check_review_recovery([accepted], dict(result, **{field: "other"}))

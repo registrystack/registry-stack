@@ -389,7 +389,11 @@ def exercise(args):
             verdicts = stack.enter_context(verified_store(service, root))
         config, roles, hook = installation(variant, service, project, env, port, timed=args.timed)
         settings = runtime(root, digest, address)
-        if args.recovery:
+        if args.review_recovery:
+            from permit_loss import lose_replies
+            loss = stack.enter_context(lose_replies(service, review_ack=True))
+            config["providers"]["offices"]["endpoint"] = loss[0]
+        elif args.recovery:
             from permit_loss import lose_replies
             loss = stack.enter_context(lose_replies(service))
             config["providers"]["register"]["endpoint"] = loss[0]
@@ -420,6 +424,9 @@ def exercise(args):
             from permit_expiry import exercise_expiry
             exercise_expiry(host, service, committed_record, POLICY,
                             lambda: serving(command, env, origin), clock[1])
+        elif args.review_recovery:
+            from permit_loss import exercise_review_loss
+            exercise_review_loss(host, service, loss, committed_record, POLICY, timed=args.timed)
         elif args.recovery:
             from permit_loss import exercise_loss
             exercise_loss(host, service, db, loss, committed_record, POLICY)
@@ -443,11 +450,14 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
+    parser.add_argument("--review-recovery", action="store_true", help="Lose a real review creation response")
     parser.add_argument("--recovery", action="store_true", help="Lose two permit responses and race withdrawal")
     parser.add_argument("--timed", action="store_true", help="Require the 720-hour permit package")
     parser.add_argument("--expiry-clock", type=Path, metavar="LIBFAKETIME",
                         help="Advance only the disposable owners' PostgreSQL clock after a timed filing")
     arguments = parser.parse_args()
+    if arguments.review_recovery and (arguments.variant != "permits" or arguments.recovery or arguments.expiry_clock):
+        parser.error("review-recovery requires permits without other faults")
     if arguments.expiry_clock and not arguments.timed:
         parser.error("expiry-clock requires timed")
     if arguments.timed and (arguments.variant != "permits" or arguments.recovery):

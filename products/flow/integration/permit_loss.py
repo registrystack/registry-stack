@@ -33,9 +33,10 @@ def assert_recovery(observations, permit):
 
 
 @contextmanager
-def lose_replies(service):
+def lose_replies(service, *, review_ack=False):
     """Change only delivery of responses to the worker. Keep owner reads direct."""
-    register = loopback(service.origins["breg"])
+    owner = loopback(service.origins["casework" if review_ack else "breg"])
+    creates = ("/v1/review-requests", "/v1/review-requests/timed")
     seen = []
     release = threading.Event()
 
@@ -46,7 +47,8 @@ def lose_replies(service):
         def relay(self):
             path = urlsplit(self.path)
             if (path.netloc or path.scheme or not self.path.startswith("/") or
-                    self.command == "POST" and path.path not in (
+                    review_ack and not path.path.startswith("/v1/review-") or
+                    not review_ack and self.command == "POST" and path.path not in (
                         "/v1/actions/issue_permit", "/v1/actions/issue_permit/target-conditions")):
                 return self.send_error(403)
             size = int(self.headers.get("Content-Length", "0"))
@@ -55,13 +57,20 @@ def lose_replies(service):
             raw = self.rfile.read(size)
             ignore = {"host", "connection", "content-length", "transfer-encoding"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
-            connection = http.client.HTTPConnection(register.hostname, register.port, timeout=15)
+            connection = http.client.HTTPConnection(owner.hostname, owner.port, timeout=15)
             try:
                 connection.request(self.command, self.path, raw or None, headers)
                 response = connection.getresponse()
                 data = response.read()
             finally:
                 connection.close()
+            if review_ack and self.command == "POST" and path.path in creates:
+                # A create replay would hide an unsafe recovery path, even if
+                # the provider returned the first receipt for a duplicate.
+                value = json.loads(data) if response.status == 201 else {}
+                seen.append(value.get("accepted", value))
+                self.close_connection = True
+                return
             if self.command == "POST" and path.path == "/v1/actions/issue_permit" and response.status == 200:
                 seen.append(observed(self.headers.get("Idempotency-Key"), json.loads(raw), json.loads(data)))
                 if len(seen) <= 2:
@@ -105,20 +114,45 @@ def withdraw(host, admission):
     return result
 
 
+def submit(service, host, committed_record, index):
+    form = dict(venue=VENUE, day=DAY)
+    record = counter_action(service, "save_draft", form, f"draft-{index}")["recordId"]
+    counter_action(service, "submit_application", dict(form, applicationId=record, socialLevel=3),
+                   f"submit-{index}")
+    _, reference, revision = committed_record(service, host.hook["eventType"], index)
+    assert revision == 2
+    return record, reference, host.admitted(reference)
+
+
+def check_review_recovery(observations, result):
+    assert len(observations) == 1
+    accepted = observations[0]
+    for field in ("requestId", "submissionDigest", "policy", "subject"):
+        assert accepted[field] == result[field]
+
+
+def exercise_review_loss(host, service, loss, committed_record, policy, *, timed):
+    staff_queue(service, "permits", "permit-office", ["staff"])
+    _, seen, _ = loss
+    record, reference, admission = submit(service, host, committed_record, 0)
+    wait_for(lambda: seen, 90)
+    assert len(seen) == 1 and seen[0]["subject"]["id"] == record
+    print("Lost Casework creation reply", seen[0]["requestId"], flush=True)
+    result = review(service, host, admission, record, "higher", None, policy, timed=timed)
+    check_review_recovery(seen, result)
+    status = host.completed(admission, "issued", reference)
+    check_review_recovery(seen, result)
+    rows = inspection(service)
+    assert len(rows) == 1 and not pending(service)
+    check_issued(rows, record, "higher", result, host.output(status)["permit"])
+    print("One Casework creation, one recovered original approval and one matching permit")
+
+
 def exercise_loss(host, service, db, loss, committed_record, policy):
     staff_queue(service, "permits", "permit-office", ["staff"])
     _, seen, release = loss
 
-    def submit(index):
-        form = dict(venue=VENUE, day=DAY)
-        record = counter_action(service, "save_draft", form, f"draft-{index}")["recordId"]
-        counter_action(service, "submit_application", dict(form, applicationId=record, socialLevel=3),
-                       f"submit-{index}")
-        _, reference, revision = committed_record(service, host.hook["eventType"], index)
-        assert revision == 2
-        return record, reference, host.admitted(reference)
-
-    record, reference, first = submit(0)
+    record, reference, first = submit(service, host, committed_record, 0)
     [task] = wait_for(lambda: pending(service), 90)
     assert task["subject"]["id"] == record
     assert withdraw(host, first)["reason"] == "withdrawal-pending"
@@ -128,7 +162,7 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
     assert not inspection(service) and not pending(service) and not seen
     print("Withdrawal closed the active owner review before registration", flush=True)
 
-    record, reference, second = submit(1)
+    record, reference, second = submit(service, host, committed_record, 1)
     result = review(service, host, second, record, "higher", None, policy)
     wait_for(lambda: len(seen) == 2, 90)
     # The status API exposes uncertainty but not the internal retry phase.
