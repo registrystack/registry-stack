@@ -75,11 +75,8 @@ impl Round {
             }
             (ReviewResultStatus::Rejected, Some("rejected")) => {
                 let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
-                require(
-                    !reason.trim().is_empty()
-                        && reason.chars().count() <= 128
-                        && result.result.is_none(),
-                )?;
+                // ReviewResult::check enforces the protocol's UTF-8 byte limit.
+                require(result.result.is_none())?;
                 json!({"status":"rejected","completedAt":result.completed_at,"publicReason":reason})
             }
             (ReviewResultStatus::Superseded, None) => json!({"status":"superseded"}),

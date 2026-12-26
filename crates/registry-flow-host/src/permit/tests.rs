@@ -441,3 +441,22 @@ fn only_a_failed_connection_can_rearm_dispatch_and_never_a_lookup() {
         ));
     }
 }
+
+#[test]
+fn the_complete_public_reason_uses_the_protocol_utf8_limit() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let r = review(&owner);
+    let binding = round(&owner, &r);
+    let mut refusal = approval(&binding);
+    refusal.status = ReviewResultStatus::Rejected;
+    refusal.outcome = Some("rejected".into());
+    let text = "é".repeat(registry_review_protocol::MAXIMUM_PUBLIC_REASON_BYTES / 2);
+    refusal.public_reason = Some(text.clone());
+    let Observation::Confirmed { output, .. } = binding.terminal(refusal.clone(), None).unwrap()
+    else {
+        panic!("valid refusal")
+    };
+    assert_eq!(output["publicReason"], text);
+    refusal.public_reason = Some(text + "x");
+    assert!(binding.terminal(refusal, None).is_err());
+}
