@@ -228,6 +228,7 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
                 for key, identity in plan["people"].items():
                     identity["roles"] = [f"{name}-{role}" for role in identity["roles"]]
                     dev["people"][f"{name}-{key}"] = identity
+            dev["people"]["documents-reader"]["subject"] = "office"
             dev["people"]["other-reader"] = dict(dev["people"]["documents-staff"],
                                                    subject="other-reader")
     product, person, path = probe

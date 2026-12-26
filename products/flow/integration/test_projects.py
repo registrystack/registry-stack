@@ -73,6 +73,21 @@ class Projects(unittest.TestCase):
         self.assertTrue(all(outcome["settlement"] == "answered" for outcome in fire["outcomes"].values()))
         self.assertEqual(len({p["stages"][0]["queue"] for p in policies.values()}), len(policies))
 
+    def test_documents_reader_matches_institutional_custodian(self):
+        root = self.make("documents")
+        dev = self.read(root, "dev.yaml")
+        identity = dev["people"]["documents-reader"]
+        profile = self.read(root, "documents/documents.yaml")["accessProfiles"]["custodian-app"]
+        self.assertEqual(identity["subject"], profile["institution"])
+        self.assertEqual(identity["roles"], ["documents-custodian-app"])
+        self.assertEqual(identity["client"], "civil-registry-app")
+        self.assertNotEqual(identity["subject"], dev["people"]["documents-staff"]["subject"])
+        from certificate_runs import custodian
+        self.assertEqual(custodian(dev), "office")
+        identity["subject"] = "starter-reader"
+        with self.assertRaises(ValueError):
+            custodian(dev)
+
     def test_certificate_worker_only_calls_its_authorized_audience(self):
         root = self.make("documents")
         dev = self.read(root, "dev.yaml")

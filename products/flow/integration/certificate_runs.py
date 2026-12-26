@@ -52,6 +52,13 @@ def verify_grant(grant, document, version):
     assert expires - issued == timedelta(hours=48)
 
 
+def custodian(dev):
+    subject = dev["people"]["documents-reader"]["subject"]
+    if subject != "office":
+        raise ValueError("unexpected reserving service identity")
+    return subject
+
+
 def configure(service, env, provider, roles, issuer):
     dev = read(service.source / "dev.yaml")
     provider("intake", "service.counter")
@@ -87,7 +94,7 @@ def configure(service, env, provider, roles, issuer):
     env["CONTACTS"] = json.dumps(contact_bindings(issuer), separators=(",", ":"))
     return dict(producerId="registry", source="counter", officePolicy=OFFICE_PIN,
                 renderPackageDigest="sha256:" + bundle, documentPolicy=binding,
-                custodian="office", contactsRef="secret:env/CONTACTS",
+                custodian=custodian(dev), contactsRef="secret:env/CONTACTS",
                 contactsDigest=digest(env["CONTACTS"].encode()), budgetSeconds=3600)
 
 
