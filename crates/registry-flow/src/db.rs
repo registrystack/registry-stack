@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{Error, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION};
+use deadpool_postgres::{Client, Manager, Pool};
+use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
+use registry_platform_activation as activation;
+use registry_platform_dispatch::postgres::{enqueue, JobKey, JobTable};
+use registry_platform_postgres as pg;
+use registry_platform_posture::Posture;
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+use tokio_postgres::{NoTls, Transaction};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const ENGINE_SCHEMA: &str = "registry_flow_engine";
+
+#[derive(Clone)]
+pub struct Database {
+    pool: Pool,
+    url: Arc<Zeroizing<String>>,
+    database: String,
+}
+
+fn layout() -> activation::Layout {
+    activation::Layout::new("flow", "flow_activations", "flow_migrations", &[], true)
+        .expect("static SQL names")
+}
+
+fn table() -> JobTable {
+    JobTable::new("registry_flow", "flow_outbox", "run_id", "intent").expect("static SQL names")
+}
+
+pub(crate) async fn intent(tx: &Transaction<'_>, run: Uuid, part: &str) -> Result<()> {
+    let key = JobKey::new(run, part).map_err(|_| Error::Invalid)?;
+    enqueue(tx, &table(), &key, None)
+        .await
+        .map_err(|_| Error::Unavailable)
+}
+
+pub(crate) async fn audit(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    action: &str,
+    actor: &str,
+    detail: Value,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO flow_audit_intents (event_id, run_id, action, actor_key, detail)
+                VALUES ($1,$2,$3,$4,$5)",
+        &[&Uuid::new_v4(), &run, &action, &actor, &detail],
+    )
+    .await?;
+    Ok(())
+}
+
+impl Database {
+    /// Explicit local development transport. Both database drivers must use
+    /// the identical numeric loopback host, role and named database.
+    pub async fn local(url: &str) -> Result<Self> {
+        let endpoint = url::Url::parse(url).map_err(|_| Error::Invalid)?;
+        if !matches!(endpoint.scheme(), "postgres" | "postgresql")
+            || !matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"))
+            || endpoint.username().is_empty()
+            || endpoint.fragment().is_some()
+            || endpoint.query().is_some_and(|s| s != "sslmode=disable")
+        {
+            return Err(Error::Invalid);
+        }
+        let config = pg::parse_database_url(url, false).map_err(|_| Error::Invalid)?;
+        let mut config = pg::loopback_postgres_connection(
+            config,
+            &registry_platform_config::resolve_database_host,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let database = config
+            .get_dbname()
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Invalid)?
+            .to_string();
+        config.options("-c search_path=registry_flow,pg_catalog");
+        pg::set_runtime_session_defaults(&mut config);
+        let pool = Pool::builder(Manager::new(config, NoTls))
+            .max_size(8)
+            .wait_timeout(Some(Duration::from_secs(5)))
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            pool,
+            url: Arc::new(Zeroizing::new(url.to_owned())),
+            database,
+        })
+    }
+
+    pub(crate) async fn client(&self) -> Result<Client> {
+        self.pool.get().await.map_err(|_| Error::Unavailable)
+    }
+
+    pub(crate) async fn provider(&self, migrate: bool) -> Result<Arc<PostgresProvider>> {
+        let mut config = ProviderConfig::url(self.url.as_str());
+        config.schema_name = Some(ENGINE_SCHEMA.to_string());
+        if !migrate {
+            config.migration_policy = MigrationPolicy::VerifyOnly;
+        }
+        let provider = PostgresProvider::new_with_config(config)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let role = self
+            .client()
+            .await?
+            .query_one(
+                "SELECT current_user::text, current_database(), pg_has_role(nspowner,'USAGE'),
+             has_schema_privilege(oid,'USAGE') FROM pg_namespace WHERE nspname=$1",
+                &[&ENGINE_SCHEMA],
+            )
+            .await?;
+        let (user, database, usage): (String, String, bool) = sqlx::query_as(
+            "SELECT current_user::text,current_database()::text,
+             has_schema_privilege('registry_flow_engine','USAGE') AND
+             has_table_privilege('registry_flow_engine.instances','SELECT,INSERT,UPDATE')",
+        )
+        .fetch_one(provider.pool())
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        if role.get::<_, String>(0) != user
+            || role.get::<_, String>(1) != database
+            || self.database != database
+            || !role.get::<_, bool>(2)
+            || !role.get::<_, bool>(3)
+            || !usage
+            || provider.schema_name() != ENGINE_SCHEMA
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(Arc::new(provider))
+    }
+
+    /// The schema owner runs migration explicitly. Starting a worker only
+    /// verifies the provider's embedded migrations.
+    pub async fn migrate(&self) -> Result<()> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        tx.batch_execute(pg::migration_lock_timeout_sql()).await?;
+        tx.batch_execute(
+            "SELECT pg_advisory_xact_lock(1874711);
+            CREATE SCHEMA IF NOT EXISTS registry_flow;
+            REVOKE ALL ON SCHEMA registry_flow FROM PUBLIC;
+            CREATE SCHEMA IF NOT EXISTS registry_flow_engine;
+            REVOKE ALL ON SCHEMA registry_flow_engine FROM PUBLIC;",
+        )
+        .await?;
+        let schema = activation::schema_state(&*tx, &layout(), &[1])
+            .await
+            .map_err(|_| Error::Incompatible)?;
+        if schema.applied.is_empty() {
+            tx.batch_execute(include_str!("../migrations/001.sql"))
+                .await?;
+            for ddl in table().create_statements() {
+                tx.batch_execute(&ddl).await?;
+            }
+        } else if schema.applied != [1] {
+            return Err(Error::Incompatible);
+        }
+        tx.commit().await?;
+        self.provider(true).await?;
+        Ok(())
+    }
+
+    /// Refuse a stale plan, wrong database, changed role, or incompatible
+    /// history before admitting any runs under a new activation.
+    pub async fn activate(
+        &self,
+        package: &Package,
+        binding_revision: &str,
+        database_id: &str,
+        expected: Option<Uuid>,
+        operator_hash: &str,
+    ) -> Result<Uuid> {
+        if package.binding_revision()? != binding_revision
+            || package.bytes.is_empty()
+            || package.package_digest.is_empty()
+            || database_id.is_empty()
+            || operator_hash.is_empty()
+        {
+            return Err(Error::Incompatible);
+        }
+        for binding in package.bindings.values() {
+            binding.policy()?;
+        }
+        self.provider(false).await?;
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        tx.batch_execute("LOCK TABLE flow_activations IN EXCLUSIVE MODE")
+            .await?;
+        let layout = layout();
+        let prior = activation::active_activation(&*tx, &layout)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if prior.as_ref().map(|x| x.activation_id) != expected {
+            return Err(Error::Conflict);
+        }
+        if prior.as_ref().is_some_and(|x| x.database_id != database_id) {
+            return Err(Error::Incompatible);
+        }
+        let role: String = tx.query_one("SELECT current_user::text", &[]).await?.get(0);
+        if prior
+            .as_ref()
+            .is_some_and(|x| x.runtime_role.as_ref() != Some(&role))
+        {
+            return Err(Error::Denied);
+        }
+        let observed = activation::observe_role(&*tx, &layout, None, &[])
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Incompatible)?;
+        if !observed.grants_current || observed.mode != activation::RoleMode::Single {
+            return Err(Error::Denied);
+        }
+        if tx
+            .query_opt(
+                "SELECT 1 FROM flow_runs WHERE ended_at IS NULL
+            AND (engine_version <> $1 OR interpreter_version <> $2) LIMIT 1",
+                &[&ENGINE_VERSION, &INTERPRETER_VERSION],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(Error::Incompatible);
+        }
+        if let Some(previous) = expected {
+            if tx
+                .execute(
+                    "UPDATE flow_packages SET closed=true WHERE activation_id=$1
+                AND institution=$2 AND project=$3 AND NOT closed",
+                    &[&previous, &package.institution, &package.project],
+                )
+                .await?
+                != 1
+            {
+                return Err(Error::Incompatible);
+            }
+        }
+        let id = Uuid::new_v4();
+        let record = activation::NewActivation {
+            activation_id: id,
+            package_digest: &package.package_digest,
+            database_id,
+            operator_reference_hash: Some(operator_hash),
+            backup_references: &[],
+            role_mode: observed.mode,
+            posture: Posture::Development,
+            runtime_role: Some(&role),
+        };
+        activation::append_activation(&*tx, &layout, &record)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        tx.execute(
+            "INSERT INTO flow_packages
+            (activation_id,institution,project,version,binding_revision,package,bindings)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[
+                &id,
+                &package.institution,
+                &package.project,
+                &package.version,
+                &binding_revision,
+                &package.bytes,
+                &serde_json::to_value(&package.bindings)?,
+            ],
+        )
+        .await?;
+        if tx.commit().await.is_err() {
+            drop(client);
+            let fresh = self.client().await?;
+            if !activation::activation_recorded(&**fresh, &layout, id)
+                .await
+                .map_err(|_| Error::Unavailable)?
+            {
+                return Err(Error::Unavailable);
+            }
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn verify(&self, package: &Package, database_id: &str) -> Result<Uuid> {
+        let client = self.client().await?;
+        let a = activation::check_active_package(
+            &**client,
+            &layout(),
+            database_id,
+            &package.package_digest,
+            Posture::Development,
+        )
+        .await
+        .map_err(|_| Error::Incompatible)?;
+        if client
+            .query_opt(
+                "SELECT 1 FROM flow_packages WHERE activation_id=$1
+             AND package=$2 AND bindings=$3 AND binding_revision=$4 AND NOT closed
+             AND current_user=$5 AND institution=$6 AND project=$7 AND version=$8",
+                &[
+                    &a.activation_id,
+                    &package.bytes,
+                    &serde_json::to_value(&package.bindings)?,
+                    &package.binding_revision()?,
+                    &a.runtime_role,
+                    &package.institution,
+                    &package.project,
+                    &package.version,
+                ],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(a.activation_id)
+    }
+}

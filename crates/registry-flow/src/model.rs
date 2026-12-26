@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use chrono::{DateTime, Utc};
+use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
+use registry_platform_dispatch::{
+    idempotency_key, AttemptTimeoutBound, JobPolicy, RetrySchedule, UncertainOutcome,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, time::Duration};
+use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error, Eq, PartialEq)]
+pub enum Error {
+    #[error("flow.request.malformed")]
+    Malformed,
+    #[error("flow.request.invalid")]
+    Invalid,
+    #[error("flow.access.unauthenticated")]
+    Unauthenticated,
+    #[error("flow.access.denied")]
+    Denied,
+    #[error("flow.run.not-visible")]
+    Missing,
+    #[error("flow.request.conflict")]
+    Conflict,
+    #[error("flow.deployment.incompatible")]
+    Incompatible,
+    #[error("flow.runtime.unavailable")]
+    Unavailable,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<tokio_postgres::Error> for Error {
+    fn from(_: tokio_postgres::Error) -> Self {
+        Error::Unavailable
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Error::Invalid
+    }
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Value> {
+    if bytes.len() > 1_048_576 {
+        return Err(Error::Malformed);
+    }
+    parse_json_strict(bytes).map_err(|_| Error::Malformed)
+}
+
+pub(crate) fn digest(value: &Value) -> Result<String> {
+    let bytes = canonicalize_json(value).map_err(|_| Error::Invalid)?;
+    Ok(idempotency_key(b"registry-flow-canonical-v1", &[&bytes]))
+}
+
+pub(crate) fn identity(domain: &[u8], fields: &[&str]) -> String {
+    idempotency_key(
+        domain,
+        &fields.iter().map(|s| s.as_bytes()).collect::<Vec<_>>(),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Read,
+    Review,
+    Answer,
+    Exclusive,
+    Notification,
+    Other,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Binding {
+    pub destination: String,
+    pub audience: String,
+    pub role: String,
+    pub kind: Kind,
+    pub owner_expiry: bool,
+    pub maximum_attempts: i16,
+    pub retry_delay_seconds: i64,
+    pub attempt_timeout_milliseconds: u64,
+    pub recovery_seconds: i64,
+    pub receipt_seconds: i64,
+    /// Only true for a durable business key enforced by the owner at commit.
+    pub business_uniqueness: bool,
+}
+
+impl Binding {
+    pub(crate) fn policy(&self) -> Result<JobPolicy> {
+        if self.destination.is_empty()
+            || self.role.is_empty()
+            || self.audience.is_empty()
+            || !(1..=100).contains(&self.maximum_attempts)
+            || !(1..=86400).contains(&self.retry_delay_seconds)
+            || !(1..=31_536_000).contains(&self.recovery_seconds)
+            || self.receipt_seconds < self.recovery_seconds
+            || self.recovery_seconds * 1000
+                < i64::from(self.maximum_attempts)
+                    * i64::try_from(self.attempt_timeout_milliseconds)
+                        .unwrap_or(i64::MAX)
+                        .min(60_001)
+                    + i64::from(self.maximum_attempts - 1) * self.retry_delay_seconds * 1000
+            || (self.kind == Kind::Exclusive && !self.business_uniqueness)
+        {
+            return Err(Error::Invalid);
+        }
+        let policy = JobPolicy {
+            attempt_timeout: Duration::from_millis(self.attempt_timeout_milliseconds),
+            maximum_attempts: self.maximum_attempts,
+            retry: RetrySchedule::Frozen {
+                delays_ms: vec![1000 * self.retry_delay_seconds; self.maximum_attempts as usize],
+            },
+            on_uncertain: if self.business_uniqueness || self.kind == Kind::Read {
+                UncertainOutcome::RetryThenHold
+            } else {
+                UncertainOutcome::Hold
+            },
+            expires_at: None,
+        };
+        let bound = AttemptTimeoutBound::new(Duration::from_millis(1), Duration::from_secs(60))
+            .map_err(|_| Error::Invalid)?;
+        if !policy.is_valid(&bound) {
+            return Err(Error::Invalid);
+        }
+        Ok(policy)
+    }
+}
+
+/// Installed and independently verified project, containing no credentials.
+#[derive(Clone)]
+pub struct Package {
+    pub institution: String,
+    pub project: String,
+    pub version: String,
+    pub package_digest: String,
+    pub bytes: Vec<u8>,
+    pub bindings: BTreeMap<String, Binding>,
+}
+
+impl Package {
+    pub fn binding_revision(&self) -> Result<String> {
+        digest(&serde_json::to_value(&self.bindings)?)
+    }
+}
+
+/// Producer-supplied reference, only after it has been resolved under current access.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Reference {
+    pub source: String,
+    pub object_type: String,
+    pub reference: String,
+}
+
+pub struct Call {
+    pub step: String,
+    pub operation: String,
+    pub call: Value,
+    pub protected: Value,
+    pub deadline_seconds: Option<i64>,
+}
+
+pub enum Advance {
+    Call(Call),
+    End { outcome: String, output: Value },
+}
+
+/// The checked core is the only implementation of routing and type checking.
+/// Arguments are the exact stored projection and immutable owner results.
+pub trait Plan: Send + Sync {
+    fn package(&self) -> &Package;
+    fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
+    fn advance(
+        &self,
+        trigger: &str,
+        input: &Value,
+        replies: &BTreeMap<String, Value>,
+    ) -> Result<Advance>;
+}
+
+#[derive(Clone)]
+pub struct Principal {
+    pub subject: String,
+    pub role: String,
+    pub permissions: Vec<Permission>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Permission {
+    Start,
+    ReadOwn,
+    ReadAll,
+    Withdraw,
+    Reconcile,
+    Cancel,
+    Wake,
+}
+
+impl Principal {
+    pub(crate) fn require(&self, permission: Permission) -> Result<()> {
+        if self.subject.is_empty()
+            || self.role.is_empty()
+            || !self.permissions.contains(&permission)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Admission {
+    pub run: Uuid,
+    pub version: String,
+    pub receipt: Uuid,
+    pub status_link: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub run: Uuid,
+    pub revision: i64,
+    pub version: String,
+    pub state: String,
+    pub reason: Option<String>,
+    pub outcome: Option<String>,
+    pub last_confirmed_step: Option<String>,
+    pub admitted_at: DateTime<Utc>,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub check_expected_at: Option<DateTime<Utc>>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub receipt: Option<Uuid>,
+    pub next_action: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    Withdraw,
+    Reconcile,
+    Cancel,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Command {
+    pub command_id: Uuid,
+    pub action: Action,
+    pub expected_revision: i64,
+    pub reason_code: String,
+}

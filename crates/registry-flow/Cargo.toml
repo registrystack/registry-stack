@@ -1,0 +1,64 @@
+# SQLx 0.8's optional SQLite driver and the registry runtimes use
+# incompatible sqlite3 links, even for this PostgreSQL-only consumer.
+[workspace]
+resolver = "2"
+
+[package]
+name = "registry-flow"
+version = "0.63.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/registrystack/registry-stack"
+description = "Registry Flow durable execution and operator service."
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+default = []
+postgres-test = []
+
+[dependencies]
+async-trait = { version = "0.1" }
+axum = { version = "0.8" }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+deadpool-postgres = { version = "=0.14.2", default-features = false, features = ["rt_tokio_1"] }
+duroxide = "=0.2.1"
+duroxide-pg = "=0.2.0"
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio-native-tls", "postgres"] }
+registry-platform-activation = { path = "../registry-platform-activation" }
+registry-platform-audit = { path = "../registry-platform-audit" }
+registry-platform-authcommon = { path = "../registry-platform-authcommon" }
+registry-platform-canonical-json = { path = "../registry-platform-canonical-json" }
+registry-platform-config = { path = "../registry-platform-config" }
+registry-platform-dispatch = { path = "../registry-platform-dispatch", features = ["postgres"] }
+registry-platform-hooks = { path = "../registry-platform-hooks", features = ["receiver"] }
+registry-platform-metrics = { path = "../registry-platform-metrics" }
+registry-platform-oidc = { path = "../registry-platform-oidc" }
+registry-platform-postgres = { path = "../registry-platform-postgres" }
+registry-platform-posture = { path = "../registry-platform-posture" }
+registry-platform-yaml = { path = "../registry-platform-yaml" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = { version = "2" }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-postgres = { version = "=0.7.18", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+url = { version = "2" }
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = { version = "3" }
+tower = { version = "0.5" }
+
+[[test]]
+name = "postgres_recovery"
+required-features = ["postgres-test"]
+
+# azure_core_macros (pulled by duroxide-pg) formats syn expressions
+# for its build-time diagnostics.
+[build-dependencies]
+syn = { version = "2", features = ["extra-traits"] }

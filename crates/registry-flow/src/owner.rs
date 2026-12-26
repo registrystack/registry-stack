@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Boundary for installed product adapters. No bearer or destination URL
+//! crosses this boundary. Adapters resolve the original binding and acquire
+//! fresh authority for every operation, including receipt queries.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Invocation {
+    pub run: Uuid,
+    pub step: String,
+    pub operation: String,
+    pub operation_key: String,
+    pub destination: String,
+    pub audience: String,
+    pub service_role: String,
+    pub binding_revision: String,
+    /// The checked call, including only its projected fields and settings.
+    pub call: Value,
+    /// Separate producer-only subject, correlation and authorisation evidence.
+    pub protected: Value,
+    pub deadline_seconds: Option<i64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Dispatch,
+    Lookup,
+    /// Settle an existing review through the owner. Never create a task here.
+    Close,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Acceptance {
+    /// Original accepted binding, including the owner's request and policy IDs,
+    /// exact subject and submission digest for a human task.
+    pub binding: Value,
+    pub created_at: DateTime<Utc>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub available_until: DateTime<Utc>,
+}
+
+pub enum Observation {
+    /// Human tasks always report acceptance before a terminal result.
+    Accepted(Acceptance),
+    /// Authenticated terminal evidence for this exact invocation. The adapter
+    /// validates the owner-specific binding and projects the permitted reply.
+    Confirmed {
+        output: Value,
+        evidence: Value,
+        completed_at: Option<DateTime<Utc>>,
+    },
+    /// The owner, on its own clock, committed expiry.
+    Expired {
+        evidence: Value,
+        expired_at: DateTime<Utc>,
+    },
+    /// Verified review closure after withdrawal.
+    Closed {
+        evidence: Value,
+    },
+    Pending,
+    /// Definitive proof that no send happened or can still succeed.
+    NotDispatched,
+    Unknown,
+    Denied,
+    Invalid,
+}
+
+#[async_trait]
+pub trait Owner: Send + Sync {
+    /// Compare the pinned binding against the live permissions. Fail closed
+    /// on a missing operation, revoked role or changed destination.
+    async fn permits(&self, request: &Invocation) -> bool;
+    /// Each invocation performs at most one attempt. Network uncertainty
+    /// must return Unknown, never NotDispatched or a business outcome.
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation;
+}
