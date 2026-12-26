@@ -324,3 +324,120 @@ async fn a_terminal_observation_must_belong_to_the_accepted_round() {
     };
     assert_eq!(output["receipt"], approved.result_id.to_string());
 }
+
+fn issue(owner: &PermitOwner) -> Invocation {
+    let mut request = review(owner);
+    let binding = round(owner, &request);
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = binding.terminal(approval(&binding), None).unwrap()
+    else {
+        panic!("approved")
+    };
+    request.protected["steps"]["assess"] = json!({"operation":"offices.review",
+        "acceptance":binding.acceptance().unwrap(),"evidence":evidence});
+    request
+        .protected
+        .as_object_mut()
+        .unwrap()
+        .remove("initiator");
+    request.operation = "register.action".into();
+    request.step = "publish".into();
+    request.destination = "events".into();
+    request.audience = "urn:events".into();
+    request.operation_key = Uuid::new_v4().to_string();
+    request.call = json!({"step":"publish","operation":"register.action","action":"issue_permit","values":{
+        "application":request.call["values"]["subject"],"approval":output["receipt"],"band":"higher"
+    }});
+    request
+}
+
+#[tokio::test]
+async fn the_action_consumes_the_exact_accepted_submission_and_matched_approval() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let request = issue(&owner);
+    let call::Call::Issue(input) = owner.call(&request).unwrap() else {
+        panic!()
+    };
+    let command = owner.command(&request, &input).unwrap();
+    assert_eq!(command.inputs["band"], "higher");
+    let original = &request.protected["steps"]["assess"]["evidence"]["round"]["submission"];
+    let actual: Value =
+        serde_json::from_str(command.inputs["approvalSubmission"].as_str().unwrap()).unwrap();
+    assert_eq!(actual, *original);
+    assert_eq!(
+        command.inputs["approvalResultId"],
+        request.call["values"]["approval"]
+    );
+    assert_eq!(command.inputs["applicationId"], original["subject"]["id"]);
+    for field in ["band", "approval", "application"] {
+        let mut changed = request.clone();
+        changed.call["values"][field] = json!("substituted");
+        assert!(owner.prepare(&changed).await.is_err());
+    }
+    for path in [
+        "/steps/assess/evidence/round/submission/context/snapshot/band",
+        "/steps/assess/evidence/round/submission/initiator/subject",
+        "/steps/assess/evidence/result/requestId",
+        "/steps/assess/evidence/result/resultId",
+        "/steps/assess/evidence/result/subject/version",
+        "/steps/assess/evidence/result/outcome",
+        "/steps/assess/evidence/result/policy/version",
+        "/steps/assess/acceptance/binding/receipt/accepted/requestId",
+        "/steps/load/evidence/subject/version",
+        "/steps/load/evidence/initiator/issuer",
+    ] {
+        let mut changed = request.clone();
+        *changed.protected.pointer_mut(path).unwrap() = json!("wrong");
+        assert!(owner.prepare(&changed).await.is_err(), "{path}");
+    }
+    let mut swapped = request.clone();
+    swapped.protected["steps"]["assess"] = issue(&owner).protected["steps"]["assess"].clone();
+    assert!(owner.prepare(&swapped).await.is_err());
+    let mut other_run = request.clone();
+    other_run.run = Uuid::new_v4();
+    assert!(owner.prepare(&other_run).await.is_err());
+}
+
+#[tokio::test]
+async fn valid_approval_is_insufficient_without_its_own_durable_action_reservation() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let mut request = issue(&owner);
+    for mode in [Mode::Dispatch, Mode::Lookup] {
+        assert!(matches!(
+            owner.observe(&request, mode, None).await,
+            Observation::Invalid
+        ));
+    }
+    request.protected["prepared"] =
+        json!({"action":"{}","scope":owner.scope(&request,&request.step).unwrap()});
+    assert!(matches!(
+        owner.observe(&request, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+}
+
+#[test]
+fn only_a_failed_connection_can_rearm_dispatch_and_never_a_lookup() {
+    use registry_breg_client::{BaseRegistryClientError as Failure, TransportKind};
+    let connection = Failure::Transport {
+        kind: TransportKind::Connect,
+    };
+    let timeout = Failure::Transport {
+        kind: TransportKind::Timeout,
+    };
+    assert!(matches!(
+        action::failure(&connection, Mode::Dispatch),
+        Observation::NotDispatched
+    ));
+    assert!(matches!(
+        action::failure(&timeout, Mode::Dispatch),
+        Observation::Unknown
+    ));
+    for error in [connection, timeout] {
+        assert!(matches!(
+            action::failure(&error, Mode::Lookup),
+            Observation::Pending
+        ));
+    }
+}

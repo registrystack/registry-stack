@@ -47,7 +47,7 @@ pub(super) struct Submission {
 }
 
 impl Submission {
-    fn input(&self) -> Result<Read> {
+    pub fn input(&self) -> Result<Read> {
         let read = Read {
             record_id: self.subject.id.clone(),
             revision: self.subject.version.parse().map_err(|_| Error::Invalid)?,

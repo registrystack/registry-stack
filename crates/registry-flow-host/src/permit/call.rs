@@ -129,10 +129,3 @@ pub(super) fn proof<'a>(request: &'a Invocation, operation: &str) -> Result<(&'a
     require(!id.is_empty() && *id != request.step && matching.next().is_none())?;
     Ok((id, value))
 }
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Prepared {
-    pub scope: ContentDigest,
-    pub action: String,
-}

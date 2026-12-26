@@ -10,6 +10,7 @@ use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Res
 use registry_platform_httputil::PeerPolicy;
 use serde_json::Value;
 
+mod action;
 mod call;
 mod register;
 mod review;
@@ -77,7 +78,7 @@ impl PermitOwner {
                 self.review_submission(request, &input)?;
                 Ok(None)
             }
-            Call::Issue(_) => Err(Error::Incompatible),
+            Call::Issue(input) => self.prepare_action(request, &input).await.map(Some),
         }
     }
 
@@ -92,6 +93,9 @@ impl PermitOwner {
                 self.load(request, &input).await
             }
             Call::Review(input) => self.observe_review(request, &input, mode, accepted).await,
+            Call::Issue(input) if accepted.is_none() && mode != Mode::Close => {
+                self.observe_action(request, &input, mode).await
+            }
             _ => Err(Error::Invalid),
         }
     }
@@ -104,6 +108,9 @@ impl Owner for PermitOwner {
             Ok(Call::Read(_)) => self.check_read().await.is_ok(),
             Ok(Call::Review(input)) => {
                 self.review_submission(request, &input).is_ok() && self.check_policy().await.is_ok()
+            }
+            Ok(Call::Issue(input)) => {
+                self.command(request, &input).is_ok() && self.action_binding().await.is_ok()
             }
             _ => false,
         }
@@ -118,6 +125,7 @@ impl Owner for PermitOwner {
         match self.attempt(request, mode, accepted).await {
             Ok(observation) => observation,
             Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+            Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_) => Observation::Invalid,
         }
