@@ -161,3 +161,10 @@ officer claims it. The former officer's stale decision must fail. The
 relief officer approves on time, then the owner database clock advances
 past the deadline. Settlement must retain that exact approval and the
 restarted worker must issue one permit bound to its receipt.
+
+Add `--recover-overdue` to the expiry command to hold the outage past
+the reported check time and the installation's maximum delay. This mode
+requires a visible interrupted run and an operator reconciliation. It
+rejects the command with the ordinary status credential, then submits
+and repeats the same command using a separate reconciliation credential.
+A successful automatic wake cannot pass this specific recovery check.

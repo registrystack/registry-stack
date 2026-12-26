@@ -86,7 +86,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False, recovery=False):
+def operator(*, documents=False, recovery=False, reconcile=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -98,6 +98,10 @@ def operator(*, documents=False, recovery=False):
     claims.update(scope="flow:inspect flow:result", jti=str(uuid.uuid4()))
     reader = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     tokens = dict(JWKS=json.dumps(dict(keys=[public])), OPERATOR=token, RESULT_READER=reader)
+    if reconcile:
+        claims.update(scope="flow:inspect flow:reconcile", jti=str(uuid.uuid4()))
+        tokens["RECONCILER"] = jwt.encode(claims, key, algorithm="ES256",
+                                          headers={"typ": "at+jwt", "kid": "operator-key"})
     if recovery:
         claims.update(scope="flow:inspect flow:withdraw", jti=str(uuid.uuid4()))
         tokens["WITHDRAWER"] = jwt.encode(claims, key, algorithm="ES256",
@@ -362,7 +366,8 @@ def exercise(args):
                                              hook_origin=None if args.replay else origin))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
-        env.update(operator(documents=variant == "documents", recovery=args.recovery),
+        env.update(operator(documents=variant == "documents", recovery=args.recovery,
+                            reconcile=args.recover_overdue),
                    DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
         port = None
@@ -398,6 +403,8 @@ def exercise(args):
             loss = stack.enter_context(lose_replies(service))
             config["providers"]["register"]["endpoint"] = loss[0]
             settings["clients"]["supervisor"]["scopes"]["flow:withdraw"] = "withdraw"
+        if args.recover_overdue:
+            settings["clients"]["supervisor"]["scopes"]["flow:reconcile"] = "reconcile"
         write(root / "installation.yaml", config)
         if variant == "documents":
             settings["clients"]["counter-intake"] = dict(
@@ -423,7 +430,8 @@ def exercise(args):
         if clock:
             from permit_expiry import exercise_expiry
             exercise_expiry(host, service, committed_record, POLICY,
-                            lambda: serving(command, env, origin), clock[1], delayed_wake=args.delayed_wake)
+                            lambda: serving(command, env, origin), clock[1], delayed_wake=args.delayed_wake,
+                            margin=settings["maximumDelaySeconds"] if args.recover_overdue else None)
         elif args.review_recovery:
             from permit_loss import exercise_review_loss
             exercise_review_loss(host, service, loss, committed_record, POLICY, timed=args.timed)
@@ -457,7 +465,11 @@ if __name__ == "__main__":
                         help="Advance only the disposable owners' PostgreSQL clock after a timed filing")
     parser.add_argument("--delayed-wake", action="store_true",
                         help="Record a timely decision during an outage and resume after the owner deadline")
+    parser.add_argument("--recover-overdue", action="store_true",
+                        help="Keep Flow offline past the monitoring margin and require operator recovery")
     arguments = parser.parse_args()
+    if arguments.recover_overdue and not arguments.expiry_clock:
+        parser.error("recover-overdue requires expiry-clock")
     if arguments.delayed_wake and not arguments.expiry_clock:
         parser.error("delayed-wake requires expiry-clock")
     if arguments.review_recovery and (arguments.variant != "permits" or arguments.recovery or arguments.expiry_clock):

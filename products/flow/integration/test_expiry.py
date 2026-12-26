@@ -35,3 +35,18 @@ class ExpiryTests(unittest.TestCase):
                         dict(result, status="expired"), dict(result, requestId="other")):
             with self.assertRaises(AssertionError):
                 check_approval(binding, changed)
+
+    def test_operator_rechecks_only_a_fenced_nonterminal_execution(self):
+        from permit_expiry import recheck_command
+        from hosted import operator
+        self.assertNotIn("RECONCILER", operator())
+        self.assertIn("RECONCILER", operator(reconcile=True))
+        blocked = dict(state="blocked", reason="execution-interrupted", revision=5,
+                       nextAction="operator-reconcile", receipt=None)
+        actual = recheck_command(blocked)
+        self.assertEqual(actual["action"], "reconcile")
+        self.assertEqual(actual["expectedRevision"], 5)
+        for changed in (dict(blocked, state="waiting"), dict(blocked, reason="authority-denied"),
+                        dict(blocked, nextAction=None), dict(blocked, receipt="done")):
+            with self.assertRaises(AssertionError):
+                recheck_command(changed)
