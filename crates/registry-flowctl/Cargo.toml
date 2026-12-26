@@ -1,0 +1,25 @@
+[package]
+name = "registry-flowctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline project tools for Registry Flow."
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "flow"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+registry-cli-report.workspace = true
+registry-flow-core.workspace = true
+registry-platform-yaml.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

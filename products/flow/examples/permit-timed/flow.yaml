@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: event_permits, version: "1"}
+processes:
+  permit_issue:
+    file: processes/issue.bpmn
+    asService: {role: permit-worker, products: [register, offices]}
+decisions: [decisions/fee_band.dmn]
+connections:
+  register: breg.events
+  offices: casework.municipal

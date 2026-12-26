@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: shared, version: "1"}
+processes:
+  issuance:
+    file: processes/issuance.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+  amendment:
+    file: processes/amendment.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+  exception:
+    file: processes/exception.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+decisions: [decisions/fee_band.dmn, decisions/frozen_fee.dmn]
+copies:
+  frozen_fee: {source: fee_band, version: "1"}

@@ -1,0 +1,28 @@
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+    id="fees" name="Fees" namespace="urn:example:fees">
+  <decision id="frozen_fee" name="Determine fee band">
+    <decisionTable id="bands" hitPolicy="UNIQUE">
+      <input id="in_level" label="Social level">
+        <inputExpression id="level_value" typeRef="number"><text>level</text></inputExpression>
+      </input>
+      <output id="out_band" name="band" typeRef="string">
+        <outputValues><text>"missing","unlisted","lower","higher"</text></outputValues>
+      </output>
+      <rule id="absent">
+        <inputEntry><text>null</text></inputEntry><outputEntry><text>"missing"</text></outputEntry>
+      </rule>
+      <rule id="low">
+        <inputEntry><text>&lt;= 1</text></inputEntry><outputEntry><text>"unlisted"</text></outputEntry>
+      </rule>
+      <rule id="high">
+        <inputEntry><text>&gt;= 6</text></inputEntry><outputEntry><text>"unlisted"</text></outputEntry>
+      </rule>
+      <rule id="reduced">
+        <inputEntry><text>2</text></inputEntry><outputEntry><text>"lower"</text></outputEntry>
+      </rule>
+      <rule id="standard">
+        <inputEntry><text>[3..5]</text></inputEntry><outputEntry><text>"higher"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

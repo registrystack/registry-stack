@@ -1,0 +1,27 @@
+[package]
+name = "registry-flow-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Registry Flow native project reader, checked execution plans and offline examples."
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+schema = ["dep:schemars", "registry-platform-yaml/schema"]
+
+[dependencies]
+registry-platform-yaml.workspace = true
+registry-platform-config.workspace = true
+registry-platform-canonical-json.workspace = true
+roxmltree = "=0.21.1"
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,130 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "casework.municipal",
+  "version": "1",
+  "operations": {
+    "review": [
+      {
+        "activity": "request-decision",
+        "recipient": "permits-office",
+        "purpose": "street-event",
+        "inputs": {
+          "subject": {
+            "type": "reference"
+          },
+          "venue": {
+            "type": "string",
+            "maximumLength": 128
+          },
+          "day": {
+            "type": "date"
+          },
+          "band": {
+            "type": "code",
+            "codes": [
+              "lower",
+              "higher"
+            ]
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "approved",
+              "rejected",
+              "superseded"
+            ]
+          },
+          "completedAt": {
+            "type": "instant",
+            "on": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "receipt": {
+            "type": "reference",
+            "on": [
+              "approved"
+            ]
+          },
+          "publicReason": {
+            "type": "string",
+            "maximumLength": 128,
+            "on": [
+              "rejected"
+            ],
+            "publish": true
+          }
+        },
+        "origins": {
+          "subject": {
+            "group": "revision",
+            "field": "application",
+            "provider": "breg.events",
+            "operation": "read",
+            "settings": {
+              "projection": "permit_review"
+            }
+          },
+          "venue": {
+            "group": "revision",
+            "field": "venue",
+            "provider": "breg.events",
+            "operation": "read",
+            "settings": {
+              "projection": "permit_review"
+            }
+          },
+          "day": {
+            "group": "revision",
+            "field": "day",
+            "provider": "breg.events",
+            "operation": "read",
+            "settings": {
+              "projection": "permit_review"
+            }
+          },
+          "band": {
+            "group": "classification",
+            "field": "band",
+            "decision": "fee_band",
+            "inputs": {
+              "level": {
+                "group": "revision",
+                "field": "socialLevel",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review"
+                }
+              }
+            }
+          }
+        },
+        "settings": {
+          "policy": "street_event"
+        },
+        "initiator": {
+          "group": "revision",
+          "field": "initiator",
+          "provider": "breg.events",
+          "operation": "read",
+          "settings": {
+            "projection": "permit_review"
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

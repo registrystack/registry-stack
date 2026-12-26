@@ -1,0 +1,22 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "issuance",
+  "input": {
+    "level": 3
+  },
+  "responses": {},
+  "expect": {
+    "rule": {
+      "fee": "standard"
+    },
+    "values": {
+      "fee.band": "higher"
+    },
+    "calls": [],
+    "end": "quoted",
+    "output": {
+      "band": "higher"
+    }
+  }
+}

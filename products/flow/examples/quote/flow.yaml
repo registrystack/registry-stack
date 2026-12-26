@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: quote, version: "1"}
+processes:
+  quote:
+    file: processes/quote.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+decisions: [decisions/fee_band.dmn]

@@ -1,0 +1,107 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:permits"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Application submitted"/>
+  <process id="permit_issue" isExecutable="true">
+    <startEvent id="start" name="Application received">
+      <extensionElements><flow:event ref="register.application_submitted" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read" name="Read submitted application">
+      <extensionElements>
+        <flow:call ref="register.read" projection="permit_review">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="submitted" gatewayDirection="Diverging"/>
+    <businessRuleTask id="fee" name="Determine fee band">
+      <extensionElements>
+        <flow:decision ref="fee_band">
+          <flow:input name="level" from="read.socialLevel"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="rate" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="known" gatewayDirection="Converging"/>
+    <userTask id="review" name="Review application">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="street_event">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+          <flow:input name="band" from="fee.band"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <serviceTask id="issue" name="Register permit">
+      <extensionElements>
+        <flow:call ref="register.action" action="issue_permit">
+          <flow:input name="application" from="read.application"/>
+          <flow:input name="approval" from="review.receipt"/>
+          <flow:input name="band" from="fee.band"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="registration" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="replaced" gatewayDirection="Converging"/>
+    <endEvent id="application_changed" name="Application changed"/>
+    <endEvent id="needs_information" name="Needs information"/>
+    <endEvent id="unlisted" name="No listed rate"/>
+    <endEvent id="refused" name="Refused">
+      <extensionElements><flow:output name="reason" from="review.publicReason"/></extensionElements>
+    </endEvent>
+    <endEvent id="issued" name="Issued">
+      <extensionElements><flow:output name="permit" from="issue.permit"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="s1" sourceRef="read" targetRef="submitted"/>
+    <sequenceFlow id="current" sourceRef="submitted" targetRef="fee">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "current"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s2" sourceRef="fee" targetRef="rate"/>
+    <sequenceFlow id="s3" sourceRef="rate" targetRef="needs_information">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "missing"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="rate" targetRef="unlisted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "unlisted"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s5" sourceRef="rate" targetRef="known">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "lower"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s6" sourceRef="rate" targetRef="known">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "higher"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s7" sourceRef="known" targetRef="review"/>
+    <sequenceFlow id="s9" sourceRef="review" targetRef="result"/>
+    <sequenceFlow id="s10" sourceRef="result" targetRef="issue">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s11" sourceRef="result" targetRef="refused">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_while_waiting" sourceRef="result" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s12" sourceRef="issue" targetRef="registration"/>
+    <sequenceFlow id="committed" sourceRef="registration" targetRef="issued">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "committed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
+    <boundaryEvent id="limit" attachedToRef="review" cancelActivity="true">
+      <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <endEvent id="timed_out" name="Timed out"/>
+    <sequenceFlow id="s8" sourceRef="limit" targetRef="timed_out"/>
+  </process>
+</definitions>
