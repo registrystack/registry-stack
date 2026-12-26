@@ -40,8 +40,12 @@ def proxy(origin, mutation_path, observe_only):
     requests = []
     handler = instance.server.RequestHandlerClass
     forward = handler.forward
+    available = True
 
     def observed(self):
+        if not available:
+            self.send_error(503)
+            return
         length = int(self.headers.get("Content-Length", "0"))
         assert 0 <= length <= 131_072
         body = self.rfile.read(length)
@@ -61,6 +65,9 @@ def proxy(origin, mutation_path, observe_only):
         for command in sys.stdin:
             if command.strip() == "observations":
                 print(json.dumps({"commands": instance.commands, "requests": requests}), flush=True)
+            elif command.strip() in ("up", "down"):
+                available = command.strip() == "up"
+                print(command.strip(), flush=True)
             elif command.strip() == "close":
                 break
             else:

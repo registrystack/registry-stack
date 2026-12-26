@@ -1081,6 +1081,68 @@ impl AdapterSet for AnswersInOrder {
     }
 }
 
+/// The request arrived, the first repeat found the receiver down, and the
+/// pause outlasted the hour. A later repeat must never reach the receiver.
+#[tokio::test]
+async fn an_outage_during_a_repeat_cannot_restart_the_hour() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use registry_coordinator::protocol::SubmitFailure;
+    use sent_record::{replace_sent_record, sent_record};
+    for (operation, code, delay) in [
+        ("breg.start-proposal/v1", "transport-unavailable", None),
+        ("breg.start-proposal/v1", "rate-limited", Some(120)),
+        ("breg.submit-proposal/v1", "rate-limited", Some(120)),
+    ] {
+        let (project, input) = project_that_sends(operation);
+        let h = Harness::load(project.path()).await;
+        let run = h.admit_with(input).await;
+        let retry_after = delay.map(Duration::from_secs);
+        let down = if operation == "breg.submit-proposal/v1" {
+            CallOutcome::SubmitFailed(SubmitFailure::Retryable {
+                code: code.into(),
+                retry_after,
+            })
+        } else {
+            CallOutcome::Retryable {
+                code: code.into(),
+                retry_after,
+            }
+        };
+        let adapter = Arc::new(AnswersInOrder(Mutex::new(vec![
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            down,
+        ])));
+        let worker = Worker::new(h.store.clone(), adapter.clone());
+        assert!(worker.tick().await.unwrap());
+        h.make_retry_due(run).await;
+        let before = Utc::now();
+        assert!(worker.tick().await.unwrap());
+        let waiting = h.store.status(run).await.unwrap();
+        assert_eq!(waiting.state, "running", "{operation} {code}");
+        assert!(waiting.uncertain);
+        assert_eq!(waiting.failure_code.as_deref(), Some(code));
+        assert!(
+            waiting.next_due_at.unwrap() >= before + TimeDelta::seconds(delay.unwrap_or(30) as i64)
+        );
+        let client = h.client().await;
+        let mut mark = sent_record(&client, &h.namespace, run, "send")
+            .await
+            .unwrap();
+        let first: DateTime<Utc> = serde_json::from_value(mark["firstSentAt"].clone()).unwrap();
+        mark["firstSentAt"] = json!(first - TimeDelta::hours(1));
+        replace_sent_record(&client, &h.namespace, run, "send", &mark).await;
+        h.make_retry_due(run).await;
+        assert!(worker.tick().await.unwrap());
+        let held = h.store.status(run).await.unwrap();
+        assert_eq!(held.state, "attention");
+        assert!(held.uncertain);
+        assert_eq!(held.failure_code.as_deref(), Some("repeat-too-late"));
+        assert!(adapter.0.lock().unwrap().is_empty());
+    }
+}
+
 /// A lost response schedules a repeat. The limit belongs to the first mark,
 /// even if a long pause took no attempts. An old mark gives no permission.
 #[tokio::test]
@@ -1089,6 +1151,7 @@ async fn a_register_command_goes_again_only_within_the_first_hour() {
     use sent_record::{replace_sent_record, sent_record};
     for (change, held, sends) in [
         ("same", "refused-after-doubt", 2),
+        ("sign-in", "credential-unavailable", 2),
         ("late", "repeat-too-late", 1),
         ("near deadline", "deadline-reached", 1),
         ("old", "repeat-too-late", 1),
@@ -1103,8 +1166,15 @@ async fn a_register_command_goes_again_only_within_the_first_hour() {
             CallOutcome::Uncertain {
                 code: "attempt-timeout".into(),
             },
-            CallOutcome::Refused {
-                code: "product-refused".into(),
+            if change == "sign-in" {
+                CallOutcome::Retryable {
+                    code: "credential-unavailable".into(),
+                    retry_after: None,
+                }
+            } else {
+                CallOutcome::Refused {
+                    code: "product-refused".into(),
+                }
             },
         ])));
         let worker = Worker::new(h.store.clone(), adapter.clone());
@@ -1123,7 +1193,7 @@ async fn a_register_command_goes_again_only_within_the_first_hour() {
             json!(first + TimeDelta::hours(1))
         );
         match change {
-            "same" => {}
+            "same" | "sign-in" => {}
             "late" => mark["firstSentAt"] = json!(first - TimeDelta::hours(1)),
             "near deadline" => {
                 client.execute(

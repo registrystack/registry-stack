@@ -391,7 +391,7 @@ The oldest and the newest waiting step take turns, so a correct new case does no
 The pause ends by itself with the first clear answer, and all cases go on. After the service is back, this takes at most 5 minutes and one call. A restart of Coordinator also ends the pause. There is nothing to set.
 
 - **What you see**: `coordinator_connection_paused` is 1 for the connection, `coordinatorctl doctor` shows `paused: true` there, and the service log has one line at the start and one at the end. The cases stay `running`, and their `nextDueAt` is in the past. A case that you sent again with `retry-same` shows `attention` until it goes out.
-- **What happens to the cases that wait**: they use no attempt, and most of them were not sent. A case with `uncertain: true` was sent before and waits for its repeat. `coordinatorctl list --current --uncertain true` shows these cases.
+- **What happens to the cases that wait**: they use no attempt, and most of them were not sent. A case with `uncertain: true` may already have reached the service. Check `coordinatorctl list --current --uncertain true` to see which cases are still running and which need you. A refusal or a failed sign-in during a BReg or Casework repeat can stop the case early.
   - Do not start a case with `uncertain: true` again as a new case. A new case has a new key, so the service can do the work twice. If you cancel it, it waits in `attention` for a person.
   - The run deadline goes on. A case that was not sent can end as `expired`. A case in doubt is [held for you before its limit](#held-before-the-limit), so that you can still send it again.
 - **When to intervene.** Check a command in doubt once no automatic repeat is left. Coordinator can repeat [five BReg and Casework commands](#lost-answers-from-breg-or-casework), a [review withdrawal](#unconfirmed-withdrawals) or a command to a service with [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands).
@@ -1443,7 +1443,12 @@ The product can return the original result or, if nothing arrived, do the work u
 For a Proposal cancellation, Coordinator first reads the Proposal. If it is already cancelled, the read settles the step.
 If the first send did not record the caller's issuer and subject, the command waits for a person. The same applies if an earlier version marked the command without recording a repeat limit.
 
+If the receiver is still down (`transport-unavailable`) or asks Coordinator to slow down (`rate-limited`), the command stays in doubt and can try again within the same limits.
+Automatic repeats stop early if the receiver refuses the request, sign-in fails (`credential-unavailable` or `credential-refused`), the caller changes, or the next attempt cannot finish before the run deadline.
+Cancellation stops the repeats too. A restore hold blocks dispatch until you check the affected runs.
+
 - Use `coordinatorctl inspect` to see the attempt, `nextDueAt` and the time limit in `recovery.repeatableUntil`.
+  An `attempt` above 1 tells you the worker tried the step again. Run history can group several attempts in one entry. Check the audit journal for individual sends.
   The first repeat waits at least 30 seconds. Later delays vary and can reach five minutes. A step has ten attempts in all.
   Even with a [paused connection](#a-service-that-is-down), an automatic repeat must fit within one hour of the first send and before the run deadline.
   `coordinatorctl doctor` shows `3600` in `automaticRepeatSeconds` on BReg connections and Casework review producer connections. This limit is fixed.
@@ -1458,7 +1463,8 @@ If the first send did not record the caller's issuer and subject, the command wa
     crates/registry-coordinator/src/store/sent.rs repeatable_until,
     crates/registry-coordinator/tests/worker_kill.rs a_killed_action_with_a_known_caller_goes_again_with_the_same_key,
     crates/registry-coordinator/tests/read_lease_recovery.rs a_lapse_repeats_only_the_five_product_commands_and_a_withdrawal,
-    a_register_command_goes_again_only_within_the_first_hour. */}
+    a_register_command_goes_again_only_within_the_first_hour, an_outage_during_a_repeat_cannot_restart_the_hour,
+    crates/registry-coordinator/tests/breg_action_native.rs worker_reconstruction_recovers_notice_after_one_real_breg_action. */}
 
 ### BReg, Casework, and Payment recovery
 

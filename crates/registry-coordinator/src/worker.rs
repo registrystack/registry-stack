@@ -385,6 +385,8 @@ fn repeat_withdrawal(result: CallOutcome, uncertain: bool) -> CallOutcome {
 }
 
 /// A product command can go again after a timeout or a lost connection.
+/// Once in doubt it also waits out an outage or a rate limit, even when
+/// the register is down during the binding check before the next mark.
 /// A service with a declaration also covers a busy service or a Transform
 /// that found no result (`no_result`). After an unclear attempt a definite
 /// failure settles nothing, so the command never takes the route of a failure.
@@ -413,12 +415,22 @@ fn repeat_command(
         CallOutcome::Retryable { code, retry_after } if !product && job.job.uncertain => {
             (code, retry_after)
         }
+        CallOutcome::Retryable { code, retry_after }
+        | CallOutcome::SubmitFailed(SubmitFailure::Retryable { code, retry_after })
+            if product
+                && job.job.uncertain
+                && matches!(code.as_str(), "transport-unavailable" | "rate-limited") =>
+        {
+            (code, retry_after)
+        }
         result => return result,
     };
     let pause = job.job.pause_before_repeat();
     let retry_after = Some(retry_after.map_or(pause, |asked| asked.max(pause)));
     let until = if product {
-        let Some(until) = repeatable_until else {
+        let Some(until) =
+            repeatable_until.or_else(|| job.job.product_repeat_until.map(SystemTime::from))
+        else {
             return CallOutcome::Uncertain { code };
         };
         Some(
@@ -1979,6 +1991,9 @@ impl Worker {
                                 *retry_after,
                             )
                     );
+                // Scheduling another submit must not lose the accepted draft
+                // when repeat_command turns the failure into an uncertain retry.
+                let draft_accepted = matches!(result, CallOutcome::SubmitFailed(_));
                 let result = if withdraws {
                     repeat_withdrawal(result, job.job.uncertain)
                 } else if let Some(window) = job.job.repeat {
@@ -2002,6 +2017,7 @@ impl Worker {
                     job.job.uncertain,
                     exhausted,
                 );
+                sent.detail.draft_accepted |= draft_accepted;
                 sent.detail.revision_read = revision_read;
                 sent.detail.marked_not_sent = marked_not_sent;
                 Ok(sent)

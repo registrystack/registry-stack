@@ -246,6 +246,7 @@ It stays held when `registry-compact` restarts it after a failure.
 | Evidence without `credentialStatus`, Discovery, Adapter | Not held, and refused by name, because they send nothing on their own. An Adapter with declared writes still erases the stored answers that have expired. |
 
 A product that you do not name starts as usual, so name every product whose database you restored.
+Stop every Coordinator that calls BReg or Casework before restoring that product, then [restart Coordinator with its restore hold](../coordinator/#back-up-and-restore) even if its own database is intact.
 `registry-compact` cannot see that a database is old.
 Beside a hold, the log also warns `NOT HELD` with the names of the served products that still send on their own.
 `--inspect` lists them in `sendingBesideHold` before you start.
