@@ -470,6 +470,55 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
 }
 
 #[test]
+fn service_check_and_plan_resolve_flow_projects_without_a_registry() {
+    let fixture = Fixture::new();
+    let declaration = r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: renewal}
+products:
+  flow:
+    projects:
+      quotes: {path: fees}
+roles:
+  intake:
+    actorKind: service
+    accessProfiles: {flow: [submit]}
+functions:
+  renew:
+    callers: {machine: {roles: [intake]}}
+"#;
+    let source = fixture.root.join("service.yaml");
+    fs::write(&source, declaration).unwrap();
+    let project = fixture.root.join("fees");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("flow.yaml"), "").unwrap();
+    let output = fixture.check(&["--deny-warnings"]);
+    assert!(output.status.success(), "{output:?}");
+    let plan = fixture.plan("service.yaml", &[]);
+    assert_eq!(
+        plan["products"],
+        json!([{"id":"quotes","project":project,"product":"flow"}])
+    );
+    assert_eq!(
+        plan["roles"]["intake"]["accessProfiles"],
+        json!({"flow":["submit"]})
+    );
+    assert!(plan.get("clientArguments").is_none());
+    assert_eq!(fs::read_to_string(&source).unwrap(), declaration);
+
+    fs::write(
+        &source,
+        declaration.replace("actorKind: service", "actorKind: human"),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.check(&[]),
+        "rstack.service.function-role-kind",
+        "/functions/renew/callers/machine/roles/0",
+    );
+}
+
+#[test]
 fn checks_a_service_offline_with_a_configuration_report() {
     let fixture = Fixture::new();
     // A function any signed-in person may call is a warning. It never
