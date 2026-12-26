@@ -28,3 +28,6 @@ pub struct PermitInstallation {
 
 pub mod installation;
 pub mod permit;
+
+mod bootstrap;
+pub use bootstrap::run;

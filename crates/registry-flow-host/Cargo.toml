@@ -43,3 +43,7 @@ schemars = { version = "1", optional = true }
 
 [features]
 schema = ["dep:schemars", "registry-platform-config/schema", "registry-platform-yaml/schema", "registry-review-protocol/schema"]
+
+[[bin]]
+name = "flow-host"
+path = "src/main.rs"

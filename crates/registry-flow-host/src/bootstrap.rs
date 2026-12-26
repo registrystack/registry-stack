@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Compose an immutable runtime with operator-controlled product connections.
+//! Each plan (including an older, still runnable plan) gets its own adapter
+//! set. Neither the process nor an event supplies a URL, role or token.
+
+use crate::{
+    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE},
+    NotificationInstallation, PermitInstallation, ProductOwner,
+};
+use async_trait::async_trait;
+use registry_flow::{
+    cli::{run_loaded, Cli, Operation},
+    runtime::{Providers, Runtime},
+    Acceptance, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation, Owner,
+    Plan, Result,
+};
+use registry_flow_core::Activity;
+use registry_platform_config::{self as cfg, SecretReference, SecretResolver};
+use registry_platform_hooks::{DeliveryKey, DeliveryKeys};
+use registry_platform_httputil::{
+    client::{BearerToken, TokenError, TokenProvider},
+    PeerPolicy,
+};
+use registry_platform_posture::{declared, DeclaredPosture};
+use registry_platform_yaml::LocalId;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+
+struct Credential {
+    resolver: Arc<SecretResolver>,
+    reference: SecretReference,
+}
+
+#[async_trait]
+impl TokenProvider for Credential {
+    async fn bearer_token(&self) -> std::result::Result<BearerToken, TokenError> {
+        let secret = self
+            .resolver
+            .resolve_reference(&self.reference)
+            .map_err(|_| TokenError::Unavailable)?;
+        BearerToken::new(
+            std::str::from_utf8(secret.expose_secret()).map_err(|_| TokenError::Unavailable)?,
+        )
+    }
+}
+
+fn key(resolver: &SecretResolver, reference: &SecretReference) -> Result<DeliveryKey> {
+    let value = resolver
+        .resolve_binary_reference(reference)
+        .map_err(|_| Error::Unavailable)?;
+    DeliveryKey::new(value.expose_secret()).map_err(|_| Error::Invalid)
+}
+
+impl Hook {
+    fn source(&self, resolver: &SecretResolver) -> Result<HookSource> {
+        let keys = DeliveryKeys::new(
+            key(resolver, &self.hmac_sha256_key_ref)?,
+            self.previous_hmac_sha256_key_ref
+                .as_ref()
+                .map(|r| key(resolver, r))
+                .transpose()?,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let subject = match &self.action_id {
+            None => HookSubject::Record,
+            Some(id) => HookSubject::Proposal {
+                action_id: id.to_string(),
+            },
+        };
+        let mut projection = BTreeMap::new();
+        for (field, source) in &self.projection {
+            let selection = match source.as_str() {
+                "id" => HookField::Id,
+                "reference" => HookField::Reference,
+                "revision" => HookField::Revision,
+                other => {
+                    let data = other
+                        .strip_prefix("data.")
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                        })
+                        .ok_or(Error::Invalid)?;
+                    HookField::Data(data.to_owned())
+                }
+            };
+            projection.insert(field.to_string(), selection);
+        }
+        Ok(HookSource {
+            subject,
+            keys,
+            source: self.source.to_string(),
+            event_type: self.event_type.to_string(),
+            schema: self.schema.to_string(),
+            replay_seconds: i64::from(self.replay_seconds.get()),
+            object_type: self.object_type.to_string(),
+            projection,
+        })
+    }
+}
+
+struct Site {
+    path: PathBuf,
+    posture: DeclaredPosture,
+    revision: String,
+    config: Installation,
+    resolver: Arc<SecretResolver>,
+}
+
+impl Site {
+    fn load(path: &Path, posture: DeclaredPosture) -> Result<Self> {
+        let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
+            .require_trusted_ownership()
+            .load::<Installation>(path)
+            .map_err(|_| Error::Invalid)?;
+        let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
+        let providers = &loaded.config.secret_providers;
+        providers.check().map_err(|_| Error::Invalid)?;
+        let resolver = Arc::new(
+            providers
+                .resolver(Some(witness))
+                .map_err(|_| Error::Invalid)?,
+        );
+        Ok(Self {
+            path: path.to_owned(),
+            posture,
+            revision: loaded.effective_digest,
+            config: loaded.config,
+            resolver,
+        })
+    }
+
+    fn providers(&self, owner: Arc<dyn Owner>) -> Result<Providers> {
+        let mut digests = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        let mut hooks = BTreeMap::new();
+        for (alias, provider) in &self.config.providers {
+            let raw = self
+                .resolver
+                .resolve_public_document_reference(&provider.contract_ref)
+                .map_err(|_| Error::Unavailable)?;
+            let export = decode_export(
+                raw.expose_secret(),
+                provider.id.as_str(),
+                provider.expected_digest.as_str(),
+            )?;
+            if digests
+                .insert(
+                    export.provider.clone(),
+                    provider.expected_digest.to_string(),
+                )
+                .is_some()
+            {
+                return Err(Error::Incompatible);
+            }
+            for (name, grant) in &provider.operations {
+                self.config
+                    .secret_providers
+                    .check_reference("tokenRef", grant.token_ref.as_str())
+                    .map_err(|_| Error::Invalid)?;
+                let binding = provider.binding(name.as_str(), &export)?;
+                bindings.insert(format!("{alias}.{name}"), binding);
+            }
+        }
+        for (id, hook) in &self.config.hooks {
+            hooks.insert(id.to_string(), hook.source(&self.resolver)?);
+        }
+        Ok(Providers {
+            owner,
+            bindings,
+            hooks,
+            digests,
+            revision: self.revision.clone(),
+        })
+    }
+
+    fn provider(&self, alias: &str) -> Result<&Provider> {
+        self.config
+            .providers
+            .get(&LocalId::new(alias).map_err(|_| Error::Invalid)?)
+            .ok_or(Error::Incompatible)
+    }
+
+    fn grant(&self, operation: &str) -> Result<&Grant> {
+        let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
+        self.provider(alias)?
+            .operations
+            .get(&LocalId::new(name).map_err(|_| Error::Invalid)?)
+            .ok_or(Error::Denied)
+    }
+
+    fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
+        Ok(Arc::new(Credential {
+            resolver: self.resolver.clone(),
+            reference: self.grant(operation)?.token_ref.clone(),
+        }))
+    }
+
+    fn endpoint(&self, alias: &str) -> Result<url::Url> {
+        let url = self
+            .provider(alias)?
+            .endpoint
+            .as_ref()
+            .ok_or(Error::Incompatible)?
+            .to_url();
+        if url.query().is_some()
+            || url.fragment().is_some()
+            || !matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+                && !matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+        {
+            return Err(Error::Denied);
+        }
+        Ok(url)
+    }
+
+    fn bind(&self, runtime: &Runtime) -> Result<ProductOwner> {
+        let package = runtime.plan.package();
+        let checked = runtime.plan.checked();
+        self.config
+            .validate_plan(checked, runtime.service_roles())?;
+        let mut owner = ProductOwner::new(package, &package.binding_revision()?)?;
+        for (operation, binding) in &package.bindings {
+            let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
+            let contract = checked.contracts.get(alias).ok_or(Error::Incompatible)?;
+            let variants = contract.operations.get(name).ok_or(Error::Incompatible)?;
+            if variants
+                .iter()
+                .all(|op| op.activity == Activity::NotifyASystem)
+            {
+                owner.install_notification(
+                    operation,
+                    NotificationInstallation {
+                        endpoint: self.endpoint(alias)?,
+                        destination: binding.destination.clone(),
+                        version: contract.version.parse().map_err(|_| Error::Invalid)?,
+                        business_uniqueness: binding.business_uniqueness,
+                        token: self.token(operation)?,
+                    },
+                )?;
+            }
+        }
+        if let Some(c) = &self.config.permit {
+            if checked.contracts.get("offices").is_none_or(|office| {
+                office.operations.get("review").is_none_or(|ops| {
+                    !ops.iter()
+                        .any(|op| op.settings.get("policy") == Some(&c.policy.id))
+                })
+            }) {
+                return Err(Error::Incompatible);
+            }
+            owner.install_permit(
+                PermitInstallation {
+                    register_url: self.endpoint("register")?,
+                    office_url: self.endpoint("offices")?,
+                    read_profile: self.grant("register.read")?.profile.to_string(),
+                    issue_profile: self.grant("register.action")?.profile.to_string(),
+                    producer_profile: self.grant("offices.review")?.profile.to_string(),
+                    source: c.source.to_string(),
+                    producer_id: c.producer_id.to_string(),
+                    record_type: c.record_type.to_string(),
+                    record_route: c.record_route.to_string(),
+                    policy: c.policy.clone(),
+                    initiator_issuer: c.initiator_issuer.to_string(),
+                    initiator_claim: c.initiator_claim.to_string(),
+                    read_token: self.token("register.read")?,
+                    issue_token: self.token("register.action")?,
+                    office_token: self.token("offices.review")?,
+                },
+                PeerPolicy::from_posture(self.posture.posture),
+            )?;
+        }
+        owner.validate()?;
+        Ok(owner)
+    }
+
+    fn still_installed(&self, request: &Invocation) -> bool {
+        // A removed grant, revised connection, or replaced provider document
+        // suspends dispatch and recovery. Token rotation is independent.
+        let Some((alias, _)) = request.operation.split_once('.') else {
+            return false;
+        };
+        let Ok(provider) = self.provider(alias) else {
+            return false;
+        };
+        cfg::RuntimeConfigLoader::new(ENVELOPE, self.posture)
+            .require_trusted_ownership()
+            .load::<Installation>(&self.path)
+            .is_ok_and(|current| current.effective_digest == self.revision)
+            && self
+                .resolver
+                .resolve_public_document_reference(&provider.contract_ref)
+                .is_ok_and(|bytes| {
+                    cfg::sha256_uri(bytes.expose_secret()) == provider.expected_digest.as_str()
+                })
+    }
+}
+
+struct Dispatch {
+    site: Site,
+    by_revision: OnceLock<BTreeMap<String, ProductOwner>>,
+}
+impl Dispatch {
+    fn owner(&self, request: &Invocation) -> Option<&ProductOwner> {
+        let owner = self.by_revision.get()?.get(&request.binding_revision)?;
+        self.site.still_installed(request).then_some(owner)
+    }
+}
+
+#[async_trait]
+impl Owner for Dispatch {
+    async fn permits(&self, request: &Invocation) -> bool {
+        match self.owner(request) {
+            Some(owner) => owner.permits(request).await,
+            None => false,
+        }
+    }
+
+    async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+        self.owner(request)
+            .ok_or(Error::Denied)?
+            .prepare(request)
+            .await
+    }
+
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        match self.owner(request) {
+            Some(owner) => owner.observe(request, mode, accepted).await,
+            None => Observation::Denied,
+        }
+    }
+}
+
+pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
+    let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
+    let dispatch = Arc::new(Dispatch {
+        site: Site::load(installation, posture)?,
+        by_revision: OnceLock::new(),
+    });
+    let load = |path: &Path| {
+        Runtime::load(
+            path,
+            cli.posture.as_deref(),
+            dispatch.site.providers(dispatch.clone())?,
+        )
+    };
+    let runtime = load(&cli.runtime)?;
+    let mut owners = BTreeMap::new();
+    owners.insert(
+        runtime.plan.package().binding_revision()?,
+        dispatch.site.bind(&runtime)?,
+    );
+    let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
+    if let Operation::Serve { prior } = &mut cli.command {
+        for path in std::mem::take(prior) {
+            let prior = load(&path)?;
+            // Prior sources still need today's authority. Never route a
+            // pending invocation to a newly configured destination.
+            dispatch
+                .site
+                .config
+                .validate_plan(prior.plan.checked(), runtime.service_roles())?;
+            let revision = prior.plan.package().binding_revision()?;
+            if owners
+                .insert(revision, dispatch.site.bind(&prior)?)
+                .is_some()
+            {
+                return Err(Error::Incompatible);
+            }
+            previous.push(prior.plan);
+        }
+    }
+    dispatch
+        .by_revision
+        .set(owners)
+        .map_err(|_| Error::Invalid)?;
+    run_loaded(cli.command, runtime, previous).await
+}
