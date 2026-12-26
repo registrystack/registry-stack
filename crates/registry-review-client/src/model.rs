@@ -1,6 +1,6 @@
 use registry_platform_httputil::client::BearerToken;
 use registry_review_protocol::{
-    ReviewAsk, ReviewAskFeedPage, ReviewResult, ReviewResultFeedPage, ReviewResultLookup,
+    ReviewAsk, ReviewAskFeedPage, ReviewResultFeedPage, ReviewResultLookup,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -85,14 +85,14 @@ impl std::fmt::Debug for ReviewResultObservation {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ReviewResultResponse {
-    Available(Box<ReviewComplete<ReviewResult>>),
+pub enum ReviewResultResponse<R = registry_review_protocol::ReviewResult> {
+    Available(Box<ReviewComplete<R>>),
     Pending { trace_id: String },
     ConcealedOrUnknown { trace_id: String },
     Expired { trace_id: String },
 }
 
-impl ReviewResultResponse {
+impl<R> ReviewResultResponse<R> {
     #[must_use]
     pub fn lookup(&self) -> ReviewResultLookup {
         match self {

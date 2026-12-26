@@ -1,4 +1,10 @@
 use crate::PeerPolicy;
+use crate::TimedReviewResultResponse;
+use registry_review_protocol::{
+    review_expiry_path, timed_submission_digest, TimedReviewCancelResponse,
+    TimedReviewCreateRequest, TimedReviewRequestAccepted, TimedReviewResult,
+    TimedReviewResultStatus, TIMED_REVIEW_REQUESTS_PATH,
+};
 use std::fmt;
 use std::time::Duration;
 
@@ -106,6 +112,21 @@ struct ReviewRequestAcceptedWire {
     submission_digest: SubmissionDigest,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TimedReviewRequestAcceptedWire {
+    accepted: ResponseObject<ReviewRequestAcceptedWire>,
+    created_at: String,
+    due_at: String,
+}
+
+impl ClientResponse for TimedReviewRequestAccepted {
+    type Wire = TimedReviewRequestAcceptedWire;
+    fn from_wire(wire: Self::Wire) -> Result<Self, serde_json::Error> {
+        validate_wire(wire)
+    }
+}
+
 impl ClientResponse for ReviewRequestAccepted {
     type Wire = ReviewRequestAcceptedWire;
 
@@ -158,8 +179,7 @@ struct ReviewResultWire {
     subject: ResponseObject<SubjectBindingWire>,
     policy: ResponseObject<PolicyBindingWire>,
     submission_digest: SubmissionDigest,
-    #[serde(deserialize_with = "deserialize_string_enum")]
-    status: ReviewResultStatus,
+    status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +194,7 @@ struct ReviewResultWire {
     available_until: String,
 }
 
-impl ClientResponse for ReviewResult {
+impl<S: DeserializeOwned> ClientResponse for ReviewResult<S> {
     type Wire = ReviewResultWire;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, serde_json::Error> {
@@ -316,7 +336,7 @@ enum ReviewCancelResponseWire {
     },
 }
 
-impl ClientResponse for ReviewCancelResponse {
+impl<S: DeserializeOwned> ClientResponse for ReviewCancelResponse<S> {
     type Wire = ReviewCancelResponseWire;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, serde_json::Error> {
@@ -446,28 +466,14 @@ impl ReviewClient {
         request
             .check()
             .map_err(|_| ReviewClientError::invalid_request("the review request is invalid"))?;
-        validate_idempotency_key(idempotency_key)?;
-        let key = HeaderValue::from_str(idempotency_key)
-            .map_err(|_| ReviewClientError::invalid_request("the idempotency key is invalid"))?;
-        let url = self.url_from_constant(REVIEW_REQUESTS_PATH)?;
-        let outgoing = self
-            .authorized(self.http.post(url).json(request), &auth)?
-            .header(HeaderName::from_static(IDEMPOTENCY_KEY_HEADER), key);
-        let response = self.send(outgoing).await?;
-        let status = response.status();
-        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
-            return Err(self.problem_or_status(response, None).await);
-        }
-        let trace_id = response_trace(status, response.headers())?;
-        if !exact_media_type(response.headers(), JSON_MEDIA_TYPE) {
-            return Err(protocol(
-                status,
-                ReviewProtocolFailure::MediaType,
-                Some(trace_id),
-            ));
-        }
-        let producer = accepted_producer(response.headers(), status, &trace_id)?;
-        let value: ReviewRequestAccepted = self.read_json(response, status, &trace_id).await?;
+        let (value, status, trace_id, producer) = self
+            .send_create::<ReviewRequestAccepted>(
+                auth,
+                idempotency_key,
+                REVIEW_REQUESTS_PATH,
+                request,
+            )
+            .await?;
         check_accepted(&value, &request.policy, &request.subject, &trace_id, status)?;
         if let (Some(expected), Some(actual)) = (expected_producer, producer) {
             if expected != actual {
@@ -505,6 +511,86 @@ impl ReviewClient {
         }
         let complete = ReviewComplete { value, trace_id };
         Ok(complete)
+    }
+
+    async fn send_create<T: ClientResponse>(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        path: &str,
+        request: &impl Serialize,
+    ) -> Result<(T, StatusCode, String, Option<String>), ReviewClientError> {
+        validate_idempotency_key(idempotency_key)?;
+        let key = HeaderValue::from_str(idempotency_key)
+            .map_err(|_| ReviewClientError::invalid_request("the idempotency key is invalid"))?;
+        let url = self.url_from_constant(path)?;
+        let outgoing = self
+            .authorized(self.http.post(url).json(request), &auth)?
+            .header(HeaderName::from_static(IDEMPOTENCY_KEY_HEADER), key);
+        let response = self.send(outgoing).await?;
+        let status = response.status();
+        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
+            return Err(self.problem_or_status(response, None).await);
+        }
+        let trace_id = response_trace(status, response.headers())?;
+        if !exact_media_type(response.headers(), JSON_MEDIA_TYPE) {
+            return Err(protocol(
+                status,
+                ReviewProtocolFailure::MediaType,
+                Some(trace_id),
+            ));
+        }
+        let producer = accepted_producer(response.headers(), status, &trace_id)?;
+        let value = self.read_json(response, status, &trace_id).await?;
+        Ok((value, status, trace_id, producer))
+    }
+
+    /// The provider must identify the admitted producer and return the exact
+    /// accepted interval. A legacy acceptance cannot silently omit the guard.
+    pub async fn create_or_recover_timed_request(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &SubmissionDigest,
+    ) -> Result<ReviewComplete<TimedReviewRequestAccepted>, ReviewClientError> {
+        request.check().map_err(|_| {
+            ReviewClientError::invalid_request("the timed review request is invalid")
+        })?;
+        let (value, status, trace_id, producer) = self
+            .send_create::<TimedReviewRequestAccepted>(
+                auth,
+                idempotency_key,
+                TIMED_REVIEW_REQUESTS_PATH,
+                request,
+            )
+            .await?;
+        check_accepted(
+            &value.accepted,
+            &request.request.policy,
+            &request.request.subject,
+            &trace_id,
+            status,
+        )?;
+        let producer = producer.ok_or_else(|| {
+            protocol(
+                status,
+                ReviewProtocolFailure::ProducerIdentity,
+                Some(trace_id.clone()),
+            )
+        })?;
+        if value.check_duration(request.expires_after_seconds).is_err()
+            || value.accepted.submission_digest != *expected_submission_digest
+            || timed_submission_digest(&producer, &request.request.subject.source, request).as_ref()
+                != Ok(expected_submission_digest)
+        {
+            return Err(protocol(
+                status,
+                ReviewProtocolFailure::Body,
+                Some(trace_id),
+            ));
+        }
+        Ok(ReviewComplete { value, trace_id })
     }
 
     pub async fn request(
@@ -571,35 +657,74 @@ impl ReviewClient {
         expected: &ReviewRequestAccepted,
     ) -> crate::ReviewResultObservation {
         let mut retry_after = registry_platform_httputil::client::RetryAfter::Absent;
-        let outcome = self.result_exchange(auth, expected, &mut retry_after).await;
+        let outcome = async {
+            check_expected_request(expected)?;
+            let url = self.url_from_constant(&review_result_path(expected.request_id))?;
+            let request = self.authorized(self.http.get(url), &auth)?;
+            self.result_exchange(request, expected, &mut retry_after)
+                .await
+        }
+        .await;
         crate::ReviewResultObservation {
             outcome,
             retry_after,
         }
     }
 
-    async fn result_exchange(
+    /// Read only, without asking the provider to settle a deadline.
+    pub async fn timed_result(
         &self,
         auth: ReviewAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+    ) -> Result<TimedReviewResultResponse, ReviewClientError> {
+        let url = self.url_from_constant(&review_result_path(expected.accepted.request_id))?;
+        self.timed_exchange(auth, self.http.get(url), expected)
+            .await
+    }
+
+    /// The accepted binding is the stable identity for this idempotent
+    /// operation. A pending answer grants no evidence of closure.
+    pub async fn settle_expiry(
+        &self,
+        auth: ReviewAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+    ) -> Result<TimedReviewResultResponse, ReviewClientError> {
+        let url = self.url_from_constant(&review_expiry_path(expected.accepted.request_id))?;
+        self.timed_exchange(auth, self.http.post(url).json(expected), expected)
+            .await
+    }
+
+    async fn timed_exchange(
+        &self,
+        auth: ReviewAuth<'_>,
+        request: RequestBuilder,
+        expected: &TimedReviewRequestAccepted,
+    ) -> Result<TimedReviewResultResponse, ReviewClientError> {
+        expected.check().map_err(|_| {
+            ReviewClientError::invalid_request("the timed review binding is invalid")
+        })?;
+        let mut retry_after = registry_platform_httputil::client::RetryAfter::Absent;
+        let reply: TimedReviewResultResponse = self
+            .result_exchange(
+                self.authorized(request, &auth)?,
+                &expected.accepted,
+                &mut retry_after,
+            )
+            .await?;
+        if let ReviewResultResponse::Available(result) = &reply {
+            check_timed_result(&result.value, expected, &result.trace_id)?;
+        }
+        Ok(reply)
+    }
+
+    async fn result_exchange<S: DeserializeOwned + Copy + Into<TimedReviewResultStatus>>(
+        &self,
+        outgoing: RequestBuilder,
         expected: &ReviewRequestAccepted,
         retry_after: &mut registry_platform_httputil::client::RetryAfter,
-    ) -> Result<ReviewResultResponse, ReviewClientError> {
-        if expected.request_id.is_nil() {
-            return Err(ReviewClientError::invalid_request(
-                "the accepted review request identifier is invalid",
-            ));
-        }
-        expected.subject.check().map_err(|_| {
-            ReviewClientError::invalid_request("the accepted review subject binding is invalid")
-        })?;
-        expected.policy.check().map_err(|_| {
-            ReviewClientError::invalid_request("the accepted review policy binding is invalid")
-        })?;
+    ) -> Result<ReviewResultResponse<ReviewResult<S>>, ReviewClientError> {
         let request_id = expected.request_id;
-        let url = self.url_from_constant(&review_result_path(request_id))?;
-        let response = self
-            .send(self.authorized(self.http.get(url), &auth)?)
-            .await?;
+        let response = self.send(outgoing).await?;
         *retry_after =
             registry_platform_httputil::client::RetryAfter::from_headers(response.headers());
         let status = response.status();
@@ -613,7 +738,7 @@ impl ReviewClient {
                         Some(trace_id),
                     ));
                 }
-                let result: ReviewResult = self.read_json(response, status, &trace_id).await?;
+                let result: ReviewResult<S> = self.read_json(response, status, &trace_id).await?;
                 result.check().map_err(|_| {
                     protocol(status, ReviewProtocolFailure::Body, Some(trace_id.clone()))
                 })?;
@@ -672,12 +797,37 @@ impl ReviewClient {
         idempotency_key: &str,
         cancellation: &ReviewCancelRequest,
     ) -> Result<ReviewComplete<ReviewCancelResponse>, ReviewClientError> {
-        expected.subject.check().map_err(|_| {
-            ReviewClientError::invalid_request("the accepted review binding is invalid")
+        self.send_cancel(auth, expected, idempotency_key, cancellation)
+            .await
+    }
+
+    pub async fn cancel_timed_request(
+        &self,
+        auth: ReviewAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+        idempotency_key: &str,
+        cancellation: &ReviewCancelRequest,
+    ) -> Result<ReviewComplete<TimedReviewCancelResponse>, ReviewClientError> {
+        expected.check().map_err(|_| {
+            ReviewClientError::invalid_request("the timed review binding is invalid")
         })?;
-        expected.policy.check().map_err(|_| {
-            ReviewClientError::invalid_request("the accepted review binding is invalid")
-        })?;
+        let reply: ReviewComplete<TimedReviewCancelResponse> = self
+            .send_cancel(auth, &expected.accepted, idempotency_key, cancellation)
+            .await?;
+        let (ReviewCancelResponse::Cancelled { result }
+        | ReviewCancelResponse::AlreadyTerminal { result }) = &reply.value;
+        check_timed_result(result, expected, &reply.trace_id)?;
+        Ok(reply)
+    }
+
+    async fn send_cancel<S: DeserializeOwned + Copy + Into<TimedReviewResultStatus>>(
+        &self,
+        auth: ReviewAuth<'_>,
+        expected: &ReviewRequestAccepted,
+        idempotency_key: &str,
+        cancellation: &ReviewCancelRequest,
+    ) -> Result<ReviewComplete<ReviewCancelResponse<S>>, ReviewClientError> {
+        check_expected_request(expected)?;
         cancellation
             .check()
             .map_err(|_| ReviewClientError::invalid_request("the cancellation is invalid"))?;
@@ -694,7 +844,7 @@ impl ReviewClient {
         let request = self
             .authorized(self.http.post(url).json(cancellation), &auth)?
             .header(HeaderName::from_static(IDEMPOTENCY_KEY_HEADER), key);
-        let complete: ReviewComplete<ReviewCancelResponse> =
+        let complete: ReviewComplete<ReviewCancelResponse<S>> =
             self.send_json(request, StatusCode::OK).await?;
         let result = match &complete.value {
             ReviewCancelResponse::Cancelled { result }
@@ -721,7 +871,7 @@ impl ReviewClient {
         if matches!(
             &complete.value,
             ReviewCancelResponse::Cancelled { result }
-                if result.status != registry_review_protocol::ReviewResultStatus::Cancelled
+                if result.status.into() != ReviewResultStatus::Cancelled
         ) {
             return Err(protocol(
                 StatusCode::OK,
@@ -1227,6 +1377,20 @@ fn accepted_producer(
             Some(trace_id.to_owned()),
         )),
     }
+}
+
+fn check_timed_result(
+    result: &TimedReviewResult,
+    expected: &TimedReviewRequestAccepted,
+    trace_id: &str,
+) -> Result<(), ReviewClientError> {
+    result.check_for(expected).map_err(|_| {
+        protocol(
+            StatusCode::OK,
+            ReviewProtocolFailure::Body,
+            Some(trace_id.to_owned()),
+        )
+    })
 }
 
 fn check_accepted(

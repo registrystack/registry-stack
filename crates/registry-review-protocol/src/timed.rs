@@ -2,6 +2,8 @@
 //! A producer supplies an interval. Only the provider can start or settle it.
 use super::*;
 
+pub const REVIEW_EXPIRY_HEADER: &str = "registry-review-expiry";
+pub const REVIEW_EXPIRY_CONTRACT: &str = "registry.review.expiry.v1";
 pub const TIMED_REVIEW_REQUESTS_PATH: &str = "/v1/review-requests/timed";
 
 #[must_use]

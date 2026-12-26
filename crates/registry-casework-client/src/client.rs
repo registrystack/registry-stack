@@ -1,6 +1,11 @@
 use crate::error::ProblemSource;
 use crate::PeerPolicy;
+use crate::TimedReviewResultResponse;
 use registry_casework_core::DirectoryTeamUpdateRequest;
+use registry_casework_core::{
+    TimedReviewCancelResponse, TimedReviewCreateRequest, TimedReviewRequestAccepted,
+    REVIEW_EXPIRY_CONTRACT, REVIEW_EXPIRY_HEADER,
+};
 use std::{fmt, time::Duration};
 
 use registry_casework_core::{
@@ -88,6 +93,25 @@ impl fmt::Debug for CaseworkClient {
     }
 }
 
+impl<R> From<ProducerReviewResultResponse<R>> for ReviewResultResponse<R> {
+    fn from(response: ProducerReviewResultResponse<R>) -> Self {
+        match response {
+            ProducerReviewResultResponse::Available(complete) => {
+                ReviewResultResponse::Available(Box::new(CaseworkComplete::from(*complete)))
+            }
+            ProducerReviewResultResponse::Pending { trace_id } => {
+                ReviewResultResponse::Pending { trace_id }
+            }
+            ProducerReviewResultResponse::ConcealedOrUnknown { trace_id } => {
+                ReviewResultResponse::ConcealedOrUnknown { trace_id }
+            }
+            ProducerReviewResultResponse::Expired { trace_id } => {
+                ReviewResultResponse::Expired { trace_id }
+            }
+        }
+    }
+}
+
 impl CaseworkClient {
     pub fn new(config: CaseworkClientConfig) -> Result<Self, CaseworkClientError> {
         let mut review_config =
@@ -171,6 +195,83 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Submit or recover the exact guarded request in a single exchange.
+    pub async fn create_or_recover_timed_review_request(
+        &self,
+        auth: CaseworkAuth<'_>,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<TimedReviewRequestAccepted>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .create_or_recover_timed_request(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Check the full accepted binding and the provider's exclusive deadline.
+    pub async fn timed_review_result(
+        &self,
+        auth: CaseworkAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+    ) -> Result<TimedReviewResultResponse, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .timed_result(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                expected,
+            )
+            .await
+            .map(ReviewResultResponse::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Only Casework's clock can settle this request. A pending response
+    /// leaves it open and a 410 indicates loss of the retained evidence.
+    pub async fn settle_review_expiry(
+        &self,
+        auth: CaseworkAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+    ) -> Result<TimedReviewResultResponse, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .settle_expiry(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                expected,
+            )
+            .await
+            .map(ReviewResultResponse::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Withdrawal remains distinct from deadline settlement.
+    pub async fn cancel_timed_review_request(
+        &self,
+        auth: CaseworkAuth<'_>,
+        expected: &TimedReviewRequestAccepted,
+        idempotency_key: &str,
+        cancellation: &ReviewCancelRequest,
+    ) -> Result<CaseworkComplete<TimedReviewCancelResponse>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .cancel_timed_request(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                expected,
+                idempotency_key,
+                cancellation,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     pub async fn review_request(
         &self,
         auth: CaseworkAuth<'_>,
@@ -216,20 +317,7 @@ impl CaseworkClient {
         let outcome = observation
             .outcome
             .map_err(CaseworkClientError::from_review)
-            .map(|response| match response {
-                ProducerReviewResultResponse::Available(complete) => {
-                    ReviewResultResponse::Available(Box::new(CaseworkComplete::from(*complete)))
-                }
-                ProducerReviewResultResponse::Pending { trace_id } => {
-                    ReviewResultResponse::Pending { trace_id }
-                }
-                ProducerReviewResultResponse::ConcealedOrUnknown { trace_id } => {
-                    ReviewResultResponse::ConcealedOrUnknown { trace_id }
-                }
-                ProducerReviewResultResponse::Expired { trace_id } => {
-                    ReviewResultResponse::Expired { trace_id }
-                }
-            });
+            .map(ReviewResultResponse::from);
         crate::ReviewResultObservation {
             outcome,
             retry_after: observation.retry_after,
@@ -463,12 +551,43 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         policy_id: &str,
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(auth, policy_id, false).await
+    }
+
+    /// Require the owner to advertise the exact expiry contract before
+    /// relying on the policy for a timed approval or office answer.
+    pub async fn timed_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(auth, policy_id, true).await
+    }
+
+    async fn read_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+        timed: bool,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
         reject_source_profile(&auth)?;
         validate_identifier(policy_id, "the review policy identifier is invalid")?;
-        let complete: CaseworkComplete<ReviewPolicyClosure> = self
-            .get_json(&auth, &["v1", "review-policies", policy_id], &[])
+        let url = self.url(&["v1", "review-policies", policy_id])?;
+        let response = self
+            .send(self.authorized(self.http.get(url), &auth)?)
             .await?;
-        if complete.value.identity.id != policy_id || complete.value.verify().is_err() {
+        let certified = response
+            .headers()
+            .get_all(REVIEW_EXPIRY_HEADER)
+            .iter()
+            .map(|value| value.as_bytes())
+            .eq([REVIEW_EXPIRY_CONTRACT.as_bytes()]);
+        let complete: CaseworkComplete<ReviewPolicyClosure> =
+            self.json_answer(response, StatusCode::OK).await?;
+        if (timed && !certified)
+            || complete.value.identity.id != policy_id
+            || complete.value.verify().is_err()
+        {
             return Err(protocol(
                 StatusCode::OK,
                 CaseworkProtocolFailure::Body,

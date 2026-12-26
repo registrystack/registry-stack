@@ -34,3 +34,12 @@ pub use registry_review_protocol::{
     REVIEW_VALIDATION_REASON_HEADER,
 };
 pub use uuid::Uuid;
+
+pub use registry_review_protocol::{
+    timed_submission_digest, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    TimedReviewRequestAccepted, TimedReviewResult, TimedReviewResultStatus, REVIEW_EXPIRY_CONTRACT,
+};
+
+/// HTTP 410 means evidence loss. Only an available result with status
+/// `TimedReviewResultStatus::Expired` proves that the deadline ended the work.
+pub type TimedReviewResultResponse = ReviewResultResponse<TimedReviewResult>;

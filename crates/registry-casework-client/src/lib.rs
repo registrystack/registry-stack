@@ -79,3 +79,12 @@ pub use uuid::Uuid;
 /// Exact native transport capability, independent of package-version guesses.
 pub const HUMAN_SOURCE_CREDENTIAL_CONTRACT: &str =
     registry_casework_core::HUMAN_SOURCE_CREDENTIAL_CONTRACT;
+
+pub use registry_casework_core::{
+    timed_submission_digest, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    TimedReviewRequestAccepted, TimedReviewResult, TimedReviewResultStatus, REVIEW_EXPIRY_CONTRACT,
+};
+
+/// HTTP 410 means evidence loss. Only an available result with status
+/// `TimedReviewResultStatus::Expired` proves that the deadline ended the work.
+pub type TimedReviewResultResponse = ReviewResultResponse<TimedReviewResult>;
