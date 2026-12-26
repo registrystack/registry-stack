@@ -30,6 +30,42 @@ pub enum Evidence {
     Delivered,
 }
 
+impl Evidence {
+    /// Validate the owner's report before considering the independent
+    /// access check. A revoked grant cannot excuse contradictory evidence.
+    fn progress(
+        self,
+        status: MessageStatus,
+        dispatch: MessageDispatch,
+        report: MessageReport,
+        timestamp: bool,
+    ) -> Result<Progress, Failure> {
+        if status == MessageStatus::Delivered || report == MessageReport::Delivered {
+            return match (status, dispatch, report, timestamp) {
+                (
+                    MessageStatus::Delivered,
+                    MessageDispatch::Submitted,
+                    MessageReport::Delivered,
+                    true,
+                ) => Ok(Progress::Confirmed),
+                _ => Err(Failure::InvalidEvidence),
+            };
+        }
+        if self == Self::Accepted {
+            return Ok(Progress::Confirmed);
+        }
+        if report == MessageReport::Unavailable {
+            return Err(Failure::InvalidEvidence);
+        }
+        Ok(match status {
+            MessageStatus::Queued | MessageStatus::Sending | MessageStatus::Submitted => {
+                Progress::Waiting
+            }
+            _ => Progress::Unresolved,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Transport {
     Smtp,
@@ -172,6 +208,11 @@ impl Notice<'_> {
     pub fn request(&self) -> &SubmitMessageRequest {
         &self.request
     }
+    /// For private reconciliation only. Messaging receives the document
+    /// reference, never the grant ID.
+    pub fn grant_id(&self) -> Option<&str> {
+        self.grant.map(Grant::id)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -301,9 +342,16 @@ impl Sender {
             || view.channel != request.to.channel()
             || view.correlation_id != request.correlation_id
             || view.to.channel() != view.channel
+            || reported_at.is_some_and(|at| at < accepted_at)
         {
             return Err(Failure::InvalidEvidence);
         }
+        let progress = notice.evidence.progress(
+            view.status,
+            view.dispatch,
+            view.report,
+            reported_at.is_some(),
+        )?;
         if let Some(grant) = notice.grant {
             if expires_at > grant.expires_at()? {
                 return Err(Failure::InvalidEvidence);
@@ -315,27 +363,6 @@ impl Sender {
                 Err(_) => return Ok(observed(Progress::Unresolved)),
             }
         }
-        let status = view.status;
-        let progress = if notice.evidence == Evidence::Accepted {
-            Progress::Confirmed
-        } else if view.report == MessageReport::Unavailable {
-            return Err(Failure::InvalidEvidence);
-        } else {
-            match status {
-                MessageStatus::Delivered
-                    if view.dispatch == MessageDispatch::Submitted
-                        && view.report == MessageReport::Delivered
-                        && reported_at.is_some() =>
-                {
-                    Progress::Confirmed
-                }
-                MessageStatus::Delivered => return Err(Failure::InvalidEvidence),
-                MessageStatus::Queued | MessageStatus::Sending | MessageStatus::Submitted => {
-                    Progress::Waiting
-                }
-                _ => Progress::Unresolved,
-            }
-        };
         Ok(observed(progress))
     }
 }
@@ -353,5 +380,40 @@ fn failure(error: MessagingClientError) -> Failure {
         MessagingClientError::Problem { status: 409, .. } => Failure::Binding,
         _ if error.is_outcome_unknown() => Failure::Unknown,
         _ => Failure::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grant_check_must_never_substitute_for_a_delivery_report() {
+        let progress = |status, dispatch, report, timestamp| {
+            Evidence::Delivered.progress(status, dispatch, report, timestamp)
+        };
+        use MessageDispatch::{Queued, Submitted};
+        use MessageReport::{Delivered, Sent, Unavailable};
+        let delivered = MessageStatus::Delivered;
+        assert_eq!(
+            progress(delivered, Submitted, Delivered, true),
+            Ok(Progress::Confirmed)
+        );
+        assert_eq!(
+            progress(MessageStatus::Submitted, Submitted, Sent, true),
+            Ok(Progress::Waiting)
+        );
+        for (status, dispatch, report, timestamp) in [
+            (delivered, Submitted, Delivered, false),
+            (delivered, Submitted, Sent, true),
+            (delivered, Submitted, Unavailable, false),
+            (delivered, Queued, Delivered, true),
+            (MessageStatus::Submitted, Submitted, Delivered, true),
+        ] {
+            assert_eq!(
+                progress(status, dispatch, report, timestamp),
+                Err(Failure::InvalidEvidence)
+            );
+        }
     }
 }

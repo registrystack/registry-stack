@@ -446,6 +446,14 @@ impl Delivery {
             } else {
                 Observation::Pending
             }),
+            Progress::InactiveGrant
+                if status == MessageStatus::Delivered && observed.reported_at.is_some() =>
+            {
+                let grant = notice.grant_id().ok_or(Error::Invalid)?;
+                Ok(Observation::DeliveredAccessInactive {
+                    evidence: json!({"trace":trace,"receipt":receipt,"grant":grant}),
+                })
+            }
             Progress::InactiveGrant => Err(Error::Denied),
             Progress::Unresolved => Ok(Observation::Unknown),
             _ => Err(Error::Invalid),

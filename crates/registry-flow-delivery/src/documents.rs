@@ -380,6 +380,35 @@ impl Grant {
             && self.receipt.document_id == self.document()
             && self.receipt.version_id == self.version()
     }
+
+    /// Compare the complete original issuance before interpreting a change
+    /// of state. Only the document owner can confirm expiry or revocation.
+    fn check_view(&self, view: &DocumentGrantView) -> Result<(), Failure> {
+        let mut expected = self.receipt.clone();
+        if expected.state != GrantState::Active || expected.revoked_at.is_some() {
+            return Err(Failure::InvalidEvidence);
+        }
+        expected.state = view.state;
+        expected.revoked_at.clone_from(&view.revoked_at);
+        if &expected != view
+            || view.document_id != self.document()
+            || view.version_id != self.version()
+        {
+            return Err(Failure::InvalidEvidence);
+        }
+        match (view.state, view.revoked_at.as_deref()) {
+            (GrantState::Expired, None) => Err(Failure::InactiveGrant),
+            (GrantState::Revoked, Some(at)) if instant(at)? >= instant(&view.issued_at)? => {
+                Err(Failure::InactiveGrant)
+            }
+            (GrantState::Active, None) if self.expires_at()? <= Utc::now() => {
+                // Clock disagreement cannot authorise a send or prove expiry.
+                Err(Failure::Unknown)
+            }
+            (GrantState::Active, None) => Ok(()),
+            _ => Err(Failure::InvalidEvidence),
+        }
+    }
 }
 
 impl Store {
@@ -629,6 +658,8 @@ impl Store {
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
             || receipt.grantee != request.request.grantee
+            || receipt.state != GrantState::Active
+            || receipt.revoked_at.is_some()
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?
                 != TimeDelta::hours(i64::from(self.expiry_hours))
         {
@@ -658,8 +689,8 @@ impl Store {
         {
             return Err(Failure::InvalidEvidence);
         }
-        if doc.version.status != DocumentStatus::Ready {
-            return Err(Failure::InactiveGrant);
+        if doc.version.status != DocumentStatus::Ready || doc.version.finalized_at.is_none() {
+            return Err(Failure::Unknown);
         }
         let mut page = PageRequest {
             limit: Some(100),
@@ -673,16 +704,7 @@ impl Store {
                 .map_err(failure)?
                 .value;
             if let Some(view) = grants.items.iter().find(|g| g.id == grant.receipt.id) {
-                if view.state != GrantState::Active
-                    || view.revoked_at.is_some()
-                    || grant.expires_at()? <= Utc::now()
-                {
-                    return Err(Failure::InactiveGrant);
-                }
-                if view != &grant.receipt {
-                    return Err(Failure::InvalidEvidence);
-                }
-                return Ok(());
+                return grant.check_view(view);
             }
             page.cursor = grants.next_cursor;
             if page.cursor.is_none() {
