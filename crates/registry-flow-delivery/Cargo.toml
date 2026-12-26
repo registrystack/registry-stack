@@ -1,0 +1,47 @@
+[package]
+name = "registry-flow-delivery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Typed Flow activities for acknowledgements, custody and notices"
+
+[lints]
+workspace = true
+
+[dependencies]
+registry-platform-canonical-json.workspace = true
+registry-platform-config.workspace = true
+registry-platform-dispatch.workspace = true
+registry-platform-httputil.workspace = true
+registry-platform-yaml.workspace = true
+registry-documents-client.workspace = true
+registry-messaging-client.workspace = true
+registry-render-client.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+axum.workspace = true
+jsonwebtoken.workspace = true
+registry-platform-authcommon.workspace = true
+registry-platform-oidc.workspace = true
+registry-platform-testing = { workspace = true, features = ["test-utils"] }
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[features]
+receiver-test = []
+postgres-test = []
+
+[[test]]
+name = "receiver"
+required-features = ["receiver-test"]

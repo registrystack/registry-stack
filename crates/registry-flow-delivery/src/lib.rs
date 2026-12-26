@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! One bounded owner exchange at a time. The worker reserves an effect before
+//! calling an adapter and persists protected inputs and results outside history.
+//! No adapter schedules a retry or acquires authority on behalf of the worker.
+use registry_platform_dispatch::idempotency_key;
+use registry_platform_yaml::{ExternalId, LocalId};
+use serde::Serialize;
+
+pub mod notification;
+
+/// All values come from the pinned run and its installed binding. Destination
+/// is the resolved stable identity of the receiver, never its mutable alias.
+#[derive(Clone, Copy)]
+pub struct Effect<'a> {
+    pub institution: &'a str,
+    pub run: &'a str,
+    pub element: &'a str,
+    pub operation: &'a str,
+    pub destination: &'a str,
+}
+
+impl Effect<'_> {
+    /// Distinct parts of a compound activity (reserve and upload, for
+    /// example) are independently recoverable. Payload changes must collide
+    /// with the original key, never manufacture a second identity.
+    pub fn key(self, part: &str) -> Result<String, Failure> {
+        for value in [
+            self.institution,
+            self.run,
+            self.element,
+            self.operation,
+            self.destination,
+        ] {
+            ExternalId::new(value).map_err(|_| Failure::Binding)?;
+        }
+        LocalId::new(part).map_err(|_| Failure::Binding)?;
+        Ok(idempotency_key(
+            b"registry-flow-delivery-v1",
+            &[
+                self.institution.as_bytes(),
+                self.run.as_bytes(),
+                self.element.as_bytes(),
+                self.operation.as_bytes(),
+                self.destination.as_bytes(),
+                part.as_bytes(),
+            ],
+        ))
+    }
+}
+
+/// The host owns the attempt budget and the reservation lock. A lookup can
+/// never be promoted to a new send by the adapter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    First,
+    Lookup,
+    Repeat,
+}
+
+/// Value-free failures. None may silently take a business exit.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Failure {
+    #[error("the operation or its pinned inputs do not match")]
+    Binding,
+    #[error("permission denied at the destination")]
+    Denied,
+    #[error("the owner has not confirmed the outcome")]
+    Unknown,
+    #[error("the receiver does not protect a repeated submission")]
+    UnsafeRepeat,
+    #[error("the recovery window has ended")]
+    Expired,
+    #[error("the owner reply did not match the request")]
+    InvalidEvidence,
+    #[error("the configured operation is not available")]
+    Unavailable,
+}
+
+fn digest(value: &impl Serialize) -> Result<String, Failure> {
+    let value = serde_json::to_value(value).map_err(|_| Failure::Binding)?;
+    let bytes = registry_platform_canonical_json::canonicalize_json(&value)
+        .map_err(|_| Failure::Binding)?;
+    Ok(registry_platform_config::sha256_uri(&bytes))
+}
