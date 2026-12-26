@@ -58,30 +58,44 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
             )
             .unwrap()
         };
-        let application = Application::new(
-            effect(id, "review", "casework.municipal"),
-            origin(),
-            Target::new(reader, Recipient::Phone("+15555550100".into())).unwrap(),
-            [
-                ("permit", json!(reference)),
-                ("capacity", json!(240)),
-                ("conditions", json!(conditions)),
-            ],
-        )
-        .unwrap();
-        let binding = application.binding().unwrap();
-        let instant = "2026-05-01T12:00:00Z";
-        let Reviewed::Approved(approval) = application
-            .resolve(
-                &binding,
-                &origin(),
-                instant.parse().unwrap(),
-                Decision::Approved,
+        let application = |selected: Option<&str>| {
+            let readers = ["counter", "relief"]
+                .into_iter()
+                .map(|subject| {
+                    let target =
+                        Target::new(subject, Recipient::Phone("+15555550100".into())).unwrap();
+                    (subject.to_owned(), target)
+                })
+                .collect();
+            Application::new(
+                effect(id, "review", "casework.municipal"),
+                origin(),
+                Target::directory(readers, selected).unwrap(),
+                [
+                    ("permit", json!(reference)),
+                    ("capacity", json!(240)),
+                    ("conditions", json!(conditions)),
+                ],
             )
             .unwrap()
-        else {
-            panic!()
         };
+        let binding = application(None).binding().unwrap();
+        let instant = "2026-05-01T12:00:00Z";
+        let approved = |selected| {
+            let Reviewed::Approved(approval) = application(selected)
+                .resolve(
+                    &binding,
+                    &origin(),
+                    instant.parse().unwrap(),
+                    Decision::Approved,
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            approval
+        };
+        let approval = approved(None);
         let template = DocumentTemplate::new(
             id,
             version,
@@ -134,17 +148,33 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
         })
         .await
         .unwrap();
+        let grant_effect = effect(id, "grant", "documents.municipal");
+        assert!(matches!(
+            store.prepare_grant(grant_effect, &approval, &ready),
+            Err(Failure::Denied)
+        ));
+        let approval = approved(Some(reader));
+        let alternate = approved(Some(other));
         let request = store
-            .prepare_grant(
-                effect(id, "grant", "documents.municipal"),
-                &approval,
-                &ready,
-            )
+            .prepare_grant(grant_effect, &approval, &ready)
             .unwrap();
         let grant = journal
             .grant(&request, &store, &issuer.store(), Mode::First, ttl)
             .await
             .unwrap();
+        // Same office phone, same record and same operation, different reader.
+        let changed = store
+            .prepare_grant(grant_effect, &alternate, &ready)
+            .unwrap();
+        assert!(matches!(
+            journal
+                .grant(&changed, &store, &issuer.store(), Mode::Repeat, ttl)
+                .await,
+            Err(Failure::Binding)
+        ));
+        assert!(super::template(ResultKind::Ready)
+            .ready(effect(id, "send", "messaging.counter"), &alternate, &grant)
+            .is_err());
         let hash = Digest::new(content.digest()).unwrap();
         let client = docs.documents_client();
         let file = client

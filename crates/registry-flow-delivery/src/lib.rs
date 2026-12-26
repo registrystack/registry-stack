@@ -3,6 +3,16 @@
 //! One bounded owner exchange at a time. The worker reserves an effect before
 //! calling an adapter and persists protected inputs and results outside history.
 //! No adapter schedules a retry or acquires authority on behalf of the worker.
+//!
+//! Document delivery uses a grant to a specific human reader and a separate
+//! notice with a document reference. The recipient signs in to retrieve the
+//! granted version. Messaging has no attachment field. A requirement to
+//! attach the PDF is unsupported and must stop installation of that variant.
+//! A public link or a second mail transport would bypass the grant.
+//!
+//! An authenticated delivery report confirms the notice reached its
+//! destination. It cannot establish that anyone opened the PDF. For a
+//! counter recipient, staff remain responsible for informing the applicant.
 use registry_platform_dispatch::idempotency_key;
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::Serialize;

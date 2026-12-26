@@ -3,6 +3,10 @@
 //! A notice submits once. Reconciliation reads the same request's receipt,
 //! then observes the owner's message by ID. No transport retry or second
 //! submission can be triggered by an unresolved receipt.
+//!
+//! A grant applies only to its original recipient and content version.
+//! Approval of a selector does not confer access on another reader sharing
+//! that phone. Always recheck access independently of the SMS report.
 use chrono::{DateTime, Utc};
 use registry_messaging_client::{
     BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
