@@ -1264,3 +1264,38 @@ fn approval_uses_local_references_for_members_including_the_issuer_field() {
         );
     }
 }
+
+#[test]
+fn required_answers_are_explicit_distinct_policy_ids() {
+    use registry_breg::contract::ApprovalGuardSource;
+    use serde_json::json;
+
+    let mut source = submitted_record_source();
+    let guard = &mut source["actions"]["issue_permit"]["commitGuards"]["approval"];
+    let plain: ApprovalGuardSource = serde_json::from_value(guard.clone()).unwrap();
+    assert!(plain.required_answers.is_empty());
+    assert!(serde_json::to_value(plain)
+        .unwrap()
+        .get("requiredAnswers")
+        .is_none());
+    for invalid in [
+        json!(null),
+        json!([]),
+        json!(["same", "same"]),
+        json!(["https://other.example.test"]),
+    ] {
+        guard["requiredAnswers"] = invalid;
+        assert!(serde_json::from_value::<ApprovalGuardSource>(guard.clone()).is_err());
+    }
+    guard["requiredAnswers"] = json!(["first", "second"]);
+    let compiled = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "issue_permit")
+        .unwrap();
+    let names = &action.approval.as_ref().unwrap().required_answers;
+    assert!(names.contains("first") && names.contains("second"));
+    assert_eq!(names.len(), 2);
+}

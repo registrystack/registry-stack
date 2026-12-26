@@ -593,6 +593,29 @@ pub struct ApprovalGuardSource {
     #[serde(deserialize_with = "unique_local_id_set")]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_inputs: UniqueSet<String>,
+    /// Require the authority to bind the displayed fields to one verified answer per named policy.
+    #[serde(
+        default,
+        skip_serializing_if = "UniqueSet::is_empty",
+        deserialize_with = "required_answer_ids"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "UniqueSet<LocalId>", length(min = 1))
+    )]
+    pub required_answers: UniqueSet<String>,
+}
+
+fn required_answer_ids<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UniqueSet<String>, D::Error> {
+    let ids = unique_local_id_set(deserializer)?;
+    if ids.is_empty() {
+        return Err(serde::de::Error::custom(
+            "name at least one required answer policy",
+        ));
+    }
+    Ok(ids)
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
