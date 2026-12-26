@@ -54,6 +54,8 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
+For an exhausted notification, `cancel` requires a blocked item or a retired definition. After one last authorized receipt lookup, a still-uncertain delivery retains the reason `delivery-unknown` and its original operation identity. Use `reconcile` on that cancelled run with fresh operator authority. An authenticated receipt changes the reason to `delivery-accounted`. The original cancellation receipt remains and no new send occurs. This exception applies only to notifications.
+
 ## Backup and recovery
 
 Stop incoming work and fence all writers before a consistent snapshot of both PostgreSQL schemas. Retain the matching packages, approved bindings, role versions and audit keys. Restore both schemas in a single transaction to an empty database. Verify the ledger identity and compatible histories with `plan` before restarting. Never run two writable restored copies. A snapshot older than acknowledged commands or product effects requires separate recovery of the missing interval from retained evidence before enabling any dispatch.
@@ -72,6 +74,7 @@ For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disp
 ```sh
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test postgres_recovery -- --nocapture
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test http_runtime
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test notification
 ```
 
 ## Security invariants

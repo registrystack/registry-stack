@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+#![cfg(feature = "postgres-test")]
+//! A dedicated test receiver can account for a late receipt without
+//! consuming an event twice, even after retirement of its original plan.
+
+use async_trait::async_trait;
+use registry_flow::*;
+use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
+use registry_platform_posture::Posture;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+fn install(version: &str) -> Arc<InstalledPlan> {
+    let original = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
+    let mut files = original.sources().clone();
+    let manifest = files.get_mut("flow.yaml").unwrap();
+    *manifest = std::str::from_utf8(manifest)
+        .unwrap()
+        .replace("version: \"1\"", &format!("version: \"{version}\""))
+        .into_bytes();
+    let contract = files
+        .get_mut("contracts/providers/partner.local_office.json")
+        .unwrap();
+    let mut test_export: Value = serde_json::from_slice(contract).unwrap();
+    test_export["operations"]["notify"][0]["recovery"] = json!({"method":"lookup","protection":"none",
+        "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":3,"evidenceSeconds":60});
+    *contract = serde_json::to_vec(&test_export).unwrap();
+    let project = registry_flow_core::load_sources(files).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approved");
+    let digest = project.build(&path).unwrap();
+    let p = &project.plan;
+    let binding = Binding {
+        role: "address-notifier".into(),
+        destination: "local-office".into(),
+        audience: "partner".into(),
+        kind: Kind::Notification,
+        owner_expiry: false,
+        business_uniqueness: false,
+        maximum_attempts: 1,
+        retry_delay_seconds: 1,
+        attempt_timeout_milliseconds: 1000,
+        recovery_seconds: 3,
+        receipt_seconds: 60,
+    };
+    let deployment=Deployment{
+        roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
+        institution:"test".into(),policy_revision:version.into(),
+        event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
+        bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
+        providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()
+    };
+    Arc::new(InstalledPlan::verify(&path, &digest, deployment).unwrap())
+}
+
+#[derive(Default)]
+struct Faults {
+    dispatch: Option<String>,
+    receipt: bool,
+    lookups: usize,
+}
+#[derive(Default)]
+struct Receiver(Mutex<Faults>);
+
+#[async_trait]
+impl Owner for Receiver {
+    async fn permits(&self, r: &Invocation) -> bool {
+        r.operation == "receiver.notify" && r.destination == "local-office"
+    }
+    async fn observe(&self, r: &Invocation, mode: Mode, _: Option<&Acceptance>) -> Observation {
+        let mut state = self.0.lock().unwrap();
+        if mode == Mode::Dispatch {
+            assert!(state.dispatch.replace(r.operation_key.clone()).is_none());
+            return Observation::Unknown;
+        }
+        assert!(mode == Mode::Lookup);
+        assert_eq!(state.dispatch.as_ref(), Some(&r.operation_key));
+        state.lookups += 1;
+        if !state.receipt {
+            return Observation::Unknown;
+        }
+        Observation::Confirmed {
+            output: json!({"status":"acknowledged","ack":r.call["values"]["eventRef"]}),
+            evidence: json!({"key":r.operation_key}),
+            completed_at: None,
+        }
+    }
+}
+
+fn command(state: &Status, action: Action) -> Command {
+    Command {
+        action,
+        reason_code: "incident".into(),
+        expected_revision: state.revision,
+        command_id: Uuid::new_v4(),
+    }
+}
+
+async fn wait(flow: &Flow, user: &Principal, engine: &Engine, run: Uuid, want: &str) -> Status {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        engine.sweep().await.unwrap();
+        let status = flow.status(user, run).await.unwrap();
+        if status.state == want {
+            return status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {want}, got {status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retain_uncertainty_until_late_receipt_without_reopening() {
+    let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let log = AuditWriter::open(
+        AuditDestination::File(FileDestination::new(dir.path().join("journal")).unwrap()),
+        Posture::Development,
+    )
+    .await
+    .unwrap();
+    let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
+        .unwrap()
+        .key_hasher();
+    let owner = Arc::new(Receiver::default());
+    let operator = Principal {
+        subject: "synthetic".into(),
+        role: "source:test-source".into(),
+        permissions: vec![
+            Permission::Start,
+            Permission::ReadOwn,
+            Permission::Cancel,
+            Permission::Reconcile,
+        ],
+    };
+    let plan = install("1");
+    let package = plan.package();
+    let original = db
+        .activate(
+            package,
+            &package.binding_revision().unwrap(),
+            "fixture",
+            None,
+            "operator",
+        )
+        .await
+        .unwrap();
+    let flow = Flow::open(
+        db.clone(),
+        "fixture",
+        plan,
+        vec![],
+        owner.clone(),
+        log.clone(),
+        hasher.clone(),
+    )
+    .await
+    .unwrap();
+    let run = flow
+        .admit(
+            &operator,
+            "notify",
+            "original",
+            json!({"eventId":"test:event","recordRef":"test:record"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let engine = Engine::start(flow.clone(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    let blocked = wait(&flow, &operator, &engine, run, "blocked").await;
+    assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
+    flow.command(&operator, run, &command(&blocked, Action::Cancel))
+        .await
+        .unwrap();
+    let cancelled = wait(&flow, &operator, &engine, run, "cancelled").await;
+    assert_eq!(cancelled.reason.as_deref(), Some("delivery-unknown"));
+    assert!(cancelled.receipt.is_some());
+    engine.stop().await.unwrap();
+    drop(engine);
+    drop(flow);
+    let current = install("2");
+    let package = current.package();
+    db.activate(
+        package,
+        &package.binding_revision().unwrap(),
+        "fixture",
+        Some(original),
+        "operator",
+    )
+    .await
+    .unwrap();
+    let flow = Flow::open(
+        db.clone(),
+        "fixture",
+        current,
+        vec![],
+        owner.clone(),
+        log,
+        hasher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        flow.command(&operator, run, &command(&cancelled, Action::Reconcile))
+            .await
+            .unwrap()
+            .reason,
+        cancelled.reason
+    );
+    owner.0.lock().unwrap().receipt = true;
+    let settle = command(&cancelled, Action::Reconcile);
+    let resolved = flow.command(&operator, run, &settle).await.unwrap();
+    assert_eq!(resolved.state, "cancelled");
+    assert_eq!(resolved.reason.as_deref(), Some("delivery-accounted"));
+    assert_eq!(resolved.receipt, cancelled.receipt);
+    let queries = owner.0.lock().unwrap().lookups;
+    assert_eq!(
+        flow.command(&operator, run, &settle)
+            .await
+            .unwrap()
+            .revision,
+        resolved.revision
+    );
+    assert_eq!(queries, owner.0.lock().unwrap().lookups);
+    let saved=db.protected_session().await.unwrap().query_one(
+        "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id) WHERE run_id=$1 AND phase='confirmed'",&[&run]).await.unwrap();
+    assert_eq!(saved.get::<_, i16>(0), 1);
+    assert_eq!(saved.get::<_, String>(1), saved.get::<_, String>(2));
+}

@@ -101,9 +101,26 @@ async fn finalize(
     outcome: String,
     output: Value,
 ) -> Result<Turn> {
-    if tx.query_opt("SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase NOT IN ('confirmed','closed','unsent') LIMIT 1",
-        &[&ticket.run]).await?.is_some() {
-        return block(tx,ticket,"unresolved-effect").await;
+    let mut unresolved = None;
+    for effect in tx
+        .query(
+            "SELECT e.kind,e.phase,r.reason,e.recovery_until<=clock_timestamp()
+        FROM flow_effects e JOIN flow_runs r USING(run_id)
+        WHERE run_id=$1 AND phase NOT IN ('confirmed','closed','unsent')",
+            &[&ticket.run],
+        )
+        .await?
+    {
+        if stopping.as_deref() != Some("cancel")
+            || unresolved.is_some()
+            || effect.get::<_, String>(0) != "notification"
+            || effect.get::<_, String>(1) != "unknown"
+            || effect.get::<_, Option<String>>(2).as_deref() != Some("delivery-unknown")
+            || !effect.get::<_, bool>(3)
+        {
+            return block(tx, ticket, "unresolved-effect").await;
+        }
+        unresolved = Some("delivery-unknown");
     }
     let receipt = Uuid::new_v4();
     let state = if stopping.is_some() {
@@ -111,13 +128,13 @@ async fn finalize(
     } else {
         "completed"
     };
-    tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,reason=NULL,
+    tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,reason=$6,
         terminal_receipt=$5,ended_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL,due_at=NULL
-        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt]).await?;
+        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt,&unresolved]).await?;
     if let Some(reason) = stopping {
         tx.execute(
             "INSERT INTO flow_notices (run_id,reason) VALUES ($1,$2)",
-            &[&ticket.run, &reason],
+            &[&ticket.run, &unresolved.unwrap_or(&reason)],
         )
         .await?;
     }
@@ -196,7 +213,9 @@ impl Flow {
                 return block(tx, ticket, "ambiguous-effect").await;
             }
         }
-        if stopping.is_some() && pending.is_none() {
+        let unresolved = stopping.as_deref() == Some("cancel")
+            && row.get::<_, Option<String>>("reason").as_deref() == Some("delivery-unknown");
+        if stopping.is_some() && (pending.is_none() || unresolved) {
             if !finalizing {
                 return commit(tx, ticket, Turn::Finalize).await;
             }
@@ -296,9 +315,12 @@ impl Flow {
                 .get::<_, Option<Value>>("acceptance")
                 .map(serde_json::from_value)
                 .transpose()?;
-            if a.acceptance
-                .as_ref()
-                .is_some_and(|x| now >= x.available_until)
+            let settling_notification =
+                stopping.as_deref() == Some("cancel") && binding.kind == Kind::Notification;
+            if !settling_notification
+                && a.acceptance
+                    .as_ref()
+                    .is_some_and(|x| now >= x.available_until)
             {
                 return block(tx, ticket, "evidence-expired").await;
             }
@@ -317,6 +339,7 @@ impl Flow {
                 Mode::Lookup
             };
             if now >= a.recovery_until
+                && !settling_notification
                 && row.get::<_, Option<String>>("reason").as_deref() != Some("reconciling")
             {
                 return block(tx, ticket, "recovery-expired").await;
@@ -437,11 +460,29 @@ impl Flow {
         let mut confirmed = None;
         let mut closed = false;
         match observation {
+            Observation::Unknown | Observation::Pending
+                if row.get::<_, Option<String>>("stopping").as_deref() == Some("cancel")
+                    && a.binding.kind == Kind::Notification
+                    && a.mode == Mode::Lookup
+                    && now >= a.recovery_until =>
+            {
+                // An operator cancellation may retire an unknowable delivery
+                // only after a final authorized lookup at the recovery bound.
+                tx.execute(
+                    "UPDATE flow_effects SET phase='unknown' WHERE run_id=$1 AND step=$2",
+                    &[&run, &step],
+                )
+                .await?;
+                tx.execute("UPDATE flow_runs SET reason='delivery-unknown',revision=revision+1 WHERE run_id=$1",
+                    &[&run]).await?;
+                audit(&tx, run, "delivery-unknown", "worker", json!({"step":step})).await?;
+                return commit(tx, ticket, Turn::Finalize).await;
+            }
             Observation::Accepted(acceptance) => {
                 let expected_due = a
                     .request
                     .deadline_seconds
-                    .and_then(|s| chrono::Duration::try_seconds(s))
+                    .and_then(chrono::Duration::try_seconds)
                     .and_then(|d| acceptance.created_at.checked_add_signed(d));
                 if !acceptance.binding.is_object()
                     || acceptance.available_until <= now
