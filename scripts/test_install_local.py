@@ -59,6 +59,7 @@ p.chmod(0o755)
         self.assertIn("registry-flowctl", self.calls()[0])
         self.assertEqual((self.bin / "flow").resolve(), self.root / "target/debug/flow")
         self.assertFalse((self.bin / "flow-runtime").exists())
+        self.assertFalse((self.bin / "flow-host").exists())
 
     def test_flow_builds_both_locked_workspaces_before_linking(self):
         failed = self.install("flow", fail="flow-runtime")
@@ -66,12 +67,20 @@ p.chmod(0o755)
         self.assertFalse((self.bin / "flow").is_symlink())
         result = self.install("flow")
         self.assertEqual(result.returncode, 0, result.stderr)
-        checker, runtime = self.calls()[-2:]
+        checker, runtime, host = self.calls()[-3:]
         self.assertIn("--locked", checker)
         self.assertIn("--locked", runtime)
         self.assertIn("crates/registry-flow/Cargo.toml", runtime)
-        self.assertEqual(sorted(p.name for p in self.bin.iterdir()), ["flow", "flow-runtime"])
+        self.assertIn("--locked", host)
+        self.assertIn("crates/registry-flow/Cargo.toml", host)
+        self.assertIn("registry-flow-host", host)
+        self.assertEqual(sorted(p.name for p in self.bin.iterdir()), ["flow", "flow-host", "flow-runtime"])
         self.assertTrue(all(p.is_symlink() and p.exists() for p in self.bin.iterdir()))
+
+    def test_failed_host_build_leaves_no_broken_installation(self):
+        failed = self.install("flow", fail="flow-host")
+        self.assertEqual(failed.returncode, 33, failed.stderr)
+        self.assertFalse(self.bin.exists())
 
     def test_refuses_unknown_components_and_existing_installations(self):
         self.assertEqual(self.install("unknown").returncode, 2)
