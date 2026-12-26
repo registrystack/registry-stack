@@ -44,6 +44,8 @@ def smoke(variant, args):
                 exercise(service)
             else:
                 service.request("breg", "/v1/records/permits?accessProfile=inspector", "inspector")
+                from permits import exercise
+                exercise(service)
 
 
 if __name__ == "__main__":

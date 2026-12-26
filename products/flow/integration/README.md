@@ -8,9 +8,10 @@ runtime must be able to verify ownership of all parent directories.
 ```sh
 cd products/flow/integration
 ./build.sh
-python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_submission test_postgres
+python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres
 python3 smoke.py move
 python3 smoke.py submission
+python3 smoke.py permits
 python3 smoke.py documents
 python3 smoke.py documents --reviews --delivery
 ```
