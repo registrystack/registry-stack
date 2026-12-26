@@ -22,6 +22,7 @@ pub struct Installation {
     pub providers: BTreeMap<LocalId, Provider>,
     pub hooks: BTreeMap<LocalId, Hook>,
     pub permit: Option<Permit>,
+    pub documents: Option<Documents>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,23 @@ pub struct Permit {
     pub policy: Policy,
     pub initiator_issuer: Url,
     pub initiator_claim: LocalId,
+}
+
+/// Owner identities and resources for certificate intake. The approved
+/// directory is resolved from the same protected source on every attempt.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Documents {
+    pub producer_id: LocalId,
+    pub source: LocalId,
+    pub office_policy: Policy,
+    pub render_package_digest: Digest,
+    pub document_policy: Policy,
+    pub custodian: ExternalId,
+    pub contacts_ref: cfg::SecretReference,
+    pub contacts_digest: Digest,
+    pub budget_seconds: BoundedU32<1, 3600>,
 }
 
 fn operations<'de, D: serde::Deserializer<'de>>(

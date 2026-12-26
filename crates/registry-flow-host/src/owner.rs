@@ -2,7 +2,11 @@
 //! Bind each checked operation to exactly one installation. In particular,
 //! neither a recovered request nor an example can choose a credential source.
 
-use crate::{permit::PermitOwner, PermitInstallation};
+use crate::{
+    documents::{DocumentInstallation, DocumentOwner},
+    permit::PermitOwner,
+    PermitInstallation,
+};
 use async_trait::async_trait;
 use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Package, Result,
@@ -97,6 +101,7 @@ pub struct ProductOwner {
     bindings: BTreeMap<String, Binding>,
     recipients: BTreeMap<String, Recipient>,
     permit: Option<PermitOwner>,
+    documents: Option<DocumentOwner>,
 }
 
 impl ProductOwner {
@@ -111,6 +116,7 @@ impl ProductOwner {
             bindings: package.bindings.clone(),
             recipients: BTreeMap::new(),
             permit: None,
+            documents: None,
         })
     }
 
@@ -126,6 +132,7 @@ impl ProductOwner {
         let review = binding("offices.review")?;
         let write = binding("register.action")?;
         if self.permit.is_some()
+            || self.documents.is_some()
             || read.kind != Kind::Read
             || review.kind != Kind::Review
             || write.kind != Kind::Exclusive
@@ -150,6 +157,47 @@ impl ProductOwner {
         }
     }
 
+    /// Install only the reviewed destinations and service identity. The
+    /// supervisor and the counter do not receive these product grants.
+    pub fn install_documents(&mut self, config: DocumentInstallation) -> Result<()> {
+        if self.permit.is_some() || self.documents.is_some() {
+            return Err(Error::Incompatible);
+        }
+        for (name, destination, kind) in [
+            ("offices.review", "casework.municipal", Kind::Review),
+            ("renderer.render", "render.certificates", Kind::Other),
+            (
+                "store.reserve_and_upload",
+                "documents.municipal",
+                Kind::Other,
+            ),
+            ("store.grant", "documents.municipal", Kind::Other),
+            ("notices.send", "messaging.counter", Kind::Notification),
+        ] {
+            let binding = self.bindings.get(name).ok_or(Error::Incompatible)?;
+            if binding.destination != destination
+                || binding.kind != kind
+                || binding.role != "certificate-worker"
+                || self.recipients.contains_key(name)
+            {
+                return Err(Error::Incompatible);
+            }
+        }
+        self.documents = Some(DocumentOwner::install(config)?);
+        Ok(())
+    }
+
+    fn documents_for(&self, operation: &str) -> Option<&DocumentOwner> {
+        match operation {
+            "offices.review"
+            | "renderer.render"
+            | "store.reserve_and_upload"
+            | "store.grant"
+            | "notices.send" => self.documents.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn install_notification(
         &mut self,
         operation: &str,
@@ -160,6 +208,7 @@ impl ProductOwner {
             || binding.destination != install.destination
             || binding.business_uniqueness != install.business_uniqueness
             || self.recipients.contains_key(operation)
+            || self.documents_for(operation).is_some()
         {
             return Err(Error::Incompatible);
         }
@@ -186,11 +235,11 @@ impl ProductOwner {
 
     /// Require every reviewed operation to have its approved product owner.
     pub fn validate(&self) -> Result<()> {
-        if self
-            .bindings
-            .keys()
-            .all(|op| self.recipients.contains_key(op) || self.permit_for(op).is_some())
-        {
+        if self.bindings.keys().all(|op| {
+            self.recipients.contains_key(op)
+                || self.permit_for(op).is_some()
+                || self.documents_for(op).is_some()
+        }) {
             Ok(())
         } else {
             Err(Error::Incompatible)
@@ -212,12 +261,21 @@ impl ProductOwner {
 
 #[async_trait]
 impl Owner for ProductOwner {
+    fn migrations(&self) -> &'static [registry_flow::Migration] {
+        self.documents
+            .as_ref()
+            .map_or(&[], |owner| owner.migrations())
+    }
+
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         if !self.authorized(request) || request.protected.get("prepared").is_some() {
             return Err(Error::Denied);
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.prepare(request).await;
+        }
+        if let Some(documents) = self.documents_for(&request.operation) {
+            return documents.prepare(request).await;
         }
         let recipient = self
             .recipients
@@ -232,6 +290,9 @@ impl Owner for ProductOwner {
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.permits(request).await;
+        }
+        if let Some(documents) = self.documents_for(&request.operation) {
+            return documents.permits(request).await;
         }
         self.recipients
             .get(&request.operation)
@@ -249,6 +310,9 @@ impl Owner for ProductOwner {
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.observe(request, mode, accepted).await;
+        }
+        if let Some(documents) = self.documents_for(&request.operation) {
+            return documents.observe(request, mode, accepted).await;
         }
         if accepted.is_some() {
             return Observation::Denied;

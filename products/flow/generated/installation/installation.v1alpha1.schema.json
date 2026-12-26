@@ -5,6 +5,54 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
+    "Documents": {
+      "additionalProperties": false,
+      "description": "Owner identities and resources for certificate intake. The approved\ndirectory is resolved from the same protected source on every attempt.",
+      "properties": {
+        "budgetSeconds": {
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "contactsDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "contactsRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "custodian": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "documentPolicy": {
+          "$ref": "#/$defs/Policy"
+        },
+        "officePolicy": {
+          "$ref": "#/$defs/Policy"
+        },
+        "producerId": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "renderPackageDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "producerId",
+        "source",
+        "officePolicy",
+        "renderPackageDigest",
+        "documentPolicy",
+        "custodian",
+        "contactsRef",
+        "contactsDigest",
+        "budgetSeconds"
+      ],
+      "type": "object"
+    },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
@@ -315,6 +363,16 @@
     "apiVersion": {
       "const": "id.registrystack.org/formats/flow/installation/v1alpha1",
       "type": "string"
+    },
+    "documents": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Documents"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "hooks": {
       "additionalProperties": false,

@@ -3,6 +3,9 @@
 //! Each plan (including an older, still runnable plan) gets its own adapter
 //! set. Neither the process nor an event supplies a URL, role or token.
 
+mod certificates;
+mod contacts;
+
 use crate::{
     installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE},
     NotificationInstallation, PermitInstallation, ProductOwner,
@@ -11,8 +14,8 @@ use async_trait::async_trait;
 use registry_flow::{
     cli::{run_loaded, Cli, Operation},
     runtime::{Providers, Runtime},
-    Acceptance, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation, Owner,
-    Plan, Result,
+    Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation,
+    Owner, Plan, Result,
 };
 use registry_flow_core::Activity;
 use registry_platform_config::{self as cfg, SecretReference, SecretResolver};
@@ -218,7 +221,7 @@ impl Site {
         Ok(url)
     }
 
-    fn bind(&self, runtime: &Runtime) -> Result<ProductOwner> {
+    fn bind(&self, runtime: &Runtime, database: Option<&Database>) -> Result<ProductOwner> {
         let package = runtime.plan.package();
         let checked = runtime.plan.checked();
         self.config
@@ -275,6 +278,10 @@ impl Site {
                 PeerPolicy::from_posture(self.posture.posture),
             )?;
         }
+        if let Some(config) = &self.config.documents {
+            let database = database.ok_or(Error::Incompatible)?;
+            owner.install_documents(self.certificates(config, runtime, database)?)?;
+        }
         owner.validate()?;
         Ok(owner)
     }
@@ -314,6 +321,13 @@ impl Dispatch {
 
 #[async_trait]
 impl Owner for Dispatch {
+    fn migrations(&self) -> &'static [registry_flow::Migration] {
+        self.by_revision
+            .get()
+            .and_then(|owners| owners.values().next())
+            .map_or(&[], |owner| owner.migrations())
+    }
+
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
             Some(owner) => owner.permits(request).await,
@@ -355,10 +369,26 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
         )
     };
     let runtime = load(&cli.runtime)?;
+    // The handoff journal and runtime share a single verified pool when
+    // serving. A prior version can never choose a separate journal.
+    let database = if dispatch.site.config.documents.is_none() {
+        None
+    } else if matches!(cli.command, Operation::Serve { .. }) {
+        Some(runtime.database(false).await?)
+    } else {
+        Some(
+            Database::from_runtime(
+                &cli.runtime,
+                cli.posture.as_deref(),
+                matches!(cli.command, Operation::Migrate),
+            )
+            .await?,
+        )
+    };
     let mut owners = BTreeMap::new();
     owners.insert(
         runtime.plan.package().binding_revision()?,
-        dispatch.site.bind(&runtime)?,
+        dispatch.site.bind(&runtime, database.as_ref())?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
     if let Operation::Serve { prior } = &mut cli.command {
@@ -372,7 +402,7 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
                 .validate_plan(prior.plan.checked(), runtime.service_roles())?;
             let revision = prior.plan.package().binding_revision()?;
             if owners
-                .insert(revision, dispatch.site.bind(&prior)?)
+                .insert(revision, dispatch.site.bind(&prior, database.as_ref())?)
                 .is_some()
             {
                 return Err(Error::Incompatible);
@@ -384,5 +414,10 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
         .by_revision
         .set(owners)
         .map_err(|_| Error::Invalid)?;
+    if let (Operation::Serve { .. }, Some(database)) = (&cli.command, database) {
+        database.verify_migrations(runtime.migrations()).await?;
+        runtime.serve(database, previous).await?;
+        return Ok(serde_json::json!({"stopped": true}));
+    }
     run_loaded(cli.command, runtime, previous).await
 }
