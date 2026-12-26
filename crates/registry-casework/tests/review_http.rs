@@ -4,6 +4,8 @@
 mod ask_form_http;
 #[path = "support/ask_limit_http.rs"]
 mod ask_limit_http;
+#[path = "support/certificate_http.rs"]
+mod certificate_http;
 #[path = "support/office_work_http.rs"]
 mod office_work_http;
 #[path = "support/review_expiry_http.rs"]

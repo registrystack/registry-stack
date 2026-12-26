@@ -112,6 +112,17 @@ later cancellation and result access. Creation and recovery responses include
 `Registry-Review-Producer`, naming the admitted producer explicitly so a source
 can diagnose a producer-ID configuration mismatch without guessing from a digest.
 
+### Limit a public refusal reason
+
+The [certificate review example](examples/certificate-review/casework.yaml)
+shows the officer only the applicant's name. Approval releases no text.
+Refusal requires a public reason. The outcome sets
+`maximumPublicReasonLength` to 128 Unicode scalar values so the receiving
+service can use the whole reason. The protocol also limits the text to
+2,000 UTF-8 bytes. Casework refuses a decision that exceeds either limit.
+Omit the character bound to keep just the protocol limit. A private note
+stays in Casework.
+
 ### Optional review deadline
 
 An ordinary review has no elapsed deadline. For a timed approval or office
