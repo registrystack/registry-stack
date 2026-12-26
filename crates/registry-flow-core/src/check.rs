@@ -57,7 +57,9 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         if !local(name)
             || t.version.is_empty()
             || !valid_fields(&t.fields)
-            || t.fields.values().any(|f| !f.on.is_empty())
+            || t.fields
+                .values()
+                .any(|f| !f.on.is_empty() || f.basis == Basis::Unclassified)
         {
             return Err(missing(""));
         }
@@ -84,6 +86,14 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             }
             if !valid_fields(&op.inputs)
                 || !valid_fields(&op.outputs)
+                || op.outputs.values().any(|f| f.basis == Basis::Unclassified)
+                || op.correlates.iter().any(|(out, input)| {
+                    op.outputs
+                        .get(out)
+                        .zip(op.inputs.get(input))
+                        .is_none_or(|(a, b)| a.kind != b.kind || a.optional || b.optional)
+                })
+                || op.requires.len() > 16
                 || !selections.insert(&op.settings)
                 || op.enforces_expiry && !op.activity.human()
                 || op.initiator.is_some() && !op.activity.human()
@@ -295,6 +305,26 @@ impl Plan {
         }
         if let Some(extra) = step.inputs.keys().find(|k| !op.inputs.contains_key(*k)) {
             return Err(invalid(&format!("{id}.{extra}")));
+        }
+        // Prerequisites constrain order and provenance without adding a field
+        // to the recipient disclosure (for example an active document grant).
+        for required in &op.requires {
+            let at = format!("{id}.{}", required.group);
+            let mut candidates = fields.keys().filter_map(|source| {
+                if source.split_once('.')?.1 != required.field
+                    || available(fields, source)?.optional
+                {
+                    return None;
+                }
+                let mut candidate = groups.clone();
+                self.origin(p, &mut candidate, required, source, &at).ok()?;
+                Some(candidate)
+            });
+            let chosen = candidates.next().ok_or_else(|| origin_error(&at))?;
+            if candidates.next().is_some() {
+                return Err(origin_error(&at));
+            }
+            groups = chosen;
         }
         let initiator = if let Some(source) = &op.initiator {
             let at = format!("{id}.initiator");

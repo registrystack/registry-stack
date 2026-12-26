@@ -8,12 +8,14 @@
       "version": "1",
       "fields": {
         "recordId": {
-          "type": "reference"
+          "type": "reference",
+          "basis": "confirmed"
         },
         "revision": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 9007199254740991
+          "maximum": 9007199254740991,
+          "basis": "confirmed"
         }
       }
     }
@@ -40,32 +42,37 @@
             "codes": [
               "current",
               "superseded"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "application": {
             "type": "reference",
             "on": [
               "current"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "initiator": {
             "type": "reference",
             "on": [
               "current"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "venue": {
             "type": "string",
             "maximumLength": 128,
             "on": [
               "current"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "day": {
             "type": "date",
             "on": [
               "current"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "socialLevel": {
             "type": "integer",
@@ -74,7 +81,8 @@
             "on": [
               "current"
             ],
-            "optional": true
+            "optional": true,
+            "basis": "confirmed"
           }
         },
         "origins": {
@@ -128,14 +136,16 @@
             "codes": [
               "committed",
               "superseded"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "permit": {
             "type": "reference",
             "on": [
               "committed"
             ],
-            "publish": true
+            "publish": true,
+            "basis": "confirmed"
           }
         },
         "origins": {

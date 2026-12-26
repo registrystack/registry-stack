@@ -1,0 +1,94 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "casework.municipal",
+  "version": "1",
+  "operations": {
+    "ask": [
+      {
+        "activity": "ask-an-office",
+        "recipient": "fire",
+        "purpose": "venue-access",
+        "inputs": {
+          "subject": {
+            "type": "reference"
+          },
+          "venue": {
+            "type": "string",
+            "maximumLength": 128
+          },
+          "day": {
+            "type": "date"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "answered",
+              "unable"
+            ],
+            "basis": "confirmed"
+          },
+          "access": {
+            "type": "code",
+            "codes": [
+              "clear",
+              "blocked"
+            ],
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed"
+          },
+          "capacity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed"
+          },
+          "conditions": {
+            "type": "string",
+            "maximumLength": 128,
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "subject": {
+            "group": "source",
+            "field": "subject",
+            "start": true
+          },
+          "venue": {
+            "group": "source",
+            "field": "venue",
+            "start": true
+          },
+          "day": {
+            "group": "source",
+            "field": "day",
+            "start": true
+          }
+        },
+        "settings": {
+          "policy": "fire_access",
+          "office": "fire"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub scope: &'static str,

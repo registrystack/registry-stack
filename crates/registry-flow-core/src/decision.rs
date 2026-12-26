@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Decision {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub file: String,
     pub label: String,
@@ -24,7 +26,9 @@ pub struct Decision {
     pub rules: Vec<Rule>,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Rule {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub label: String,
     pub tests: Index<String>,
@@ -311,7 +315,7 @@ impl Decision {
                     "Adjust the indicated boundaries so exactly one rule matches.",
                 )
                 .at(&self.file);
-                d.counterexample = Some(json!({"inputs":values,"rules":matching}));
+                d.counterexample = Some(Box::new(json!({"inputs":values,"rules":matching})));
                 return Err(d);
             }
         }

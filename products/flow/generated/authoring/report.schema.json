@@ -1,0 +1,1316 @@
+{
+  "$defs": {
+    "Activity": {
+      "enum": [
+        "read-record",
+        "ask-an-office",
+        "request-decision",
+        "run-registry-action",
+        "notify-a-system",
+        "render-document",
+        "store-document",
+        "grant-document-access",
+        "send-message"
+      ],
+      "type": "string"
+    },
+    "Basis": {
+      "enum": [
+        "unclassified",
+        "confirmed",
+        "derived",
+        "proposed"
+      ],
+      "type": "string"
+    },
+    "Call": {
+      "additionalProperties": false,
+      "properties": {
+        "deadlineSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "initiator": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "values": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        }
+      },
+      "required": [
+        "step",
+        "operation",
+        "values"
+      ],
+      "type": "object"
+    },
+    "Callers": {
+      "additionalProperties": false,
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/Machine"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
+    "CheckScope": {
+      "additionalProperties": false,
+      "description": "A source file relative to the project and the resource path a check reports.",
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "A pointer whose list positions use existing unique identifiers when available.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ClockAdvance": {
+      "additionalProperties": false,
+      "properties": {
+        "advanceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/Pending"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "step",
+        "advanceSeconds",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Condition": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "code"
+      ],
+      "type": "object"
+    },
+    "CopyOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "codes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Type"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "label": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/Rule"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "file",
+        "label",
+        "inputs",
+        "output",
+        "codes",
+        "rules"
+      ],
+      "type": "object"
+    },
+    "Diagnostic": {
+      "additionalProperties": false,
+      "description": "One problem, in the shape every checking command reports (CFG-DIAG-1).\n\nMessages name keys, paths, accepted values, bounds, and the expected\nenvelope without repeating rejected scalar values (CFG-SEC-3). Warning\nacceptance metadata separately identifies the resource and carries the\nproject's deliberately authored reason.",
+      "properties": {
+        "acceptedReason": {
+          "description": "The project's reason for accepting this advisory warning.",
+          "type": "string"
+        },
+        "artifact": {
+          "description": "The document's `kind`, or the expected kind when the document's own is\nabsent or wrong and the reader expected exactly one.",
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "counterexample": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        },
+        "examples": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "field": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "objectId": {
+          "type": "string"
+        },
+        "path": {
+          "description": "RFC 6901 JSON pointer into the document as written; `\"\"` is the root.",
+          "type": "string"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/CheckScope",
+          "description": "Project-relative identity copied into a check acceptance."
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "suggestedAction": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "path",
+        "message",
+        "suggestedAction",
+        "objectId",
+        "field",
+        "file",
+        "examples"
+      ],
+      "type": "object"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DisplayText": {
+      "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
+      "not": {
+        "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+      },
+      "type": "string"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "Field": {
+      "additionalProperties": false,
+      "properties": {
+        "allowEmpty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "default": "unclassified"
+        },
+        "codes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "constant": {
+          "default": false,
+          "type": "boolean"
+        },
+        "maximum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumLength": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumText": {
+          "type": "string"
+        },
+        "minimum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "minimumText": {
+          "type": "string"
+        },
+        "on": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
+        "publish": {
+          "default": false,
+          "type": "boolean"
+        },
+        "scale": {
+          "format": "uint32",
+          "maximum": 18,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "FlowProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Trigger"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "operations": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/Operation"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "requests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Trigger"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Kind": {
+      "enum": [
+        "event",
+        "request",
+        "user",
+        "service",
+        "decide",
+        "split",
+        "merge",
+        "end",
+        "timer"
+      ],
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Machine": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "roles"
+      ],
+      "type": "object"
+    },
+    "Mapping": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Method": {
+      "enum": [
+        "read",
+        "lookup",
+        "reconcile"
+      ],
+      "type": "string"
+    },
+    "Operation": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "correlates": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Output references that must match the corresponding invocation input.",
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "enforcesExpiry": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exclusiveKey": {
+          "type": "string"
+        },
+        "initiator": {
+          "$ref": "#/$defs/Origin"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "origins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Origin"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recovery": {
+          "$ref": "#/$defs/Recovery"
+        },
+        "requires": {
+          "default": [],
+          "description": "Required evidence that must exist but must not be sent to this recipient.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "activity",
+        "recipient",
+        "purpose",
+        "inputs",
+        "outputs",
+        "origins",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "additionalProperties": false,
+      "description": "Repeated group names must bind the same task occurrence. A nested constraint\nfollows a producer's actual input, not a value or a user-selected label.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "field": {
+          "type": "string"
+        },
+        "group": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Origin"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "operation": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "start": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "group",
+        "field"
+      ],
+      "type": "object"
+    },
+    "Pending": {
+      "enum": [
+        "waiting",
+        "queued"
+      ],
+      "type": "string"
+    },
+    "Plan": {
+      "additionalProperties": false,
+      "properties": {
+        "contracts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowProvider"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "copies": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CopyOrigin"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "decisions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "local": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/Field"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": "object"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "processes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Process"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectIdentity"
+        },
+        "providerDigests": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "profile",
+        "project",
+        "processes",
+        "decisions",
+        "contracts",
+        "copies",
+        "providerDigests",
+        "local"
+      ],
+      "type": "object"
+    },
+    "Process": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/ProcessFile"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "routes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Route"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "start": {
+          "type": "string"
+        },
+        "steps": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Step"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "timers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Timer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "definition",
+        "start",
+        "steps",
+        "routes",
+        "timers",
+        "input"
+      ],
+      "type": "object"
+    },
+    "ProcessFile": {
+      "additionalProperties": false,
+      "properties": {
+        "asService": {
+          "$ref": "#/$defs/Service"
+        },
+        "callers": {
+          "$ref": "#/$defs/Callers"
+        },
+        "file": {
+          "description": "Relative BPMN file in the project's processes directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Progress": {
+      "additionalProperties": false,
+      "description": "Protected execution state. Contains mapped business fields. Never record the\nwhole value in orchestration history, logs or an unfiltered status response.",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/Call"
+          },
+          "type": "array"
+        },
+        "clock": {
+          "items": {
+            "$ref": "#/$defs/ClockAdvance"
+          },
+          "type": "array"
+        },
+        "end": {
+          "type": "string"
+        },
+        "next": {
+          "$ref": "#/$defs/Call"
+        },
+        "output": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        },
+        "route": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rule": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "values": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "output",
+        "route",
+        "calls",
+        "rule",
+        "values",
+        "clock"
+      ],
+      "type": "object"
+    },
+    "ProjectIdentity": {
+      "additionalProperties": false,
+      "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional explanation of the project for readers."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The project identifier."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional human label for the project."
+        },
+        "version": {
+          "description": "The project version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Protection": {
+      "enum": [
+        "none",
+        "business-key",
+        "acceptance-deadline"
+      ],
+      "type": "string"
+    },
+    "Recovery": {
+      "additionalProperties": false,
+      "properties": {
+        "evidenceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumAttempts": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "protection": {
+          "$ref": "#/$defs/Protection"
+        },
+        "retryDelaySeconds": {
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "windowSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method",
+        "protection",
+        "maximumAttempts",
+        "retryDelaySeconds",
+        "windowSeconds",
+        "evidenceSeconds"
+      ],
+      "type": "object"
+    },
+    "Related": {
+      "additionalProperties": false,
+      "description": "A second place that explains a diagnostic, such as the first occurrence\nof a duplicate. Human output prints it as a `note:` line.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Review": {
+      "additionalProperties": false,
+      "properties": {
+        "contracts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "copies": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        },
+        "decisions": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "examples": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "processes": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "decisions",
+        "processes",
+        "contracts",
+        "examples",
+        "copies"
+      ],
+      "type": "object"
+    },
+    "Route": {
+      "additionalProperties": false,
+      "properties": {
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "label"
+      ],
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        },
+        "tests": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tests",
+        "result"
+      ],
+      "type": "object"
+    },
+    "Service": {
+      "additionalProperties": false,
+      "properties": {
+        "products": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "products"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Whether a diagnostic refuses the input.",
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "Where a diagnostic points. `file` is the path exactly as the caller gave\nit; `line` and `column` are 1-based and absent when the problem concerns\nthe file as a whole.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "incoming": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "initiator": {
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Mapping"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "outgoing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "reference",
+        "settings",
+        "inputs",
+        "outgoing",
+        "incoming"
+      ],
+      "type": "object"
+    },
+    "Timer": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "seconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "Trigger": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Type": {
+      "enum": [
+        "string",
+        "integer",
+        "boolean",
+        "decimal",
+        "code",
+        "date",
+        "instant",
+        "reference"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/flow/report/report.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/flow/report/v1alpha1",
+      "type": "string"
+    },
+    "command": {
+      "type": "string"
+    },
+    "diagnostics": {
+      "items": {
+        "$ref": "#/$defs/Diagnostic"
+      },
+      "type": "array"
+    },
+    "digest": {
+      "$ref": "#/$defs/Digest"
+    },
+    "examples": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Progress"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "const": "FlowReport",
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "plan": {
+      "$ref": "#/$defs/Plan"
+    },
+    "review": {
+      "$ref": "#/$defs/Review"
+    },
+    "simulated": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "complete",
+        "domain-refusal",
+        "usage-error",
+        "operational-failure"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "command",
+    "status",
+    "version",
+    "diagnostics",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "FlowReport",
+  "type": "object"
+}

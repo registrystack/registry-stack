@@ -1,0 +1,45 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "approve_document",
+  "input": {
+    "application": "fixture:certificate-12-v1",
+    "name": "Sam Lake",
+    "recipient": "fixture:subject-4",
+    "contact": "fixture:phone-32"
+  },
+  "responses": {
+    "review": {
+      "status": "rejected",
+      "completedAt": "2027-01-03T08:00:00Z",
+      "publicReason": "Name mismatch"
+    },
+    "reason": {
+      "status": "delivered",
+      "message": "fixture:sms-1"
+    }
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "values": {
+          "subject": "fixture:certificate-12-v1",
+          "name": "Sam Lake"
+        },
+        "policy": "certificate"
+      },
+      {
+        "step": "reason",
+        "operation": "notices.send",
+        "values": {
+          "contact": "fixture:phone-32",
+          "reason": "Name mismatch"
+        }
+      }
+    ],
+    "end": "refused",
+    "output": {}
+  }
+}

@@ -25,3 +25,7 @@ time.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[example]]
+name = "flow-schema"
+required-features = ["schema"]

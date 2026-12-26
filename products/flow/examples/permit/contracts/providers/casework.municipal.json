@@ -35,20 +35,23 @@
               "approved",
               "rejected",
               "superseded"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "completedAt": {
             "type": "instant",
             "on": [
               "approved",
               "rejected"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "receipt": {
             "type": "reference",
             "on": [
               "approved"
-            ]
+            ],
+            "basis": "confirmed"
           },
           "publicReason": {
             "type": "string",
@@ -56,7 +59,8 @@
             "on": [
               "rejected"
             ],
-            "publish": true
+            "publish": true,
+            "basis": "confirmed"
           }
         },
         "origins": {

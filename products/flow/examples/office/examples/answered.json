@@ -1,0 +1,34 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "inspection",
+  "input": {
+    "subject": "fixture:opaque-v2",
+    "venue": "East Hall",
+    "day": "2027-05-04"
+  },
+  "responses": {
+    "fire": {
+      "status": "answered",
+      "access": "clear",
+      "capacity": 240,
+      "conditions": "Keep the east exit open"
+    }
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "fire",
+        "operation": "offices.ask",
+        "values": {
+          "subject": "fixture:opaque-v2",
+          "venue": "East Hall",
+          "day": "2027-05-04"
+        },
+        "policy": "fire_access"
+      }
+    ],
+    "end": "clear",
+    "output": {}
+  }
+}

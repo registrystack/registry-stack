@@ -163,7 +163,7 @@ fn reject_ambiguous_decisions_unsafe_sources_and_extensions() {
     ] {
         let d = copy("permit");
         edit(&d.path().join(file), before, after);
-        let errors = load(d.path()).err().expect(expected);
+        let errors = load(d.path()).expect_err(expected);
         assert!(
             errors
                 .iter()
@@ -196,4 +196,253 @@ fn verify_approved_bytes_and_exact_file_inventory() {
         "Read the submitted",
     );
     assert!(verify(&clean, &digest).is_err());
+}
+
+#[test]
+fn shared_change_reaches_both_consumers_but_never_the_independent_copy() {
+    let dir = copy("shared");
+    let baseline = load(dir.path()).unwrap();
+    let before = baseline.digest().unwrap();
+    let path = dir.path().join("decisions/fee_band.dmn");
+    edit(&path, "[3..5]", "[4..5]");
+    edit(&path, "<text>2</text>", "<text>[2..3]</text>");
+    let after = load(dir.path()).unwrap();
+    let review = after.review(&baseline);
+    assert_eq!(
+        review.processes.keys().cloned().collect::<Vec<_>>(),
+        ["amendment", "issuance"]
+    );
+    assert_eq!(review.examples.len(), 2);
+    assert_eq!(review.copies["frozen_fee"]["source"], "fee_band");
+    assert_ne!(before, after.digest().unwrap());
+    for name in ["amendment", "issuance", "exception"] {
+        let project = |p: &registry_flow_core::Project| {
+            p.plan
+                .advance(name, &json!({"level":3}), &Default::default())
+                .unwrap()
+                .output
+        };
+        assert_eq!(project(&baseline)["band"], "higher");
+        assert_eq!(
+            project(&after)["band"],
+            if name == "exception" {
+                "higher"
+            } else {
+                "lower"
+            }
+        );
+    }
+    assert!(after.build(dir.path().join("unapproved")).is_err());
+}
+
+#[test]
+fn applicant_data_does_not_widen_a_notification_and_acknowledgement_is_bound() {
+    let p = load(starter("notify")).unwrap();
+    let input = json!({"eventId":"fixture:move-1","recordRef":"fixture:resident-8"});
+    let run = |r| p.plan.advance("notify", &input, &r);
+    let next = run(Default::default()).unwrap().next.unwrap();
+    assert_eq!(
+        next.values,
+        json!({"eventRef":"fixture:move-1","record":"fixture:resident-8"})
+    );
+    assert!(run([(
+        next.step.clone(),
+        json!({"status":"acknowledged","ack":"fixture:other"})
+    )]
+    .into())
+    .is_err());
+    assert!(run([(
+        next.step,
+        json!({"status":"acknowledged","ack":"fixture:move-1","street":"secret"})
+    )]
+    .into())
+    .is_err());
+    assert!(p.test().diagnostics.is_empty());
+}
+
+#[test]
+fn documents_need_confirmed_grant_and_delivery_while_refusal_sends_only_the_reason() {
+    let p = load(starter("documents")).unwrap();
+    let report = p.test();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.examples["examples/refused.json"].calls.len(), 2);
+    assert_eq!(
+        report.examples["examples/refused.json"].calls[1].values,
+        json!({"contact":"fixture:phone-32","reason":"Name mismatch"})
+    );
+    assert_eq!(report.examples["examples/rejected.json"].calls.len(), 3);
+    let approved = &p.examples["examples/approved.json"];
+    let mut replies = approved.responses.clone();
+    replies.remove("notice");
+    let waiting = p
+        .plan
+        .advance("approve_document", &approved.input, &replies)
+        .unwrap();
+    assert_eq!(waiting.next.unwrap().step, "notice");
+    assert!(waiting.end.is_none());
+    replies.insert(
+        "notice".into(),
+        json!({"status":"queued","message":"fixture:sms-1"}),
+    );
+    assert!(p
+        .plan
+        .advance("approve_document", &approved.input, &replies)
+        .is_err());
+    let dir = copy("documents");
+    let file = dir.path().join("processes/approve_document.bpmn");
+    edit(
+        &file,
+        "name=\"version\" from=\"store.version\"",
+        "name=\"version\" from=\"store.document\"",
+    );
+    assert!(load(dir.path())
+        .unwrap_err()
+        .iter()
+        .any(|d| d.field == "grant.version"));
+}
+
+#[test]
+fn office_answers_are_typed_and_can_never_provide_approval() {
+    let p = load(starter("office")).unwrap();
+    let r = p.test();
+    assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+    let example = &p.examples["examples/answered.json"];
+    assert_eq!(
+        r.examples["examples/answered.json"].end.as_deref(),
+        Some("clear")
+    );
+    for field in ["capacity", "conditions", "access"] {
+        let mut replies = example.responses.clone();
+        replies
+            .get_mut("fire")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(p
+            .plan
+            .advance("inspection", &example.input, &replies)
+            .is_err());
+    }
+    let mut replies = example.responses.clone();
+    replies.get_mut("fire").unwrap()["receipt"] = json!("fixture:approval");
+    assert!(p
+        .plan
+        .advance("inspection", &example.input, &replies)
+        .is_err());
+}
+
+#[test]
+fn catalogue_extension_requires_no_interpreter_change() {
+    let dir = copy("notify");
+    let file = dir
+        .path()
+        .join("contracts/providers/partner.local_office.json");
+    let mut provider: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    provider["operations"]["notify_secondary"] = provider["operations"]["notify"].clone();
+    provider["operations"]["notify_secondary"][0]["recipient"] = json!("secondary");
+    std::fs::write(&file, serde_json::to_vec(&provider).unwrap()).unwrap();
+    edit(
+        &dir.path().join("processes/notify.bpmn"),
+        "receiver.notify",
+        "receiver.notify_secondary",
+    );
+    for e in ["acknowledged", "rejected"] {
+        edit(
+            &dir.path().join(format!("examples/{e}.json")),
+            "receiver.notify",
+            "receiver.notify_secondary",
+        );
+    }
+    let updated = load(dir.path()).unwrap();
+    assert!(updated.test().diagnostics.is_empty());
+    assert_eq!(
+        updated
+            .plan
+            .operation(&updated.plan.processes["notify"].steps["send"])
+            .unwrap()
+            .recipient
+            .as_str(),
+        "secondary"
+    );
+    provider["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("notify_secondary");
+    std::fs::write(&file, serde_json::to_vec(&provider).unwrap()).unwrap();
+    let errors = load(dir.path()).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|d| d.field == "send" && d.code == "flow.operation.unavailable"));
+}
+
+#[test]
+fn native_gate_refuses_unknown_keys_substitution_control_flow_and_unsafe_retries() {
+    for (file, before, after) in [
+        (
+            "flow.yaml",
+            "role: permit-worker",
+            "role: permit-worker, asCaller: true",
+        ),
+        (
+            "flow.yaml",
+            "id: event_permits",
+            "id: event_permits, id: another",
+        ),
+        ("flow.yaml", "permit-worker", "${FLOW_SECRET}"),
+        (
+            "flow.yaml",
+            "processes/issue.bpmn",
+            "../sibling/process.bpmn",
+        ),
+        (
+            "processes/issue.bpmn",
+            "xsi:type=",
+            "language=\"other\" xsi:type=",
+        ),
+        (
+            "processes/issue.bpmn",
+            "fee.band = \"higher\"",
+            "fee.band = \"lower\"",
+        ),
+        (
+            "processes/issue.bpmn",
+            "targetRef=\"issued\"",
+            "targetRef=\"read\"",
+        ),
+        (
+            "processes/issue.bpmn",
+            "<flow:event",
+            "<wrong:event xmlns:wrong=\"urn:different\"",
+        ),
+        (
+            "processes/issue.bpmn",
+            "<flow:event",
+            "<flow:event endpoint=\"https://example.test\"",
+        ),
+        (
+            "contracts/providers/casework.municipal.json",
+            "\"maximumAttempts\": 1",
+            "\"maximumAttempts\": 2",
+        ),
+        (
+            "contracts/providers/breg.events.json",
+            "\"protection\": \"business-key\"",
+            "\"protection\": \"none\"",
+        ),
+        (
+            "examples/refused.json",
+            "\"revision\": 2",
+            "\"revision\": 2, \"revision\": 1",
+        ),
+        (
+            "examples/refused.json",
+            "\"revision\": 2",
+            "\"revision\": 9007199254740993",
+        ),
+    ] {
+        let d = copy("permit");
+        edit(&d.path().join(file), before, after);
+        assert!(load(d.path()).is_err(), "{file} {before}");
+    }
 }

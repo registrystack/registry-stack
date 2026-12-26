@@ -1,0 +1,415 @@
+{
+  "$defs": {
+    "Activity": {
+      "enum": [
+        "read-record",
+        "ask-an-office",
+        "request-decision",
+        "run-registry-action",
+        "notify-a-system",
+        "render-document",
+        "store-document",
+        "grant-document-access",
+        "send-message"
+      ],
+      "type": "string"
+    },
+    "Basis": {
+      "enum": [
+        "unclassified",
+        "confirmed",
+        "derived",
+        "proposed"
+      ],
+      "type": "string"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "Field": {
+      "additionalProperties": false,
+      "properties": {
+        "allowEmpty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "default": "unclassified"
+        },
+        "codes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "constant": {
+          "default": false,
+          "type": "boolean"
+        },
+        "maximum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumLength": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumText": {
+          "type": "string"
+        },
+        "minimum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "minimumText": {
+          "type": "string"
+        },
+        "on": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
+        "publish": {
+          "default": false,
+          "type": "boolean"
+        },
+        "scale": {
+          "format": "uint32",
+          "maximum": 18,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Method": {
+      "enum": [
+        "read",
+        "lookup",
+        "reconcile"
+      ],
+      "type": "string"
+    },
+    "Operation": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "correlates": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Output references that must match the corresponding invocation input.",
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "enforcesExpiry": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exclusiveKey": {
+          "type": "string"
+        },
+        "initiator": {
+          "$ref": "#/$defs/Origin"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "origins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Origin"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recovery": {
+          "$ref": "#/$defs/Recovery"
+        },
+        "requires": {
+          "default": [],
+          "description": "Required evidence that must exist but must not be sent to this recipient.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "activity",
+        "recipient",
+        "purpose",
+        "inputs",
+        "outputs",
+        "origins",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "additionalProperties": false,
+      "description": "Repeated group names must bind the same task occurrence. A nested constraint\nfollows a producer's actual input, not a value or a user-selected label.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "field": {
+          "type": "string"
+        },
+        "group": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Origin"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "operation": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "start": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "group",
+        "field"
+      ],
+      "type": "object"
+    },
+    "Protection": {
+      "enum": [
+        "none",
+        "business-key",
+        "acceptance-deadline"
+      ],
+      "type": "string"
+    },
+    "Recovery": {
+      "additionalProperties": false,
+      "properties": {
+        "evidenceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumAttempts": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "protection": {
+          "$ref": "#/$defs/Protection"
+        },
+        "retryDelaySeconds": {
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "windowSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method",
+        "protection",
+        "maximumAttempts",
+        "retryDelaySeconds",
+        "windowSeconds",
+        "evidenceSeconds"
+      ],
+      "type": "object"
+    },
+    "Trigger": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Type": {
+      "enum": [
+        "string",
+        "integer",
+        "boolean",
+        "decimal",
+        "code",
+        "date",
+        "instant",
+        "reference"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/flow/provider/provider.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/flow/provider/v1alpha1",
+      "type": "string"
+    },
+    "events": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Trigger"
+      },
+      "default": {},
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "const": "FlowProvider",
+      "type": "string"
+    },
+    "operations": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/Operation"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "requests": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Trigger"
+      },
+      "default": {},
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider",
+    "version",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "FlowProvider",
+  "type": "object"
+}

@@ -1,0 +1,32 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:notify"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="change" name="Address changed"/>
+  <process id="notify" isExecutable="true">
+    <startEvent id="start" name="Request received">
+      <extensionElements><flow:event ref="source.address_changed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="change"/>
+    </startEvent>
+    <serviceTask id="send" name="Notify the local office">
+      <extensionElements>
+        <flow:call ref="receiver.notify">
+          <flow:input name="eventRef" from="start.eventId"/>
+          <flow:input name="record" from="start.recordRef"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <endEvent id="acknowledged" name="Acknowledged"/>
+    <endEvent id="rejected" name="Rejected"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="send"/>
+    <sequenceFlow id="s1" sourceRef="send" targetRef="result"/>
+    <sequenceFlow id="s2" sourceRef="result" targetRef="acknowledged">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "acknowledged"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s3" sourceRef="result" targetRef="rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

@@ -11,14 +11,18 @@ use std::collections::BTreeSet;
 /// Protected execution state. Contains mapped business fields. Never record the
 /// whole value in orchestration history, logs or an unfiltered status response.
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Call>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<String>,
     pub output: Value,
     pub route: Vec<String>,
     pub calls: Vec<Call>,
     pub rule: Index<String>,
     pub values: Index<Value>,
+    pub clock: Vec<crate::ClockAdvance>,
 }
 
 fn invalid(id: &str) -> Diagnostic {
@@ -68,6 +72,7 @@ impl Plan {
             calls: Vec::new(),
             rule: Index::new(),
             values: Index::new(),
+            clock: Vec::new(),
         };
         let mut current = p.start.as_str();
         let mut observed = Index::new();
@@ -123,6 +128,14 @@ impl Plan {
                         continue;
                     }
                     validate(&operation.outputs, response, current)?;
+                    for (returned, sent) in &operation.correlates {
+                        if response
+                            .get(returned)
+                            .is_some_and(|v| Some(v) != call.values.get(sent))
+                        {
+                            return Err(invalid(current));
+                        }
+                    }
                     Some(response)
                 }
                 Kind::Split => {
@@ -165,6 +178,7 @@ impl Plan {
 }
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TestReport {
     pub examples: Index<Progress>,
     pub diagnostics: Vec<Diagnostic>,
@@ -211,12 +225,44 @@ fn compare_map(
 }
 
 impl FlowExample {
+    fn simulate(&self, plan: &Plan) -> Checked<Progress> {
+        let mut p = plan.advance(&self.process, &self.input, &self.responses)?;
+        let process = &plan.processes[self.process.as_str()];
+        let mut previous = 0;
+        let mut seconds = 0u32;
+        for tick in &self.clock {
+            let index = p
+                .calls
+                .iter()
+                .position(|c| c.step == tick.step.as_str())
+                .ok_or_else(|| invalid(&tick.step))?;
+            let step = &process.steps[tick.step.as_str()];
+            let op = plan.operation(step).ok_or_else(|| invalid(&tick.step))?;
+            if index < previous
+                || tick.state == crate::Pending::Queued
+                    && (op.activity != crate::Activity::SendMessage
+                        || op.settings.get("evidence").map(String::as_str) != Some("delivered"))
+            {
+                return Err(invalid(&tick.step));
+            }
+            seconds = seconds
+                .checked_add(tick.advance_seconds.get())
+                .ok_or_else(|| invalid(&tick.step))?;
+            if seconds > 31_536_000 {
+                return Err(invalid(&tick.step));
+            }
+            previous = index;
+            p.clock.push(tick.clone());
+        }
+        Ok(p)
+    }
+
     fn compare(&self, p: &Progress, plan: &Plan) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         let expect = &self.expect;
         let process = &plan.processes[self.process.as_str()];
-        if p.next.is_some() {
-            errors.push(invalid(&p.next.as_ref().unwrap().step));
+        if let Some(next) = &p.next {
+            errors.push(invalid(&next.step));
         }
         if p.end.as_deref() != Some(expect.end.as_str()) {
             errors.push(difference(
@@ -293,18 +339,14 @@ impl Project {
     pub fn test(&self) -> TestReport {
         let mut result = TestReport::default();
         for (file, example) in &self.examples {
-            let findings =
-                match self
-                    .plan
-                    .advance(&example.process, &example.input, &example.responses)
-                {
-                    Ok(progress) => {
-                        let findings = example.compare(&progress, &self.plan);
-                        result.examples.insert(file.clone(), progress);
-                        findings
-                    }
-                    Err(d) => vec![d],
-                };
+            let findings = match example.simulate(&self.plan) {
+                Ok(progress) => {
+                    let findings = example.compare(&progress, &self.plan);
+                    result.examples.insert(file.clone(), progress);
+                    findings
+                }
+                Err(d) => vec![d],
+            };
             result
                 .diagnostics
                 .extend(findings.into_iter().take(100).map(|d| {

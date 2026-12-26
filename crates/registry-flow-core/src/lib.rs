@@ -12,12 +12,14 @@ mod model;
 mod native;
 mod package;
 mod review;
+#[cfg(feature = "schema")]
+pub mod schema;
 mod xml;
 
 pub use decision::{Decision, Rule};
 pub use execute::{Progress, TestReport};
 pub use model::*;
-pub use native::{load, load_sources, Project};
+pub use native::{load, load_sources, Project, EXAMPLE_FORMAT, PROJECT_FORMAT, PROVIDER_FORMAT};
 pub use package::verify;
 pub use review::Review;
 
@@ -25,6 +27,7 @@ use registry_platform_yaml::{Diagnostic as Finding, Source};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     #[serde(flatten)]
@@ -34,7 +37,7 @@ pub struct Diagnostic {
     pub file: String,
     pub examples: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub counterexample: Option<serde_json::Value>,
+    pub counterexample: Option<Box<serde_json::Value>>,
 }
 
 impl std::ops::Deref for Diagnostic {

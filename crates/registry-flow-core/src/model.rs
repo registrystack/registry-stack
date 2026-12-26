@@ -116,6 +116,12 @@ pub struct Operation {
     pub inputs: Fields,
     pub outputs: Fields,
     pub origins: Index<Origin>,
+    /// Required evidence that must exist but must not be sent to this recipient.
+    #[serde(default)]
+    pub requires: Vec<Origin>,
+    /// Output references that must match the corresponding invocation input.
+    #[serde(default)]
+    pub correlates: Index<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiator: Option<Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +202,7 @@ pub enum Type {
 #[serde(rename_all = "kebab-case")]
 pub enum Basis {
     #[default]
+    Unclassified,
     Confirmed,
     Derived,
     Proposed,
@@ -244,7 +251,23 @@ pub struct FlowExample {
     pub responses: Index<Value>,
     pub expect: Expectation,
     #[serde(default)]
-    pub clock: Vec<BoundedU32<1, 31536000>>,
+    pub clock: Vec<ClockAdvance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClockAdvance {
+    pub step: LocalId,
+    pub advance_seconds: BoundedU32<1, 31536000>,
+    pub state: Pending,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Pending {
+    Waiting,
+    Queued,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -272,10 +295,12 @@ pub struct Call {
     pub initiator: Option<String>,
     pub values: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<1,31536000>>"))]
     pub deadline_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub profile: &'static str,
@@ -289,8 +314,10 @@ pub struct Plan {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Process {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub definition: ProcessFile,
     pub start: String,
@@ -300,20 +327,25 @@ pub struct Process {
     pub input: Fields,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub label: String,
     pub kind: Kind,
     pub reference: String,
     pub settings: Settings,
     pub inputs: Index<Mapping>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     pub outgoing: Vec<String>,
     pub incoming: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) initiator: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Event,
@@ -327,26 +359,34 @@ pub enum Kind {
     Timer,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Timer {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
+    #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))]
     pub seconds: u64,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub source: String,
     pub target: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Condition {
     pub field: String,
     pub code: String,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum Mapping {
     From(String),
