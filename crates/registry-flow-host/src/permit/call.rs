@@ -59,7 +59,9 @@ impl PermitOwner {
         require(
             !request.run.is_nil()
                 && request.protected.is_object()
-                && request.deadline_seconds.is_none()
+                && request.deadline_seconds.is_none_or(|s| {
+                    request.operation == REVIEW && (1..=i64::from(u32::MAX)).contains(&s)
+                })
                 && [
                     &request.step,
                     &request.service_role,

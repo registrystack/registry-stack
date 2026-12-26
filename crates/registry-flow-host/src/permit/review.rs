@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::call::{require, Review};
 use super::register::Submission;
+use super::round::{Body, Round};
 use super::*;
 use registry_casework_client::{
     BearerToken, CaseworkAuth, CaseworkClientError, ReviewContextPolicy, ReviewPurpose,
@@ -8,90 +9,11 @@ use registry_casework_client::{
 };
 use registry_platform_httputil::client::TransportKind;
 use registry_review_protocol::{
-    submission_digest, ContentDigest, ReviewAcceptance, ReviewCancelRequest, ReviewCancelResponse,
-    ReviewContext, ReviewCreateRequest, ReviewResult, ReviewResultStatus,
+    ReviewAcceptance, ReviewCancelRequest, ReviewCancelResponse, ReviewContext,
+    ReviewCreateRequest, ReviewResult, ReviewResultStatus, TimedReviewResultStatus,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Round {
-    pub scope: ContentDigest,
-    pub submission: ReviewCreateRequest,
-    pub receipt: ReviewAcceptance,
-}
-
-impl Round {
-    pub fn acceptance(&self) -> Result<Acceptance> {
-        Ok(Acceptance {
-            binding: serde_json::to_value(self)?,
-            created_at: self.receipt.created_at,
-            due_at: self.receipt.due_at,
-            available_until: self.receipt.recovery_deadline,
-        })
-    }
-
-    pub fn check(&self, c: &PermitInstallation) -> Result<()> {
-        self.receipt.check().map_err(|_| Error::Invalid)?;
-        let expected = &self.receipt.accepted;
-        require(
-            self.receipt.due_at.is_none()
-                && expected.policy == c.policy
-                && self.submission.policy == c.policy.clone().into()
-                && expected.subject == self.submission.subject
-                && expected.subject.source == c.source
-                && expected.submission_digest
-                    == submission_digest(&c.producer_id, &c.source, &self.submission)
-                        .map_err(|_| Error::Invalid)?,
-        )
-    }
-
-    pub fn check_result(&self, result: &ReviewResult) -> Result<()> {
-        result.check().map_err(|_| Error::Invalid)?;
-        let expected = &self.receipt.accepted;
-        require(
-            result.request_id == expected.request_id
-                && result.subject == expected.subject
-                && result.policy == expected.policy
-                && result.submission_digest == expected.submission_digest
-                && result.completed_at >= self.receipt.created_at
-                && self
-                    .receipt
-                    .available_until
-                    .is_none_or(|until| until == result.available_until),
-        )
-    }
-
-    pub fn terminal(
-        &self,
-        result: ReviewResult,
-        replacement: Option<Value>,
-    ) -> Result<Observation> {
-        self.check_result(&result)?;
-        let output = match (result.status, result.outcome.as_deref()) {
-            (ReviewResultStatus::Approved, Some("approved")) => {
-                json!({"status":"approved","completedAt":result.completed_at,"receipt":result.result_id})
-            }
-            (ReviewResultStatus::Rejected, Some("rejected")) => {
-                let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
-                // ReviewResult::check enforces the protocol's UTF-8 byte limit.
-                require(result.result.is_none())?;
-                json!({"status":"rejected","completedAt":result.completed_at,"publicReason":reason})
-            }
-            (ReviewResultStatus::Superseded, None) => json!({"status":"superseded"}),
-            (ReviewResultStatus::Cancelled, None) if replacement.is_some() => {
-                json!({"status":"superseded"})
-            }
-            _ => return Err(Error::Invalid),
-        };
-        Ok(Observation::Confirmed {
-            output,
-            evidence: json!({"round":self,"result":result,"replacement":replacement}),
-            completed_at: Some(result.completed_at),
-        })
-    }
-}
 
 fn office_error(error: CaseworkClientError) -> Error {
     match error {
@@ -120,14 +42,20 @@ impl PermitOwner {
         CaseworkAuth::new(token, &self.config.producer_profile)
     }
 
-    pub(super) async fn check_policy(&self) -> Result<()> {
+    pub(super) async fn check_policy(&self, request: &Invocation) -> Result<()> {
         let c = &self.config;
-        let policy = self
-            .office
-            .review_policy(self.auth(&self.office_token().await?), &c.policy.id)
-            .await
-            .map_err(office_error)?
-            .value;
+        let token = self.office_token().await?;
+        let policy = if request.deadline_seconds.is_some() {
+            self.office
+                .timed_review_policy(self.auth(&token), &c.policy.id)
+                .await
+        } else {
+            self.office
+                .review_policy(self.auth(&token), &c.policy.id)
+                .await
+        }
+        .map_err(office_error)?
+        .value;
         if policy.binding() != c.policy
             || policy.purpose != ReviewPurpose::Approval
             || policy.context != ReviewContextPolicy::Submitted
@@ -183,7 +111,7 @@ impl PermitOwner {
     pub(super) fn round(
         &self,
         request: &Invocation,
-        submission: ReviewCreateRequest,
+        submission: Body,
         receipt: ReviewAcceptance,
     ) -> Result<Round> {
         let round = Round {
@@ -201,19 +129,29 @@ impl PermitOwner {
         submission: ReviewCreateRequest,
     ) -> Result<Observation> {
         let c = &self.config;
-        let digest = submission_digest(&c.producer_id, &c.source, &submission)
-            .map_err(|_| Error::Invalid)?;
-        let response = self
-            .office
-            .create_or_recover_review_request(
-                self.auth(&self.office_token().await?),
-                &request.operation_key,
-                &submission,
-                &digest,
-            )
-            .await;
-        let accepted = match response {
-            Ok(answer) => answer.value,
+        let body = Body::new(submission, request.deadline_seconds)?;
+        let digest = body.digest(c)?;
+        let token = self.office_token().await?;
+        let auth = self.auth(&token);
+        let response = match &body {
+            Body::Ordinary(create) => self
+                .office
+                .create_or_recover_review_request(auth, &request.operation_key, create, &digest)
+                .await
+                .map(|response| (response.value, None)),
+            Body::Timed(create) => self
+                .office
+                .create_or_recover_timed_review_request(
+                    auth,
+                    &request.operation_key,
+                    create,
+                    &digest,
+                )
+                .await
+                .map(|response| (response.value.accepted.clone(), Some(response.value))),
+        };
+        let (accepted, timed) = match response {
+            Ok(answer) => answer,
             Err(CaseworkClientError::Transport {
                 kind: TransportKind::Connect,
             }) => return Ok(Observation::NotDispatched),
@@ -222,7 +160,7 @@ impl PermitOwner {
         require(
             !accepted.request_id.is_nil()
                 && accepted.policy == c.policy
-                && accepted.subject == submission.subject
+                && accepted.subject == body.request().subject
                 && accepted.submission_digest == digest,
         )?;
         // A failure here occurs after a possible mutation. Never classify it as unsent.
@@ -232,9 +170,9 @@ impl PermitOwner {
             .await
             .map_err(office_error)?
             .value;
-        require(receipt.accepted == accepted)?;
+        require(receipt.accepted == accepted && receipt.timed_binding() == timed)?;
         Ok(Observation::Accepted(
-            self.round(request, submission, receipt)?.acceptance()?,
+            self.round(request, body, receipt)?.acceptance()?,
         ))
     }
 
@@ -254,20 +192,34 @@ impl PermitOwner {
             reason: reason.to_owned(),
         };
         let key = format!("{}.{reason}", request.operation_key);
+        let token = self.office_token().await?;
+        let auth = self.auth(&token);
+        if let Some(binding) = round.receipt.timed_binding() {
+            let response = self
+                .office
+                .cancel_timed_review_request(auth, &binding, &key, &cancellation)
+                .await
+                .map_err(office_error)?
+                .value;
+            return Self::closed(round, replacement, response);
+        }
         let response = self
             .office
-            .cancel_review_request(
-                self.auth(&self.office_token().await?),
-                &round.receipt.accepted,
-                &key,
-                &cancellation,
-            )
+            .cancel_review_request(auth, &round.receipt.accepted, &key, &cancellation)
             .await
             .map_err(office_error)?
             .value;
+        Self::closed(round, replacement, response)
+    }
+
+    fn closed<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+        round: &Round,
+        replacement: Option<Value>,
+        response: ReviewCancelResponse<S>,
+    ) -> Result<Observation> {
         let result = match response {
             ReviewCancelResponse::Cancelled { result } => {
-                require(result.status == ReviewResultStatus::Cancelled)?;
+                require(result.status.into() == ReviewResultStatus::Cancelled)?;
                 result
             }
             ReviewCancelResponse::AlreadyTerminal { result } if replacement.is_some() => {
@@ -299,33 +251,51 @@ impl PermitOwner {
             if mode != Mode::Dispatch {
                 return Ok(Observation::Pending);
             }
-            self.check_policy().await?;
+            self.check_policy(request).await?;
             return self.open(request, submission).await;
         };
         let round: Round = serde_json::from_value(accepted.binding.clone())?;
         round.check(&self.config)?;
         require(
             round.scope == self.scope(request, &request.step)?
-                && round.submission == submission
+                && round.submission == Body::new(submission, request.deadline_seconds)?
                 && round.acceptance()? == *accepted,
         )?;
-        self.check_policy().await?;
+        self.check_policy(request).await?;
         if mode == Mode::Close {
             return self.close(request, &round, None).await;
         }
+        let token = self.office_token().await?;
+        if let Some(binding) = round.receipt.timed_binding() {
+            // The producer cannot decide that a deadline has passed. Casework
+            // reports an existing decision, pending, or atomic expiry.
+            let status = self
+                .office
+                .settle_review_expiry(self.auth(&token), &binding)
+                .await
+                .map_err(office_error)?;
+            return self.result(request, &original, &round, status).await;
+        }
         let status = self
             .office
-            .review_result(
-                self.auth(&self.office_token().await?),
-                &round.receipt.accepted,
-            )
+            .review_result(self.auth(&token), &round.receipt.accepted)
             .await
             .map_err(office_error)?;
+        self.result(request, &original, &round, status).await
+    }
+
+    async fn result<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+        &self,
+        request: &Invocation,
+        original: &Submission,
+        round: &Round,
+        status: ReviewResultResponse<ReviewResult<S>>,
+    ) -> Result<Observation> {
         match status {
             ReviewResultResponse::Available(result) => round.terminal(result.value, None),
             ReviewResultResponse::Pending { .. } => {
-                match self.replacement(request, &original).await? {
-                    Some(evidence) => self.close(request, &round, Some(evidence)).await,
+                match self.replacement(request, original).await? {
+                    Some(evidence) => self.close(request, round, Some(evidence)).await,
                     None => Ok(Observation::Pending),
                 }
             }

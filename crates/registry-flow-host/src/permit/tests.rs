@@ -208,33 +208,48 @@ fn review(owner: &PermitOwner) -> Invocation {
     r
 }
 
-fn round(owner: &PermitOwner, request: &Invocation) -> review::Round {
+fn round(owner: &PermitOwner, request: &Invocation) -> round::Round {
     let call::Call::Review(input) = owner.call(request).unwrap() else {
         panic!()
     };
     let (_, create) = owner.review_submission(request, &input).unwrap();
-    let created_at = "2026-12-01T10:16:00Z".parse().unwrap();
+    let created_at: chrono::DateTime<chrono::Utc> = "2026-12-01T10:16:00Z".parse().unwrap();
+    let digest = match request.deadline_seconds {
+        None => submission_digest(&owner.config.producer_id, &owner.config.source, &create),
+        Some(seconds) => registry_review_protocol::timed_submission_digest(
+            &owner.config.producer_id,
+            &owner.config.source,
+            &registry_review_protocol::TimedReviewCreateRequest {
+                request: create.clone(),
+                expires_after_seconds: seconds.try_into().unwrap(),
+            },
+        ),
+    }
+    .unwrap();
     let accepted = ReviewAcceptance {
         accepted: ReviewRequestAccepted {
             request_id: Uuid::new_v4(),
             subject: create.subject.clone(),
             policy: owner.config.policy.clone(),
-            submission_digest: submission_digest(
-                &owner.config.producer_id,
-                &owner.config.source,
-                &create,
-            )
-            .unwrap(),
+            submission_digest: digest,
         },
         created_at,
-        due_at: None,
+        due_at: request
+            .deadline_seconds
+            .map(|s| created_at + chrono::TimeDelta::seconds(s)),
         recovery_deadline: "2027-02-28T10:16:00Z".parse().unwrap(),
         available_until: None,
     };
-    owner.round(request, create, accepted).unwrap()
+    owner
+        .round(
+            request,
+            round::Body::new(create, request.deadline_seconds).unwrap(),
+            accepted,
+        )
+        .unwrap()
 }
 
-fn approval(round: &review::Round) -> ReviewResult {
+fn approval(round: &round::Round) -> ReviewResult {
     let binding = &round.receipt.accepted;
     ReviewResult {
         request_id: binding.request_id,
@@ -326,7 +341,12 @@ async fn a_terminal_observation_must_belong_to_the_accepted_round() {
 }
 
 fn issue(owner: &PermitOwner) -> Invocation {
+    issue_with_deadline(owner, None)
+}
+
+fn issue_with_deadline(owner: &PermitOwner, seconds: Option<i64>) -> Invocation {
     let mut request = review(owner);
+    request.deadline_seconds = seconds;
     let binding = round(owner, &request);
     let Observation::Confirmed {
         output, evidence, ..
@@ -342,6 +362,7 @@ fn issue(owner: &PermitOwner) -> Invocation {
         .unwrap()
         .remove("initiator");
     request.operation = "register.action".into();
+    request.deadline_seconds = None;
     request.step = "publish".into();
     request.destination = "events".into();
     request.audience = "urn:events".into();
@@ -459,4 +480,69 @@ fn the_complete_public_reason_uses_the_protocol_utf8_limit() {
     assert_eq!(output["publicReason"], text);
     refusal.public_reason = Some(text + "x");
     assert!(binding.terminal(refusal, None).is_err());
+}
+
+#[tokio::test]
+async fn only_a_bound_provider_expiry_is_a_timer_outcome() {
+    use registry_review_protocol::{TimedReviewResult, TimedReviewResultStatus};
+    let owner = PermitOwner::install(installation()).unwrap();
+    let mut r = review(&owner);
+    for invalid in [0, -1, i64::from(u32::MAX) + 1] {
+        r.deadline_seconds = Some(invalid);
+        assert!(owner.prepare(&r).await.is_err());
+    }
+    r.deadline_seconds = Some(120);
+    assert_eq!(owner.prepare(&r).await.unwrap(), None);
+    let mut binding = round(&owner, &r);
+    let due = binding.receipt.due_at.unwrap();
+    let mut approved = approval(&binding);
+    assert!(matches!(
+        binding.terminal(approved.clone(), None).unwrap(),
+        Observation::Confirmed { .. }
+    ));
+    approved.completed_at = due;
+    assert!(binding.terminal(approved.clone(), None).is_err());
+    let mut expired: TimedReviewResult =
+        serde_json::from_value(serde_json::to_value(approved).unwrap()).unwrap();
+    expired.outcome = None;
+    expired.status = TimedReviewResultStatus::Expired;
+    let Observation::Expired {
+        expired_at,
+        evidence,
+    } = binding.terminal(expired.clone(), None).unwrap()
+    else {
+        panic!("expected a provider expiry")
+    };
+    assert_eq!(expired_at, due);
+    assert_eq!(evidence["result"]["status"], "expired");
+    expired.completed_at -= chrono::TimeDelta::microseconds(1);
+    assert!(binding.terminal(expired.clone(), None).is_err());
+    expired.completed_at = due;
+    expired.request_id = Uuid::new_v4();
+    assert!(binding.terminal(expired.clone(), None).is_err());
+    let untimed = round(&owner, &review(&owner));
+    assert!(untimed.terminal(expired, None).is_err());
+    binding.receipt.due_at = Some(due + chrono::TimeDelta::seconds(1));
+    assert!(binding.check(&owner.config).is_err());
+}
+
+#[test]
+fn the_action_supplies_the_whole_timed_submission_and_refuses_a_changed_interval() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let mut r = issue_with_deadline(&owner, Some(120));
+    let Call::Issue(input) = owner.call(&r).unwrap() else {
+        panic!()
+    };
+    let command = owner.command(&r, &input).unwrap();
+    let actual: Value =
+        serde_json::from_str(command.inputs["approvalSubmission"].as_str().unwrap()).unwrap();
+    let original = &r.protected["steps"]["assess"]["evidence"]["round"]["submission"];
+    assert_eq!(actual, *original);
+    assert_eq!(actual["expiresAfterSeconds"], 120);
+    assert_eq!(actual["request"]["initiator"]["subject"], "clerk-1");
+    r.protected["steps"]["assess"]["evidence"]["round"]["submission"]["expiresAfterSeconds"] =
+        json!(121);
+    r.protected["steps"]["assess"]["acceptance"]["binding"]["submission"]["expiresAfterSeconds"] =
+        json!(121);
+    assert!(owner.command(&r, &input).is_err());
 }

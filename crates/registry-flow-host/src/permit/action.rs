@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::call::{digest, proof, require, Issue, ACTION, REVIEW};
 use super::register::{breg_error, Submission};
-use super::review::Round;
+use super::round::Round;
 use super::*;
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegActionMode, BRegActionReceipt,
@@ -55,11 +55,11 @@ impl PermitOwner {
                 && result.status == ReviewResultStatus::Approved
                 && result.outcome.as_deref() == Some("approved")
                 && input.approval == result.result_id.to_string()
-                && round.submission
-                    == self.create_request(
+                && round.submission.request()
+                    == &self.create_request(
                         &original,
                         &input.band,
-                        &round.submission.requester_reference,
+                        &round.submission.request().requester_reference,
                     )?,
         )?;
 

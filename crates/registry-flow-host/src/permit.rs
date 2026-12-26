@@ -14,6 +14,7 @@ mod action;
 mod call;
 mod register;
 mod review;
+mod round;
 use call::Call;
 
 #[cfg(test)]
@@ -107,7 +108,8 @@ impl Owner for PermitOwner {
         match self.call(request) {
             Ok(Call::Read(_)) => self.check_read().await.is_ok(),
             Ok(Call::Review(input)) => {
-                self.review_submission(request, &input).is_ok() && self.check_policy().await.is_ok()
+                self.review_submission(request, &input).is_ok()
+                    && self.check_policy(request).await.is_ok()
             }
             Ok(Call::Issue(input)) => {
                 self.command(request, &input).is_ok() && self.action_binding().await.is_ok()
