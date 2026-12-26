@@ -102,18 +102,22 @@ def bind_hook(root, dev, destination, origin, trigger):
     }}}
 
 
-def permits(root, origin, service, dev):
+def permits(root, origin, service, dev, *, cross_office=False):
     """Keep permit read, issuance and review on separate authenticated profiles."""
-    shutil.copytree(PRODUCTS / "breg/examples/event-permits", root / "breg")
+    example = "event-permits-cross-office" if cross_office else "event-permits"
+    shutil.copytree(PRODUCTS / "breg/examples" / example, root / "breg")
     service["products"]["breg"] = {"projects": {"breg": {"path": "breg"}}}
     dev["audiences"]["breg"] = "urn:example:events"
     dev["bindings"] = {"bregReviewAuthority": {
         "id": "municipal", "producer": "registry", "identity": "permit-worker",
     }}
-    for person, profile in [
-        ("counter", "counter"), ("inspector", "inspector"),
-        ("read-worker", "permit_review"), ("issue-worker", "permit_issuer"),
-    ]:
+    profiles = {
+        "counter": "counter", "inspector": "inspector", "issue-worker": "permit_issuer",
+        "read-worker": "permit_review_attendance" if cross_office else "permit_review",
+    }
+    if cross_office:
+        profiles["readback-worker"] = "permit_readback"
+    for person, profile in profiles.items():
         machine = person.endswith("-worker")
         identity = "permit-worker" if machine else person
         service["roles"][person] = dict(actorKind="service" if machine else "human",
@@ -128,13 +132,15 @@ def permits(root, origin, service, dev):
         request={"type": "list"}, expect=dict(outcome="success", status=200, count=0)
     )])]
     write(root / "breg/tests/journeys.yaml", tests)
-    bind_hook(root, dev, "submissions", origin, "permit_issue")
+    bind_hook(root, dev, "submissions", origin, "request" if cross_office else "permit_issue")
 
 
 def offices(root, variant):
     service, dev = read(CASEWORK / "service.yaml"), read(CASEWORK / "dev.yaml")
     service["products"]["casework"]["path"] = "casework"
     source = CERTIFICATES if variant in ("documents", "certificate") else MUNICIPAL
+    if variant == "offices":
+        source = PRODUCTS / "casework/examples/municipal-review-cross-office"
     shutil.copytree(source, root / "casework")
     producer = read(source / "casework.yaml")["trustedProducers"]["registry"]
     dev["issuer"] = producer["issuer"]
@@ -147,6 +153,8 @@ def offices(root, variant):
     people[worker] = dict(subject=worker, client=worker, roles=[worker])
     for name in ("clerk", "relief", "fire"):
         people[name] = dict(people["staff"], subject=name)
+    if variant == "offices":
+        people["places"] = dict(people["staff"], subject="places")
     return service, dev
 
 
@@ -224,7 +232,7 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
         service, dev = offices(root, variant)
         probe = ("casework", "staff", "/v1/review-policies")
         if variant in ("permits", "offices"):
-            permits(root, hook_origin, service, dev)
+            permits(root, hook_origin, service, dev, cross_office=variant == "offices")
         if variant in ("documents", "offices"):
             documents(root)
             messaging(root)
