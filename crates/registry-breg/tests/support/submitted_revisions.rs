@@ -284,12 +284,13 @@ async fn committed_submissions_capture_verified_identity_and_predecessor_once() 
     assert_ne!(events[0].id, events[1].id);
     for (event, revision) in events.iter().zip([2, 3]) {
         assert_eq!(event.event_type, "application_submitted");
-        assert_eq!(event.subject.revision(), revision);
+        assert_eq!(json!(event.subject)["recordRevision"], revision);
         assert_eq!(event.data["recordId"], id);
         assert!(!event.data.to_string().contains("clerk"));
         assert!(!event.data.to_string().contains("social"));
     }
-    assert_eq!(events[1].data["values"]["replaces-revision"], 2);
+    assert_eq!(events[0].data["values"], json!({"replaces-revision": null}));
+    assert_eq!(events[1].data["values"], json!({"replaces-revision": 2}));
     service.finish().await;
 }
 

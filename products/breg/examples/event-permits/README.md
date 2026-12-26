@@ -40,9 +40,10 @@ Only a clerk authorised to verify the level should receive this scope.
    with `applicationId` and its condition.
 
 A committed submission queues `application_submitted`. Use `data.recordId` and
-`subject.revision` to locate the submitted revision. A replacement carries
-the previous revision in `data.values["replaces-revision"]`. Saving a draft,
-withdrawing and issuing do not match this hook.
+`subject.recordRevision` to locate the submitted revision. On first submission,
+`data.values["replaces-revision"]` is `null`. A replacement carries the previous
+revision number in that field. Saving a draft, withdrawing and issuing do
+not match this hook.
 
 ## Review and issue
 
