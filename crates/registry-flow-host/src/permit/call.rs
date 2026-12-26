@@ -12,7 +12,8 @@ pub(super) const ISSUE: &str = "register.action";
 // Wire names of the installed projection and immediate Action. Neither
 // a free-form Action nor a caller-selected read surface is supported.
 pub(super) const ACTION: &str = "issue_permit";
-const PROJECTION: &str = "permit_review";
+pub(super) const ATTENDANCE: &str = "permit_review_attendance";
+pub(super) const CURRENT: &str = "permit_review_current";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -39,6 +40,9 @@ pub(super) struct Review {
     pub venue: String,
     pub day: String,
     pub band: String,
+    pub attendance: Option<i64>,
+    #[serde(skip)]
+    pub limits: Option<super::limits::Limits>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +51,8 @@ pub(super) struct Issue {
     pub application: String,
     pub approval: String,
     pub band: String,
+    #[serde(skip)]
+    pub limits: Option<super::limits::Limits>,
 }
 
 pub(super) enum Call {
@@ -57,6 +63,10 @@ pub(super) enum Call {
 }
 
 impl PermitOwner {
+    pub(super) fn with_attendance(&self) -> bool {
+        self.config.read_profile == ATTENDANCE
+    }
+
     pub(super) fn call(&self, request: &Invocation) -> Result<Call> {
         require(
             !request.run.is_nil()
@@ -79,31 +89,52 @@ impl PermitOwner {
         let values = &request.call["values"];
         if request.operation == ASK {
             let pin = self.answer(request)?;
-            require(
-                request.call
-                    == json!({"step":request.step,"operation":ASK,"policy":pin.policy.id,"office":pin.office,"values":values}),
-            )?;
+            let mut expected = json!({"step":request.step,"operation":ASK,"policy":pin.policy.id,"office":pin.office,"values":values});
+            if self.with_attendance() {
+                require(matches!(
+                    request.deadline_seconds,
+                    Some(172800 | 259200 | 345600)
+                ))?;
+                expected["version"] = json!(pin.policy.version);
+            }
+            require(request.call == expected)?;
             return Ok(Call::Ask(serde_json::from_value(values.clone())?));
         }
         let (key, setting) = match request.operation.as_str() {
-            READ => ("projection", PROJECTION),
+            READ if self.with_attendance() && request.call["projection"] == CURRENT => {
+                ("projection", CURRENT)
+            }
+            READ => ("projection", self.config.read_profile.as_str()),
             REVIEW => ("policy", self.config.policy.id.as_str()),
             ISSUE => ("action", ACTION),
             _ => return Err(Error::Invalid),
         };
-        require(
-            request.call
-                == json!({"operation":request.operation, "step":request.step,
-            (key):setting,"values":values}),
-        )?;
+        let mut expected = json!({"operation":request.operation, "step":request.step,
+            (key):setting,"values":values});
+        if self.with_attendance() && request.operation == REVIEW {
+            require(request.deadline_seconds.is_none())?;
+            expected["version"] = json!(self.config.policy.version);
+        }
+        require(request.call == expected)?;
         match request.operation.as_str() {
             READ => {
                 let read: Read = serde_json::from_value(values.clone())?;
                 read.check()?;
                 Ok(Call::Read(read))
             }
-            REVIEW => Ok(Call::Review(serde_json::from_value(values.clone())?)),
-            ISSUE => Ok(Call::Issue(serde_json::from_value(values.clone())?)),
+            REVIEW => {
+                require(self.with_attendance() == values.get("attendance").is_some())?;
+                let (values, limits) = self.read_limits(values)?;
+                let mut input: Review = serde_json::from_value(values)?;
+                input.limits = limits;
+                Ok(Call::Review(input))
+            }
+            ISSUE => {
+                let (values, limits) = self.read_limits(values)?;
+                let mut input: Issue = serde_json::from_value(values)?;
+                input.limits = limits;
+                Ok(Call::Issue(input))
+            }
             _ => Err(Error::Invalid),
         }
     }

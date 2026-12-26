@@ -135,6 +135,7 @@ impl ProductOwner {
             || self.documents.is_some()
             || read.kind != Kind::Read
             || review.kind != Kind::Review
+            || review.business_uniqueness
             || write.kind != Kind::Exclusive
             || read.destination != format!("breg.{}", install.source)
             || write.destination != read.destination
@@ -160,6 +161,7 @@ impl ProductOwner {
             .get("offices.review")
             .ok_or(Error::Incompatible)?;
         if ask.kind != Kind::Answer
+            || ask.business_uniqueness
             || ask.destination != decision.destination
             || ask.audience != decision.audience
             || ask.role != decision.role

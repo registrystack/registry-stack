@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+
+fn office_owner() -> PermitOwner {
+    let mut c = installation();
+    c.policy.version = "2".into();
+    c.read_profile = "permit_review_attendance".into();
+    let mut owner = PermitOwner::install(c).unwrap();
+    owner
+        .install_answers(
+            [
+                ("places", "public_places", vec!["site"]),
+                (
+                    "fire",
+                    "fire_safety",
+                    vec!["access", "capacity", "conditions"],
+                ),
+            ]
+            .into_iter()
+            .map(|(office, id, fields)| AnswerPin {
+                office: office.into(),
+                fields: fields.into_iter().map(String::from).collect(),
+                policy: PolicyBinding {
+                    id: id.into(),
+                    version: "1".into(),
+                    digest: ContentDigest::for_bytes(id.as_bytes()),
+                },
+                token: Arc::new(NoAuthority),
+            })
+            .collect(),
+        )
+        .unwrap();
+    owner
+}
+
+fn project(owner: &PermitOwner, r: &Invocation, attendance: Value) -> Result<Observation> {
+    let call::Call::Read(input) = owner.call(r)? else {
+        panic!()
+    };
+    let mut record = submission(r);
+    record
+        .data
+        .domain_data
+        .insert("attendance".into(), attendance);
+    owner.project(r, &input, record)
+}
+
+#[test]
+fn both_declared_projections_bind_attendance_into_the_original_subject() {
+    let owner = office_owner();
+    let mut r = read();
+    for name in ["permit_review_attendance", "permit_review_current"] {
+        r.call["projection"] = json!(name);
+        let Observation::Confirmed {
+            output, evidence, ..
+        } = project(&owner, &r, json!(240)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(output["attendance"], 240);
+        assert_eq!(evidence["attendance"], 240);
+        let digest = call::digest(
+            &json!({"recordId":r.call["values"]["recordId"],"revision":2,
+            "venue":"East Hall","day":"2027-05-04","attendance":240}),
+        )
+        .unwrap();
+        assert_eq!(evidence["subject"]["digest"], digest.as_str());
+        for value in [json!(0), json!(10001), json!("240"), Value::Null] {
+            assert!(project(&owner, &r, value).is_err());
+        }
+        assert!(PermitOwner::install(installation())
+            .unwrap()
+            .call(&r)
+            .is_err());
+    }
+    r.call["projection"] = json!("permit_review");
+    assert!(owner.call(&r).is_err());
+    assert!(project(
+        &PermitOwner::install(installation()).unwrap(),
+        &r,
+        json!(240)
+    )
+    .is_err());
+}
+
+fn answered(owner: &PermitOwner, r: &mut Invocation, office: &str, policy: &str, values: Value) {
+    let mut q = r.clone();
+    q.step = format!("question_{office}");
+    q.operation = "offices.ask".into();
+    q.operation_key = Uuid::new_v4().to_string();
+    q.deadline_seconds = Some(259200);
+    let fields = &r.call["values"];
+    q.call = json!({"step":q.step,"operation":q.operation,"office":office,"version":"1",
+          "policy":policy,"values":{"subject":fields["subject"],"venue":fields["venue"],"day":fields["day"]}});
+    let call::Call::Ask(question) = owner.call(&q).unwrap() else {
+        panic!()
+    };
+    let (_, create) = owner.question(&q, &question).unwrap();
+    let body = round::Body::new(create, q.deadline_seconds).unwrap();
+    let policy = owner.policy(&q).unwrap();
+    let created_at = "2026-12-01T10:16:00Z".parse().unwrap();
+    let receipt = ReviewAcceptance {
+        accepted: ReviewRequestAccepted {
+            request_id: Uuid::new_v4(),
+            subject: body.request().subject.clone(),
+            policy: policy.clone(),
+            submission_digest: body.digest(&owner.config).unwrap(),
+        },
+        created_at,
+        due_at: Some(created_at + chrono::TimeDelta::days(3)),
+        recovery_deadline: "2027-02-28T10:16:00Z".parse().unwrap(),
+        available_until: None,
+    };
+    let round = owner.round(&q, body, receipt).unwrap();
+    let mut result = approval(&round);
+    result.status = ReviewResultStatus::Answered;
+    result.outcome = Some("found".into());
+    result.result = Some(values);
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = round
+        .terminal_for(result, None, Some(owner.answer(&q).unwrap()))
+        .unwrap()
+    else {
+        panic!()
+    };
+    r.protected["steps"][&q.step] = json!({"operation":q.operation,"evidence":evidence,
+        "output":output,"acceptance":round.acceptance().unwrap()});
+}
+
+fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
+    let mut r = read();
+    r.call["projection"] = json!("permit_review_current");
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = project(owner, &r, json!(attendance)).unwrap()
+    else {
+        panic!()
+    };
+    r.protected = json!({"steps":{"load":{"operation":"register.read","evidence":evidence,"output":output}},
+        "initiator":output["initiator"]});
+    r.step = "assess".into();
+    r.operation = "offices.review".into();
+    r.operation_key = Uuid::new_v4().to_string();
+    r.call = json!({"step":r.step,"operation":r.operation,"version":"2","policy":"street_event","values":{
+        "subject":output["application"],"day":output["day"],"venue":output["venue"],"band":"higher",
+        "attendance":attendance,"site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"}});
+    answered(
+        owner,
+        &mut r,
+        "places",
+        "public_places",
+        json!({"site":"free"}),
+    );
+    answered(
+        owner,
+        &mut r,
+        "fire",
+        "fire_safety",
+        json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+    );
+    r
+}
+
+fn action(owner: &PermitOwner, attendance: i64) -> Invocation {
+    let mut r = decision(owner, attendance);
+    let decision = round(owner, &r);
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = decision.terminal(approval(&decision), None).unwrap()
+    else {
+        panic!()
+    };
+    r.protected["steps"]["assess"] = json!({"operation":"offices.review","acceptance":decision.acceptance().unwrap(),"output":output,"evidence":evidence});
+    r.protected.as_object_mut().unwrap().remove("initiator");
+    r.operation = "register.action".into();
+    r.step = "issue".into();
+    r.operation_key = Uuid::new_v4().to_string();
+    r.call = json!({"step":r.step,"operation":r.operation,"action":"issue_permit","values":{
+       "application":r.call["values"]["subject"],"approval":output["receipt"],"band":"higher",
+       "site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"}});
+    r
+}
+
+#[tokio::test]
+async fn officer_display_requires_two_confirmed_same_subject_answers() {
+    let owner = office_owner();
+    let r = decision(&owner, 240);
+    owner.prepare(&r).await.unwrap();
+    let binding = round(&owner, &r);
+    let body = serde_json::to_value(&binding.submission).unwrap();
+    let submitted = &body["context"]["snapshot"];
+    assert_eq!(submitted["display"]["attendance"], 240);
+    assert_eq!(
+        submitted["display"]["conditions"],
+        "Keep the east exit open"
+    );
+    for (office, policy) in [("places", "public_places"), ("fire", "fire_safety")] {
+        let key = format!("question_{office}");
+        let prior = &r.protected["steps"][&key];
+        assert_eq!(prior["output"]["subject"], r.call["values"]["subject"]);
+        assert_eq!(
+            submitted["answers"][policy]["resultId"],
+            prior["evidence"]["result"]["resultId"]
+        );
+        let mut wrong = r.clone();
+        wrong.protected["steps"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&key);
+        assert!(owner.prepare(&wrong).await.is_err());
+        wrong.protected["steps"][&key] = decision(&owner, 240).protected["steps"][&key].clone();
+        assert!(owner.prepare(&wrong).await.is_err());
+    }
+    for (field, value) in [
+        ("site", json!("occupied")),
+        ("access", json!("blocked")),
+        ("capacity", json!(241)),
+        ("conditions", json!("new")),
+        ("attendance", json!(200)),
+    ] {
+        let mut wrong = r.clone();
+        wrong.call["values"][field] = value;
+        assert!(owner.prepare(&wrong).await.is_err(), "{field}");
+    }
+}
+
+#[test]
+fn the_exact_reviewed_limits_reach_registration_and_excess_attendance_never_issues() {
+    let owner = office_owner();
+    let check = |r: &Invocation| {
+        let call::Call::Issue(input) = owner.call(r)? else {
+            panic!()
+        };
+        owner.command(r, &input)
+    };
+    let r = action(&owner, 240);
+    let command = check(&r).unwrap();
+    for name in ["site", "access", "capacity", "conditions"] {
+        assert_eq!(command.inputs[name], r.call["values"][name]);
+    }
+    assert!(check(&action(&owner, 500)).is_err());
+    let mut wrong = r.clone();
+    wrong.call["values"]["conditions"] = json!("new");
+    assert!(check(&wrong).is_err());
+    wrong = r.clone();
+    wrong.protected["steps"]["question_fire"]["evidence"]["result"]["result"]["capacity"] =
+        json!(999);
+    assert!(check(&wrong).is_err());
+}

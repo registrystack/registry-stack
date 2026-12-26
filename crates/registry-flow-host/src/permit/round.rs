@@ -53,6 +53,8 @@ impl Body {
 #[serde(deny_unknown_fields)]
 pub(super) struct Round {
     pub scope: ContentDigest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation: Option<String>,
     pub submission: Body,
     pub receipt: ReviewAcceptance,
 }
@@ -146,9 +148,15 @@ impl Round {
             });
         };
         let output = match (status, result.outcome.as_deref()) {
-            (ReviewResultStatus::Answered, outcome) => answer
-                .ok_or(Error::Invalid)?
-                .project(outcome, result.result.as_ref())?,
+            (ReviewResultStatus::Answered, outcome) => {
+                let mut output = answer
+                    .ok_or(Error::Invalid)?
+                    .project(outcome, result.result.as_ref())?;
+                if let Some(correlation) = &self.correlation {
+                    output["subject"] = json!(correlation);
+                }
+                output
+            }
             (ReviewResultStatus::Approved, Some("approved")) if answer.is_none() => {
                 json!({"status":"approved","completedAt":result.completed_at,"receipt":result.result_id})
             }

@@ -6,6 +6,21 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "limits_tests.rs"]
+mod limits;
+
+#[tokio::test]
+async fn a_lost_review_receipt_is_unknown_and_lookup_never_recreates_work() {
+    let owner = PermitOwner::install(installation()).unwrap();
+    let request = review(&owner);
+    for mode in [Mode::Lookup, Mode::Close] {
+        assert!(matches!(
+            owner.observe(&request, mode, None).await,
+            Observation::Unknown
+        ));
+    }
+}
+
 struct NoAuthority;
 
 #[async_trait::async_trait]
