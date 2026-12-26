@@ -9,6 +9,26 @@ pub type Index<T> = BTreeMap<String, T>;
 pub type Fields = Index<Field>;
 pub type Settings = Index<String>;
 
+// Authored selections are constrained both by this native vocabulary and the
+// exact approved settings in the provider export.
+pub(crate) const CALL_SETTINGS: &[&str] = &[
+    "projection",
+    "policy",
+    "action",
+    "template",
+    "version",
+    "locale",
+    "evidence",
+    "sender",
+    "custodian",
+    "expiryHours",
+    "office",
+    "recordType",
+    "selector",
+    "documentType",
+    "granteeKind",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -142,6 +162,8 @@ pub struct Origin {
     #[serde(default)]
     pub start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<TriggerOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<LocalId>,
@@ -151,6 +173,20 @@ pub struct Origin {
     pub settings: Settings,
     #[serde(default)]
     pub inputs: Index<Origin>,
+}
+
+/// A provider may constrain start fields to the declared trigger, even if a
+/// second installed source offers an identical projection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TriggerOrigin {
+    pub provider: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<LocalId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

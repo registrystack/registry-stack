@@ -356,6 +356,10 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
                 d = d.at(&decl.file)
             }
             d.examples = affected();
+            let consumers = p.affected(&d.object_id);
+            if !consumers.is_empty() {
+                d.affected = Some(Box::new(consumers));
+            }
             let source = text(&files, &d.file)?;
             diagnostics.push(xml::locate(d, source));
         }

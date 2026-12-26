@@ -20,6 +20,13 @@ pub(crate) fn local(s: &str) -> bool {
     LocalId::new(s).is_ok()
 }
 
+pub(crate) fn selection(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 pub(crate) fn qualified(s: &str) -> bool {
     s.split_once('.').is_some_and(|(a, b)| local(a) && local(b))
 }
@@ -114,7 +121,12 @@ impl Field {
     pub(crate) fn accepts_type(&self, source: &Field) -> bool {
         self.kind == source.kind
             && (self.optional || !source.optional)
-            && (source.basis != Basis::Proposed || self.basis == Basis::Proposed)
+            && match self.basis {
+                Basis::Confirmed => source.basis == Basis::Confirmed,
+                Basis::Derived => matches!(source.basis, Basis::Confirmed | Basis::Derived),
+                Basis::Proposed => true,
+                Basis::Unclassified => source.basis != Basis::Proposed,
+            }
             && match self.kind {
                 Type::String => {
                     source.maximum_length <= self.maximum_length

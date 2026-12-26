@@ -364,28 +364,13 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
         }
         Kind::Request => shape(op, &["ref"], &[])?,
         Kind::Decide => shape(op, &["ref"], &["input"])?,
-        _ => shape(
-            op,
-            &[
-                "ref",
-                "projection",
-                "policy",
-                "action",
-                "template",
-                "version",
-                "locale",
-                "evidence",
-                "sender",
-                "custodian",
-                "expiryHours",
-                "office",
-                "recordType",
-                "selector",
-                "documentType",
-                "granteeKind",
-            ],
-            &["input"],
-        )?,
+        _ => {
+            shape(
+                op,
+                &[&["ref"][..], crate::model::CALL_SETTINGS].concat(),
+                &["input"],
+            )?;
+        }
     }
     let name = attr(op, "ref")?;
     if !(if step.kind == Kind::Decide {
@@ -397,13 +382,7 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     }
     step.reference = name.into();
     for a in op.attributes().filter(|a| a.name() != "ref") {
-        if a.value().is_empty()
-            || a.value().len() > 64
-            || !a
-                .value()
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        {
+        if !crate::fields::selection(a.value()) {
             return Err(reject(op));
         }
         step.settings.insert(a.name().into(), a.value().into());

@@ -2,13 +2,13 @@
 //! Static checking over a single-token DAG. At a join retain only fields from
 //! every predecessor, and union their remaining permitted result codes.
 use crate::{
-    fields::{field_name, local},
+    fields::{field_name, local, qualified, selection},
     problem, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
     Mapping, Method, Operation, Origin, Plan, Process, Protection, Step, Type,
 };
 use registry_platform_config::{
-    identity_facts::ActorKind,
-    service_roles::{assign_roles, ServiceRoles},
+    identity_facts::{ActorKind, IdentityFacts},
+    service_roles::{assign_roles, derive_roles, RoleAuthority, ServiceRoles},
 };
 use registry_platform_yaml::{LocalId, UniqueList};
 use std::collections::{BTreeSet, VecDeque};
@@ -52,10 +52,49 @@ fn valid_fields(fields: &Fields) -> bool {
         })
 }
 
+fn valid_settings(settings: &crate::Settings) -> bool {
+    settings
+        .iter()
+        .all(|(name, v)| crate::model::CALL_SETTINGS.contains(&name.as_str()) && selection(v))
+}
+
+fn valid_origin(o: &Origin, depth: usize) -> bool {
+    if depth > 16
+        || !field_name(&o.field)
+        || !valid_settings(&o.settings)
+        || o.inputs.len() > 128
+        || !o
+            .inputs
+            .iter()
+            .all(|(k, v)| field_name(k) && valid_origin(v, depth + 1))
+    {
+        return false;
+    }
+    match (o.start, &o.trigger, &o.provider, &o.operation, &o.decision) {
+        (true, source, None, None, None) => {
+            o.settings.is_empty()
+                && o.inputs.is_empty()
+                && source.as_ref().is_none_or(|t| {
+                    qualified(&t.provider)
+                        && selection(&t.version)
+                        && t.event.is_some() != t.request.is_some()
+                })
+        }
+        (false, None, Some(provider), Some(_), None) => qualified(provider),
+        (false, None, None, None, Some(_)) => o.settings.is_empty(),
+        _ => false,
+    }
+}
+
 pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
+    if !selection(&provider.version)
+        || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
+    {
+        return Err(missing(""));
+    }
     for (name, t) in provider.events.iter().chain(provider.requests.iter()) {
         if !local(name)
-            || t.version.is_empty()
+            || !selection(&t.version)
             || !valid_fields(&t.fields)
             || t.fields
                 .values()
@@ -84,7 +123,14 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             {
                 return Err(problem("operation.recovery",name,"The retry policy lacks a sufficient recovery guarantee.","Keep the attempt budget within the evidence window and require owner-side late arrival protection before replay."));
             }
-            if !valid_fields(&op.inputs)
+            if !valid_settings(&op.settings)
+                || !op
+                    .origins
+                    .values()
+                    .chain(&op.requires)
+                    .chain(&op.initiator)
+                    .all(|o| valid_origin(o, 0))
+                || !valid_fields(&op.inputs)
                 || !valid_fields(&op.outputs)
                 || op.outputs.values().any(|f| f.basis == Basis::Unclassified)
                 || op.correlates.iter().any(|(out, input)| {
@@ -95,6 +141,20 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                 })
                 || op.requires.len() > 16
                 || !selections.insert(&op.settings)
+                || op.activity == Activity::SendMessage
+                    && !op.outputs.get("status").is_some_and(|s| {
+                        let evidence = op
+                            .settings
+                            .get("evidence")
+                            .map(String::as_str)
+                            .unwrap_or("accepted");
+                        matches!(evidence, "accepted" | "delivered")
+                            && s.codes.iter().any(|c| c.as_str() == evidence)
+                            && !(evidence == "delivered"
+                                && s.codes.iter().any(|c| {
+                                    matches!(c.as_str(), "accepted" | "queued" | "submitted")
+                                }))
+                    })
                 || op.enforces_expiry && !op.activity.human()
                 || op.initiator.is_some() && !op.activity.human()
                 || op.inputs.values().any(|f| !f.on.is_empty())
@@ -161,6 +221,45 @@ impl Plan {
             .get(name)?
             .iter()
             .find(|op| op.settings == step.settings)
+    }
+
+    /// Resolve service claims, clients and profiles with the platform's
+    /// identity facts for every approved target. Keys in facts are installed
+    /// provider identities, never author-selected aliases. The host checks
+    /// the authenticated issuer and audience against these same facts.
+    pub fn service_authority(
+        &self,
+        process: &str,
+        roles: &ServiceRoles,
+        client: &str,
+        claims: &Index<serde_json::Value>,
+        facts: &Index<IdentityFacts>,
+    ) -> Checked<RoleAuthority> {
+        let p = self.processes.get(process).ok_or_else(|| missing(""))?;
+        let absent = || missing(&p.id);
+        let service = p.definition.as_service.as_ref().ok_or_else(absent)?;
+        let mut targets = Index::new();
+        for alias in &service.products {
+            let provider = &self.contracts[alias.as_str()].provider;
+            let info = facts.get(provider).ok_or_else(absent)?;
+            if targets.insert(info.product.clone(), info).is_some() {
+                return Err(absent());
+            }
+        }
+        let authority = derive_roles(
+            roles,
+            &[service.role.to_string()],
+            client,
+            claims,
+            |product| targets.get(product).copied(),
+        )
+        .map_err(|_| absent())?;
+        if authority.actor_kind != ActorKind::Service
+            || !authority.products.keys().eq(targets.keys())
+        {
+            return Err(absent());
+        }
+        Ok(authority)
     }
 
     /// Check the roles from the installation using the same platform resolver
@@ -244,7 +343,25 @@ impl Plan {
             &required.decision,
             required.start,
         ) {
-            (None, None, None, true) => p.start == id,
+            (None, None, None, true) => {
+                p.start == id
+                    && required.trigger.as_ref().is_none_or(|pin| {
+                        let Some((alias, key)) = producer.reference.split_once('.') else {
+                            return false;
+                        };
+                        let Some(contract) = self.contracts.get(alias) else {
+                            return false;
+                        };
+                        let (name, triggers) = match producer.kind {
+                            Kind::Event => (&pin.event, &contract.events),
+                            Kind::Request => (&pin.request, &contract.requests),
+                            _ => return false,
+                        };
+                        contract.provider == pin.provider
+                            && name.as_deref() == Some(key)
+                            && triggers.get(key).is_some_and(|t| t.version == pin.version)
+                    })
+            }
             (None, None, Some(d), false) => {
                 producer.kind == Kind::Decide && producer.reference == d.as_str()
             }

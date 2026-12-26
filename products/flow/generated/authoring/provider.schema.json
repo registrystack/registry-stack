@@ -256,6 +256,9 @@
         "start": {
           "default": false,
           "type": "boolean"
+        },
+        "trigger": {
+          "$ref": "#/$defs/TriggerOrigin"
         }
       },
       "required": [
@@ -335,6 +338,29 @@
       "required": [
         "version",
         "fields"
+      ],
+      "type": "object"
+    },
+    "TriggerOrigin": {
+      "additionalProperties": false,
+      "description": "A provider may constrain start fields to the declared trigger, even if a\nsecond installed source offers an identical projection.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "version"
       ],
       "type": "object"
     },

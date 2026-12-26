@@ -684,3 +684,185 @@ fn dmn_native_description_and_layout_do_not_change_evaluation() {
         assert!(load_sources(invalid).is_err(), "{after}");
     }
 }
+
+#[test]
+fn unused_provider_options_cannot_smuggle_destinations_or_credentials() {
+    for (name, value) in [
+        ("url", "https://example.test/"),
+        ("token", "fixture"),
+        ("headers", "x"),
+        ("policy", "https://example.test/"),
+        ("step", "other"),
+    ] {
+        let mut files = starter("permit").sources().clone();
+        update(&mut files, OFFICES, |v| {
+            let mut hidden = v["operations"]["review"][0].clone();
+            hidden["settings"][name] = json!(value);
+            v["operations"]["review"]
+                .as_array_mut()
+                .unwrap()
+                .push(hidden);
+        });
+        assert!(load_sources(files).is_err(), "{name}");
+    }
+    let mut files = starter("documents").sources().clone();
+    update(
+        &mut files,
+        "contracts/providers/messaging.counter.json",
+        |v| v["operations"]["send"][0]["outputs"]["status"]["codes"] = json!(["accepted"]),
+    );
+    assert!(load_sources(files).is_err());
+}
+
+#[test]
+fn optional_verified_actor_or_proposed_origin_never_counts_as_confirmed_evidence() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["initiator"]["optional"] = json!(true)
+    });
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].field,
+        "review.initiator"
+    );
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["socialLevel"]["basis"] = json!("proposed")
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "fee.level");
+    let mut files = starter("notify").sources().clone();
+    update(
+        &mut files,
+        "contracts/providers/partner.local_office.json",
+        |v| v["operations"]["notify"][0]["inputs"]["record"]["basis"] = json!("confirmed"),
+    );
+    update(&mut files, "contracts/providers/breg.residents.json", |v| {
+        v["events"]["address_changed"]["fields"]["recordRef"]["basis"] = json!("derived")
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "send.record");
+}
+
+#[test]
+fn a_new_result_identifies_the_gateway_and_each_consumer_even_before_examples_can_run() {
+    let mut files = starter("permit").sources().clone();
+    replace(
+        &mut files,
+        FEE,
+        "\"lower\",\"higher\"",
+        "\"lower\",\"middle\",\"higher\"",
+    );
+    replace(&mut files, FEE, "[3..5]", "[3..4]");
+    replace(
+        &mut files,
+        FEE,
+        "</decisionTable>",
+        r#"<rule id="middle"><inputEntry><text>5</text></inputEntry><outputEntry><text>"middle"</text></outputEntry></rule></decisionTable>"#,
+    );
+    let diagnostics = json!(load_sources(files).unwrap_err());
+    let d = &diagnostics[0];
+    assert_eq!(d["objectId"], "rate");
+    for id in [
+        "permit_issue.rate",
+        "permit_issue.review",
+        "permit_issue.issue",
+    ] {
+        assert!(
+            d["affected"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!(id))),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn complete_request_and_event_identity_can_be_pinned_independently_of_the_alias() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        let e = v["events"]["application_submitted"].clone();
+        v["events"]["draft_saved"] = e;
+        for key in ["recordId", "revision"] {
+            v["operations"]["read"][0]["origins"][key]["trigger"] =
+                json!({"provider":"breg.events","version":"1","event":"application_submitted"});
+        }
+    });
+    let pinned = load_sources(files.clone()).unwrap();
+    assert!(pinned.test().diagnostics.is_empty());
+    replace(
+        &mut files,
+        PERMIT,
+        "register.application_submitted",
+        "register.draft_saved",
+    );
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "read.recordId");
+    let mut files = starter("documents").sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["origins"]["subject"]["trigger"] =
+            json!({"provider":"service.counter","version":"1","request":"submission"});
+    });
+    assert!(load_sources(files.clone()).is_ok());
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["origins"]["subject"]["trigger"]["provider"] =
+            json!("service.other");
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "review.subject");
+}
+
+#[test]
+fn product_identity_facts_control_service_clients_profiles_and_scope() {
+    use registry_platform_config::{
+        identity_facts::{Admission, IdentityFacts},
+        service_roles::decode_service_roles,
+    };
+    let p = starter("permit");
+    let roles = decode_service_roles(
+        "service.yaml",
+        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  permit-worker:
+    actorKind: service
+    accessProfiles: {breg: [permit_review, permit_issuer], casework: [producer]}
+"#,
+    )
+    .unwrap();
+    let mut facts = Index::new();
+    for (provider, product, profiles) in [
+        (
+            "breg.events",
+            "breg",
+            vec!["permit_review", "permit_issuer"],
+        ),
+        ("casework.municipal", "casework", vec!["producer"]),
+    ] {
+        let mut f = IdentityFacts::new(
+            product,
+            "https://identity.example.test",
+            "urn:example:municipal",
+            Admission::Clients(vec!["permit-worker".into()]),
+        );
+        for profile in profiles {
+            f.access_profiles.push(serde_json::from_value(json!({"id":profile,"scopes":[format!("{product}:{profile}")],"actorKind":"service"})).unwrap());
+        }
+        facts.insert(provider.to_string(), f);
+    }
+    let derive = |client: &str, facts: &Index<IdentityFacts>| {
+        p.plan
+            .service_authority("permit_issue", &roles, client, &Index::new(), facts)
+    };
+    let authorized = derive("permit-worker", &facts).unwrap();
+    assert_eq!(
+        authorized.products["casework"].scopes,
+        ["casework:producer"]
+    );
+    assert!(derive("other", &facts).is_err());
+    let mut changed = facts.clone();
+    changed
+        .get_mut("breg.events")
+        .unwrap()
+        .access_profiles
+        .pop();
+    assert!(derive("permit-worker", &changed).is_err());
+    let other = facts.remove("breg.events").unwrap();
+    facts.insert("breg.other".to_string(), other);
+    assert!(derive("permit-worker", &facts).is_err());
+}

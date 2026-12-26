@@ -38,6 +38,8 @@ pub struct Diagnostic {
     pub file: String,
     pub examples: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub affected: Option<Box<std::collections::BTreeSet<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub counterexample: Option<Box<serde_json::Value>>,
 }
 
@@ -60,6 +62,7 @@ impl From<Finding> for Diagnostic {
             field: finding.path.clone(),
             finding: Box::new(finding),
             examples: Vec::new(),
+            affected: None,
             counterexample: None,
         }
     }

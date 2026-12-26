@@ -197,6 +197,13 @@
           "description": "The project's reason for accepting this advisory warning.",
           "type": "string"
         },
+        "affected": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "artifact": {
           "description": "The document's `kind`, or the expected kind when the document's own is\nabsent or wrong and the reader expected exactly one.",
           "type": "string"
@@ -614,6 +621,9 @@
         "start": {
           "default": false,
           "type": "boolean"
+        },
+        "trigger": {
+          "$ref": "#/$defs/TriggerOrigin"
         }
       },
       "required": [
@@ -1247,6 +1257,29 @@
       "required": [
         "version",
         "fields"
+      ],
+      "type": "object"
+    },
+    "TriggerOrigin": {
+      "additionalProperties": false,
+      "description": "A provider may constrain start fields to the declared trigger, even if a\nsecond installed source offers an identical projection.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "version"
       ],
       "type": "object"
     },

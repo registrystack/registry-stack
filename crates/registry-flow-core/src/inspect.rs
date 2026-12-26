@@ -1,9 +1,64 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Editor and review projections derived from checked objects. These views are
 //! never inputs to the interpreter and have no independent storage format.
-use crate::{Index, Kind, Mapping, Project};
+use crate::{Index, Kind, Mapping, Process, Project, Step};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+impl Process {
+    fn producers<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a str> {
+        let tests = step.outgoing.iter().filter_map(|edge| {
+            self.routes[edge]
+                .condition
+                .as_ref()
+                .map(|c| c.field.as_str())
+        });
+        step.inputs
+            .values()
+            .filter_map(Mapping::source)
+            .chain(step.initiator.as_deref())
+            .chain(tests)
+            .filter_map(|s| s.split_once('.').map(|(producer, _)| producer))
+    }
+
+    /// Keep a reader's ability to trace consumers when a new result makes
+    /// checking stop at the very first branch.
+    pub(crate) fn affected(&self, object: &str) -> BTreeSet<String> {
+        let mut sources = BTreeSet::new();
+        if let Some(step) = self.steps.get(object) {
+            sources.insert(step.id.as_str());
+            if step.kind == Kind::Split {
+                sources.extend(self.producers(step));
+            }
+        }
+        let mut consumers = Index::<Vec<&str>>::new();
+        for step in self.steps.values() {
+            if step.kind == Kind::Decide && step.reference == object {
+                sources.insert(&step.id);
+            }
+            for producer in self.producers(step) {
+                consumers
+                    .entry(producer.to_string())
+                    .or_default()
+                    .push(&step.id);
+            }
+        }
+        let mut todo: Vec<_> = sources.iter().copied().collect();
+        while let Some(step) = todo.pop() {
+            if let Some(next) = consumers.remove(step) {
+                for id in next {
+                    if sources.insert(id) {
+                        todo.push(id);
+                    }
+                }
+            }
+        }
+        sources
+            .into_iter()
+            .map(|s| format!("{}.{s}", self.id))
+            .collect()
+    }
+}
 
 impl Project {
     /// Project-scoped dependency graph. Each key is stable across a relabel.
@@ -48,17 +103,7 @@ impl Project {
                 "dependencies":p.steps.keys().map(|s|ident(s)).collect::<Vec<_>>()
             }));
             for step in p.steps.values() {
-                let mut dependencies = BTreeSet::new();
-                for source in step
-                    .inputs
-                    .values()
-                    .filter_map(Mapping::source)
-                    .chain(step.initiator.as_deref())
-                {
-                    if let Some((producer, _)) = source.split_once('.') {
-                        dependencies.insert(ident(producer));
-                    }
-                }
+                let mut dependencies = p.producers(step).map(ident).collect::<BTreeSet<_>>();
                 let mut item = json!({"type":step.kind,"label":step.label,"file":p.definition.file,
                     "inputs":step.inputs,"eligibleInputs":step.eligible_inputs,"reference":step.reference,"settings":step.settings});
                 if let Some(timer) = p.timers.get(&step.id) {
@@ -96,13 +141,6 @@ impl Project {
                 let mut exits = Index::new();
                 for edge in &step.outgoing {
                     let route = &p.routes[edge];
-                    if let Some((producer, _)) = route
-                        .condition
-                        .as_ref()
-                        .and_then(|c| c.field.split_once('.'))
-                    {
-                        dependencies.insert(ident(producer));
-                    }
                     exits.insert(edge.clone(), route);
                 }
                 item["exits"] = json!(exits);
