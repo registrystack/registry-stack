@@ -176,9 +176,10 @@ impl PermitOwner {
         require(
             record.data.revision_id == revision.to_string()
                 && revision >= input.revision
-                && revision <= 9_007_199_254_740_991
-                && !record.data.domain_data.values().any(Value::is_null),
+                && revision <= 9_007_199_254_740_991,
         )?;
+        // A selected but unset optional BReg field is JSON null. Only the
+        // typed optional fields may be absent from the business projection.
         let fields: Fields =
             serde_json::from_value(serde_json::to_value(record.data.domain_data)?)?;
         require(

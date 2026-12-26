@@ -151,7 +151,7 @@ fn the_read_pins_the_revision_and_a_verified_clerk_and_discloses_only_the_projec
         ("submitterSubject", json!("")),
         ("socialLevel", json!("3")),
         ("socialLevel", json!(100)),
-        ("socialLevel", Value::Null),
+        ("submitterSubject", Value::Null),
         ("unrelated", json!("do not expose")),
     ] {
         let mut wrong = good.clone();
@@ -545,4 +545,32 @@ fn the_action_supplies_the_whole_timed_submission_and_refuses_a_changed_interval
     r.protected["steps"]["assess"]["acceptance"]["binding"]["submission"]["expiresAfterSeconds"] =
         json!(121);
     assert!(owner.command(&r, &input).is_err());
+}
+
+#[test]
+fn unset_optional_fields_are_omitted_from_the_checked_projection() {
+    let request = read();
+    let mut record = submission(&request);
+    record
+        .data
+        .domain_data
+        .insert("replacesRevision".into(), Value::Null);
+    let Observation::Confirmed { output, .. } = projected(&request, record.clone()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(output["status"], "current");
+    assert_eq!(output["socialLevel"], 3);
+    record
+        .data
+        .domain_data
+        .insert("socialLevel".into(), Value::Null);
+    let Observation::Confirmed { output, .. } = projected(&request, record.clone()).unwrap() else {
+        panic!()
+    };
+    assert!(output.get("socialLevel").is_none());
+    record
+        .data
+        .domain_data
+        .insert("submitterClaim".into(), Value::Null);
+    assert!(projected(&request, record).is_err());
 }
