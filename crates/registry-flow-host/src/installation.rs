@@ -283,36 +283,47 @@ impl Installation {
         Ok(())
     }
 
+    // Keep diagnostics on the same service grant check used by catalogue,
+    // target export and planning. Only logical, schema-checked keys are named.
     fn approved_providers(
         &self,
         roles: &cfg::service_roles::ServiceRoles,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> std::result::Result<BTreeMap<String, String>, (Error, String)> {
         let mut trusted = BTreeMap::new();
         for (alias, provider) in &self.providers {
             let id = provider.provider.as_str();
-            let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
+            let invalid = || (Error::Incompatible, format!("/providers/{alias}/provider"));
+            let (product, _) = id.split_once('.').ok_or_else(invalid)?;
             if trusted
                 .insert(id.to_owned(), provider.expected_digest.to_string())
                 .is_some()
             {
-                return Err(Error::Incompatible);
+                return Err(invalid());
             }
-            for grant in provider.operations.values() {
+            for (name, grant) in &provider.operations {
+                let denied = |field: &str| {
+                    (
+                        Error::Denied,
+                        format!("/providers/{alias}/operations/{name}/{field}"),
+                    )
+                };
                 let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
-                    .map_err(|_no_assigned_role| Error::Denied)?;
+                    .map_err(|_| denied("role"))?;
+                if roles.actor_kind != cfg::identity_facts::ActorKind::Service {
+                    return Err(denied("role"));
+                }
                 let profiles = roles
                     .profiles
                     .get(product)
                     .or_else(|| roles.profiles.get(alias.as_str()))
-                    .ok_or(Error::Denied)?;
-                if roles.actor_kind != cfg::identity_facts::ActorKind::Service
-                    || !profiles.contains(grant.profile.as_str())
+                    .ok_or_else(|| denied("profile"))?;
+                if !profiles.contains(grant.profile.as_str())
                     || (self.capability_version.is_none()
                         && product == "breg"
-                        && grant.profile.as_str() == "permit_review_attendance"
+                        && grant.profile.as_str() == crate::permit::ATTENDANCE
                         && !profiles.contains("permit_readback"))
                 {
-                    return Err(Error::Denied);
+                    return Err(denied("profile"));
                 }
             }
         }
@@ -327,7 +338,7 @@ impl Installation {
         resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
     ) -> Result<serde_json::Value> {
         use serde_json::json;
-        self.approved_providers(roles)?;
+        self.approved_providers(roles).map_err(|(error, _)| error)?;
         let mut providers = json!({});
         let mut hooks = json!({});
         for (alias, provider) in &self.providers {
@@ -407,7 +418,7 @@ impl Installation {
                 provider.binding(name.as_str(), export)?;
             }
         }
-        let trusted = self.approved_providers(roles)?;
+        let trusted = self.approved_providers(roles).map_err(|(error, _)| error)?;
         plan.check_installation(roles, &trusted)
             .map_err(|_no_approved_installation| Error::Denied)?;
         for (trigger, source) in &self.hooks {

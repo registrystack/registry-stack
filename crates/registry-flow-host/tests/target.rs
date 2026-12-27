@@ -473,3 +473,234 @@ fn a_denied_grant_cannot_probe_a_document_provider() {
         "/providers/register/operations/read/profile"
     );
 }
+
+#[test]
+fn catalogue_option_exports_new_service_target_without_runtime_or_secrets() {
+    use std::process::Command;
+    let f = renewal();
+    let dir = temp();
+    let site = dir.join("installation.yaml");
+    let service = dir.join("service.yaml");
+    let output = dir.join("office.json");
+    let mut config = f.site.clone();
+    config["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha1");
+    config["kind"] = json!("FlowInstallation");
+    let roles = json!({"apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
+        "kind":"RStackService","roles":f.roles});
+    fs::write(&service, serde_json::to_vec_pretty(&roles).unwrap()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flow-host"));
+    command
+        .env_clear()
+        .args(["--posture", "development", "--installation"])
+        .arg(&site)
+        .args(["catalogue", "--service"])
+        .arg(&service);
+    for (alias, provider) in config["providers"].as_object_mut().unwrap() {
+        let name = format!("{}_EXPORT", alias.to_uppercase());
+        provider["contractRef"] = json!(format!("secret:env/{name}"));
+        let raw = f.exports[provider["provider"].as_str().unwrap()];
+        command.env(name, std::str::from_utf8(raw).unwrap());
+    }
+    fs::write(&site, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let ordinary = command.output().unwrap();
+    assert!(
+        ordinary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ordinary.stderr)
+    );
+    let expected = f
+        .config()
+        .catalogue(&f.roles, |p| Ok(f.exports[p.provider.as_str()].to_vec()))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ordinary.stdout).unwrap(),
+        expected
+    );
+    command.arg("--for-check").arg(&output);
+    let response = command.output().unwrap();
+    assert!(
+        response.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response.stderr)
+    );
+    let bytes = fs::read(&output).unwrap();
+    let projection = read(&bytes).unwrap();
+    assert_eq!(
+        compare(Some(&f.project.plan), Some(&projection), true).status,
+        Status::Match
+    );
+    for body in [&response.stdout, &response.stderr, &bytes] {
+        let text = std::str::from_utf8(body).unwrap();
+        for forbidden in [
+            "secret:",
+            "CANARY",
+            "https:",
+            "127.0.0.1",
+            "profile",
+            "licensing_read",
+            "unrelated",
+        ] {
+            assert!(!text.contains(forbidden), "unsafe target field");
+        }
+    }
+    assert!(!command.output().unwrap().status.success());
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    for (pointer, value, code) in [
+        (
+            "/providers/register/operations/read/profile",
+            json!("CANARY.invalid"),
+            "flow.target.invalid",
+        ),
+        (
+            "/providers/register/expectedDigest",
+            json!("CANARY.invalid"),
+            "flow.target.invalid",
+        ),
+        (
+            "/hooks/renewal/predecessorField",
+            json!("CANARY.invalid"),
+            "flow.target.invalid",
+        ),
+        (
+            "/providers/register/operations/read/profile",
+            json!("not_allowed"),
+            "flow.target.denied",
+        ),
+        (
+            "/providers/register/expectedDigest",
+            json!(sha256_uri(b"changed")),
+            "flow.target.digest",
+        ),
+        (
+            "/hooks/renewal/projection/recordId",
+            json!("invalid.CANARY"),
+            "flow.target.invalid",
+        ),
+    ] {
+        let mut bad = config.clone();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        bad.pointer_mut(parent).unwrap()[key] = value;
+        fs::write(&site, serde_json::to_vec_pretty(&bad).unwrap()).unwrap();
+        let response = command.output().unwrap();
+        assert!(!response.status.success());
+        assert!(response.stdout.is_empty());
+        let err: Value = serde_json::from_slice(&response.stderr).unwrap();
+        assert_eq!(err["path"], pointer, "{err}");
+        assert_eq!(err["code"], code, "{err}");
+        assert!(err["suggestedAction"].is_string());
+        assert!(!err.to_string().contains("CANARY"));
+        assert!(!err.to_string().contains("not_allowed"));
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn checked_v2_providers_offer_call_and_wait_limits_to_the_same_runtime() {
+    const OFFICE: &[u8] = include_bytes!(
+        "../../../products/flow/examples/waiting-room/contracts/providers/desk.incoming.json"
+    );
+    let site = json!({"secretProviders":{"environment":{}},"capabilityVersion":2,
+        "workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
+        "providers":{"office":{"provider":"desk.incoming","expectedDigest":sha256_uri(OFFICE),
+            "contractRef":"secret:env/OFFICE"}},
+        "hooks":{}});
+    let fixture = Fixture {
+        project: load("../../products/flow/examples/waiting-room").unwrap(),
+        site,
+        roles: service("intake", json!({"flow":["intake"]})),
+        exports: BTreeMap::from([("desk.incoming", OFFICE)]),
+    };
+    let report = fixture.check();
+    assert_eq!(report.status, Status::Match, "{report:?}");
+    fixture.install().unwrap();
+    let mut doc = serde_json::to_value(fixture.export().unwrap()).unwrap();
+    assert!(doc["capabilities"]["controls"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("wait")));
+    doc["capabilities"]["execution"]["maximumDepth"] = json!(1);
+    let tiny = read(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    let denied = compare(Some(&fixture.project.plan), Some(&tiny), true);
+    assert_eq!(denied.status, Status::Mismatch);
+    assert!(denied.findings.iter().any(|f| f.field == "maximumDepth"));
+}
+
+#[test]
+fn approved_service_and_owner_constraints_run_before_any_document_resolution() {
+    let mut f = permit();
+    f.site["providers"]["register"]["operations"]["read"]["profile"] =
+        json!("permit_review_attendance");
+    f.roles = service(
+        "permit-worker",
+        json!({"breg":["permit_review_attendance","permit_issuer"],"casework":["producer"]}),
+    );
+    let refused = snapshot(&f.config(), &f.roles, &sha256_uri(b"operator"), |_| {
+        panic!("unexpected lookup")
+    })
+    .unwrap_err();
+    assert_eq!(refused.error, Error::Denied);
+    assert_eq!(
+        refused.diagnostic.path,
+        "/providers/register/operations/read/profile"
+    );
+}
+
+#[test]
+fn invalid_source_or_read_profile_cannot_advertise_a_legacy_match() {
+    for (field, value) in [
+        ("/permit/source", "other"),
+        ("/permit/policy/version", "2"),
+        (
+            "/providers/register/operations/action/profile",
+            "permit_review",
+        ),
+    ] {
+        let mut f = permit();
+        *f.site.pointer_mut(field).unwrap() = json!(value);
+        let refused = f.export().expect_err(field);
+        assert_eq!(refused.diagnostic.path, field, "operator field");
+        assert_eq!(refused.error, Error::Incompatible);
+        assert!(f.install().is_err());
+    }
+}
+
+#[test]
+fn incomplete_static_information_never_produces_a_match() {
+    let mut f = renewal();
+    f.site["providers"]["offices"]
+        .as_object_mut()
+        .unwrap()
+        .remove("endpoint");
+    let report = f.check();
+    assert_eq!(report.status, Status::Unresolved);
+    assert!(report
+        .findings
+        .iter()
+        .any(|e| e.requirement == Requirement::Handler));
+    f.site["providers"]["register"]["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("action");
+    let report = f.check();
+    assert_eq!(report.status, Status::Mismatch);
+    assert!(report
+        .findings
+        .iter()
+        .any(|e| e.status == Status::Unresolved));
+}
+
+#[test]
+fn unsupported_hook_modes_fail_before_publication() {
+    let mut f = permit();
+    f.site["hooks"]["permit_issue"]["predecessorField"] = json!("prior");
+    assert_eq!(
+        f.export().unwrap_err().diagnostic.path,
+        "/hooks/permit_issue/predecessorField"
+    );
+    let mut f = renewal();
+    f.site["hooks"]["renewal"]["projection"]["recordId"] = json!("data.invalid.CANARY");
+    let err = f.export().unwrap_err();
+    assert_eq!(err.diagnostic.path, "/hooks/renewal/projection/recordId");
+    assert!(!format!("{err:?}").contains("CANARY"));
+}

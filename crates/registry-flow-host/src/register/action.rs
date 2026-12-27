@@ -55,7 +55,7 @@ impl Target {
 }
 
 impl Action {
-    pub(crate) fn check(&self, op: &Operation) -> Result<()> {
+    pub(super) fn check(&self, op: &Operation) -> Result<()> {
         require(
             op.settings.get("action").map(String::as_str) == Some(self.name.as_str())
                 && !self.effects.is_empty()

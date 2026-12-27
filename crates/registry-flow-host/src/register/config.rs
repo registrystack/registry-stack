@@ -16,8 +16,8 @@ pub struct Config {
     /// Select exactly one operation. An omitted operation grants nothing.
     pub(crate) read: Option<Read>,
     pub(crate) action: Option<Action>,
-    pub(crate) collection: Option<Collection>,
-    pub(crate) proposal: Option<Proposal>,
+    pub(super) collection: Option<Collection>,
+    pub(super) proposal: Option<Proposal>,
 }
 
 impl Config {

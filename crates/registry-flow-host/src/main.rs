@@ -26,6 +26,9 @@ enum Command {
     Catalogue {
         #[arg(long)]
         service: PathBuf,
+        /// Write a limited, offline service snapshot to a new file.
+        #[arg(long, value_name = "FILE")]
+        for_check: Option<PathBuf>,
     },
     #[command(flatten)]
     Worker(Operation),
@@ -61,9 +64,33 @@ async fn main() -> ExitCode {
                 local_id_map,
             )
         }
-        (Command::Catalogue { service }, None) => {
-            registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service)
+        (
+            Command::Catalogue {
+                service,
+                for_check: Some(path),
+            },
+            None,
+        ) => {
+            match registry_flow_host::catalogue_target(
+                cli.posture.as_deref(),
+                &cli.installation,
+                &service,
+                &path,
+            ) {
+                Ok(summary) => Ok(summary),
+                Err(err) => {
+                    eprintln!("{}", serde_json::json!(err.diagnostic));
+                    return ExitCode::FAILURE;
+                }
+            }
         }
+        (
+            Command::Catalogue {
+                service,
+                for_check: None,
+            },
+            None,
+        ) => registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service),
         (Command::Worker(command), Some(runtime)) => {
             registry_flow_host::run(
                 Cli {

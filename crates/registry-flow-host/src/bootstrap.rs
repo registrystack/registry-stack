@@ -96,32 +96,36 @@ impl Hook {
         })
     }
 
+    pub(crate) fn selection(source: &str) -> Result<HookField> {
+        Ok(match source {
+            "id" => HookField::Id,
+            "reference" => HookField::Reference,
+            "revision" => HookField::Revision,
+            other => {
+                let data = other.strip_prefix("data.").ok_or(Error::Invalid)?;
+                // BReg signs projected filing fields inside its values object.
+                // Select one explicit scalar, never an arbitrary path.
+                let value = data.strip_prefix("values.");
+                let field = value.unwrap_or(data);
+                if field.is_empty()
+                    || !field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(Error::Invalid);
+                }
+                match value {
+                    Some(name) => HookField::RecordValue(name.to_owned()),
+                    None => HookField::Data(data.to_owned()),
+                }
+            }
+        })
+    }
+
     fn fields(&self) -> Result<BTreeMap<String, HookField>> {
         let mut projection = BTreeMap::new();
         for (field, source) in &self.projection {
-            let selection = match source.as_str() {
-                "id" => HookField::Id,
-                "reference" => HookField::Reference,
-                "revision" => HookField::Revision,
-                other => {
-                    let data = other.strip_prefix("data.").ok_or(Error::Invalid)?;
-                    // BReg signs projected filing fields inside its values object.
-                    // Select one explicit scalar, never an arbitrary path.
-                    let value = data.strip_prefix("values.");
-                    let field = value.unwrap_or(data);
-                    if field.is_empty()
-                        || !field
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    match value {
-                        Some(name) => HookField::RecordValue(name.to_owned()),
-                        None => HookField::Data(data.to_owned()),
-                    }
-                }
-            };
+            let selection = Self::selection(source.as_str())?;
             projection.insert(field.to_string(), selection);
         }
         Ok(projection)
@@ -139,6 +143,13 @@ struct Site {
 
 impl Site {
     fn load(path: &Path, posture: DeclaredPosture) -> Result<Self> {
+        Self::read(path, posture).map_err(|e| e.error)
+    }
+
+    fn read(
+        path: &Path,
+        posture: DeclaredPosture,
+    ) -> std::result::Result<Self, crate::installation::target::ExportError> {
         let load = |envelope| {
             cfg::RuntimeConfigLoader::new(envelope, posture)
                 .require_trusted_ownership()
@@ -152,10 +163,23 @@ impl Site {
                     .iter()
                     .any(|d| d.code == "config.unsupported-api-version") =>
             {
-                (ENVELOPE_V2, load(ENVELOPE_V2).map_err(|_| Error::Invalid)?)
+                (
+                    ENVELOPE_V2,
+                    load(ENVELOPE_V2).map_err(catalogue::invalid_installation)?,
+                )
             }
-            Err(_) => return Err(Error::Invalid),
+            Err(error) => return Err(catalogue::invalid_installation(error)),
         };
+        Self::from_config(path, posture, envelope, loaded)
+            .map_err(|e| crate::installation::target::failure(e, "/installation"))
+    }
+
+    fn from_config(
+        path: &Path,
+        posture: DeclaredPosture,
+        envelope: cfg::RuntimeEnvelope,
+        loaded: cfg::LoadedRuntimeConfig<Installation>,
+    ) -> Result<Self> {
         if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none() {
             return Err(Error::Incompatible);
         }
@@ -628,41 +652,8 @@ impl Owner for Dispatch {
     }
 }
 
-/// Export authoring choices before a process exists. Never serialize the
-/// installation itself or open a connection to an owner on the editor's behalf.
-pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
-    let posture = declared(posture).map_err(|_invalid_posture| Error::Invalid)?;
-    cfg::require_trusted_runtime_path(service, posture.posture)
-        .map_err(|_untrusted_service_path| Error::Invalid)?;
-    let roles = cfg::service_roles::read_service_roles(service)
-        .map_err(|_private_role_diagnostics| Error::Invalid)?;
-    let site = Site::load(installation, posture)?;
-    for (alias, provider) in &site.config.providers {
-        if provider.endpoint.is_some()
-            && (provider.operations.is_empty()
-                || provider.operations.values().any(|g| !g.external()))
-        {
-            site.endpoint(alias.as_str())?;
-        }
-    }
-    for hook in site.config.hooks.values() {
-        hook.fields()?;
-        for reference in std::iter::once(&hook.hmac_sha256_key_ref)
-            .chain(hook.previous_hmac_sha256_key_ref.iter())
-        {
-            site.config
-                .secret_providers
-                .check_reference("hmacSha256KeyRef", reference.as_str())
-                .map_err(|_invalid_key_reference| Error::Invalid)?;
-        }
-    }
-    site.config.catalogue(&roles, |provider| {
-        site.resolver
-            .resolve_public_document_reference(&provider.contract_ref)
-            .map(|v| v.expose_secret().to_vec())
-            .map_err(crate::unavailable_reference)
-    })
-}
+mod catalogue;
+pub use catalogue::{catalogue, catalogue_target};
 
 pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
     let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;

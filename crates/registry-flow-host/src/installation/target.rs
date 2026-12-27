@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Service-specific authoring projection. The independently approved provider
 //! bytes and the operator's role assignments are checked before any disclosure.
-use super::{Installation, Provider};
+use super::{Hook, Installation, Provider};
 use registry_flow::{Error, Result};
 use registry_flow_core::{
     target::{self, Handler, Status, Target},
-    Activity, FlowProvider, Method, Operation, Plan,
+    Activity, FlowProvider, Operation, Plan,
 };
 use registry_platform_config::{
     self as cfg,
@@ -13,7 +13,7 @@ use registry_platform_config::{
     service_roles::{assign_roles, ServiceRoles},
 };
 use registry_platform_yaml::Diagnostic;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 #[derive(Debug)]
@@ -24,7 +24,7 @@ pub struct ExportError {
 
 type Export<T> = std::result::Result<T, ExportError>;
 
-fn failure(error: Error, path: &str) -> ExportError {
+pub(crate) fn failure(error: Error, path: &str) -> ExportError {
     let (code, message, fix) = match error {
         Error::Unavailable => (
             "unavailable",
@@ -35,6 +35,26 @@ fn failure(error: Error, path: &str) -> ExportError {
             "denied",
             "The service does not have the required grant.",
             "Check the service role and its approved product profile.",
+        ),
+        Error::Incompatible if path.ends_with("/expectedDigest") => (
+            "digest",
+            "The approved digest does not match the installed provider document.",
+            "Restore the approved bytes or obtain independent approval for the new digest.",
+        ),
+        Error::Invalid if path.ends_with("/expectedDigest") => (
+            "invalid",
+            "The provider digest is malformed.",
+            "Use the approved SHA-256 digest of the original public export.",
+        ),
+        Error::Invalid if path.ends_with("/profile") => (
+            "invalid",
+            "The selected service profile is invalid.",
+            "Name one installed profile using its exact local identifier.",
+        ),
+        Error::Invalid if path.contains("/projection") => (
+            "invalid",
+            "The signed event projection is invalid.",
+            "Use id, reference, revision or one explicit field under data or data.values.",
         ),
         Error::Incompatible => (
             "unsupported",
@@ -60,6 +80,27 @@ fn failure(error: Error, path: &str) -> ExportError {
     }
 }
 
+impl Hook {
+    pub(crate) fn check_projection(&self, process: &str) -> Export<()> {
+        for (field, source) in &self.projection {
+            Self::selection(source.as_str()).map_err(|error| {
+                let name = field.as_str();
+                let mut path = format!("/hooks/{process}/projection");
+                if name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                {
+                    path.push('/');
+                    path.push_str(name);
+                }
+                failure(error, &path)
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// `revision` comes from RuntimeConfigLoader's effective digest. The resolver
 /// is for the original public documents only. Do not resolve credentials here.
 pub fn snapshot(
@@ -68,63 +109,65 @@ pub fn snapshot(
     revision: &str,
     resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
 ) -> Export<Target> {
-    site.approved_providers(roles).map_err(|error| {
-        let path = if error == Error::Denied {
-            denied_field(site, roles)
-        } else {
-            "/providers".into()
-        };
-        failure(error, &path)
-    })?;
+    site.approved_providers(roles)
+        .map_err(|(error, path)| failure(error, &path))?;
     let mut exports = BTreeMap::new();
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");
         let bytes = resolve(provider).map_err(|e| failure(e, &format!("{path}/contractRef")))?;
-        if cfg::sha256_uri(&bytes) != provider.expected_digest.as_str() {
-            return Err(failure(
-                Error::Incompatible,
-                &format!("{path}/expectedDigest"),
-            ));
-        }
-        let export = registry_flow_core::verify_provider(
+        let export = super::decode_export(
             &bytes,
             provider.provider.as_str(),
             provider.expected_digest.as_str(),
         )
-        .map_err(|_| failure(Error::Incompatible, &format!("{path}/provider")))?;
+        .map_err(|error| {
+            let field = if error == Error::Incompatible {
+                "expectedDigest"
+            } else {
+                "provider"
+            };
+            failure(error, &format!("{path}/{field}"))
+        })?;
         exports.insert(alias.to_string(), export);
     }
     project(site, roles, revision, &exports)
 }
 
-// approved_providers remains authoritative. On a denial identify the
-// affected operator key without including the denied profile or role.
-fn denied_field(site: &Installation, roles: &ServiceRoles) -> String {
-    for (alias, provider) in &site.providers {
-        let product = provider
-            .provider
-            .split_once('.')
-            .map(|p| p.0)
-            .unwrap_or_default();
-        for (name, grant) in &provider.operations {
-            let path = format!("/providers/{alias}/operations/{name}");
-            let Ok(assignment) = assign_roles(roles, &[grant.role.to_string()]) else {
-                return format!("{path}/role");
-            };
-            if assignment.actor_kind != ActorKind::Service {
-                return format!("{path}/role");
-            }
-            if !assignment
-                .profiles
-                .get(product)
-                .or_else(|| assignment.profiles.get(alias.as_str()))
-                .is_some_and(|profiles| profiles.contains(grant.profile.as_str()))
-            {
-                return format!("{path}/profile");
-            }
+// These are the fixed legacy handler's own constraints. An absent grant
+// still produces a useful incomplete offer. A contradictory pin never does.
+fn check_legacy(site: &Installation) -> Export<()> {
+    let Some(owner) = &site.permit else {
+        return Ok(());
+    };
+    let unsupported = |field: &str| failure(Error::Incompatible, field);
+    if site.documents.is_some() {
+        return Err(unsupported("/documents"));
+    }
+    let Some(register) = site
+        .providers
+        .iter()
+        .find_map(|(id, p)| (id.as_str() == "register").then_some(p))
+    else {
+        return Ok(());
+    };
+    if register.provider.as_str() != format!("breg.{}", owner.source) {
+        return Err(unsupported("/permit/source"));
+    }
+    let profile = |operation: &str| {
+        register
+            .operations
+            .iter()
+            .find_map(|(id, grant)| (id.as_str() == operation).then_some(grant.profile.as_str()))
+    };
+    if let Some(read) = profile("read") {
+        if !crate::permit::profile_supports(read, owner.policy.version.as_str()) {
+            return Err(unsupported("/permit/policy/version"));
+        }
+        if profile("action") == Some(read) {
+            return Err(unsupported("/providers/register/operations/action/profile"));
         }
     }
-    "/providers".into()
+    Ok(())
 }
 
 fn project(
@@ -136,6 +179,7 @@ fn project(
     if site.work_limits.is_some() && site.capability_version.is_none() {
         return Err(failure(Error::Incompatible, "/workLimits"));
     }
+    check_legacy(site)?;
     let mut providers = json!({});
     let mut hooks = json!({});
     let mut unresolved = Vec::new();
@@ -189,6 +233,15 @@ fn project(
     }
     for (id, hook) in &site.hooks {
         let path = format!("/hooks/{id}");
+        hook.check_projection(id)?;
+        if hook.predecessor_field.is_some()
+            && (site.capability_version.is_none() || hook.action_id.is_some())
+        {
+            return Err(failure(
+                Error::Incompatible,
+                &format!("{path}/predecessorField"),
+            ));
+        }
         let provider = exports
             .get(hook.provider.as_str())
             .ok_or_else(|| failure(Error::Incompatible, &format!("{path}/provider")))?;
@@ -210,9 +263,9 @@ fn project(
         hooks[id.as_str()] = json!({"provider":hook.provider,"eventType":event,"version":trigger.version,
             "fields":hook.projection.keys().collect::<Vec<_>>()});
     }
-    // This build's installed provider reader only accepts v1alpha1. A
-    // composed project without external providers can also use v1alpha2.
-    let versions = if site.capability_version.is_some() && site.providers.is_empty() {
+    // Both provider envelopes use the installed reader. Composed projects
+    // require the extended execution profile even when no calls are made.
+    let versions = if site.capability_version.is_some() {
         vec!["v1alpha1", "v1alpha2"]
     } else {
         vec!["v1alpha1"]
@@ -263,107 +316,56 @@ fn component(
     choice: &crate::components::Variant,
 ) -> Result<Handler> {
     if let Some(register) = &choice.register {
-        if op.enforces_expiry
-            || [
-                register.read.is_some(),
-                register.action.is_some(),
-                register.collection.is_some(),
-                register.proposal.is_some(),
-            ]
-            .into_iter()
-            .filter(|v| *v)
-            .count()
-                != 1
-        {
-            return Err(Error::Incompatible);
-        }
-        match (op.activity, op.recovery.method) {
-            (Activity::ReadRecord, Method::Read) => {
-                let source = provider.provider.as_str();
-                if let Some(read) = &register.read {
-                    read.check(op)?;
-                    crate::register::check_resource(
-                        &op.inputs[read.record_id.as_str()],
-                        source,
-                        read.record_type.as_str(),
-                    )?;
-                    if let Some(identity) = &read.identity {
-                        crate::register::check_resource(
-                            &op.outputs[identity.as_str()],
-                            source,
-                            read.record_type.as_str(),
-                        )?;
-                    }
-                } else if let Some(collection) = &register.collection {
-                    collection.check(op, source)?;
-                } else if let Some(proposal) = &register.proposal {
-                    proposal.check(op, source)?;
-                } else {
+        crate::register::check_contract(register, op, provider.provider.as_str())?;
+        if let Some(action) = &register.action {
+            if let Some(guard) = &action.approval {
+                let origin = op
+                    .origins
+                    .get(guard.receipt.as_str())
+                    .ok_or(Error::Incompatible)?;
+                let mut candidates = site
+                    .providers
+                    .values()
+                    .filter(|p| Some(p.provider.as_str()) == origin.provider.as_deref())
+                    .filter_map(|p| p.operations.get(origin.operation.as_ref()?))
+                    .flat_map(|g| g.variants.iter().flatten())
+                    .filter(|v| {
+                        v.settings == origin.settings
+                            || origin
+                                .alternative_settings
+                                .as_ref()
+                                .is_some_and(|s| s.contains(&v.settings))
+                    })
+                    .filter_map(|v| v.human.as_ref());
+                let Some(office) = candidates.next() else {
+                    return Ok(Handler::Unresolved);
+                };
+                if candidates.next().is_some() {
+                    return Ok(Handler::Unresolved);
+                }
+                if office.producer_id != guard.producer
+                    || office.source != register.source
+                    || office.policy.id != guard.policy.id
+                    || office.policy.version != guard.policy.version
+                    || office.policy.digest != guard.policy.digest
+                    || office.receipt.as_deref() != Some(origin.field.as_str())
+                    || !office.answers.keys().eq(guard.answers.keys())
+                    || office.approval_form
+                        != (!guard.result_fields.is_empty() || !guard.result_files.is_empty())
+                    || office.display.len()
+                        != guard.context_fields.len() + guard.context_inputs.len()
+                    || !guard
+                        .context_fields
+                        .iter()
+                        .chain(guard.context_inputs.iter())
+                        .all(|n| office.display.contains_key(n))
+                {
                     return Err(Error::Incompatible);
                 }
-            }
-            (Activity::RunRegistryAction, Method::Lookup) => {
-                let action = register.action.as_ref().ok_or(Error::Incompatible)?;
-                action.check(op)?;
-                for effect in action.effects.values() {
-                    if let Some(id) = &effect.record_id {
-                        crate::register::check_resource(
-                            &op.outputs[id.as_str()],
-                            provider.provider.as_str(),
-                            effect.record_type.as_str(),
-                        )?;
-                    }
-                }
-                if let Some(guard) = &action.approval {
-                    let origin = op
-                        .origins
-                        .get(guard.receipt.as_str())
-                        .ok_or(Error::Incompatible)?;
-                    let mut candidates = site
-                        .providers
-                        .values()
-                        .filter(|p| Some(p.provider.as_str()) == origin.provider.as_deref())
-                        .filter_map(|p| p.operations.get(origin.operation.as_ref()?))
-                        .flat_map(|g| g.variants.iter().flatten())
-                        .filter(|v| {
-                            v.settings == origin.settings
-                                || origin
-                                    .alternative_settings
-                                    .as_ref()
-                                    .is_some_and(|s| s.contains(&v.settings))
-                        })
-                        .filter_map(|v| v.human.as_ref());
-                    let Some(office) = candidates.next() else {
-                        return Ok(Handler::Unresolved);
-                    };
-                    if candidates.next().is_some() {
-                        return Ok(Handler::Unresolved);
-                    }
-                    if office.producer_id != guard.producer
-                        || office.source != register.source
-                        || office.policy.id != guard.policy.id
-                        || office.policy.version != guard.policy.version
-                        || office.policy.digest != guard.policy.digest
-                        || office.receipt.as_deref() != Some(origin.field.as_str())
-                        || !office.answers.keys().eq(guard.answers.keys())
-                        || office.approval_form
-                            != (!guard.result_fields.is_empty() || !guard.result_files.is_empty())
-                        || office.display.len()
-                            != guard.context_fields.len() + guard.context_inputs.len()
-                        || !guard
-                            .context_fields
-                            .iter()
-                            .chain(guard.context_inputs.iter())
-                            .all(|n| office.display.contains_key(n))
-                    {
-                        return Err(Error::Incompatible);
-                    }
-                    if !guard.context_files.is_empty() || !office.shown_files.is_empty() {
-                        return Ok(Handler::Unresolved);
-                    }
+                if !guard.context_files.is_empty() || !office.shown_files.is_empty() {
+                    return Ok(Handler::Unresolved);
                 }
             }
-            _ => return Err(Error::Incompatible),
         }
         return Ok(Handler::Independent);
     }

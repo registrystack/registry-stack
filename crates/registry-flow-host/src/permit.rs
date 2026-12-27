@@ -35,6 +35,13 @@ pub struct PermitOwner {
     answers: std::collections::BTreeMap<String, AnswerPin>,
 }
 
+pub(crate) fn profile_supports(read: &str, version: &str) -> bool {
+    matches!(
+        (read, version),
+        ("permit_review", "1") | (call::ATTENDANCE, "2")
+    )
+}
+
 impl PermitOwner {
     pub fn install(config: PermitInstallation) -> Result<Self> {
         Self::install_with_peer_policy(config, PeerPolicy::RefuseDevelopmentPeer)
@@ -57,10 +64,7 @@ impl PermitOwner {
             value.trim().is_empty() || value.trim() != *value || value.chars().any(char::is_control)
         }) || config.read_profile == config.issue_profile
             || config.policy.check().is_err()
-            || !matches!(
-                (config.read_profile.as_str(), config.policy.version.as_str()),
-                ("permit_review", "1") | (call::ATTENDANCE, "2")
-            )
+            || !profile_supports(&config.read_profile, config.policy.version.as_str())
         {
             return Err(Error::Incompatible);
         }

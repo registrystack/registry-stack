@@ -112,7 +112,7 @@ impl ProposalFiling {
 }
 
 impl Proposal {
-    pub(crate) fn check(&self, op: &Operation, source: &str) -> Result<()> {
+    pub(super) fn check(&self, op: &Operation, source: &str) -> Result<()> {
         check_status(op, &self.status)?;
         let rows;
         let outputs = if let ProposalRequest::ForTarget {
