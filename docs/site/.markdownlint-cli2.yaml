@@ -20,8 +20,6 @@ config:
       - dl
       - dt
       - dd
-      - ProjectMap
-      - OpenApiSourcesTable
       - ContractsTable
       - StandardsTable
       - StandardsPlainList
@@ -30,7 +28,6 @@ config:
       - BRegClientCapabilities
       - BRegProposalQueryKeys
       - RelaySupportRoster
-      - SpecRegister
       - LegendList
       - HomeLanding
       - QuickstartMeta
