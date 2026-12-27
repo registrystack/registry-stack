@@ -456,3 +456,59 @@ fn a_review_replacement_retains_each_route_with_no_example_payloads() {
         supplied["digest"]
     );
 }
+
+#[test]
+fn a_complete_selection_applies_to_a_copy_and_runs_the_independent_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let project = home.join("draft");
+    copy(&Path::new(EXAMPLES).join("notify"), &project);
+    let provider = project.join("contracts/providers/partner.local_office.json");
+    let mut definition = read(&provider);
+    let operations = definition["operations"]["notify"].as_array_mut().unwrap();
+    let mut extra = operations[0].clone();
+    extra["settings"] = json!({"version":"2"});
+    operations.push(extra);
+    fs::write(provider, serde_json::to_vec(&definition).unwrap()).unwrap();
+    let before = report(home, &["check", "draft"]);
+    let options = [
+        "inspect",
+        "draft",
+        "--at",
+        "notify",
+        "send",
+        "--scaffold",
+        "receiver.notify",
+    ];
+    let result = report(home, &options);
+    let drafts = result["authoring"]["drafts"]
+        .as_array()
+        .expect("grouped drafts");
+    assert_eq!(drafts.len(), 2);
+    let resolved = drafts
+        .iter()
+        .find(|d| d["settings"]["version"] == "2")
+        .unwrap();
+    assert_eq!(resolved["complete"], true, "{resolved}");
+    let patch = resolved["diff"].as_str().unwrap();
+    assert!(run(home, &options).contains(patch));
+    assert!(!patch.contains("examples/"));
+    let copy_dir = home.join("proposed");
+    copy(&project, &copy_dir);
+    let file = home.join("change.patch");
+    fs::write(&file, patch).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&copy_dir)
+        .arg("apply")
+        .arg(&file)
+        .status()
+        .unwrap()
+        .success());
+    let after = report(home, &["test", "proposed"]);
+    assert!(after["simulation"]["passed"].as_u64().unwrap() > 0);
+    assert_ne!(after["digest"], before["digest"]);
+    assert_eq!(
+        report(home, &["check", "draft"])["digest"],
+        before["digest"]
+    );
+}
