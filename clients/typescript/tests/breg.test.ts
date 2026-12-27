@@ -204,6 +204,35 @@ test('BReg preserves a receipt-absent observation without retrying the Action', 
   assert.equal(requests, 1)
 })
 
+test('BReg distinguishes receipt observation from settlement and never chooses a replacement key', async () => {
+  const operation = 'actions.update-contact-email.invoke'
+  const command = { input, preconditions: { contactId: { ifMatch: '"revision-1"' } } }
+  const sent: unknown[] = []
+  let tokens = 0
+  const client = make(Client, {
+    baseUrl: 'https://registry.example.org', token: () => { tokens++; return 'fixture' },
+    writeIdempotencyKey: () => 'new-write',
+    fetch: async (_url, request, route) => {
+      const body = JSON.parse(String(request?.body))
+      sent.push([route?.mutating, new Headers(request?.headers).get('idempotency-key'), body])
+      return json(body.settleReceipt ? { settlement: 'prevented' } : { action: 'update-contact-email',
+        applicationId: id, results: { 'contact-email': { recordType: 'contact', recordId: id, revision: 2 } } })
+    },
+  })
+  const observe = { observeReceipt: command }
+  const settle = { settleReceipt: command }
+  for (const body of [observe, settle]) {
+    await assert.rejects(client.call(operation, { body } as never), /original idempotency key/u)
+    await assert.rejects(client.call(operation,
+      { body: { ...body, lookupReceipt: command }, idempotencyKey: 'chosen' } as never), /only the original command/u)
+  }
+  assert.equal(tokens, 0)
+  await client.call(operation, { body: observe, idempotencyKey: 'chosen' })
+  const result = await client.call(operation, { body: settle, idempotencyKey: 'chosen' })
+  assert.deepEqual(result.data, { settlement: 'prevented' })
+  assert.deepEqual(sent, [[false, 'chosen', observe], [true, 'chosen', settle]])
+})
+
 test('invoke never reads target conditions itself', async () => {
   const routes: string[] = []
   const bodies: unknown[] = []
