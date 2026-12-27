@@ -158,6 +158,9 @@ SHARDS = {
 }
 
 EVIDENCE_PACKAGES = frozenset(SHARDS["evidence"])
+EVIDENCE_CLIENT_PACKAGES = frozenset(
+    package for package in EVIDENCE_PACKAGES if package.startswith("registry-evidence-client")
+)
 DISCOVERY_PACKAGES = frozenset(SHARDS["discovery"])
 PLATFORM_PACKAGES = frozenset(SHARDS["platform"])
 MANIFEST_PACKAGES = frozenset(SHARDS["manifest"])
@@ -310,11 +313,18 @@ JOURNEY_PACKAGES = frozenset(
         "registry-thunderid-tooling",
     }
 ) | RSTACK_DEV_HARNESS_PACKAGES
+# `test-rstack-dev.py` and the fixtures it starts, which the BReg and Casework
+# tutorials and the acceptance journeys run.
+RSTACK_DEV_SCRIPTS = (
+    "products/platform/scripts/test-rstack-dev.py",
+    "products/platform/scripts/test-rstack-dev-sign-ins.mjs",
+    "products/platform/scripts/test-application-ui.mjs",
+)
 # The journey scripts, their tables, the realm and the per-product inputs.
 JOURNEY_INPUTS = (
     "products/platform/journeys/**",
     # The rstack dev leg also runs this script's hook delivery check.
-    "products/platform/scripts/test-rstack-dev.py",
+    *RSTACK_DEV_SCRIPTS,
 )
 
 # What the session gateway job installs for the test that drives a browser.
@@ -427,6 +437,9 @@ CONFIG_CONFORMANCE_INPUTS = (
     "products/platform/scripts/*config-conformance*",
     "products/platform/scripts/*config_conformance*",
     "products/platform/conformance/*",
+    # Examples the corpus runner copies and edits.
+    "products/platform/examples/connections/*",
+    "products/platform/examples/service-previews/business-registration/*",
     "products/breg/generated/runtime/*",
     "products/breg/generated/mcp-runtime/*",
     "products/breg/generated/review-runtime/*",
@@ -446,6 +459,7 @@ CONFIG_CONVENTIONS_INPUTS = (
     "products/platform/config-conventions-exceptions.yaml",
     "products/platform/CONFIG-CONVENTIONS.md",
     "products/platform/scripts/*config-conventions*",
+    "products/platform/scripts/*config_conventions*",
     "products/platform/API-CONVENTIONS.md",
     "products/platform/api-conventions-allowlist.yaml",
     "products/platform/scripts/*api-conventions*",
@@ -576,6 +590,8 @@ COMPACT_LAUNCHER_INPUTS = (
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
 TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
+    # The live plan test stages this project.
+    "products/render/bundles/receipt/*",
     "crates/registry-stack-client-node/package.json",
     "crates/registry-discovery/openapi.json",
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
@@ -691,6 +707,7 @@ BREG_TUTORIAL_INPUTS = (
     "docs/site/src/content/docs/configure/breg-journeys.mdx",
     "docs/site/src/content/docs/configure/breg.mdx",
     "docs/site/src/content/docs/operate/breg-webhooks.mdx",
+    *RSTACK_DEV_SCRIPTS,
     "products/breg/examples/future-activation/**",
     "products/breg/fixtures/generic-operator-workflows/**",
     "docs/site/src/content/docs/tutorials/change-a-registry-with-an-action.mdx",
@@ -728,7 +745,7 @@ CASEWORK_TUTORIAL_INPUTS = (
     "docs/site/src/content/docs/tutorials/first-casework.mdx",
     "products/breg/acceptance/reviewed-evidence-journey/**",
     "products/platform/examples/licensing/**",
-    "products/platform/scripts/test-rstack-dev.py",
+    *RSTACK_DEV_SCRIPTS,
     "products/evidence/examples/standalone/**",
     "products/messaging/examples/starter/**",
 )
@@ -1045,6 +1062,261 @@ ROOT_RUST_INPUTS = {
     "scripts/cargo-runtime-library-path.sh",
     "scripts/cargo_runtime_library_path.py",
 }
+
+# The policy job runs only when Rust work is selected. Its own scripts and the
+# standalone fuzz workspace, whose lockfile it resolves, are read by no crate,
+# so they select it with this leaf: it has no dependents and starts no service.
+RUST_POLICY_CARRIER_PACKAGES = frozenset({"registry-language-server"})
+RUST_POLICY_INPUTS = (
+    "products/platform/scripts/check-mcp-dependencies.py",
+    "products/platform/scripts/test_check_mcp_dependencies.py",
+    "products/platform/scripts/check_dev_runner_reach.py",
+    "products/platform/scripts/test_dev_runner_reach.py",
+    "products/platform/fuzz/Cargo.lock",
+    "products/platform/fuzz/Cargo.toml",
+)
+# The Adapter dependency gate reads the host permits this gate declares.
+ADAPTER_CONTRACT_INPUTS = ("products/platform/scripts/check_dev_runner_reach.py",)
+# The fuzz job and its workspace. The other platform jobs read only the
+# platform crates and the product files those crates read.
+PLATFORM_FUZZ_INPUTS = (
+    "products/platform/fuzz/*",
+    "products/platform/scripts/run-fuzz-smoke.sh",
+    "products/platform/scripts/test_run_fuzz_smoke.py",
+)
+PREVIEWS = "products/platform/examples/service-previews/"
+
+# The product directories below hold files of many owners, so each file names
+# the crates that read it instead of seeding every platform crate, or, outside
+# products/platform/, the complete matrix. A path takes the union of every
+# entry that matches it. An empty set means that no crate reads the path: the
+# job selectors below, or the always-run repository checks, carry it.
+#
+# A path that matches no entry keeps the broad selection, so list exact names
+# or a directory whose readers are known, never products/platform/ as a whole.
+# ProductFileReadersTest in test_ci_changes.py scans the crate sources and the
+# workflow's scripts, and fails when one of them reads a path that this table
+# or a job selector does not send to it.
+ROUTED_PRODUCT_DIRECTORIES = (
+    "products/platform/",
+    "products/render/",
+    "products/identity/",
+)
+PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    # Conventions, registers, guides and journeys: scripts and the docs site.
+    (
+        (
+            "products/platform/AGENTS.md",
+            "products/platform/README.md",
+            "products/platform/API-CONVENTIONS.md",
+            "products/platform/CONFIG-CONVENTIONS.md",
+            "products/platform/api-conventions-allowlist.yaml",
+            "products/platform/config-conventions-exceptions.yaml",
+            "products/platform/journeys/*",
+            "products/platform/conformance/yaml/*",
+            "products/platform/conformance/projects/dev-role-claims/*",
+            "products/platform/fixtures/service-preview-loopback/*",
+            "products/platform/examples/check-acceptances.yaml",
+            "products/platform/examples/connections/*",
+            "products/platform/examples/delivery-receiver-go/*",
+            "products/platform/examples/python-composition/*",
+            "products/platform/fuzz/*",
+            # Proofs a person runs against an identity provider.
+            "products/identity/scripts/*",
+        ),
+        frozenset(),
+    ),
+    (
+        (
+            "products/platform/scripts/check-api-conventions.py",
+            "products/platform/scripts/test_check_api_conventions.py",
+            "products/platform/scripts/check-client-assumptions.py",
+            "products/platform/scripts/test_check_client_assumptions.py",
+            "products/platform/scripts/check-config-conformance.py",
+            "products/platform/scripts/test_check_config_conformance.py",
+            "products/platform/scripts/check-config-conventions.py",
+            "products/platform/scripts/test_check_config_conventions.py",
+            "products/platform/scripts/run-config-conformance.py",
+            "products/platform/scripts/run-config-conformance.sh",
+            "products/platform/scripts/test_run_config_conformance.py",
+            "products/platform/scripts/check-dev-schemas.sh",
+            "products/platform/scripts/check-no-cross-origin.sh",
+            "products/platform/scripts/test_check_no_cross_origin.py",
+            "products/platform/scripts/check-rstack-dependencies.py",
+            "products/platform/scripts/test_check_rstack_dependencies.py",
+            "products/platform/scripts/check-session-dependencies.py",
+            "products/platform/scripts/test_check_session_dependencies.py",
+            "products/platform/scripts/check-yaml-reader-boundary.py",
+            "products/platform/scripts/check-yaml-reader-boundary.sh",
+            "products/platform/scripts/test_check_yaml_reader_boundary.py",
+            "products/platform/scripts/run-fuzz-smoke.sh",
+            "products/platform/scripts/test_run_fuzz_smoke.py",
+            "products/platform/scripts/test_readme_start_path.py",
+            "products/platform/scripts/test_service_inventory.py",
+            "products/platform/scripts/test_standard_webhooks_vectors.py",
+            "products/platform/scripts/prepare-service-preview-locks.mjs",
+            "products/platform/scripts/service-preview*.mjs",
+            "products/platform/scripts/sync-preview-static-types.mjs",
+            "products/platform/scripts/test-service-previews.mjs",
+            *RSTACK_DEV_SCRIPTS,
+        ),
+        frozenset(),
+    ),
+    (RUST_POLICY_INPUTS, RUST_POLICY_CARRIER_PACKAGES),
+    (("products/platform/config-formats.yaml",), frozenset({"registry-bregctl"})),
+    # Generated schemas, each held to its generator by the crate that owns it.
+    (
+        (
+            "products/platform/generated/session-runtime/*",
+            "products/platform/examples/session/*",
+        ),
+        frozenset({"registry-session"}),
+    ),
+    (("products/platform/generated/mcp-runtime/*",), frozenset({"registry-mcp"})),
+    (
+        ("products/platform/generated/connections/*",),
+        frozenset({"registry-platform-config", "registry-rstack"}),
+    ),
+    (
+        ("products/platform/generated/dev/*",),
+        frozenset({"registry-rstack", "registry-rstack-dev"}),
+    ),
+    (
+        (
+            "products/platform/generated/function-caller.v1alpha1.schema.json",
+            "products/platform/schemas/*",
+            "products/platform/examples/task-connection.yaml",
+            "products/platform/examples/thunderid/*",
+            "products/identity/thunderid/branding/*",
+        ),
+        frozenset({"registry-thunderid-tooling"}),
+    ),
+    (
+        ("products/platform/schemas/check-acceptances.schema.json",),
+        frozenset({"registry-platform-yaml"}),
+    ),
+    (
+        ("products/platform/schemas/identity-facts.schema.json",),
+        frozenset({"registry-bregctl"}),
+    ),
+    (
+        ("products/platform/schemas/rstack-dev-error.v1.schema.json",),
+        frozenset({"registry-rstack"}),
+    ),
+    # Each runtime schema embeds these blocks, and its crate compares them.
+    (
+        ("products/platform/generated/runtime-config-blocks.schema.json",),
+        frozenset(
+            {
+                "registry-breg-mcp",
+                "registry-breg-review",
+                "registry-discoveryctl",
+                "registry-mcp",
+                "registry-render",
+                "registry-session",
+                "registry-thunderid-tooling",
+            }
+        ),
+    ),
+    # Example projects. The BReg member coverage test compiles every project
+    # under products/, so each registry seeds registry-breg.
+    (
+        (
+            "products/platform/examples/identity/*",
+        ),
+        frozenset(
+            {
+                "registry-adapter",
+                "registry-rstack",
+                "registry-rstack-dev",
+                "registry-thunderid-tooling",
+            }
+        ),
+    ),
+    (
+        ("products/platform/examples/licensing/*",),
+        frozenset(
+            {
+                "registry-breg",
+                "registry-caseworkctl",
+                "registry-platform-config",
+                "registry-rstack-dev",
+            }
+        ),
+    ),
+    (
+        ("products/platform/examples/mcp-runtime/*",),
+        frozenset({"registry-mcp", "registry-rstack"}),
+    ),
+    (
+        (
+            "products/platform/conformance/projects/breg/*",
+            "products/platform/conformance/projects/breg-project/*",
+        ),
+        frozenset({"registry-breg"}),
+    ),
+    (
+        ("products/platform/conformance/projects/breg-project-dev/*",),
+        frozenset(
+            {
+                "registry-breg",
+                "registry-bregctl",
+                "registry-rstack",
+                "registry-rstack-dev",
+            }
+        ),
+    ),
+    (
+        (f"{TOKEN_FIXTURE_CORPUS}*",),
+        TOKEN_FIXTURE_PACKAGES | {"registry-rstack-dev"},
+    ),
+    (
+        ("products/platform/fixtures/client-response-tolerance/*",),
+        EVIDENCE_CLIENT_PACKAGES,
+    ),
+    # The installed previews. Their pages, functions and packaging are read by
+    # the preview jobs. Rust sources there match no entry.
+    (
+        tuple(
+            f"{PREVIEWS}*{suffix}"
+            for suffix in (
+                ".css", ".html", ".json", ".md", ".mjs", ".rhai", ".ts", ".yaml",
+                "/LICENSE-XStack",
+            )
+        ),
+        frozenset(),
+    ),
+    (
+        tuple(
+            f"{PREVIEWS}*/project/{name}"
+            for name in ("registry.yaml", "modules/*", "plans/*", "examples/*", "dev/*")
+        ),
+        frozenset({"registry-breg"}),
+    ),
+    ((f"{PREVIEWS}business-registration/project/*",), frozenset({"registry-breg"})),
+    (
+        tuple(
+            f"{PREVIEWS}{name}/{file}.yaml"
+            for name in ("business-registration", "medical-renewal")
+            for file in ("dev", "service")
+        ),
+        frozenset({"registry-rstack-dev"}),
+    ),
+    ((f"{PREVIEWS}delegate-invitation/project/*",), frozenset({"registry-bregctl"})),
+    (
+        (f"{PREVIEWS}permit-review/*",),
+        frozenset({"registry-compact", "registry-rstack"}),
+    ),
+    (
+        ("products/platform/journeys/projects/hook-receiver.py",),
+        frozenset({"registry-rstack"}),
+    ),
+    (
+        (f"{PREVIEWS}permit-review/casework/*",),
+        frozenset({"registry-caseworkctl"}),
+    ),
+    (("products/render/*",), frozenset({"registry-render"})),
+)
 
 # A Cargo.lock-only change is routed through the workspace members that reach
 # a changed locked package, except when that package can change native code.
@@ -1498,8 +1770,124 @@ def lock_change(
     )
 
 
+@dataclass(frozen=True)
+class ManifestChange:
+    """How a root Cargo.toml difference routes CI.
+
+    ``members`` names the workspace members whose own dependency declarations
+    or membership the difference reaches, or is None when it must select the
+    complete matrix. An empty set means that no member builds differently.
+    """
+
+    members: frozenset[str] | None
+    reason: str
+
+
+MANIFEST_DEPENDENCY_KEYS = frozenset(
+    {"version", "path", "features", "default-features", "package"}
+)
+
+
+def manifest_change(
+    base_text: str | None, head_text: str | None, workspace: Workspace
+) -> ManifestChange:
+    """Route a root Cargo.toml difference, failing closed to the complete matrix.
+
+    Only `[workspace.dependencies]` entries and `[workspace] members` are
+    routed. A profile, lint, patch, resolver, package default or any other
+    difference can reach every member. ``workspace`` describes the head.
+    """
+
+    if base_text is None or head_text is None:
+        return ManifestChange(None, "Cargo.toml is absent or unreadable at one comparison endpoint")
+    documents = []
+    for text in (base_text, head_text):
+        try:
+            document = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            return ManifestChange(None, f"Cargo.toml cannot be compared: {error}")
+        table = document.get("workspace")
+        if not isinstance(table, dict):
+            return ManifestChange(None, "Cargo.toml has no workspace table")
+        dependencies = table.pop("dependencies", None)
+        members = table.pop("members", None)
+        if (
+            not isinstance(dependencies, dict)
+            or not isinstance(members, list)
+            or not all(isinstance(member, str) for member in members)
+        ):
+            return ManifestChange(None, "Cargo.toml has no dependency table or member list")
+        documents.append((document, dependencies, members))
+    (base, base_dependencies, base_members), (head, head_dependencies, head_members) = documents
+    if base != head:
+        return ManifestChange(
+            None, "Cargo.toml changed outside the workspace dependencies and members"
+        )
+
+    names = set()
+    changed = sorted(
+        key
+        for key in base_dependencies.keys() | head_dependencies.keys()
+        if base_dependencies.get(key) != head_dependencies.get(key)
+    )
+    for key in changed:
+        for dependencies in (base_dependencies, head_dependencies):
+            if key not in dependencies:
+                continue
+            entry = dependencies[key]
+            entry = {"version": entry} if isinstance(entry, str) else entry
+            if not isinstance(entry, dict) or not entry.keys() <= MANIFEST_DEPENDENCY_KEYS:
+                return ManifestChange(None, f"workspace dependency {key!r} is not a plain entry")
+            name = entry.get("package", key)
+            if "path" in entry and workspace.roots.get(name) != entry["path"]:
+                return ManifestChange(None, f"workspace dependency {key!r} is not a member")
+            if name.endswith("-sys") or name in LOCK_NATIVE_PACKAGES:
+                return ManifestChange(None, f"native workspace dependency {key!r} changed")
+            names.add(name)
+
+    roots = {root: package for package, root in workspace.roots.items()}
+    added = set(head_members) - set(base_members)
+    if not added <= roots.keys():
+        return ManifestChange(None, "Cargo.toml adds a member that is not a package directory")
+    # A removed member or entry has no reader left at the head: whatever used
+    # it changed its own manifest, which routes by path.
+    reached = {roots[member] for member in added} | {
+        package
+        for package, metadata in workspace.packages.items()
+        if any(dependency["name"] in names for dependency in metadata["dependencies"])
+    }
+    affected = workspace.affected_packages(reached)
+    # The same threshold as lock_change.
+    if 2 * len(affected) >= len(workspace.package_names):
+        return ManifestChange(
+            None,
+            f"Cargo.toml change reaches {len(affected)} of "
+            f"{len(workspace.package_names)} workspace members",
+        )
+    return ManifestChange(
+        frozenset(reached),
+        f"{len(changed)} workspace dependencies and "
+        f"{len(set(base_members) ^ set(head_members))} members changed; "
+        f"{len(affected)} workspace members affected",
+    )
+
+
 def matches(path: str, *patterns: str) -> bool:
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def product_file_readers(path: str) -> frozenset[str] | None:
+    """Return the crates that read a routed product file.
+
+    None means that PRODUCT_FILE_READERS does not know the path.
+    """
+
+    if not path.startswith(ROUTED_PRODUCT_DIRECTORIES):
+        return None
+    entries = [
+        packages for patterns, packages in PRODUCT_FILE_READERS if matches(path, *patterns)
+    ]
+    return frozenset().union(*entries) if entries else None
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1577,6 +1965,21 @@ def config_format_inputs(
     return frozenset(paths - {"none"}), frozenset(crates)
 
 
+def platform_crate_input(path: str) -> bool:
+    """Return whether a `registry-platform-*` crate reads a platform product file.
+
+    The platform jobs build, cover and fuzz those crates. A path nobody mapped
+    counts as one of their inputs.
+    """
+
+    if not path.startswith("products/platform/") or path in PRODUCT_CHANGELOGS:
+        return False
+    readers = product_file_readers(path)
+    return readers is None or any(
+        package.startswith("registry-platform-") for package in readers
+    )
+
+
 def is_root_workflow(path: str) -> bool:
     """Return whether path is an executable GitHub workflow at the root."""
 
@@ -1598,6 +2001,7 @@ def classify(
     ci_full: bool = False,
     main_push: bool = False,
     lock_change: LockChange | None = None,
+    manifest_change: ManifestChange | None = None,
 ) -> dict[str, Any]:
     """Select CI gates for changed paths.
 
@@ -1607,6 +2011,7 @@ def classify(
     line coverage runs.
     ``lock_change`` routes a Cargo.lock difference through the packages it
     reaches; without one, Cargo.lock selects the complete matrix.
+    ``manifest_change`` does the same for the root Cargo.toml.
     """
 
     changed = tuple(
@@ -1617,11 +2022,19 @@ def classify(
         if lock_change is not None and "Cargo.lock" in changed
         else None
     )
-    # A routed lock change selects work through its affected packages, so the
-    # literal Cargo.lock path only reaches the gates that read the lock bytes.
-    paths = tuple(
-        path for path in changed if not (path == "Cargo.lock" and lock_members is not None)
+    manifest_members = (
+        manifest_change.members
+        if manifest_change is not None and "Cargo.toml" in changed
+        else None
     )
+    # A routed lock or manifest change selects work through its affected
+    # packages, so the literal path only reaches the gates that read the bytes.
+    routed = {
+        name
+        for name, members in (("Cargo.lock", lock_members), ("Cargo.toml", manifest_members))
+        if members is not None
+    }
+    paths = tuple(path for path in changed if path not in routed)
     security_workflow_gates = frozenset(
         gate
         for path in paths
@@ -1648,7 +2061,10 @@ def classify(
     )
 
     unified_client_changed = any(path.startswith(UNIFIED_CLIENT_DIRS) for path in paths)
-    seeds: set[str] = set(lock_members or ())
+    seeds: set[str] = set(lock_members or ()) | set(manifest_members or ())
+    if manifest_members is not None:
+        # Cargo policy and one compile of the edited manifest always run.
+        seeds.update(RUST_POLICY_CARRIER_PACKAGES)
     if not force_all:
         for path in paths:
             package = workspace.package_for_path(path)
@@ -1671,21 +2087,10 @@ def classify(
                 seeds.update(DISCOVERY_PACKAGES)
             elif path.startswith("products/manifest/"):
                 seeds.update(MANIFEST_PACKAGES)
-            elif (
-                path.startswith("products/platform/scripts/")
-                and path.endswith(".mjs")
-                and matches(path, *SERVICE_PREVIEW_INPUTS)
-            ) or (
-                path.startswith("products/platform/examples/service-previews/dhis2-publisher/")
-                and path.endswith((".ts", ".mjs", ".md", ".json", ".yaml", ".html"))
-            ):
-                # The installed previews own the Node harness and the offline
-                # DHIS2 example. Other previews feed Rust tests directly.
-                continue
+            elif (readers := product_file_readers(path)) is not None:
+                seeds.update(readers)
             elif path.startswith("products/platform/"):
                 seeds.update(PLATFORM_PACKAGES)
-                if path.startswith(TOKEN_FIXTURE_CORPUS):
-                    seeds.update(TOKEN_FIXTURE_PACKAGES)
             elif path.startswith("products/breg/"):
                 seeds.update(BREG_PACKAGES)
             elif path.startswith("products/casework/"):
@@ -1739,21 +2144,18 @@ def classify(
     identifiers = complete or any(
         matches(path, *IDENTIFIER_CATALOG_INPUTS) for path in paths
     ) or (
-        # The catalog compiles its exporters, so a routed lock change that
-        # reaches one regenerates the catalog as the complete matrix did.
-        lock_members is not None
+        # The catalog compiles its exporters, so a routed change that reaches
+        # one regenerates the catalog as the complete matrix did.
+        bool(routed)
         and bool(affected & identifier_catalog_packages(workspace))
     )
 
     platform = complete or "platform" in security_workflow_gates or any(
-        matches(
-            path,
-            "crates/registry-platform-*",
-            "products/platform/*",
-        )
+        matches(path, "crates/registry-platform-*", *PLATFORM_FUZZ_INPUTS)
         or path in ROOT_RUST_INPUTS
+        or platform_crate_input(path)
         for path in paths
-    ) or (lock_members is not None and bool(affected & PLATFORM_PACKAGES))
+    ) or (bool(routed) and bool(affected & PLATFORM_PACKAGES))
     # Fuzz smoke is broad assurance for the merge queue and the nightly sweep,
     # while review keeps platform-quality. Line coverage runs on main and in
     # the nightly sweep only, outside the merge verdict.
@@ -1775,7 +2177,7 @@ def classify(
         )
         or path in {"clippy.toml", "deny.toml", "rustfmt.toml"}
         for path in paths
-    ) or (
+    ) or manifest_members is not None or (
         lock_members is not None
         and lock_change is not None
         and bool(lock_change.packages & LOCK_YAML_READERS)
@@ -1809,8 +2211,13 @@ def classify(
             path.startswith(("release/", "prototypes/compact/", *RELEASE_TOOL_ROSTER_INPUTS))
             or path
             in {
-                # The release helper validates the workspace versions it locks.
+                # The release helper validates the workspace versions it locks
+                # and the path dependency versions the manifest declares.
+                "Cargo.toml",
                 "Cargo.lock",
+                "products/evidence/fuzz/Cargo.lock",
+                "products/manifest/fuzz/Cargo.lock",
+                "products/platform/fuzz/Cargo.lock",
                 "THIRD_PARTY_NOTICES",
                 # The gate inventory pins the CodeQL paths-ignore list.
                 ".github/codeql/codeql-config.yml",
@@ -1889,6 +2296,14 @@ def classify(
             "products/coordinator/generated/runtime/*",
             "products/coordinator/generated/operations/catalog.json",
             "products/render/schemas/*",
+            # The Render API reference, and the reference format the population
+            # extract verifier page shares with the Render example.
+            "products/render/generated/registry-render.openapi.json",
+            "products/render/examples/specimen-verification/reference.mjs",
+            # The BReg configuration generator publishes the `rstack dev`
+            # schemas, and the vocabulary check reads the convention's table.
+            "products/platform/generated/dev/*",
+            "products/platform/CONFIG-CONVENTIONS.md",
             # The Casework configure and operate pages render tables generated
             # from these schemas.
             "products/casework/generated/project/*",
@@ -2100,7 +2515,9 @@ def classify(
     provision_postgres = "registry-platform-provision" in affected or any(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
-    adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
+    adapter_contracts = bool(
+        affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES)
+    ) or any(matches(path, *ADAPTER_CONTRACT_INPUTS) for path in paths)
     # These real-binary proofs are expensive. Select each only when one of its
     # direct inputs change; the scheduled full sweep runs both.
     adapter_native_boundaries = complete or any(
@@ -2165,6 +2582,8 @@ def classify(
         or any(matches(
             path,
             "deploy/**",
+            # The chart and page contracts read the preview the host serves.
+            "products/platform/examples/service-previews/business-registration/*",
             # The operator tests read the successor warnings bregctl prints.
             "crates/registry-bregctl/src/apply_lifecycle.rs",
             # The function host network test renders these release overlays.
@@ -2236,7 +2655,9 @@ def classify(
         or any(matches(path, *DISCOVERY_TUTORIAL_INPUTS) for path in paths),
         "breg_contracts": breg_contracts or provision_postgres,
         "evidence_doctor": bool(affected & {"registry-evidence", "registry-evidencectl"}),
-        "evidence_contracts": bool(affected & EVIDENCE_PACKAGES),
+        # The source neutrality sweep reads the workspace dependency table.
+        "evidence_contracts": bool(affected & EVIDENCE_PACKAGES)
+        or manifest_members is not None,
         "evidence_assurance": evidence_assurance,
         "evidence_postgres": bool(affected & EVIDENCE_POSTGRES_PACKAGES),
         "scheduling_contracts": cited_test_reader or bool(affected & SCHEDULING_PACKAGES),

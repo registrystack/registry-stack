@@ -162,10 +162,10 @@ assurance, the Linux release recipe and docs archives, and on 2026-09-27 for
 the heavy integration tier and the Casework review examples:
 
 - Platform fuzz smoke runs on the merge queue whenever the platform crates,
-  their products directory or the root Rust inputs change, including a
-  `Cargo.lock` change that reaches a platform crate. Platform line coverage
-  runs on the same inputs on main pushes and in the nightly sweep, outside the
-  `CI result` verdict, and uploads from protected main pushes. No
+  a product file they read, the fuzz workspace or the root Rust inputs change,
+  including a `Cargo.lock` change that reaches a platform crate. Platform line
+  coverage runs on the same inputs on main pushes and in the nightly sweep,
+  outside the `CI result` verdict, and uploads from protected main pushes. No
   pull-request input brings either back: the platform tests and hygiene
   checks still run there, and the merge queue holds the committed-corpus
   fuzz smoke before anything lands. `nightly-security.yml` additionally
@@ -220,6 +220,16 @@ main push run therefore still means that the whole push was tested, which is
 what the release and Evidence development checks read. The shared Cargo caches
 are saved from `main`, so a dependency change reaches them with the nightly
 sweep.
+
+Files under `products/platform/`, `products/render/` and `products/identity/`
+select the crates that read them, as `PRODUCT_FILE_READERS` in
+`.github/scripts/ci_changes.py` lists. A file that no entry matches selects
+every platform crate, or the complete matrix outside `products/platform/`. When
+you add such a file, add an entry that names its readers. The tests of the
+classifier scan the crate sources and the scripts that each job runs, and fail
+when one names a file that would not select it. The scan does not see a path
+that code computes, or a file that another product file names, so check those
+yourself.
 
 Merge-queue checks and main pushes select affected work using the event's
 exact before/after commits, including every commit in a multi-commit push and both
