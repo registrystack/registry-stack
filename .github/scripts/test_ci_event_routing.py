@@ -349,6 +349,44 @@ class EventRoutingTest(RoutingRepository):
         outputs = selection_outputs(self.workspace, selection)
         self.assertEqual(outputs["rust_packages"], sorted(self.workspace.package_names))
 
+    def test_manifest_only_event_routes_through_dependency_consumers(self) -> None:
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.commit("Cargo.toml", manifest)
+        entry = 'pdf-writer = { version = "0.15.0" }'
+        edited = manifest.replace(entry, 'pdf-writer = { version = "0.15.0", features = ["std"] }')
+        self.assertNotEqual(manifest, edited)
+        for event_name, (event, head) in self.change_events("Cargo.toml", edited).items():
+            with self.subTest(event=event_name):
+                selection = select_event(self.repo, event_name, event, head)
+                self.assertEqual(selection.manifest_texts, (manifest, edited))
+                outputs = selection_outputs(self.workspace, selection)
+                self.assertIn("registry-render", outputs["rust_packages"])
+                self.assertNotIn("registry-breg", outputs["rust_packages"])
+                self.assertTrue(outputs["rust_policy"])
+                self.assertTrue(outputs["platform_hygiene"])
+                self.assertFalse(outputs["breg_contracts"])
+        # A queue run that tested the push proves the routed work as well.
+        event, head = {"before": self.git("rev-parse", "main")}, self.git("rev-parse", "topic")
+        outputs = selection_outputs(self.workspace, select_event(
+            self.repo, "push", event, head, queue_runs=[self.queue_run(event["before"], head)]
+        ))
+        self.assertFalse(outputs["rust"])
+
+    def test_manifest_changes_that_cannot_be_routed_select_every_rust_package(self) -> None:
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        absent = self.base
+        base = self.commit("Cargo.toml", manifest)
+        profile = self.commit("Cargo.toml", manifest + "\n[profile.dev.package.hex]\nopt-level = 1\n")
+        broken = self.commit("Cargo.toml", "[workspace")
+        for reason, before, head in (
+            ("absent", absent, base), ("profile", base, profile), ("unreadable", base, broken),
+        ):
+            with self.subTest(reason=reason):
+                outputs = selection_outputs(
+                    self.workspace, select_event(self.repo, "push", {"before": before}, head)
+                )
+                self.assertEqual(outputs["rust_packages"], sorted(self.workspace.package_names))
+
     def test_schedule_has_no_historical_comparison_and_selects_every_gate(self) -> None:
         selection = select_event(self.repo, "schedule", {}, self.base)
         self.assertTrue(selection.full_sweep)
@@ -987,6 +1025,20 @@ class ReusedRunTest(RoutingRepository):
         self.assertIn("registry-breg", outputs["rust_packages"])
         self.assertTrue(outputs["breg_contracts"])
         self.assertFalse(outputs["docs"])
+
+    def test_a_manifest_edit_repeats_only_the_consumers_of_its_dependency(self) -> None:
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.base = self.commit("Cargo.toml", manifest)
+        self.review(self.push_topic({BREG: "change\n"}), 1)
+        entry = 'pdf-writer = { version = "0.15.0" }'
+        edited = manifest.replace(entry, 'pdf-writer = { version = "0.15.0", features = ["std"] }')
+        outputs, supplied = self.review(self.push_topic({"Cargo.toml": edited}), 2)
+        self.assertIn("rust-tests[registry-breg]", supplied[1])
+        self.assertNotIn("registry-breg", outputs["rust_packages"])
+        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertTrue(outputs["rust_policy"])
+        lints = edited + "\n[profile.dev.package.hex]\nopt-level = 1\n"
+        self.assertEqual({}, self.review(self.push_topic({"Cargo.toml": lints}), 3)[1])
 
     def test_a_forced_push_compares_the_trees_not_the_commits(self) -> None:
         first = self.push_topic({BREG: "change\n", DOCS: "change\n"})
