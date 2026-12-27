@@ -13,6 +13,38 @@
   `Idempotency-Key` as `idempotency.key-invalid` instead of `request.invalid`.
   The status remains HTTP 400. Recover a submission with its original key
   and request digest.
+- Fixed: a refused audit file name is no longer repeated in the message. It states
+  the rule the name breaks. A missing `audit.path` or `audit.retentionDays` is
+  reported at `/audit`, with its line. The codes stay the same.
+- Fixed: `casework` logs when a development posture loads a secret file that production
+  refuses. Before, the log filter hid this warning.
+- `registry-review-client` reports a connection that was never established,
+  such as a refused one, as a known failure: `mutation_class` answers
+  `Deterministic`, because no request was sent. Before, it answered `Ambiguous`.
+  A timeout, a broken exchange and an answer that is too large stay `Ambiguous`.
+- BREAKING: `caseworkctl provider add` refuses a reviewer row boundary that
+  depends on the caller: the principal claim, `sub`, a `registry:` claim or a
+  membership. It also refuses when no profile states a boundary for a record
+  type. The code is the existing
+  `casework.provider-add.ambiguous-reviewer-boundaries`. State the reviewer's
+  `rowBoundaries` in the BReg project instead. If your own reviewer
+  profile uses a membership and is incomplete, complete it by hand.
+  - Migration: in the BReg project, give the reviewer's access profile its own
+    `rowBoundaries` for each record type that it reviews, then run
+    `caseworkctl provider add` again. It keeps the boundaries you wrote.
+  - Confirm: the command prints its proposed changes or creates the project, and
+    no longer reports `casework.provider-add.ambiguous-reviewer-boundaries`.
+  - Before: only the applicants' profile states
+    `rowBoundaries: [{field: owner, operator: equals, claim: sub}]`.
+    After: the reviewer's profile also states
+    `rowBoundaries: [{field: district, operator: equals, claim: district}]`.
+- `caseworkctl provider add` copies the reviewer's `rowBoundaries` from the
+  targets under `permissions.actions` of the profiles that may start the Action,
+  `unrestricted` included. The explanation of the proposed profile names each
+  copied claim and each record type that is `unrestricted`. Replace a claim that
+  identifies one person, and an `unrestricted` that not every reviewer needs.
+- `caseworkctl provider add` keeps the `rowBoundaries` of a Record grant that the
+  reviewer's profile already has.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
   its initiator and officers can sign in at another address than the producer's

@@ -674,6 +674,43 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
 - Missing BReg grants or context return `casework.provider-add.breg-changes-needed` with proposed
   YAML (apply and rerun). Default contexts exceeding 64 fields stop rather than dropping fields, so
   author a minimised `reviewContext`.
+- The reviewer's `rowBoundaries` are copied from the targets under `permissions.actions` of the
+  profiles that may start the Action, when those agree and use a claim, a fixed value or
+  `unrestricted`. With an `unrestricted` target, no row boundary limits which Proposals for that
+  type a reviewer can open, and the explanation of the proposed profile says so. The command cannot
+  tell whether a claim is shared by colleagues, such as a district, or identifies one person, such
+  as a holder reference. The explanation of the proposed profile names each copied field and claim.
+  Replace a claim that identifies one person, because a reviewer would reach only their own records
+  with it.
+- The command refuses with `casework.provider-add.ambiguous-reviewer-boundaries` when the boundary
+  depends on the caller (the principal claim, `sub`, a `registry:` claim or a membership), when the
+  applicants' profiles differ, or when no profile states one. State the reviewer's boundary in the
+  BReg project and rerun:
+
+  ```yaml title="registry.yaml"
+  accessProfiles:
+    licence-officer:
+      actorKind: human
+      principalClaim: registry_principal
+      requesterClients: [review-ui]
+      requiredScopes: ["registry:proposal:review"]
+      permissions:
+        proposals:
+          - action: apply-for-licence
+            operations: [get-review-context]
+            targets:
+              - recordType: licence
+                rowBoundaries:
+                  - field: district
+                    claim: district
+                    operator: equals
+  ```
+
+  Name every record type of the Action under `targets`. Write `rowBoundaries: unrestricted` only if
+  every reviewer may see every record of that type. If your reviewer profile uses a membership,
+  complete its `readableContextFields` and `permissions.records` yourself, because the command does
+  not propose memberships. A Record grant that your reviewer profile already has keeps its own
+  `rowBoundaries`.
 - Proposal-mode Actions writing encrypted fields are refused by `bregctl check` even with
   inputs-only context.
 - Bind the generated human reviewer client ID before applying, keep the status service limited to
@@ -683,7 +720,7 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
   `package.root` names the directory you chose, so replace it before you commit the file.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml, breg-changes-needed,
-    ReviewContextBounds; crates/registry-casework/src/config.rs, UNRESTRICTED_CLIENTS;
+    ReviewContextBounds, action_row_boundaries; crates/registry-casework/src/config.rs, UNRESTRICTED_CLIENTS;
     crates/registry-breg/src/immediate_actions.rs, refuse_proposal_encrypted_field;
     crates/registry-caseworkctl/tests/provider_add.rs. */}
 

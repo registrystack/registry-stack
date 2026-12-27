@@ -135,9 +135,11 @@ The generated `service.yaml`, `dev.yaml` and `dev-journeys.yaml` run the review 
 If BReg lacks required grants, `provider add` exits `1` with `casework.provider-add.breg-changes-needed`, prints the missing YAML and writes no project.
 The `changes` projection requires a `records.get` grant (the output also offers an inputs-only option, and documents are never proposed).
 Apply the intended BReg changes, rebuild the BReg package and rerun.
+If it exits `1` with `casework.provider-add.ambiguous-reviewer-boundaries`, it cannot take the reviewer's row boundary from the Action's profiles.
+[State the reviewer's boundary](../../configure/casework/#generate-the-policy-from-a-breg-action) in the BReg project, then rerun.
 Pass `--package-output <new-directory>` to package on creation, or omit `--breg-package` to stop before pairing.
 
-{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml;
+{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml, ReviewerBoundaryReason;
     crates/registry-caseworkctl/src/project.rs, init;
     crates/registry-caseworkctl/src/templates.rs;
     crates/registry-caseworkctl/src/lib.rs, ProviderCommand. */}
