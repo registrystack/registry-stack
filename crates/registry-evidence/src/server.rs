@@ -61,6 +61,9 @@ use crate::{
     public_check::{parse_request as parse_public_check_request, PUBLIC_CHECK_ROUTE},
     runtime::{EvidenceRuntime, RuntimeFailure},
     status::{ServedList, StatusListId},
+    status_operator_routes::{
+        PENDING_ROUTE, REINSTATEMENTS_ROUTE, REVOCATIONS_ROUTE, SUSPENSIONS_ROUTE,
+    },
     status_source_changes::IntakeAnswer,
     EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE, EVIDENCE_SD_JWT_VC_MEDIA_TYPE,
@@ -86,7 +89,7 @@ const STATUS_LIST_MEDIA_TYPE: &str = "application/statuslist+jwt";
 ///
 /// Operational telemetry labels requests with a member of this set or with a
 /// single fixed unmatched label, so a caller cannot introduce a label value.
-pub(crate) const ROUTE_TEMPLATES: [&str; 13] = [
+pub(crate) const ROUTE_TEMPLATES: [&str; 17] = [
     EVIDENCE_ROUTE,
     EVIDENCE_BATCH_ROUTE,
     DEFINITIONS_ROUTE,
@@ -100,6 +103,10 @@ pub(crate) const ROUTE_TEMPLATES: [&str; 13] = [
     PUBLIC_CHECK_ROUTE,
     STATUS_LIST_ROUTE,
     SOURCE_CHANGE_ROUTE,
+    PENDING_ROUTE,
+    SUSPENSIONS_ROUTE,
+    REVOCATIONS_ROUTE,
+    REINSTATEMENTS_ROUTE,
 ];
 
 const JSON_MEDIA_TYPE: &str = "application/json";
