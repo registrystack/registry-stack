@@ -76,3 +76,42 @@ fn shared_recipient_is_counted_at_every_call_site() {
     let changes = review.changes.unwrap().join("\n");
     assert!(changes.contains("supplies") && changes.contains("classify"));
 }
+
+#[test]
+fn a_service_review_shows_each_called_wait_and_which_outcome_waits() {
+    let mut files = load("../../products/flow/examples/waiting-room")
+        .unwrap()
+        .sources()
+        .clone();
+    files.remove("examples/blocked.json");
+    revise(
+        &mut files,
+        "processes/classify.bpmn",
+        r#"<sequenceFlow id="enter" sourceRef="begin""#,
+        r#"
+    <intermediateCatchEvent id="review_period">
+      <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <sequenceFlow id="to_wait" sourceRef="begin" targetRef="review_period"/>
+    <sequenceFlow id="enter" sourceRef="review_period""#,
+    );
+    revise(&mut files, "examples/clear.json", "1209600", "1468800");
+    let p = load_sources(files).unwrap();
+    assert!(p.test().diagnostics.is_empty());
+    let owner = p.plan.owner_summary(None);
+    let lines = &owner.services["accept"].statements;
+    for terms in [
+        &["classify.review_period", "3 days"][..],
+        &["accept.objection_period", "14 days"],
+        &["pass", "objection_period"],
+        &["refer", "referred"],
+        &["accept.assess", "start.finding"],
+    ] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| terms.iter().all(|term| line.contains(term))),
+            "{terms:?}"
+        );
+    }
+}

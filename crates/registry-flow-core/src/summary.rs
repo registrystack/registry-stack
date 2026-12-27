@@ -100,6 +100,27 @@ fn fields<T>(fields: &Index<T>) -> String {
     }
 }
 
+impl Step {
+    /// Safe for both owner review and an example trace. Mapping literals and
+    /// the actual values supplied by the caller never enter this view.
+    pub(crate) fn mapped_fields(&self) -> String {
+        if self.inputs.is_empty() {
+            return "no fields".into();
+        }
+        self.inputs
+            .iter()
+            .map(|(field, mapping)| {
+                let port = if field.is_empty() { "items" } else { field };
+                match mapping.source() {
+                    Some(source) => format!("{port} from {source}"),
+                    None => format!("{port} from a constant"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn elapsed(seconds: u64) -> String {
     for (size, unit) in [
         (86400, "day"),
@@ -202,43 +223,59 @@ impl Plan {
                 elapsed(u64::from(*days) * 86400)
             ));
         }
-        for step in p.steps.values() {
-            let name = &step.id;
-            let target = &step.reference;
-            if table(step) {
-                lines.push(format!(
-                    "At {name}, the {target} decision table evaluates {}.",
-                    fields(&step.inputs)
-                ));
-            } else if let Some(wait) = &step.wait {
-                let when = match wait {
-                    Wait::Delay(s) => format!("for {}", elapsed(*s)),
-                    Wait::Instant(t) => format!("until {t}"),
-                    Wait::Field(f) => format!("until the time in {f}"),
-                };
-                lines.push(format!("At {name}, the process waits {when}."));
-            } else if step.kind == Kind::End {
-                let outputs = if self.callable(&p.id).is_some() {
-                    fields(&step.local_outputs)
-                } else {
-                    fields(&step.inputs)
-                };
-                lines.push(format!(
-                    "The process can end as {name} and return {outputs}."
-                ));
-            }
-        }
         // List each reachable definition once. Edges retain all caller paths
         // without expanding a shared child into exponentially many copies.
         for id in self.reachable(&p.id) {
             let body = &self.processes[id];
             for s in body.steps.values() {
                 let at = format!("{id}.{}", s.id);
-                if s.kind == Kind::Call {
+                if table(s) {
+                    lines.push(format!(
+                        "At {at}, the {} decision table evaluates {}.",
+                        s.reference,
+                        s.mapped_fields()
+                    ));
+                } else if let Some(wait) = &s.wait {
+                    let when = match wait {
+                        Wait::Delay(seconds) => format!("for {}", elapsed(*seconds)),
+                        Wait::Instant(t) => format!("until {t}"),
+                        Wait::Field(f) => format!("until the time in {f}"),
+                    };
+                    let target = &body.routes[&s.outgoing[0]].target;
+                    lines.push(format!(
+                        "At {at}, the process waits {when} before continuing to {id}.{target}."
+                    ));
+                } else if s.kind == Kind::End {
+                    if self.callable(id).is_some() {
+                        lines.push(format!(
+                            "The procedure {id} can return {} with {}.",
+                            s.id,
+                            fields(&s.local_outputs)
+                        ));
+                    } else {
+                        lines.push(format!(
+                            "The service {id} can end as {} and return {}.",
+                            s.id,
+                            fields(&s.inputs)
+                        ));
+                    }
+                } else if s.kind == Kind::Split {
+                    for edge in &s.outgoing {
+                        let route = &body.routes[edge];
+                        let when = match &route.condition {
+                            Some(c) => format!("when {} is {}", c.field, c.code),
+                            None => "for all other outcomes".to_owned(),
+                        };
+                        lines.push(format!(
+                            "At {at}, the process goes to {id}.{} {when}.",
+                            route.target
+                        ));
+                    }
+                } else if s.kind == Kind::Call {
                     lines.push(format!(
                         "{at} calls {} with {}.",
                         s.reference,
-                        fields(&s.inputs)
+                        s.mapped_fields()
                     ));
                 } else if matches!(s.kind, Kind::User | Kind::Service) {
                     let op = self.operation(s).expect("checked operation");
@@ -248,7 +285,7 @@ impl Plan {
                     lines.push(format!(
                         "At {at}, the recipient {} sees {} for {} and {} through {provider}.{operation}.",
                         op.recipient,
-                        fields(&s.inputs),
+                        s.mapped_fields(),
                         op.purpose,
                         activity(op.activity)
                     ));
