@@ -1325,7 +1325,7 @@ fn grouped_application() -> serde_json::Value {
     }]);
     source["accessProfiles"]["permit_issuer"]["permissions"]["records"] = json!([{
         "recordType":"application", "operations":["get"], "readableFields":["status"],
-        "rowBoundaries":"unrestricted", "readPaths":[{"path":"venues","readableFields":["id"]}]
+        "rowBoundaries":"unrestricted", "readPaths":[{"path":"venues","readableFields":["name"]}]
     }]);
     let guard = &mut source["actions"]["issue_permit"]["commitGuards"]["approval"];
     guard["requiredAnswers"] = json!(["documents", "inspections"]);
@@ -1379,6 +1379,24 @@ fn grouped_approval_pins_a_bounded_authorized_relationship() {
             .any(|d| d.code == "breg.action.approval-invalid" && d.path.contains("answerGroups")),
         "{err:?}"
     );
+    for id in ["application", "application-venue", "venue"] {
+        let mut hidden = source.clone();
+        let record = &mut hidden["recordTypes"][id];
+        record["fields"].as_array_mut().unwrap().push(json!({
+            "id":"concealed", "type":"boolean", "classification":"restricted"
+        }));
+        record["disclosureConditions"] = json!({
+            "hide":{"when":{"field":"concealed","equals":true},
+                "withhold":"record","exemptProfiles":["permit_review"]}
+        });
+        let err = compile(&hidden).unwrap_err();
+        assert!(
+            err.diagnostics().iter().any(
+                |d| d.code == "breg.action.approval-invalid" && d.path.contains("answerGroups")
+            ),
+            "{id}: {err:?}"
+        );
+    }
     let mut legacy = source;
     legacy
         .pointer_mut(approval)

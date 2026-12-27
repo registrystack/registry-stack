@@ -349,12 +349,93 @@ pub(super) fn validate_writers(
         }).and_then(|item| entities.get(&item.entity_id)) else {
             continue;
         };
+        if !guard.answer_groups.is_empty() {
+            validate_answer_groups(action, guard, entity, entities, errors);
+        }
         if !trusted_writers(actions, entity, trusted_fields(guard)) {
             errors.push(Diagnostic::error(
                 "breg.action.approval-invalid",
                 format!("actions[{}].commitGuards.approval", action.id),
                 "Record the complete initiator together and use only the corresponding system values for the initiator and first filing time",
             ));
+        }
+    }
+}
+
+fn validate_answer_groups(
+    action: &CompiledAction,
+    guard: &ApprovalGuardSource,
+    root: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let path = format!("actions[{}].commitGuards.approval", action.id);
+    if guard
+        .required_answers
+        .iter()
+        .any(|role| registry_review_protocol::ReviewProgressCode::parse(role).is_err())
+    {
+        errors.push(Diagnostic::error(
+            "breg.action.approval-invalid",
+            format!("{path}.requiredAnswers"),
+            "Use review role ids with at most 64 lowercase letters, digits, hyphens or underscores, starting with a letter",
+        ));
+    }
+    for (role, group) in &guard.answer_groups {
+        let location = format!("{path}.answerGroups[{role}]");
+        if !guard.required_answers.contains(role) {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                location.clone(),
+                "Name the group role in requiredAnswers alongside the single answers",
+            ));
+        }
+        let Some(read) = root
+            .read_paths
+            .get(&group.relationship)
+            .filter(|read| registry_review_protocol::ReviewProgressCode::parse(&read.id).is_ok())
+        else {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                format!("{location}.relationship"),
+                "Name a read path on the approval target with a valid review identifier",
+            ));
+            continue;
+        };
+        if action.effects.iter().any(|effect| {
+            effect.target.entity_id == read.through || effect.target.entity_id == read.to
+        }) {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                location.clone(),
+                "Keep writes to the approved relationship and its members outside this Action",
+            ));
+        }
+        // A complete set cannot be checked through a projection which
+        // could silently hide a member. Never elevate the invoking profile.
+        for grant in action
+            .permissions
+            .iter()
+            .filter(|p| p.operations.contains(&Operation::Invoke))
+        {
+            let id = &grant.profile_id;
+            let complete = root.access_profiles.get(id).is_some_and(|profile| {
+                profile.row_boundaries.is_empty()
+                    && profile.membership_boundaries.is_empty()
+                    && profile.require_consent.is_empty()
+                    && profile.read_paths.iter().any(|p| p.path == read.id)
+            }) && [&root.id, &read.through, &read.to].iter().all(|entity| {
+                entities.get(*entity).is_some_and(|entity| {
+                    !crate::disclosure::plan(entity, id).may_withhold_record()
+                })
+            });
+            if !complete {
+                errors.push(Diagnostic::error(
+                    "breg.action.approval-invalid",
+                    location.clone(),
+                    &format!("Use an invoking profile with an unrestricted read path and no concealed records. Check profile `{id}` and read path `{}`", read.id),
+                ));
+            }
         }
     }
 }
