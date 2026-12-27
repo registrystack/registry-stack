@@ -9,7 +9,7 @@
   ],
   "imports": {
     "stock_check": {
-      "digest": "sha256:195b990b36ba5545149c33532ade76947e456b8950cc9c466124da979badd43c",
+      "digest": "sha256:9ac4946567194578adb0e2a0068c8922b7b71bdc7da84a39e04fd9b1378eab42",
       "file": "vendor/stock_check.flowpkg",
       "process": "sample"
     }
