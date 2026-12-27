@@ -895,9 +895,7 @@ async fn open_credential_status<A>(
     })
     .map_err(|error| {
         if error.is_dependency() {
-            RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
-                &error,
-            ))
+            RuntimeInitializationError::CredentialStatusUnavailable(error.unavailable_cause())
         } else {
             RuntimeInitializationError::CredentialStatus(status_refusal(&error))
         }
@@ -927,9 +925,7 @@ async fn open_source_changes<A>(
             .register_mapping_version(status.reserved(), version, &mapped)
             .await
             .map_err(|error| {
-                RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
-                    &error,
-                ))
+                RuntimeInitializationError::CredentialStatusUnavailable(error.unavailable_cause())
             })?;
         if let MappingRegistration::Superseded { highest } = registration {
             tracing::warn!(
@@ -943,16 +939,6 @@ async fn open_source_changes<A>(
         return Ok(None);
     }
     Ok(Some(Arc::new(SourceChangeIntake::new(bundle, hook_keys))))
-}
-
-/// The closed text of a status database failure that lies with the
-/// dependency.
-fn status_unavailable_cause(error: &StatusError) -> &'static str {
-    match error {
-        StatusError::Database(_) => "PostgreSQL refused or failed a statement",
-        StatusError::DeadlineExceeded => "the database did not answer in time",
-        _ => "no connection could be opened",
-    }
 }
 
 /// A status ledger refusal that lies with the configuration: the member it

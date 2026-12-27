@@ -508,6 +508,11 @@ pub(crate) async fn runtime_privileges_held(
 }
 
 async fn apply_migrations(client: &impl GenericClient) -> Result<(), StoreError> {
+    // Set after the migration lock, so it bounds only the waits for table
+    // locks and starts that migrate at once still wait for each other.
+    client
+        .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await?;
     client
         .batch_execute(
             "CREATE TABLE IF NOT EXISTS adapter_job_schema_migrations (\

@@ -781,6 +781,42 @@ async fn without_the_fourth_migration(client: &tokio_postgres::Client, schema: &
         .unwrap();
 }
 
+/// A migration that waits for a table lock makes every later write to that
+/// table wait behind it, so the wait ends and the next start repeats it.
+#[tokio::test]
+async fn a_migration_stops_waiting_for_a_held_table_lock() {
+    let ledger = ledger().await;
+    let holder = inspector().await;
+    without_the_fourth_migration(&holder, &ledger.schema).await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {}.allocations IN ROW EXCLUSIVE MODE",
+            ledger.schema
+        ))
+        .await
+        .unwrap();
+
+    let error = tokio::time::timeout(
+        DEADLINE,
+        ledger.ledger.migrate(&ledger.reserved, &ledger.reserved),
+    )
+    .await
+    .expect("the wait for the table lock is bounded")
+    .unwrap_err();
+    assert_eq!(
+        error.unavailable_cause(),
+        "another database session holds a lock on a status ledger table; end it and start again",
+        "{error:?}"
+    );
+
+    holder.batch_execute("COMMIT").await.unwrap();
+    ledger
+        .ledger
+        .migrate(&ledger.reserved, &ledger.reserved)
+        .await
+        .unwrap();
+}
+
 /// The next start of a v0.61.0 ledger adds the index of suspended entries and
 /// keeps its rows. Its key version registry starts at the highest version a
 /// row names, whichever table holds it, so an earlier key is refused from the

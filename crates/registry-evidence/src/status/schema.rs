@@ -106,6 +106,12 @@ pub(crate) async fn migrate(
         )
         .await
         .map_err(|error| StatusError::database(&error))?;
+    // Set after the migration lock, so it bounds only the waits for table
+    // locks and starts that migrate at once still wait for each other.
+    transaction
+        .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await
+        .map_err(|error| StatusError::database(&error))?;
     transaction
         .batch_execute(&format!(
             "CREATE SCHEMA IF NOT EXISTS {quoted};
