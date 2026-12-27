@@ -1274,8 +1274,12 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
     fn retained_provider_rebinds_after_shutdown_with_an_existing_connection() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("provider.port");
+        // No other test can take the recorded port between two starts.
+        let kept = registry_platform_testing::ReservedPort::new();
+        let address = kept.address();
+        write_private(&path, address.port().to_string().as_bytes()).unwrap();
         let listener = shared_listener(Some(&path)).unwrap();
-        let address = listener.local_addr().unwrap();
+        assert_eq!(listener.local_addr().unwrap(), address);
         let peer = std::net::TcpStream::connect(address).unwrap();
         let (connection, _) = listener.accept().unwrap();
         assert!(shared_listener(Some(&path)).is_err());

@@ -6,9 +6,12 @@
 use registry_rstack::{install::platform, GenerationStore};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 const SAVED_BUNDLE: &str = "SHA256SUMS.sigstore.json";
 
@@ -48,8 +51,7 @@ impl Installation {
             .stage_generation(&format!("{release}-test"))
             .unwrap();
         let path = stage.path();
-        fs::write(path.join("rstack"), "#!/bin/sh\n").unwrap();
-        fs::set_permissions(path.join("rstack"), fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(path.join("rstack"), "#!/bin/sh\n", 0o755);
         fs::copy(
             fixture(release).join(manifest_name(release)),
             path.join("manifest.json"),

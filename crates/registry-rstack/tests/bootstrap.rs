@@ -1,9 +1,12 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -20,14 +23,13 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn write_release_launcher(path: &Path, version: &str) {
-    fs::write(
+    write_executable(
         path,
         format!(
             "#!/usr/bin/env bash\nset -euo pipefail\n[[ \"${{1:-}}\" == --version ]]\nprintf 'rstack {version}\\n'\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 }
 
 fn release_fixture(directory: &Path, schema_version: &str) -> (PathBuf, PathBuf, PathBuf) {

@@ -54,6 +54,7 @@ use super::{
     operational,
     owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
+    ports::{PortClaim, ReservedListener},
     private_directory,
     refusal_steps::{BregProject, BregRules, CaseworkRules, Rules},
     retained_proof,
@@ -199,13 +200,15 @@ pub(super) struct ApplicationLaunch {
 /// the active preview are reserved when that preview has stopped.
 struct LaunchListener {
     address: SocketAddr,
-    reservation: Option<TcpListener>,
+    claim: PortClaim,
+    reservation: Option<ReservedListener>,
 }
 
 impl LaunchListener {
-    fn held(listener: TcpListener) -> Result<Self> {
+    fn held(listener: ReservedListener) -> Result<Self> {
         Ok(Self {
             address: listener.local_addr()?,
+            claim: listener.claim(),
             reservation: Some(listener),
         })
     }
@@ -213,18 +216,18 @@ impl LaunchListener {
     fn deferred(&self) -> Self {
         Self {
             address: self.address,
+            claim: self.claim.clone(),
             reservation: None,
         }
     }
 
-    fn reserve(self) -> std::io::Result<TcpListener> {
-        self.reservation
-            .map_or_else(|| TcpListener::bind(self.address), Ok)
+    fn reserve(self) -> std::io::Result<ReservedListener> {
+        self.reservation.map_or_else(|| self.claim.listen(), Ok)
     }
 
     fn hold(&mut self) -> std::io::Result<()> {
         if self.reservation.is_none() {
-            self.reservation = Some(TcpListener::bind(self.address)?);
+            self.reservation = Some(self.claim.listen()?);
         }
         Ok(())
     }
@@ -255,7 +258,7 @@ impl ApplicationLaunch {
 }
 
 struct ApplicationFrontend {
-    listener: TcpListener,
+    listener: ReservedListener,
     helper: PathBuf,
     url: url::Url,
     callback: String,
@@ -265,7 +268,8 @@ struct ApplicationFrontend {
 /// product starts, so Coordinator can name it. The gateway presents the run
 /// host key. Named Coordinator projects each have their own host credential.
 struct FunctionHost {
-    listener: RefCell<Option<TcpListener>>,
+    listener: RefCell<Option<ReservedListener>>,
+    claim: PortClaim,
     port: u16,
     key_ref: String,
     key_file: PathBuf,
@@ -274,7 +278,7 @@ struct FunctionHost {
 }
 
 struct CoordinatorMachine {
-    gateway: RefCell<Option<TcpListener>>,
+    gateway: RefCell<Option<ReservedListener>>,
     origin: String,
     issuer: super::bindings::TokenServer,
     keys: BTreeMap<String, (String, String)>,
@@ -749,7 +753,9 @@ pub(super) struct ProductRunner<'a> {
     jwks: Option<evidence::JwksServer>,
     coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
-    preview_gateway: RefCell<Option<TcpListener>>,
+    preview_gateway: RefCell<Option<ReservedListener>>,
+    /// The metrics port that Messaging's runtime file names, until Messaging starts.
+    messaging_metrics: RefCell<Option<ReservedListener>>,
     external_preview_session: Option<ExternalPreviewSession>,
     live_session_preview: Option<LiveSessionPreview>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
@@ -952,6 +958,7 @@ impl<'a> ProductRunner<'a> {
             coordinator_issuers: BTreeMap::new(),
             function_host: None,
             preview_gateway: RefCell::new(None),
+            messaging_metrics: RefCell::new(None),
             external_preview_session: None,
             live_session_preview: None,
             function_connections: BTreeMap::new(),
@@ -1394,6 +1401,9 @@ impl<'a> ProductRunner<'a> {
             ) {
                 command.arg("serve");
             }
+            if let Some(metrics) = self.messaging_metrics.take() {
+                command.hand_over(metrics);
+            }
             let kind = entry
                 .id
                 .as_ref()
@@ -1427,18 +1437,19 @@ impl<'a> ProductRunner<'a> {
         &mut self,
         kind: RuntimeKind,
         mut command: guard::Command,
-        reservation: TcpListener,
+        reservation: ReservedListener,
         readiness_path: &str,
     ) -> Result<()> {
         let name = kind.name();
         let origin = format!("http://{}", reservation.local_addr()?);
         let log = open_log(self.root, &format!("{name}-runtime"))?;
         command.stdout(log.try_clone()?).stderr(log);
-        // Released runtimes own their listeners, so the reservation is
-        // released before the spawn. A competing process can take the port
-        // in that gap; the runtime then fails to bind and exits, which the
-        // readiness wait reports along with the end of its log.
-        drop(reservation);
+        // Released runtimes own their listeners, so the reservation stops
+        // listening before the spawn. Where the port cannot stay claimed, see
+        // `ports`, a competing process can take it in that gap; the runtime
+        // then fails to bind and exits, which the readiness wait reports along
+        // with the end of its log.
+        command.hand_over(reservation);
         let child = command
             .spawn()
             .with_context(|| format!("cannot start {name}"))
@@ -1525,7 +1536,9 @@ impl<'a> ProductRunner<'a> {
         if let Some(listener) = launch.review_listener {
             command.stdout(Stdio::from(OwnedFd::from(listener)));
         }
-        drop((reservation, held));
+        for listener in std::iter::once(reservation).chain(held) {
+            command.hand_over(listener);
+        }
         let child = command
             .spawn()
             .context("cannot start application")
@@ -1556,7 +1569,7 @@ impl<'a> ProductRunner<'a> {
                 ])
                 .stdout(log.try_clone()?)
                 .stderr(log);
-            drop(frontend.listener);
+            command.hand_over(frontend.listener);
             let child = command
                 .spawn()
                 .context("cannot start application UI forwarder")
@@ -1867,7 +1880,12 @@ impl<'a> ProductRunner<'a> {
             .arg(&launch.config)
             .stdout(log.try_clone()?)
             .stderr(log);
-        drop((public, check, pass, webhook, review));
+        for listener in [Some(public), Some(check), pass, webhook, review]
+            .into_iter()
+            .flatten()
+        {
+            command.hand_over(listener);
+        }
         let child = command
             .spawn()
             .context("cannot start Registry Session")
@@ -2399,7 +2417,7 @@ impl<'a> ProductRunner<'a> {
                     .and_then(|host| host.coordinator_machine.as_ref())
                     .and_then(|machine| machine.gateway.borrow_mut().take())
                     .or_else(|| self.preview_gateway.borrow_mut().take())
-                    .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
+                    .map_or_else(|| ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
                     .context("reserve application loopback listener")
                     .map_err(operational)?,
             )?,
@@ -2410,7 +2428,7 @@ impl<'a> ProductRunner<'a> {
             .filter(|_| preview_artifact.is_none())
         {
             Some(ApplicationFrontend {
-                listener: TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                listener: ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))
                     .context("reserve application public loopback listener")
                     .map_err(operational)?,
                 helper: super::preview::helper(&self.input.project)?,
@@ -2635,6 +2653,7 @@ impl<'a> ProductRunner<'a> {
                 Some(listener) => LaunchListener::held(listener)?,
                 None => LaunchListener {
                     address: SocketAddr::from((Ipv4Addr::LOCALHOST, host.port)),
+                    claim: host.claim.clone(),
                     reservation: None,
                 },
             });
@@ -2662,7 +2681,7 @@ impl<'a> ProductRunner<'a> {
         origin: &str,
         urls: &BTreeMap<String, String>,
         replacement: Option<&ReplacementPreview<'_>>,
-    ) -> Result<(PreparedSession, Value, Option<TcpListener>)> {
+    ) -> Result<(PreparedSession, Value, Option<ReservedListener>)> {
         let preview = self
             .input
             .plan
@@ -3425,7 +3444,8 @@ impl<'a> ProductRunner<'a> {
                 &format!("{name}-hook-port"),
                 "the BReg hook receiver",
                 "for the hook deliveries this project keeps",
-            )?;
+            )?
+            .into_listener();
             let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
             Some(GatewayServer::start_hooks(
                 listener,
@@ -3524,7 +3544,7 @@ impl<'a> ProductRunner<'a> {
     fn reserve_addresses(
         &mut self,
         issuer: &Arc<Issuer>,
-    ) -> Result<(Vec<TcpListener>, BTreeMap<String, String>)> {
+    ) -> Result<(Vec<ReservedListener>, BTreeMap<String, String>)> {
         if self.input.plan.jwks_uri().is_none() {
             for entry in self
                 .input
@@ -3573,7 +3593,7 @@ impl<'a> ProductRunner<'a> {
     }
 
     /// A loopback listener for each product in the plan, in plan order.
-    fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
+    fn reserve_product_listeners(&self) -> Result<Vec<ReservedListener>> {
         let state = self.input.workflow_state(self.root);
         self.input
             .plan
@@ -4445,8 +4465,9 @@ impl<'a> ProductRunner<'a> {
                     self.messaging_providers.as_ref(),
                     urls.transport,
                 );
-                let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
-                config["metricsListener"] = json!({"bind": metrics.to_string()});
+                let metrics = ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+                config["metricsListener"] = json!({"bind": metrics.local_addr()?.to_string()});
+                *self.messaging_metrics.borrow_mut() = Some(metrics);
                 config
             }
             Product::Evidence => {
@@ -4533,6 +4554,7 @@ impl<'a> ProductRunner<'a> {
             }
         }
         self.function_host = Some(FunctionHost {
+            claim: listener.claim(),
             listener: RefCell::new(Some(listener)),
             port,
             key_ref,
@@ -4592,7 +4614,8 @@ impl<'a> ProductRunner<'a> {
             "preview-function-token-port",
             "the token endpoint for the preview's functions",
             "for resumable workflow connections",
-        )?;
+        )?
+        .into_listener();
         let issuer = super::bindings::start_preview_coordinator_issuer(
             token_endpoint,
             self.issuer.as_ref().context("missing preview issuer")?,
@@ -5103,6 +5126,7 @@ fn coordinator_issuer_listener(state: Option<&Path>, name: &str) -> Result<TcpLi
         &format!("the {name} development issuer"),
         "for resumable workflow connections",
     )
+    .map(ReservedListener::into_listener)
 }
 
 /// The run file holding the preview function host key.
@@ -5116,20 +5140,22 @@ pub(super) fn retained_loopback_listener(
     name: &str,
     what: &str,
     kept_for: &str,
-) -> Result<TcpListener> {
-    let listen = || -> Result<TcpListener> {
+) -> Result<ReservedListener> {
+    let listen = || -> Result<ReservedListener> {
         let Some(state) = state else {
-            return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
+            return Ok(ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))?);
         };
         let file = state.join(name);
         if let Some(port) = super::retained_loopback_port(&file, what)? {
-            return TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
+            return ReservedListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
                 format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
             });
         }
         let listener = unkept_listener(&kept_loopback_ports(state)?, || {
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))
         })?;
+        #[cfg(test)]
+        super::ports::keep_for_tests(listener.claim());
         write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
         Ok(listener)
     };
@@ -5156,8 +5182,8 @@ fn kept_loopback_ports(state: &Path) -> Result<BTreeSet<u16>> {
 /// the choice is made, so the system offers another port the next time.
 fn unkept_listener(
     kept: &BTreeSet<u16>,
-    mut bind: impl FnMut() -> std::io::Result<TcpListener>,
-) -> Result<TcpListener> {
+    mut bind: impl FnMut() -> std::io::Result<ReservedListener>,
+) -> Result<ReservedListener> {
     let mut refused = Vec::new();
     loop {
         let listener = bind()?;
@@ -5168,12 +5194,17 @@ fn unkept_listener(
     }
 }
 
-/// Bind a closed listener's port, or take a released file lock, again. Retries
-/// for a short, fixed time: a process that a parallel test starts can hold a
-/// copy of the closed listener or lock file until its exec.
+/// How long a test waits for the copies of a listener that it has closed.
+#[cfg(test)]
+const REBIND_WAIT: Duration = Duration::from_secs(30);
+
+/// Bind the port of a listener that a server of this process has closed. A
+/// process that a parallel test starts holds a copy of the listener until its
+/// exec, and nothing announces that end, so this looks again until then. The
+/// caller must keep the port claimed, or another test can take it for good.
 #[cfg(test)]
 pub(super) fn rebind<T>(mut bind: impl FnMut() -> Result<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + REBIND_WAIT;
     loop {
         match bind() {
             Ok(bound) => return bound,
@@ -8687,6 +8718,7 @@ mod tests {
     use crate::bindings::{Bindings, BregReviewAuthority, CaseworkContextProvider};
     use registry_platform_config::service_compiler::development_plan;
     use registry_platform_config::service_roles::{assign_roles, decode_role_document};
+    use registry_platform_testing::RefusingPort;
     use registry_platform_yaml::{Expect, Reader};
     use std::{
         io::{BufRead, BufReader},
@@ -11736,7 +11768,7 @@ exit 1
         exit: &Path,
         ignore_term: bool,
     ) -> (ApplicationLaunch, u16) {
-        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let reservation = ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = reservation.local_addr().unwrap().port();
         let mut environment = BTreeMap::from([
             (APPLICATION_FIXTURE_PORT.to_owned(), port.to_string()),
@@ -11771,6 +11803,43 @@ exit 1
             },
             port,
         )
+    }
+
+    /// The application here ends before it listens, so only the run can keep
+    /// the port from another program.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_applications_ports_stay_claimed_from_its_start_until_the_run_stops() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("run");
+        super::super::private_directory(&root).unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut runner =
+            ProductRunner::new(Arc::new(breg_input(false)), &root, &terminate).unwrap();
+        let (mut launch, port) = application_fixture_launch(&root, &root.join("exit"), false);
+        launch.program = "/bin/sh".into();
+        launch.arguments = vec!["-c".into(), "exit 0".into()];
+        let private = ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ports = [port, private.local_addr().unwrap().port()];
+        launch.held.push(LaunchListener::held(private).unwrap());
+        // A socket without `SO_REUSEADDR` shares its port with no other socket.
+        let free = |port: u16| {
+            let probe = tokio::net::TcpSocket::new_v4().unwrap();
+            probe.set_reuseaddr(false).unwrap();
+            probe.bind((Ipv4Addr::LOCALHOST, port).into()).is_ok()
+        };
+
+        let refused = runner.start_application(launch).unwrap_err();
+        assert!(
+            refused.to_string().contains("exited before readiness"),
+            "{refused:#}"
+        );
+        for port in ports {
+            assert!(!free(port), "port {port} was free for another program");
+            // The application itself can still listen on it.
+            drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+        }
+        runner.stop().unwrap();
     }
 
     #[test]
@@ -11938,7 +12007,7 @@ exit 1
             let runner = ProductRunner::new(input.clone(), &root, &terminate).unwrap();
             runner.reserve_product_listeners()
         };
-        let addresses = |listeners: &[TcpListener]| {
+        let addresses = |listeners: &[ReservedListener]| {
             listeners
                 .iter()
                 .map(|listener| listener.local_addr().unwrap())
@@ -11984,8 +12053,8 @@ exit 1
     #[test]
     fn a_port_chosen_for_the_first_time_is_none_that_the_project_keeps() {
         let state = tempfile::tempdir().unwrap();
-        let free = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
+        let free = || ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = |listener: &ReservedListener| listener.local_addr().unwrap().port();
         let (kept, other) = (free(), free());
         let expected = port(&other);
         // The port of a listener that a run starts later, or not at all yet.
@@ -12195,7 +12264,7 @@ exit 1
             let names = |text: &str, port: &u16| text.contains(&format!("port {port},"));
             // Another kept port can still be busy for a moment after the start
             // before, see `rebind`. Only that refusal is tried again.
-            let mut tries = 1;
+            let deadline = Instant::now() + REBIND_WAIT;
             let refused = loop {
                 let refused = start().unwrap_err();
                 let text = refused.to_string();
@@ -12203,11 +12272,10 @@ exit 1
                     break refused;
                 }
                 assert!(
-                    tries < 10 && ports.values().any(|other| names(&text, other)),
-                    "{name}, try {tries}: {refused:#}"
+                    Instant::now() < deadline && ports.values().any(|other| names(&text, other)),
+                    "{name}: {refused:#}"
                 );
-                tries += 1;
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(20));
             };
             assert!(crate::is_operational(&refused), "{name}: {refused:#}");
             let text = refused.to_string();
@@ -13247,8 +13315,10 @@ exit 1
                 "different public keys for {product:?}"
             );
         }
+        // The port is free again after the run, and no other test can take it.
+        let claim = context._reservation.as_ref().unwrap().claim();
         drop(runner);
-        rebind(|| Ok(TcpListener::bind(address)?));
+        rebind(|| Ok(claim.listen()?));
     }
 
     #[test]
@@ -14998,6 +15068,9 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(metrics.ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(metrics.port(), 0);
         assert_ne!(metrics, bind);
+        // The port stays reserved until Messaging starts.
+        assert!(TcpListener::bind(metrics).is_err());
+        assert!(runner.messaging_metrics.borrow().is_some());
     }
 
     #[test]
@@ -15434,16 +15507,12 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         let terminate = AtomicBool::new(false);
         let mut runner =
             ProductRunner::new(Arc::new(breg_input(false)), &root, &terminate).unwrap();
-        let unused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let unused = RefusingPort::new();
 
         let not_ready = runner
             .ready(
                 RuntimeKind::Product(Product::Breg),
-                &format!("http://127.0.0.1:{unused}"),
+                &unused.origin(),
                 "/ready",
                 Duration::ZERO,
             )

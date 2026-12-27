@@ -927,7 +927,8 @@ impl RuntimeBindings {
             "client-credentials-port",
             "the run-local token endpoint",
             "for this project's clients and workflows",
-        )?;
+        )?
+        .into_listener();
         let server = start_token_server(
             listener,
             input.clone(),

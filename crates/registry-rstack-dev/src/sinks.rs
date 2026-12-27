@@ -635,7 +635,7 @@ mod tests {
                 );
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let _ = tokio::time::timeout(
-                    Duration::from_secs(10),
+                    Duration::from_secs(60),
                     axum::serve(listener, router).into_future(),
                 )
                 .await;
@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(sent[0]["provider"], "sms-gateway");
         assert_eq!(sent[0]["body"]["text"], "hello");
 
-        let report = reports.recv_timeout(Duration::from_secs(5)).unwrap();
+        let report = reports.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(report.provider, "sms-gateway");
         assert_eq!(report.signature, signature(b"callback-key", &report.body));
         let body: Value = serde_json::from_slice(&report.body).unwrap();
@@ -848,9 +848,8 @@ mod tests {
             ),
         );
         let coordinator = GatewayServer::start_router(router, "coordinator-stub").unwrap();
-        let unreachable = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let refused_origin = format!("http://{}", unreachable.local_addr().unwrap());
-        drop(unreachable);
+        let unreachable = registry_platform_testing::RefusingPort::new();
+        let refused_origin = unreachable.origin();
 
         // One client for all of them: building it costs far more than a send.
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -5,6 +5,7 @@ pub mod assets;
 mod cli;
 mod identity;
 pub mod install;
+mod locks;
 mod model;
 pub mod publisher;
 pub mod store;

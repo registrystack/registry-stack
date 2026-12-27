@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 fn provision(root: &Path) -> Command {
     let host = root.join("bregctl");
-    fs::write(
+    write_executable(
         &host,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -13,9 +17,8 @@ cat
 printf 'host diagnostic\n' >&2
 exit "$TEST_HOST_EXIT"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
 
     // Only the host may resolve the missing paths and unset variable.
     let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));

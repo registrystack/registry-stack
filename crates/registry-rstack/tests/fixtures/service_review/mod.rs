@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Synthetic owner reports for review wiring projection and preflight refusals.
 
+use super::executable::write_executable;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -163,8 +163,7 @@ impl ReviewFixture {
         }));
         for (file, script) in [("bregctl", BREG_TOOL), ("caseworkctl", CASEWORK_TOOL)] {
             let path = root.join(file);
-            fs::write(&path, script).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            write_executable(&path, script, 0o700);
         }
         fixture
     }

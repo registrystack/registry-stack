@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wait for the guards that own a lost worker's child processes.
 
-use anyhow::{bail, ensure, Context, Result};
-use rustix::fs::{flock, FlockOperation};
+use anyhow::{ensure, Context, Result};
 use std::{
     fs::{self, File},
     path::Path,
     thread,
     time::{Duration, Instant},
 };
+
+use super::locks::FileLock;
 
 const GUARD_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
@@ -29,18 +30,18 @@ fn wait_for_guards_until(root: &Path, deadline: Instant) -> Result<()> {
         if path.extension().and_then(|value| value.to_str()) != Some("lock") {
             continue;
         }
-        let lock = File::open(&path).context("cannot open a run process guard lock")?;
         loop {
-            match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => break,
-                Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < deadline => {
-                    thread::sleep(POLL);
-                }
-                Err(rustix::io::Errno::WOULDBLOCK) => {
-                    bail!("a run process guard is still stopping its workload");
-                }
-                Err(error) => return Err(error).context("cannot check a run process guard lock"),
+            let lock = File::open(&path).context("cannot open a run process guard lock")?;
+            let free =
+                FileLock::try_exclusive(lock).context("cannot check a run process guard lock")?;
+            if free.is_some() {
+                break;
             }
+            ensure!(
+                Instant::now() < deadline,
+                "a run process guard is still stopping its workload"
+            );
+            thread::sleep(POLL);
         }
     }
     let incomplete = super::guard::incomplete_launches(root)?;
@@ -56,10 +57,6 @@ fn wait_for_guards_until(root: &Path, deadline: Instant) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A child that another test starts holds a copy of every open file until
-    /// its exec, and with it a lock this process has just released.
-    const RELEASED_LOCK_WAIT: Duration = Duration::from_secs(5);
-
     #[test]
     fn a_held_guard_lock_prevents_recovery() {
         let root = tempfile::tempdir().unwrap();
@@ -67,12 +64,12 @@ mod tests {
         std::fs::create_dir(&guards).unwrap();
         let path = guards.join("test.lock");
         let lock = std::fs::File::create(&path).unwrap();
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let lock = FileLock::exclusive(lock).unwrap();
 
         let error = wait_for_guards_until(root.path(), Instant::now()).unwrap_err();
         assert!(error.to_string().contains("process guard"), "{error:#}");
         drop(lock);
-        wait_for_guards_until(root.path(), Instant::now() + RELEASED_LOCK_WAIT).unwrap();
+        wait_for_guards_until(root.path(), Instant::now()).unwrap();
     }
 
     #[test]
@@ -90,7 +87,7 @@ mod tests {
             "{error:#}"
         );
         std::fs::write(receipt, "complete\n").unwrap();
-        wait_for_guards_until(root.path(), Instant::now() + RELEASED_LOCK_WAIT).unwrap();
+        wait_for_guards_until(root.path(), Instant::now()).unwrap();
     }
 
     #[test]

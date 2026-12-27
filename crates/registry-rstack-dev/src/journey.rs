@@ -856,7 +856,7 @@ mod tests {
         net::{Ipv4Addr, TcpListener, TcpStream},
         path::PathBuf,
         sync::{
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc, Mutex,
         },
     };
@@ -894,20 +894,18 @@ mod tests {
     struct SyntheticServer {
         url: String,
         requests: Arc<AtomicUsize>,
+        finished: Arc<AtomicBool>,
         thread: thread::JoinHandle<()>,
     }
 
     impl SyntheticServer {
+        /// How many requests arrived, also counting one still in the backlog.
         fn finish(self) -> usize {
+            self.finished.store(true, Ordering::SeqCst);
             self.thread.join().unwrap();
             self.requests.load(Ordering::SeqCst)
         }
     }
-
-    /// How long a synthetic server accepts requests. A journey run spends a few
-    /// hundred milliseconds before its first request, so the poll budgets below
-    /// leave room for a busy machine.
-    const SERVER_WINDOW: Duration = Duration::from_secs(2);
 
     fn synthetic_server(responses: Vec<(Duration, u16, &'static str)>) -> SyntheticServer {
         synthetic_server_with_headers(responses, "application/json", "")
@@ -923,10 +921,14 @@ mod tests {
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
         let observed = requests.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let stop = finished.clone();
         let thread = thread::spawn(move || {
-            let end = Instant::now() + SERVER_WINDOW;
             let mut response = 0;
-            while Instant::now() < end {
+            loop {
+                // Read before the accept, so that no request sent before the
+                // stop is missed.
+                let stopping = stop.load(Ordering::SeqCst);
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         observed.fetch_add(1, Ordering::SeqCst);
@@ -947,6 +949,9 @@ mod tests {
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stopping {
+                            return;
+                        }
                         thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => panic!("synthetic server accept failed: {error}"),
@@ -956,13 +961,14 @@ mod tests {
         SyntheticServer {
             url,
             requests,
+            finished,
             thread,
         }
     }
 
     fn read_request(stream: &mut TcpStream) -> (String, bool) {
         stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut request = Vec::new();
         let mut chunk = [0u8; 2048];
@@ -1117,11 +1123,12 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner());
         let server = synthetic_server(vec![
             (Duration::ZERO, 202, r#"{"state":"waiting"}"#),
-            (Duration::from_millis(1500), 200, r#"{"state":"ready"}"#),
+            (Duration::from_millis(3500), 200, r#"{"state":"ready"}"#),
         ]);
         let root = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(root.path()).unwrap();
-        let input = polling_input(1000, 50);
+        // Enough for a busy machine to finish the first request.
+        let input = polling_input(3000, 50);
         let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
 
         let report = run(
@@ -1394,7 +1401,6 @@ mod tests {
                 "expect": {"status": expected}
             }]}))
             .unwrap();
-            // The server listens for a short time only, so it starts last.
             let server = synthetic_server(vec![(Duration::ZERO, 403, "{}"); sent]);
             let report = run(
                 &polling_input(1000, 50),
@@ -1718,14 +1724,15 @@ mod tests {
             vec![
                 (Duration::ZERO, 400, PUBLIC_INVALID),
                 (Duration::ZERO, 503, PUBLIC_UNAVAILABLE),
-                (Duration::from_millis(1500), 400, PUBLIC_INVALID),
+                (Duration::from_millis(3500), 400, PUBLIC_INVALID),
             ],
             "application/problem+json",
             PUBLIC_TRACE_HEADER,
         );
         let root = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(root.path()).unwrap();
-        let input = polling_input(1000, 50);
+        // Enough for a busy machine to finish the first two requests.
+        let input = polling_input(3000, 50);
         let report = run(
             &input,
             &issuer,

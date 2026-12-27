@@ -6,9 +6,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 const SECRET: &str = "stub-secret-value-7f3a9c";
 const VERSION: &str = registry_platform_buildinfo::DISPLAY_VERSION;
@@ -392,8 +395,7 @@ impl Workspace {
             facts = facts.display(),
         );
         let path = self.path(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, script, 0o755);
         path
     }
 
@@ -675,22 +677,38 @@ fn the_runtime_configs_values_decide_which_variables_are_forwarded() {
 
 #[test]
 fn a_runtime_config_that_is_not_a_regular_file_is_not_opened() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
     let workspace = Workspace::new();
     let stub = workspace.stub("bregctl", VERSION);
     let fifo = workspace.path("breg-runtime.yaml");
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success());
-    // Opening a FIFO for reading waits for a writer. If rstack opens it, this
-    // writer ends the wait after the limit and the run takes at least that long.
-    let limit = Duration::from_secs(8);
-    std::thread::spawn(move || {
-        std::thread::sleep(limit);
-        let _ = fs::OpenOptions::new().write(true).open(&fifo);
+    // Opening a FIFO for reading waits for a writer. A writer that does not
+    // wait gets in only while something reads, and it then ends that wait.
+    let done = AtomicBool::new(false);
+    let (run, opened) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            // The bound only ends the thread when starting rstack panics.
+            let limit = Instant::now() + Duration::from_secs(60);
+            while !done.load(Ordering::Acquire) && Instant::now() < limit {
+                let writer = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                    .open(&fifo);
+                if writer.is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let run = workspace.generate("fifo", Some(&stub));
+        done.store(true, Ordering::Release);
+        (run, writer.join().unwrap())
     });
-    let started = Instant::now();
-    let run = workspace.generate("fifo", Some(&stub));
-    assert!(started.elapsed() < limit, "rstack waited on the FIFO");
+    assert!(!opened, "rstack opened the FIFO");
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
 }
 
@@ -850,12 +868,13 @@ fn a_successful_run_leaves_no_scratch() {
 fn a_driven_tool_that_fails_is_reported_with_its_status() {
     let workspace = Workspace::new();
     let stub = workspace.path("bregctl");
-    fs::write(
+    write_executable(
         &stub,
-        format!("#!/usr/bin/env bash\nif [[ \"${{1:-}}\" == --version ]]; then echo 'bregctl {VERSION}'; exit 0; fi\necho 'runtime refused' >&2\nexit 1\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "#!/usr/bin/env bash\nif [[ \"${{1:-}}\" == --version ]]; then echo 'bregctl {VERSION}'; exit 0; fi\necho 'runtime refused' >&2\nexit 1\n"
+        ),
+        0o755,
+    );
     let run = workspace.generate("out", Some(&stub));
     assert_eq!(run.status.code(), Some(1));
     let stderr = text(&run.stderr);
@@ -1914,10 +1933,13 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
 fn a_runtime_file_without_the_selected_issuer_is_refused_with_its_product_named() {
     let workspace = Workspace::new();
     let stub = workspace.path("messagingctl");
-    fs::write(&stub, format!(
-        "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == --version ]]; then printf 'messagingctl {VERSION}\\n'; exit 0; fi\nprintf 'identity.facts.unknown-issuer\\n' >&2\nexit 1\n"
-    )).unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(
+        &stub,
+        format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == --version ]]; then printf 'messagingctl {VERSION}\\n'; exit 0; fi\nprintf 'identity.facts.unknown-issuer\\n' >&2\nexit 1\n"
+        ),
+        0o755,
+    );
     let mut arguments = identity_arguments();
     arguments.extend([
         "--messaging-runtime-config",

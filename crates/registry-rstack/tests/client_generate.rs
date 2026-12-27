@@ -3,9 +3,13 @@
 use registry_rstack::{install, GenerationStore};
 use serde_json::json;
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::{copy_executable, write_executable};
 
 const PACKAGE: &str = "application/node_modules/@registrystack/client";
 const VALID_PACKAGE: &str =
@@ -29,8 +33,7 @@ fn invoke(
         symlink("/bin/sh", bin.join("node")).unwrap();
     }
     let decoy = bin.join("registry-generate");
-    fs::write(&decoy, "#!/bin/sh\nexit 9").unwrap();
-    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&decoy, "#!/bin/sh\nexit 9", 0o755);
     if let Some(manifest) = manifest {
         let modules = project.path().join("application/node_modules");
         let real_package = modules.join(".pnpm/client/node_modules/@registrystack/client");
@@ -193,7 +196,7 @@ fn activate_release(root: &Path, tools: &[(&str, &str, &str)]) {
     let mutation = store.lock_mutation().unwrap();
     let stage = mutation.stage_generation("v0.49.0-test").unwrap();
     let path = stage.path();
-    fs::copy(env!("CARGO_BIN_EXE_rstack"), path.join("rstack")).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_rstack"), path.join("rstack"));
     fs::create_dir(path.join("components")).unwrap();
     let platform = install::platform().unwrap();
     let suffix = if platform == "macos-arm64" {
@@ -320,8 +323,7 @@ fn distinguishes_missing_selected_compilers_from_unselected_lookup() {
 }
 
 fn executable(path: &Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, contents, 0o755);
 }
 
 const ADAPTER_COMPILER: &str = r#"#!/bin/sh

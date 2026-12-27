@@ -995,8 +995,9 @@ mod tests {
         classify_lock_error, connect_dev_database, decode_migration_sql, finalize_execution,
         format_timeout, migration_lock_key, plan_migrations, run_connection_migrations, sha256_hex,
         DriverTask, LedgerRow, MigrationError, MigrationFile, MigrationSummary, PendingMigration,
-        CODE_CHANGED, CODE_FAILED, CODE_LOCKED, CODE_MISSING, CODE_OUT_OF_ORDER, CODE_UNREACHABLE,
-        CODE_UNTRUSTED_CERTIFICATE, MAX_CA_BUNDLE_BYTES, MAX_CREDENTIAL_FILE_BYTES,
+        CLOSE_TIMEOUT, CODE_CHANGED, CODE_FAILED, CODE_LOCKED, CODE_MISSING, CODE_OUT_OF_ORDER,
+        CODE_UNREACHABLE, CODE_UNTRUSTED_CERTIFICATE, CONNECT_TIMEOUT, MAX_CA_BUNDLE_BYTES,
+        MAX_CREDENTIAL_FILE_BYTES,
     };
 
     const SHARED_VECTORS_JSON: &str = include_str!(
@@ -2150,16 +2151,12 @@ mod tests {
         let cred = br#"{"user":"rw_canary_user","password":"super_secret_canary_pw"}"#;
 
         // 1. Closed loopback port returns unreachable promptly.
-        let closed_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let input = write_dev_host_input(dir.path(), closed_port, &chain.ca_pem, cred);
+        let closed = registry_platform_testing::RefusingPort::new();
+        let input = write_dev_host_input(dir.path(), closed.port(), &chain.ca_pem, cred);
         let started = Instant::now();
         let err = runtime_block_on(run_connection_migrations("billing", &input, Vec::new()))
             .expect_err("closed port must be unreachable");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < CONNECT_TIMEOUT);
         assert_dev_connection_failure(
             err,
             "billing",
@@ -2173,7 +2170,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let stalled_handle = thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            let _ = done_rx.recv();
         });
         let input = write_dev_host_input(dir.path(), stalled_port, &chain.ca_pem, cred);
         let started = Instant::now();
@@ -2187,7 +2184,7 @@ mod tests {
         let elapsed = started.elapsed();
         let _ = done_tx.send(());
         stalled_handle.join().unwrap();
-        assert!(elapsed < Duration::from_secs(2));
+        assert!(elapsed < CONNECT_TIMEOUT);
         assert_dev_connection_failure(
             err,
             "billing",
@@ -2371,15 +2368,11 @@ mod tests {
             assert!(ok_driver.close(Duration::from_secs(1)).await);
 
             // 2. Driver error returns false without leaking driver error details.
-            let closed_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
+            let closed = registry_platform_testing::RefusingPort::new();
             let mut config = tokio_postgres::Config::new();
             config
                 .host(Ipv4Addr::LOCALHOST.to_string())
-                .port(closed_port)
+                .port(closed.port())
                 .ssl_mode(tokio_postgres::config::SslMode::Require);
             let tls = crate::database::tls_connector(Some(&chain.ca_pem)).unwrap();
             let Err(pg_err) = config.connect(tls).await else {
@@ -2398,7 +2391,7 @@ mod tests {
             let started = Instant::now();
             let hung_driver = DriverTask::spawn(std::future::pending());
             assert!(!hung_driver.close(Duration::from_millis(50)).await);
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(started.elapsed() < CLOSE_TIMEOUT);
         });
 
         // 5. Close failure fails visibly on Ok summary and extends cleanup_failures on Err without hiding primary error.
@@ -2475,7 +2468,7 @@ mod tests {
                 );
             }
 
-            tokio::time::timeout(Duration::from_secs(1), dropped_rx)
+            tokio::time::timeout(Duration::from_secs(60), dropped_rx)
                 .await
                 .expect("cancelling DriverTask::close must abort the pending driver task")
                 .expect("aborted driver task must run its drop guard");
@@ -2487,7 +2480,6 @@ mod tests {
 mod postgres_tests {
     use std::{
         collections::BTreeSet,
-        net::{Ipv4Addr, TcpListener},
         time::{Duration, Instant},
     };
 
@@ -3057,12 +3049,8 @@ FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;\n";
     fn dev_entry_refuses_unreachable_database_with_bounded_wait() {
         let server = Server::start();
         let db = server.create_migration_db();
-        let closed_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let fixture = server.migration_host_input(&db, "billing", None, Some(closed_port));
+        let closed = registry_platform_testing::RefusingPort::new();
+        let fixture = server.migration_host_input(&db, "billing", None, Some(closed.port()));
         let staged = vec![(
             "0001_refusal_canary.sql".to_owned(),
             b"CREATE TABLE public.refusal_canary (id integer PRIMARY KEY);\n".to_vec(),

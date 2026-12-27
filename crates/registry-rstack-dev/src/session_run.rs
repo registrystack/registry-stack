@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeSet,
     env,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
 };
 
@@ -14,7 +14,7 @@ use registry_platform_config::{session_functions::SessionFunctionsBlock, Databas
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use serde_json::{json, Value};
 
-use super::{bindings::encode_private_jwk, write_private};
+use super::{bindings::encode_private_jwk, ports::ReservedListener, write_private};
 
 pub(super) const ISSUER_PREFIX: &str = "/_rstack/issuer";
 pub(super) const SIGN_IN: &str = "preview";
@@ -35,7 +35,7 @@ const CALL_CONTEXT_JWKS: &str = "session-call-context-jwks";
 pub(super) struct PreviewCallContext {
     pub origin: String,
     // Without a preview, keep the origin reserved for the run without serving it.
-    _reservation: Option<TcpListener>,
+    pub(super) _reservation: Option<ReservedListener>,
 }
 
 impl PreviewCallContext {
@@ -85,8 +85,8 @@ pub(super) fn binary() -> Result<PathBuf> {
     Ok(binary)
 }
 
-pub(super) fn reserve_listener() -> Result<TcpListener> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+pub(super) fn reserve_listener() -> Result<ReservedListener> {
+    ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))
         .context("cannot reserve a Registry Session loopback listener")
         .map_err(super::operational)
 }

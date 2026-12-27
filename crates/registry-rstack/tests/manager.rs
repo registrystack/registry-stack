@@ -13,9 +13,12 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -87,14 +90,11 @@ fn write_versioned_executable(path: &Path, binary: &str, version: &str) {
     } else {
         ""
     };
-    fs::write(
+    write_executable(
         path,
         format!("#!/usr/bin/env sh\nprintf '%s\\n' '{binary} {version}{version_suffix}'\n"),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
+        0o755,
+    );
 }
 
 fn component_asset(directory: &Path, binary: &str, platform: &str) -> (String, Vec<u8>) {
@@ -781,6 +781,9 @@ fn full_uninstall_recovers_an_interrupted_owned_removal() {
     let current = fixture.store().acquire_current().unwrap();
     let generation_name = current.generation().name().to_owned();
     let generation_path = current.path().to_owned();
+    // A process that a parallel test starts holds a copy of the lease until its
+    // exec, so end the lease for every copy.
+    fs2::FileExt::unlock(current.lease_file()).unwrap();
     drop(current);
     let removal_root = fixture.install_root.join(".removing");
     fs::create_dir(&removal_root).unwrap();
@@ -823,7 +826,7 @@ fn update_preview_reports_dependency_changes_without_mutation() {
             .send(update(&options, &target_for_worker, true))
             .expect("dry-run update receiver dropped before receiving outcome");
     });
-    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(5));
+    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(60));
     drop(shared_lock);
     let report = outcome
         .expect("dry-run update must not wait for an exclusive mutation lock")

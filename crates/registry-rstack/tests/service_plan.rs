@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+
 #[path = "fixtures/public_functions.rs"]
 mod public_functions;
 

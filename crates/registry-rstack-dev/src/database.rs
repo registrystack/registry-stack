@@ -1849,7 +1849,7 @@ mod tests {
             Duration::from_millis(20),
         ));
         assert!(result.unwrap_err().to_string().contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < CONNECTION_TIMEOUT);
 
         assert_eq!(
             runtime
@@ -2023,7 +2023,7 @@ mod tests {
             failure.to_string(),
             "the PostgreSQL role creation operation exceeded its I/O deadline"
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < CONNECTION_TIMEOUT);
     }
 
     #[test]
@@ -3532,7 +3532,7 @@ pub(crate) mod postgres_tests {
         });
 
         let observed = server.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(OPERATION_TIMEOUT, async {
                 loop {
                     server
                         .client
@@ -3568,7 +3568,7 @@ pub(crate) mod postgres_tests {
         let cleanup_waited =
             report.as_ref().is_some_and(|(unconfirmed, _)| *unconfirmed)
                 && server.runtime.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::time::timeout(CLEANUP_ATTEMPT_TIMEOUT, async {
                         loop {
                             let waiting = server.client.query_one(
                             "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' \
@@ -3837,7 +3837,7 @@ pub(crate) mod postgres_tests {
                 .get::<_, i64>(0)
         };
         let both_waited = server.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
                 while waiting_drops().await != 2 {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

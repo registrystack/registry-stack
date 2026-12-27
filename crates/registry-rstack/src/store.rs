@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! User-local immutable installation generations, activation, and invocation leases.
 
+use crate::locks::FileLock;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,7 +34,7 @@ pub struct GenerationStore {
 #[derive(Debug)]
 pub struct MutationGuard<'store> {
     store: &'store GenerationStore,
-    _lock: File,
+    _lock: FileLock,
 }
 
 #[derive(Debug)]
@@ -108,7 +109,7 @@ struct RemovalGeneration {
     name: String,
     path: PathBuf,
     inventory: Option<OwnershipInventory>,
-    lease: Option<File>,
+    lease: Option<FileLock>,
     staged_for_removal: bool,
 }
 
@@ -164,7 +165,7 @@ impl GenerationStore {
             Ok(_) => {
                 self.inspect_existing_layout()?;
                 let selection_lock = open_existing_lock(&self.install_root.join(MUTATION_LOCK))?;
-                FileExt::lock_shared(&selection_lock)
+                let _selection_lock = FileLock::shared(selection_lock)
                     .map_err(|error| format!("cannot lock Registry Stack installation: {error}"))?;
                 self.resolve_current().map(|_| true)
             }
@@ -178,7 +179,7 @@ impl GenerationStore {
     pub fn lock_mutation(&self) -> Result<MutationGuard<'_>, String> {
         self.ensure_layout()?;
         let lock = open_lock(&self.install_root.join(MUTATION_LOCK))?;
-        FileExt::lock_exclusive(&lock)
+        let lock = FileLock::exclusive(lock)
             .map_err(|error| format!("cannot lock Registry Stack installation: {error}"))?;
         Ok(MutationGuard {
             store: self,
@@ -191,7 +192,7 @@ impl GenerationStore {
     pub fn acquire_current(&self) -> Result<InvocationLease, String> {
         self.inspect_existing_layout()?;
         let selection_lock = open_existing_lock(&self.install_root.join(MUTATION_LOCK))?;
-        FileExt::lock_shared(&selection_lock)
+        let selection_lock = FileLock::shared(selection_lock)
             .map_err(|error| format!("cannot lock Registry Stack installation: {error}"))?;
         let generation = self.resolve_current()?;
         let lease_path = generation.path.join(LEASE_FILE);
@@ -205,6 +206,7 @@ impl GenerationStore {
             .write(true)
             .open(&lease_path)
             .map_err(|error| format!("cannot open generation lease: {error}"))?;
+        // Not a `FileLock`: a process this lease is handed to keeps it.
         FileExt::lock_shared(&lease)
             .map_err(|error| format!("cannot acquire generation lease: {error}"))?;
         drop(selection_lock);
@@ -440,9 +442,9 @@ impl MutationGuard<'_> {
                 .write(true)
                 .open(&lease_path)
                 .map_err(|error| format!("cannot open lease for generation {name}: {error}"))?;
-            match FileExt::try_lock_exclusive(&lease) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            let lease = match FileLock::try_exclusive(lease) {
+                Ok(Some(lease)) => lease,
+                Ok(None) => {
                     report.preserve(name, PreserveReason::InUse);
                     continue;
                 }
@@ -451,7 +453,7 @@ impl MutationGuard<'_> {
                         "cannot inspect lease for generation {name}: {error}"
                     ));
                 }
-            }
+            };
             let observed = match inventory_generation(&path, &name) {
                 Ok(observed) => observed,
                 Err(_) => {
@@ -1038,7 +1040,7 @@ fn validate_inventory_path(path: &str) -> Result<(), String> {
 fn remove_owned_generation(
     path: &Path,
     inventory: &OwnershipInventory,
-    lease: File,
+    lease: FileLock,
 ) -> Result<(), String> {
     for relative in inventory.files.keys() {
         fs::remove_file(path.join(relative)).map_err(|error| {
@@ -1068,7 +1070,11 @@ fn remove_owned_generation(
         .map_err(|error| format!("cannot remove owned generation {}: {error}", path.display()))
 }
 
-fn lock_generation_lease(path: &Path, name: &str, required: bool) -> Result<Option<File>, String> {
+fn lock_generation_lease(
+    path: &Path,
+    name: &str,
+    required: bool,
+) -> Result<Option<FileLock>, String> {
     let lease_path = path.join(LEASE_FILE);
     match fs::symlink_metadata(&lease_path) {
         Ok(metadata) if metadata.file_type().is_file() => {}
@@ -1094,9 +1100,9 @@ fn lock_generation_lease(path: &Path, name: &str, required: bool) -> Result<Opti
         .write(true)
         .open(&lease_path)
         .map_err(|error| format!("cannot open lease for generation {name}: {error}"))?;
-    match FileExt::try_lock_exclusive(&lease) {
-        Ok(()) => Ok(Some(lease)),
-        Err(error) if error.kind() == ErrorKind::WouldBlock => Err(format!(
+    match FileLock::try_exclusive(lease) {
+        Ok(Some(lease)) => Ok(Some(lease)),
+        Ok(None) => Err(format!(
             "generation {name} is in use; refusing full uninstall"
         )),
         Err(error) => Err(format!(
@@ -1127,7 +1133,7 @@ fn remaining_generation_matches(
 fn remove_owned_generation_recoverable(
     path: &Path,
     inventory: &OwnershipInventory,
-    lease: Option<File>,
+    lease: Option<FileLock>,
 ) -> Result<(), String> {
     if !remaining_generation_matches(path, &inventory.generation, inventory)? {
         return Err(format!(

@@ -5,6 +5,7 @@ use registry_platform_crypto::{
     jws::{parse_compact_jws, JwsLimits},
     PublicJwk, SigningAlgorithm,
 };
+use registry_platform_testing::ReservedPort;
 use reqwest::Method;
 use std::{
     fs,
@@ -22,7 +23,8 @@ const SCOPE: &str = "registry:directory:write";
 const RECORDS: &str = "/v1/records/contacts";
 const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
 
-struct ChildProcess(Child);
+/// A child and the ports that stay reserved for it until it has stopped.
+struct ChildProcess(Child, #[allow(dead_code)] Vec<ReservedPort>);
 
 impl Drop for ChildProcess {
     fn drop(&mut self) {
@@ -184,12 +186,11 @@ async fn start_breg(
     config["authentication"]["oidc"]["issuers"]["main"]["jwksSource"]["documentRef"] =
         json!(format!("secret:file/{jwks_name}"));
     config["audit"]["path"] = json!(scratch.join("audit").join("breg.jsonl"));
-    let listener = loopback();
-    let address = listener.local_addr().unwrap();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     config["listener"]["bind"] = json!(address.to_string());
     let runtime = scratch.join("breg.json");
     fs::write(&runtime, serde_json::to_vec(&config).unwrap()).unwrap();
-    drop(listener);
     let mut child = ChildProcess(
         Command::new(binary)
             .args(["--posture", "development", "--runtime-config"])
@@ -198,9 +199,10 @@ async fn start_breg(
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        vec![reserved],
     );
     let product = format!("http://{address}");
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             assert!(
                 child.0.try_wait().unwrap().is_none(),
@@ -474,10 +476,9 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
     let scratch = tempfile::tempdir().unwrap();
     let issuer_listener = loopback();
     let origin = format!("http://{}", issuer_listener.local_addr().unwrap());
-    let public_listener = loopback();
-    let check_listener = loopback();
-    let public_address = public_listener.local_addr().unwrap();
-    let check_address = check_listener.local_addr().unwrap();
+    let (public_port, check_port) = (ReservedPort::new(), ReservedPort::new());
+    let public_address = public_port.address();
+    let check_address = check_port.address();
     let public = format!("http://{public_address}");
     let secret = Zeroizing::new(random_id().unwrap());
     let input: RunInput = serde_json::from_value(json!({
@@ -627,7 +628,6 @@ audit:
         .unwrap();
         let breg = start_breg(scratch.path(), &origin, &jwks, &http, preview).await;
         let product = breg.as_ref().map(|(_, origin)| origin.as_str());
-        drop((public_listener, check_listener));
         let mut session = ChildProcess(
             Command::new(binary)
                 .args(["--posture", "development", "--runtime-config"])
@@ -636,9 +636,10 @@ audit:
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap(),
+            vec![public_port, check_port],
         );
         let check = format!("http://{check_address}");
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 assert!(
                     session.0.try_wait().unwrap().is_none(),

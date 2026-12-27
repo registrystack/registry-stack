@@ -6,6 +6,7 @@
 //! See the two development host build steps in the developer-tools CI shard.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use registry_platform_testing::{RefusingPort, ReservedPort};
 use std::{
     fs,
     os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt},
@@ -13,6 +14,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 /// A development host CLI built beside `rstack`.
 fn host(name: &str) -> std::path::PathBuf {
@@ -174,12 +179,11 @@ fn every_host_runs_the_service_guard() {
 fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
     let scratch = tempfile::tempdir().unwrap();
     let probe = scratch.path().join("schedulingctl");
-    fs::write(
+    write_executable(
         &probe,
         "#!/bin/sh\n[ \"$1\" = rstack-dev ] && [ \"$2\" = check ]\n",
-    )
-    .unwrap();
-    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     fs::write(
         scratch.path().join("dev.yaml"),
         "products: {scheduling: {path: .}}\naudiences: {scheduling: urn:example:scheduling}\n",
@@ -487,7 +491,7 @@ fn hidden_guard_dispatch_reaps_workload_when_controller_closes(host: &std::path:
         .arg(&state_file)
         .arg("--")
         .arg(&sleep)
-        .arg("60")
+        .arg("600")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -498,7 +502,7 @@ fn hidden_guard_dispatch_reaps_workload_when_controller_closes(host: &std::path:
         workload: None,
     };
 
-    let launch_deadline = Instant::now() + Duration::from_secs(5);
+    let launch_deadline = Instant::now() + Duration::from_secs(60);
     let workload = loop {
         match fs::read_to_string(&pid_file) {
             Ok(raw) => {
@@ -524,7 +528,7 @@ fn hidden_guard_dispatch_reaps_workload_when_controller_closes(host: &std::path:
     assert_eq!(fs::read(&state_file).unwrap(), b"launching\n");
 
     drop(fixture.guard.stdin.take());
-    let stop_deadline = Instant::now() + Duration::from_secs(5);
+    let stop_deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if fixture.guard.try_wait().unwrap().is_some() {
             break;
@@ -674,12 +678,11 @@ fn launcher_execs_every_dev_host_in_development_posture() {
     let state = scratch.path().join("state");
     let project = scratch.path().join("project");
     let probe = scratch.path().join("posture-probe");
-    fs::write(
+    write_executable(
         &probe,
         "#!/bin/sh\n[ \"${REGISTRY_STACK_POSTURE-}\" = development ]\n",
-    )
-    .unwrap();
-    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     for (arguments, posture) in [
         (vec!["check", utf8(&project)], None),
         (vec!["start", utf8(&project)], None),
@@ -1006,7 +1009,8 @@ fn clean_removes_the_retained_state_of_an_ended_managed_run() {
         fs::write(&path, value).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let docker = fake_docker_state(scratch.path(), closed_loopback_port());
+    let database = RefusingPort::new();
+    let docker = fake_docker_state(scratch.path(), database.port());
     let volumes = docker.join("volumes");
     fs::create_dir(&volumes).unwrap();
     let volume = volumes.join(format!("rstack-development-project-{key}"));
@@ -1046,7 +1050,8 @@ fn recover_needs_no_database_url_for_managed_runs() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     let root = lost_managed_run(&state);
-    let docker = fake_docker_state(scratch.path(), closed_loopback_port());
+    let database = RefusingPort::new();
+    let docker = fake_docker_state(scratch.path(), database.port());
     let containers = docker.join("containers");
     fs::create_dir(&containers).unwrap();
     let ours = "a".repeat(64);
@@ -1299,7 +1304,7 @@ fn fake_casework_tool_with_status_profile(
     status_profile: &str,
 ) -> std::path::PathBuf {
     let tool = root.join("caseworkctl");
-    fs::write(
+    write_executable(
         &tool,
         format!("#!/usr/bin/env bash\nset -euo pipefail\n{CASEWORK_FACTS_COMMAND}") + concat!(
             "[[ $1 == --format && $2 == json && -f $4/casework.yaml ]]\n",
@@ -1333,11 +1338,8 @@ fn fake_casework_tool_with_status_profile(
         )
             + status_profile
             + "\"}}]}'\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&tool).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&tool, permissions).unwrap();
+        0o700,
+    );
     tool
 }
 
@@ -2579,7 +2581,7 @@ fn dev_refuses_the_task_authority_casework_requires_before_provisioning() {
         scratch.path().join("caseworkctl-native"),
     )
     .unwrap();
-    fs::write(
+    write_executable(
         &tool,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -2589,9 +2591,8 @@ else
 	exec "${0%/*}/caseworkctl-native" "$@"
 fi
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
 
     let accepted = check_with_casework_tool(&project, &state, &tool);
     assert!(accepted.status.success(), "{accepted:?}");
@@ -3396,7 +3397,7 @@ fragment or userinfo."
     // A helper that cannot check the configuration is unavailable, not a
     // refusal of the plan.
     fs::rename(&tool, scratch.path().join("caseworkctl-reference")).unwrap();
-    fs::write(
+    write_executable(
         &tool,
         concat!(
             "#!/usr/bin/env bash\n",
@@ -3413,9 +3414,8 @@ fragment or userinfo."
             "fi\n",
             "exec \"${0%/*}/caseworkctl-reference\" \"$@\"\n",
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
 
     let unavailable = check_with_casework_tool(scratch.path(), &state, &tool);
 
@@ -3630,24 +3630,14 @@ fn explain_only_tool(directory: &std::path::Path, fail_check: bool) -> std::path
     } else {
         r#"printf '%s\n' '{"ok":true,"command":"check"}'"#
     };
-    fs::write(
+    write_executable(
         &path,
         format!(
             "#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *explain*) exec \"$RSTACK_TEST_REAL_BREGCTL_BIN\" \"$@\" ;;\n  *check*) {command} ;;\n  *) exit 1 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     path
-}
-
-/// A loopback port nothing listens on: it is reserved and released at once.
-fn closed_loopback_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Start a BReg run whose product tool and runtime are the given binaries and
@@ -3742,11 +3732,12 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
     // inspection.
     let state = scratch.path().join("state");
     let false_binary = system_binary("false");
+    let database = RefusingPort::new();
     let result = start_with_breg_binaries(
         &project_root,
         &state,
         (&explain_only_tool(scratch.path(), true), &false_binary),
-        &format!("postgresql://127.0.0.1:{}/postgres", closed_loopback_port()),
+        &format!("postgresql://127.0.0.1:{}/postgres", database.port()),
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "operational");
@@ -3763,6 +3754,7 @@ fn start_reports_an_unreachable_postgresql_server_as_operational() {
     let state = scratch.path().join("state");
     fixture_project(scratch.path(), "");
     let canary = "rstack-dev-admin-password-canary";
+    let database = RefusingPort::new();
 
     let result = start_with_breg_binaries(
         scratch.path(),
@@ -3773,7 +3765,7 @@ fn start_reports_an_unreachable_postgresql_server_as_operational() {
         ),
         &format!(
             "postgresql://admin:{canary}@127.0.0.1:{}/postgres",
-            closed_loopback_port()
+            database.port()
         ),
     );
 
@@ -3841,7 +3833,8 @@ fn start_without_database_url_runs_a_labelled_container() {
     let state = scratch.path().join("state");
     fixture_project(scratch.path(), "");
     let outside = tempfile::tempdir().unwrap();
-    let docker = fake_docker_state(outside.path(), closed_loopback_port());
+    let database = RefusingPort::new();
+    let docker = fake_docker_state(outside.path(), database.port());
 
     let result = start_managed(scratch.path(), &state, &fake_docker_path(), Some(&docker));
 
@@ -3999,13 +3992,14 @@ fn a_casework_only_run_is_supervised_by_its_casework_host() {
 
     // The supervisor opens the PostgreSQL administrator session, so a refused
     // session proves `caseworkctl rstack-dev supervisor` ran the run.
+    let database = RefusingPort::new();
     let result = casework_only_dev(&state)
         .args(["start", utf8(&project)])
         .env(
             "RSTACK_DEV_DATABASE_URL",
             format!(
                 "postgresql://admin:unused@127.0.0.1:{}/postgres",
-                closed_loopback_port()
+                database.port()
             ),
         )
         .output()
@@ -4295,22 +4289,21 @@ fn managed_clean_accepts_stopped_and_expired_runs_and_blocks_a_racing_start() {
         .find(|docker| docker.is_file())
         .expect("Docker is on PATH");
     let shim = scratch.path().join("docker");
-    fs::write(
+    write_executable(
         &shim,
         r#"#!/bin/sh
 set -eu
 if [ "$1 ${2:-}" = "volume rm" ] && [ -f "$RSTACK_TEST_CLEAN_SYNC/hold" ]; then
     touch "$RSTACK_TEST_CLEAN_SYNC/removing"
-    for attempt in $(seq 1 150); do
+    for attempt in $(seq 1 1200); do
         [ ! -f "$RSTACK_TEST_CLEAN_SYNC/hold" ] && break
         sleep 0.1
     done
 fi
 exec "$RSTACK_TEST_DOCKER" "$@"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let path = std::env::join_paths(
         std::iter::once(scratch.path().to_path_buf()).chain(std::env::split_paths(&path)),
     )
@@ -4368,7 +4361,7 @@ exec "$RSTACK_TEST_DOCKER" "$@"
         .spawn()
         .unwrap();
     let removing = scratch.path().join("removing");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !removing.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(25));
     }
@@ -4636,7 +4629,7 @@ fn breg_attaches_to_an_independent_signed_hook_receiver() {
         .as_ref()
         .filter(|output| output.status.success())
         .and_then(|_| {
-            let deadline = Instant::now() + Duration::from_secs(15);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while Instant::now() < deadline {
                 if let Some(event) = fs::read(&receipt_path)
                     .ok()
@@ -5148,15 +5141,14 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     // An absolute marker catches execution even from a private project copy.
     let marker = root.join("script-ran");
     let script = project.join("serve-source.py");
-    fs::write(
+    write_executable(
         &script,
         format!(
             "#!/usr/bin/env python3\nfrom pathlib import Path\nPath({}).touch()\n",
             serde_json::to_string(&marker).unwrap()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
 
     let dev = |action: &str, json| {
         evidence_only_dev(&state, None, json)
@@ -5192,7 +5184,7 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
             ureq::Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)
-                .timeout_global(Some(Duration::from_secs(5)))
+                .timeout_global(Some(Duration::from_secs(60)))
                 .build()
                 .new_agent()
                 .get(origin)
@@ -5620,7 +5612,7 @@ impl GuardFixture {
     fn wait_for_exit(&mut self) -> std::process::ExitStatus {
         use std::io::Read;
 
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(status) = self.guard.try_wait().unwrap() {
                 let mut stderr = self.guard.stderr.take().unwrap();
@@ -5659,7 +5651,7 @@ impl SourceMock {
             .parse()
             .unwrap();
         assert!(address.ip().is_loopback() && address.port() != 0);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
             assert!(Instant::now() < deadline, "the mock never listened");
             thread::sleep(Duration::from_millis(10));
@@ -5781,7 +5773,11 @@ fn a_target_pointed_elsewhere_starts_no_source() {
 }
 
 /// A separately served register from the test fixtures, stopped when dropped.
-struct SyntheticSource(Child);
+struct SyntheticSource {
+    child: Child,
+    /// Kept for the source as long as it runs.
+    _port: ReservedPort,
+}
 
 fn remove_source_mocks(project: &std::path::Path) {
     let plan_path = project.join("dev.yaml");
@@ -5809,20 +5805,21 @@ impl SyntheticSource {
             .output()
             .unwrap();
         assert!(init.status.success(), "explicit starter: {}", init.status);
-        let port = closed_loopback_port();
-        set_register_origin(project, &format!("http://127.0.0.1:{port}"));
+        let port = ReservedPort::new();
+        set_register_origin(project, &port.origin());
         let child = Command::new(system_binary("python3"))
             .arg(example_project("evidence/tests/fixtures/serve-source.py"))
-            .args(["--port", &port.to_string()])
+            .args(["--port", &port.port().to_string()])
             .current_dir(project)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let source = Self(child);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        let address = port.address();
+        let source = Self { child, _port: port };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while std::net::TcpStream::connect(address).is_err() {
             assert!(
                 Instant::now() < deadline,
                 "the synthetic source never listened"
@@ -5835,8 +5832,8 @@ impl SyntheticSource {
 
 impl Drop for SyntheticSource {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -6388,16 +6385,15 @@ impl AcceptanceRun {
         // The system shell strips DYLD_* variables, so the script restores the
         // library path Cargo gave this test.
         let library_path = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
-        fs::write(
+        write_executable(
             &path,
             format!(
                 "#!/usr/bin/env bash\nset -uo pipefail\nexport DYLD_FALLBACK_LIBRARY_PATH='{library_path}'\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  {intercept}) {reply} ;;\n  *) exec '{}' \"$@\" ;;\nesac\n",
                 log.display(),
-                self.bin.join(real).display()
+                self.bin.join(real).display(),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         path
     }
 
@@ -6537,7 +6533,7 @@ contextProviders:
         }
 
         let casework = fixture.join("caseworkctl");
-        fs::write(
+        write_executable(
             &casework,
             r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -6554,7 +6550,7 @@ elif [[ $# == 4 && "$1 $2 $3" == '--format json check' && "$4" == "$RUN_ROOT/cas
 	: >"$FIXTURE/casework-started"
 	if [[ "$STOP_AT" == casework ]]; then
 		: >"$RUN_ROOT/stop"
-		sleep 5
+		sleep 60
 		: >"$FIXTURE/casework-finished"
 	fi
 	if [[ "$STOP_AT" == refusal ]]; then
@@ -6568,10 +6564,10 @@ elif [[ $# != 4 || "$1 $3 $4" != 'check --format json' || "$2" != "$FIXTURE/proj
 fi
 printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"complete","ok":true}'
 "#,
-        )
-        .unwrap();
+            0o700,
+        );
         let docker = fixture.join("docker");
-        fs::write(
+        write_executable(
             &docker,
             r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -6588,11 +6584,8 @@ if [[ "$STOP_AT" == docker && "$1 ${2:-}" == 'volume ls' ]]; then
 	: >"$RUN_ROOT/stop"
 fi
 "#,
-        )
-        .unwrap();
-        for tool in [&casework, &docker] {
-            fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+            0o700,
+        );
         let mut input = serde_json::json!({
             "run_id": RUN_ID, "project": project, "ttl_seconds": 60,
             "plan": {

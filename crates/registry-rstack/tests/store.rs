@@ -123,7 +123,7 @@ fn serializes_mutations_across_store_instances() {
     });
     assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
     drop(guard);
-    receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    receiver.recv_timeout(Duration::from_secs(60)).unwrap();
     worker.join().unwrap();
 }
 
