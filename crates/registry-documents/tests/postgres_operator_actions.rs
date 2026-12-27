@@ -1609,7 +1609,7 @@ async fn a_replay_whose_caller_went_away_after_it_committed_still_finishes_its_j
         )
     };
     let mut committed = false;
-    for _ in 0..500 {
+    for _ in 0..3000 {
         if verification_job(&deployment, &version).await.1 == 2 {
             committed = true;
             break;
@@ -1621,7 +1621,7 @@ async fn a_replay_whose_caller_went_away_after_it_committed_still_finishes_its_j
     assert!(caller.await.is_err(), "the caller went away");
     deployment.admin.batch_execute("COMMIT").await.unwrap();
 
-    for _ in 0..500 {
+    for _ in 0..3000 {
         if responses() > before {
             break;
         }

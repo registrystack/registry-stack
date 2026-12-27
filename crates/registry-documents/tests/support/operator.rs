@@ -183,7 +183,7 @@ pub async fn start(deployment: &Deployment, verifier: &Arc<FakeVerifier>) -> (Pr
     (prepared, api)
 }
 
-/// As [`start`], with a metrics listener on a free loopback port.
+/// As [`start`], with a metrics listener on a loopback port of its own.
 pub async fn start_serving_metrics(
     deployment: &mut Deployment,
     verifier: &Arc<FakeVerifier>,

@@ -318,7 +318,7 @@ async fn a_rendered_document_reaches_a_named_recipient_and_outlives_its_share() 
 
     // The served verification worker approves it; the citizen holds it.
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..600 {
         let (status, view) =
             json(client.get(CITIZEN, &format!("documents/{document}")).await).await;
         assert_eq!(status, 200, "{view}");

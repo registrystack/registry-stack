@@ -1985,9 +1985,14 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let entered = Arc::new(Notify::new());
+        let reached = Arc::clone(&entered);
         let app = axum::Router::new().route(
             "/hang",
-            axum::routing::get(std::future::pending::<&'static str>),
+            axum::routing::get(move || async move {
+                reached.notify_one();
+                std::future::pending::<&'static str>().await
+            }),
         );
         let (stop, stopped) = watch::channel(false);
         let server = tokio::spawn(serve_metrics_until_stopped(
@@ -2001,7 +2006,7 @@ mod tests {
             .write_all(b"GET /hang HTTP/1.1\r\nhost: x\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        entered.notified().await;
 
         stop.send(true).unwrap();
         let started = tokio::time::Instant::now();

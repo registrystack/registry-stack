@@ -20,6 +20,7 @@ use registry_documents::package::{package_limits, PACKAGE_COMMAND, PROJECT_FILE}
 use registry_platform_config::write_package;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_oidc::call_context::CallContextSigner;
+use registry_platform_testing::ReservedPort;
 use uuid::Uuid;
 
 pub mod operator;
@@ -42,6 +43,12 @@ pub const DISABLED_VERIFIER: &str = "contentVerification:\n  type: disabled\n";
 /// loopback port nothing listens on, so a delivery attempt fails rather
 /// than reaching anything.
 pub const UNREACHABLE_HOOKS_URL: &str = "http://127.0.0.1:9/document-events";
+
+/// The attempt timeout in milliseconds and the attempt ceiling of the hook
+/// destination. The timeout is the longest a destination may declare: it runs
+/// from the claim, not from the request, so a short one can end an attempt on
+/// a loaded machine before its request leaves.
+const HOOK_BUDGET: (u32, u8) = (10_000, 2);
 
 /// The test-only HMAC key the hook destination signs with.
 pub const HOOK_KEY: &str = "documents-test-hook-key-not-a-secret-0123456789";
@@ -135,7 +142,7 @@ pub struct Deployment {
     verifier: String,
     erasure: &'static str,
     extra: String,
-    metrics_port: Option<u16>,
+    metrics_port: Option<ReservedPort>,
     hooks_url: String,
     hooks_budget: (u32, u8),
     allowed_clients: String,
@@ -196,7 +203,7 @@ impl Deployment {
             extra: String::new(),
             metrics_port: None,
             hooks_url: UNREACHABLE_HOOKS_URL.to_owned(),
-            hooks_budget: (1000, 2),
+            hooks_budget: HOOK_BUDGET,
             allowed_clients:
                 "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service, operations-console]"
                     .to_owned(),
@@ -304,39 +311,26 @@ impl Deployment {
         self.write_runtime();
     }
 
-    /// Prepare the runtime with a metrics listener on a free loopback port,
-    /// and return it with that port. The port is found by binding and
-    /// releasing it, so another process can take it before the runtime binds
-    /// it again. An address already in use therefore moves to a new port and
-    /// prepares again, a bounded number of times. The runtime itself still
-    /// refuses to start on a configured address that is in use.
+    /// Prepare the runtime with a metrics listener on a loopback port of its
+    /// own, and return it with that port. The deployment keeps the port
+    /// reserved, so no other test can take it before the runtime binds it.
     pub async fn prepare_serving_metrics(
         &mut self,
         verifier: std::sync::Arc<dyn registry_documents::verification::VerdictSource>,
     ) -> (registry_documents::runtime::Prepared, u16) {
-        const ATTEMPTS: usize = 5;
-        for attempt in 1..=ATTEMPTS {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            self.metrics_port = Some(port);
-            self.write_runtime();
-            match registry_documents::runtime::prepare_with_verifier(
-                &self.runtime,
-                verifier.clone(),
-                TEST_POSTURE,
-            )
-            .await
-            {
-                Ok(prepared) => return (prepared, port),
-                Err(registry_documents::runtime::RuntimeError::Listen(error))
-                    if error.kind() == std::io::ErrorKind::AddrInUse && attempt < ATTEMPTS => {}
-                Err(error) => panic!("the runtime prepares: {error:?}"),
-            }
-        }
-        unreachable!("the last attempt returns or panics")
+        let port = self
+            .metrics_port
+            .get_or_insert_with(ReservedPort::new)
+            .port();
+        self.write_runtime();
+        let prepared = registry_documents::runtime::prepare_with_verifier(
+            &self.runtime,
+            verifier,
+            TEST_POSTURE,
+        )
+        .await
+        .expect("the runtime prepares");
+        (prepared, port)
     }
 
     fn write_runtime(&self) {
@@ -393,7 +387,8 @@ destinations:
             extra = self.extra,
             metrics = self
                 .metrics_port
-                .map(|port| format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"))
+                .as_ref()
+                .map(|port| format!("metricsListener:\n  bind: {}\n", port.address()))
                 .unwrap_or_default(),
             hooks_url = self.hooks_url,
             hooks_timeout = self.hooks_budget.0,

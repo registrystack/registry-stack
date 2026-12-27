@@ -536,17 +536,17 @@ async fn an_upload_or_a_download_is_allowed_its_transfer_deadline() {
     let mut finalized = document_json();
     finalized["version"]["status"] = "pending".into();
     finalized["version"]["finalizedAt"] = "2026-10-22T08:01:00Z".into();
-    let slow = |answer| Answer::Slow(Duration::from_millis(700), Box::new(answer));
+    let slow = |answer| Answer::Slow(STALLED_ATTEMPT_TIMEOUT * 5 / 4, Box::new(answer));
     let (url, script, server) = serve(vec![
         slow(Answer::json(StatusCode::OK, finalized.to_string())),
         slow(Answer::content(CONTENT)),
-        slow(Answer::json(StatusCode::OK, document_json().to_string())),
+        Answer::Stall,
     ])
     .await;
     let client = client(
         config(&url)
-            .with_attempt_timeout(Duration::from_millis(300))
-            .with_transfer_deadline(Duration::from_secs(2), Duration::from_millis(1)),
+            .with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT)
+            .with_transfer_deadline(Duration::from_secs(30), Duration::from_millis(1)),
     );
     client
         .upload_content(&token(), &reservation(), UploadBody::from(CONTENT))

@@ -17,6 +17,7 @@ use registry_documents::runtime::{prepare_with_posture, RuntimeError, StartupInp
 use registry_documents_client::{
     DocumentsClient, DocumentsClientConfig, DocumentsClientError, PeerPolicy, ProblemCode,
 };
+use registry_platform_testing::ReservedPort;
 use support::{
     database_url, pdf, reservation, reservation_body, sha256, token, Api, Deployment, APP, CITIZEN,
     DATABASE_STORAGE, DISABLED_VERIFIER, PARTNER_SERVICE, READER, STAFF,
@@ -212,10 +213,8 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
 async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
     deployment.migrate().await;
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let reserved_listener = ReservedPort::new();
+    let address = reserved_listener.address();
     let text = std::fs::read_to_string(&deployment.runtime).unwrap();
     assert!(text.contains("bind: 127.0.0.1:0\n"), "{text}");
     std::fs::write(
@@ -624,14 +623,10 @@ async fn a_start_without_sending_keeps_hooks_and_bytes_until_an_ordinary_start()
     let mut deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
     deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
     deployment.migrate().await;
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let reserved_listener = ReservedPort::new();
+    let address = reserved_listener.address();
+    let reserved_metrics = ReservedPort::new();
+    let metrics = reserved_metrics.address();
     let text = std::fs::read_to_string(&deployment.runtime).unwrap();
     let text = text.replace("bind: 127.0.0.1:0\n", &format!("bind: {address}\n"));
     std::fs::write(
