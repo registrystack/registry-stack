@@ -76,12 +76,14 @@ def sources(root, *, conditional=False):
     return root / base
 
 
-def install(args, root, stack, *, conditional=False):
+def install(args, root, stack, *, conditional=False, prepare=None):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     env.update(hosted.operator(recovery=True))
     owners = stack.enter_context(launch("renewal", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
     flow = args.bin_dir / "flow"
     project = licensing.authored(root, sources(root, conditional=conditional), owners, flow)
+    if prepare:
+        project = prepare(project)
     digest = licensing.report(flow, "test", project)["digest"]
     if args.expected_digest and digest != args.expected_digest:
         raise ValueError("unexpected occurrence package")
@@ -260,12 +262,12 @@ def check_records(ledger, db, first, second):
     print("One review send, two by-key close calls, one owner closure row.", flush=True)
 
 
-def exercise_conditional(args):
+def exercise_conditional(args, *, prepare=None):
     """Reuse the licensing controls with work IDs and a guarded Action."""
     if not __debug__:
         raise RuntimeError("tests require assertions")
     with tempfile.TemporaryDirectory(prefix="flow-conditional-") as private, ExitStack() as stack:
-        host, owners = install(args, Path(private), stack, conditional=True)
+        host, owners = install(args, Path(private), stack, conditional=True, prepare=prepare)
         with hosted.serving(host.command, host.env, host.origin):
             licensing.exercise("renewal", host, owners, hosted.committed_record)
             hosted.check_delivery(owners)
