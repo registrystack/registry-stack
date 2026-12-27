@@ -195,6 +195,89 @@ pub(super) fn review(p: &Project, previous: Option<&Project>) -> Result<Value, E
     Ok(details)
 }
 
+fn names(value: &Value) -> String {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn field_limits(field: &Value) -> String {
+    let mut limits = Vec::new();
+    if field["optional"] == true {
+        limits.push("optional".to_owned());
+    }
+    if field["constant"] == true {
+        limits.push("literal allowed".to_owned());
+    }
+    for (name, unit) in [
+        ("maximumLength", "characters"),
+        ("maximumUtf8Bytes", "UTF-8 bytes"),
+        ("maximumItems", "items"),
+    ] {
+        if let Some(max) = field[name].as_u64() {
+            limits.push(format!("maximum {max} {unit}"));
+        }
+    }
+    for (name, label) in [("codes", "choices"), ("on", "only when")] {
+        let list = names(&field[name]);
+        if !list.is_empty() {
+            limits.push(format!("{label} {list}"));
+        }
+    }
+    if limits.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", limits.join(" · "))
+    }
+}
+
+fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> {
+    for (input, selection) in at["current"].as_object().into_iter().flatten() {
+        if let Some(reference) = selection.as_str() {
+            writeln!(out, "  Current {input} ← {reference}")?;
+        }
+    }
+    for (input, references) in at["eligibleInputs"].as_object().into_iter().flatten() {
+        let choices = names(references);
+        if choices.is_empty() {
+            writeln!(out, "  No verified source for {input}")?;
+        } else {
+            writeln!(out, "  Eligible for {input} · {choices}")?;
+        }
+    }
+    if at["complete"] == false {
+        writeln!(
+            out,
+            "  Suggestions are incomplete. {}",
+            at["blocker"]
+                .as_str()
+                .unwrap_or("Check the preceding steps and the selected operation.")
+        )?;
+    }
+    for (name, field) in at["unavailable"].as_object().into_iter().flatten() {
+        let on = names(&field["on"]);
+        if on.is_empty() {
+            writeln!(out, "  Unavailable here · {name}")?;
+        } else {
+            writeln!(out, "  Unavailable here · {name} · only when {on}")?;
+        }
+    }
+    if let (Some(process), Some(id)) = (at["process"].as_str(), at["id"].as_str()) {
+        let step = &body["plan"]["processes"][process]["steps"][id];
+        if let Some(reference) = step["reference"]
+            .as_str()
+            .filter(|s| !s.is_empty() && !s.starts_with("local."))
+        {
+            writeln!(out,"  From the project directory, run flow inspect . --at {process} {id} --scaffold {reference}")?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
     if let Some(starter) = body.get("starter") {
         let endings = starter["ends"]
@@ -234,6 +317,21 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                         text("version")
                     )?;
                 }
+                if let Some(op) = choice.get("operation") {
+                    let recovery = &op["recovery"];
+                    writeln!(
+                        out,
+                        "  Recipient and purpose · {} · {}",
+                        op["recipient"].as_str().unwrap_or_default(),
+                        op["purpose"].as_str().unwrap_or_default()
+                    )?;
+                    writeln!(out,"  Recovery by {} · up to {} attempt{} · {} s between attempts · {} s window",
+                        recovery["method"].as_str().unwrap_or_default(),recovery["maximumAttempts"],
+                        if recovery["maximumAttempts"]==1 {""} else {"s"},
+                        recovery["retryDelaySeconds"],recovery["windowSeconds"])?;
+                } else if choice["trigger"].is_null() {
+                    writeln!(out, "  {}", text("description"))?;
+                }
                 for (port, shape) in [
                     ("trigger", "fields"),
                     ("operation", "inputs"),
@@ -243,9 +341,10 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                         for (id, field) in fields {
                             writeln!(
                                 out,
-                                "  {shape} · {id} · {} · {}",
+                                "  {shape} · {id} · {} · {}{}",
                                 field["type"].as_str().unwrap_or_default(),
-                                field["basis"].as_str().unwrap_or_default()
+                                field["basis"].as_str().unwrap_or_default(),
+                                field_limits(field)
                             )?;
                         }
                     }
@@ -260,6 +359,7 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                 at["id"].as_str().unwrap_or_default(),
                 at["file"].as_str().unwrap_or_default()
             )?;
+            show_scope(out, body, &guide["at"])?;
             if let Some(references) = at["references"].as_object() {
                 for (name, field) in references {
                     writeln!(
