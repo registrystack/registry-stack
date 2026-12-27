@@ -171,7 +171,18 @@ fn occurrence_paths(schema: &mut Value, result: &str) {
 fn describe_analysis(v: &mut Value) {
     let review = &mut v["$defs"]["Review"];
     let earlier = review["required"].take();
-    review["required"] = json!(["summary", "digest"]);
+    review["required"] = json!([
+        "summary",
+        "digest",
+        "widenings",
+        "otherChanges",
+        "simulations"
+    ]);
+    let statements = json!({"type":"array","items":{"type":"string"}});
+    for key in ["widenings", "otherChanges"] {
+        review["properties"][key] = statements.clone();
+    }
+    review["properties"]["localTables"] = json!({"type":"object", "propertyNames":{"$ref":"#/$defs/LocalId"},"additionalProperties": statements});
     review["properties"]["summary"] = json!({"$ref":"#/$defs/OwnerSummary"});
     for key in ["digest", "baselineDigest"] {
         review["properties"][key] = json!({"$ref":"#/$defs/Digest"});
@@ -233,6 +244,8 @@ fn document<T: JsonSchema>(
         v["$defs"]["Kind"]["enum"].as_array_mut().unwrap().extend(
             [crate::Kind::Callable, crate::Kind::Call, crate::Kind::Wait].map(|kind| json!(kind)),
         );
+        v["$defs"]["Review"]["properties"]["simulations"] =
+            json!(generator.subschema_for::<Index<crate::owner_review::ExampleOutcome>>());
         v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
         v["properties"]["summary"] = json!(generator.subschema_for::<crate::OwnerSummary>());
         v["properties"]["simulation"] =

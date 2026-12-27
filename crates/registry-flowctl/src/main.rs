@@ -117,7 +117,7 @@ fn procedure(action: Procedure, body: &mut Value) -> Result<Vec<Diagnostic>, Vec
     Ok(Vec::new())
 }
 
-fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+fn run(action: Action, body: &mut Value, text: bool) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
     match action {
         Action::Procedure { action } => procedure(action, body),
         Action::Summary { project, against } => {
@@ -188,7 +188,11 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
         }
         Action::Review { project, against } => {
             let (p, previous) = guidance::comparison(&project, against.as_deref(), body)?;
-            body["review"] = guidance::review(&p, previous.as_ref())?;
+            let proposal = registry_flow_core::owner_review::proposal(&p, previous.as_ref())?;
+            if text {
+                body["proposalText"] = json!(proposal.text());
+            }
+            body["review"] = json!(proposal);
             Ok(p.test().diagnostics)
         }
     }
@@ -248,14 +252,10 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
     if let Some(summary) = body.get("summary") {
         return display::summary(&mut out, summary);
     }
-    if let Some(review) = body.get("review") {
-        if let Some(baseline) = review["baselineDigest"].as_str() {
-            writeln!(out, "{} {baseline}", registry_flow_core::BASELINE_NOTE)?;
-            display::review(&mut out, review)?;
-        }
-        display::summary(&mut out, &review["summary"])?;
-        if let Some(digest) = review["digest"].as_str() {
-            writeln!(out, "Proposal {digest}")?;
+    if let Some(proposal) = body["proposalText"].as_str() {
+        writeln!(out, "{proposal}")?;
+        if body["review"].get("baselineDigest").is_some() {
+            display::review(&mut out, &body["review"])?;
         }
     }
     if let Some(results) = body["simulation"]["results"].as_array() {
@@ -367,7 +367,7 @@ fn main() -> ExitCode {
         Action::Check { project, .. }
         | Action::Inspect { project, .. }
         | Action::Test { project, .. } => guidance::inspect(&args.action, project, &mut body),
-        _ => run(args.action, &mut body).unwrap_or_else(|d| d),
+        _ => run(args.action, &mut body, args.format != Format::Json).unwrap_or_else(|d| d),
     };
     let exit = if diagnostics.iter().any(guidance::operational) {
         3

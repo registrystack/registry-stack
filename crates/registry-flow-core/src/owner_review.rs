@@ -12,25 +12,31 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
 
-const BASELINE: &str = "Local baseline, approval unverified.";
+use crate::BASELINE_NOTE as BASELINE;
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Proposal {
     pub widenings: Vec<String>,
+    #[serde(rename = "otherChanges")]
     pub changes: Vec<String>,
     pub digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baseline_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub baseline_notice: Option<&'static str>,
+    pub baseline_note: Option<&'static str>,
     pub summary: OwnerSummary,
-    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[serde(
+        default,
+        rename = "localTables",
+        skip_serializing_if = "Index::is_empty"
+    )]
     pub decisions: Index<Vec<String>>,
+    #[serde(rename = "simulations")]
     pub examples: Index<ExampleOutcome>,
     /// Compatible project diff, with example payloads and input literals withheld.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(flatten)]
     pub review: Option<Review>,
 }
 
@@ -53,17 +59,9 @@ impl Proposal {
         let mut lines = vec!["Proposed work. No approval or delivery is established.".to_string()];
         if let Some(digest) = &self.baseline_digest {
             lines.push(format!("{BASELINE} {digest}"));
-            for (heading, items) in [
-                (
-                    "Wider access, new effects and safeguards to check",
-                    &self.widenings,
-                ),
-                ("Other changes", &self.changes),
-            ] {
-                if !items.is_empty() {
-                    lines.push(format!("\n{heading}"));
-                    lines.extend(items.iter().map(|s| format!("- {s}")));
-                }
+            if !self.widenings.is_empty() {
+                lines.push("\nWider access, new effects and safeguards to check".into());
+                lines.extend(self.widenings.iter().map(|s| format!("- {s}")));
             }
             if self.widenings.is_empty() && self.changes.is_empty() {
                 lines.push("No change to the reviewed statements.".into());
@@ -93,6 +91,10 @@ impl Proposal {
                 outcome.process,
                 outcome.statements.join(" ")
             ));
+        }
+        if !self.changes.is_empty() {
+            lines.push("\nOther changes".into());
+            lines.extend(self.changes.iter().map(|s| format!("- {s}")));
         }
         lines.join("\n")
     }
@@ -202,6 +204,7 @@ fn dispatch<'a>(plan: &'a Plan, step: &Step) -> Option<(&'a str, &'a Operation)>
 fn effect(op: &Operation) -> String {
     let action = match op.activity {
         Activity::ReadRecord => "reads a record",
+        Activity::CallExternal => "reads an external service with a fixed GET",
         Activity::AskAnOffice => {
             "asks eligible staff for a finding. An answer cannot approve a record update"
         }
@@ -249,10 +252,20 @@ fn recovery(op: &Operation) -> String {
         Some(Settlement::ByKey) => text.push_str(" Settle using the original key."),
         Some(Settlement::AfterCutoff) => text.push_str(" Settle after the cutoff."),
         Some(Settlement::Manual) => text.push_str(" Settlement requires manual review."),
-        None if op.activity != Activity::ReadRecord => {
+        None if !matches!(op.activity, Activity::ReadRecord | Activity::CallExternal) => {
             text.push_str(" Settlement after a stop is unknown in this legacy export.")
         }
         _ => {}
+    }
+    if let Some(http) = &op.http {
+        text.push_str(" A missing reply still counts as a possible disclosure.");
+        if let Some(status) = &http.after_budget {
+            text.push_str(&format!(
+                " After the retry budget, follow {status} without a business receipt."
+            ));
+        } else {
+            text.push_str(" A missing reply after the retry budget stops progress for review.");
+        }
     }
     if let Some(t) = r.reconciliation_interval_seconds {
         text.push_str(&format!(" Recheck every {}.", duration(t.get().into())));
@@ -1308,7 +1321,7 @@ pub fn proposal(project: &Project, prior: Option<&Project>) -> Result<Proposal, 
     Ok(Proposal {
         digest,
         baseline_digest,
-        baseline_notice: prior.map(|_| BASELINE),
+        baseline_note: prior.map(|_| BASELINE),
         widenings: delta.risks.into_iter().collect(),
         changes: delta.other.into_iter().collect(),
         summary,

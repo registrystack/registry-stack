@@ -858,6 +858,35 @@
       ],
       "type": "object"
     },
+    "ExampleOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        },
+        "process": {
+          "type": "string"
+        },
+        "recordUpdateRequested": {
+          "type": "boolean"
+        },
+        "statements": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "process",
+        "matched",
+        "statements"
+      ],
+      "type": "object"
+    },
     "ExampleResult": {
       "additionalProperties": false,
       "properties": {
@@ -2943,6 +2972,24 @@
           },
           "type": "object"
         },
+        "localTables": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "otherChanges": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "processes": {
           "additionalProperties": {
             "x-registry-passthrough": "Projected values are checked against the referenced contract."
@@ -2955,13 +3002,31 @@
         "scope": {
           "type": "string"
         },
+        "simulations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExampleOutcome"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "summary": {
           "$ref": "#/$defs/OwnerSummary"
+        },
+        "widenings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
         "summary",
-        "digest"
+        "digest",
+        "widenings",
+        "otherChanges",
+        "simulations"
       ],
       "type": "object"
     },

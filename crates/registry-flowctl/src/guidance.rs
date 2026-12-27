@@ -150,31 +150,6 @@ fn redact(progress: &mut Value) {
     }
 }
 
-pub(super) fn review(p: &Project, previous: Option<&Project>) -> Result<Value, Errors> {
-    let mut details = if let Some(before) = previous {
-        let mut details = json!(p.review(before));
-        details["baselineDigest"] = json!(before.digest()?);
-        details["baselineNote"] = json!(registry_flow_core::BASELINE_NOTE);
-        for section in ["examples", "expectations"] {
-            for change in details[section].as_object_mut().unwrap().values_mut() {
-                for side in ["before", "after"] {
-                    let value = &mut change[side];
-                    redact(value);
-                    if value.is_object() {
-                        value["output"] = json!({});
-                    }
-                }
-            }
-        }
-        details
-    } else {
-        json!({})
-    };
-    details["digest"] = json!(p.digest()?);
-    details["summary"] = json!(p.plan.owner_summary(previous.map(|p| &p.plan)));
-    Ok(details)
-}
-
 fn names(value: &Value) -> String {
     value
         .as_array()

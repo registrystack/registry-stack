@@ -76,7 +76,7 @@ fn full_proposal_without_history_covers_denial_and_conditional_effects() {
     let report = proposal(&project, None).unwrap();
     assert_eq!(report.digest, project.digest().unwrap());
     let value = json!(report);
-    for key in ["baselineDigest", "baselineNotice", "review"] {
+    for key in ["baselineDigest", "baselineNote", "review"] {
         assert!(value.get(key).is_none());
     }
     assert!(report.widenings.is_empty() && report.changes.is_empty());
@@ -109,11 +109,11 @@ fn full_proposal_without_history_covers_denial_and_conditional_effects() {
             "3 external",
         ],
     );
-    let denied = &value["examples"]["examples/declined.json"];
+    let denied = &value["simulations"]["examples/declined.json"];
     assert_eq!(denied["end"], "review_rejected");
     assert_eq!(denied["recordUpdateRequested"], false);
     assert_eq!(
-        value["examples"]["examples/success.json"]["recordUpdateRequested"],
+        value["simulations"]["examples/success.json"]["recordUpdateRequested"],
         true
     );
     contains(
@@ -216,7 +216,7 @@ fn mismatched_disclosure_and_edited_expectations_never_copy_untrusted_keys_or_va
         assert!(!format!("{result:?} {json} {text}").contains("canary"));
         assert!(result.widenings.is_empty());
         if baseline.is_some() {
-            assert!(json["review"]["expectations"].get(file).is_some());
+            assert!(json["expectations"].get(file).is_some());
             contains(&result.changes.join(" "), &["disclosure expectation"]);
         }
     }
@@ -518,7 +518,24 @@ fn report_component_is_closed_and_keeps_the_optional_comparison_out_of_first_rev
     assert_eq!(r.baseline_digest.as_ref(), Some(&r.digest));
     assert!(r.changes.is_empty() && r.widenings.is_empty());
     assert_eq!(
-        json!(r)["baselineNotice"],
+        json!(r)["baselineNote"],
         "Local baseline, approval unverified."
     );
+}
+
+#[test]
+fn an_external_read_may_disclose_inputs_even_without_a_reply() {
+    let report = proposal(&example("district-hours"), None).unwrap().text();
+    contains(
+        &report,
+        &[
+            "district-directory",
+            "fixed GET",
+            "district",
+            "period",
+            "possible disclosure",
+            "not-checked",
+        ],
+    );
+    assert!(!report.contains("legacy export"));
 }
