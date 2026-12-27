@@ -136,9 +136,33 @@
   items follow.
 - The Helm chart sizes and places the function egress proxy on its own, with
   `application.egressProxy.resources`, `nodeSelector`, `tolerations` and
-  `affinity`. The defaults render as before. `application.relay.resources` no
-  longer sizes the proxy: if you raised it for the proxy, set
-  `application.egressProxy.resources` too.
+  `affinity`. The defaults render as before.
+- BREAKING: In the Helm chart, `application.relay.resources` no longer sizes the
+  function egress proxy. If you raised it, the proxy goes back to the default
+  size at the next upgrade. If the proxy needs the same, set its own value before
+  you upgrade. Before:
+
+  ```yaml
+  application:
+    relay:
+      resources:
+        limits: {memory: 512Mi}
+  ```
+
+  After:
+
+  ```yaml
+  application:
+    relay:
+      resources:
+        limits: {memory: 512Mi}
+    egressProxy:
+      resources:
+        limits: {memory: 512Mi}
+  ```
+
+  To confirm, render the chart with your values and read the resources of the
+  egress proxy.
 - `rstack dev` starts an application and a preview with the Node.js that a
   version manager's `node` shim runs, for example the shim of mise. It took the
   shim for the version manager's own program and stopped. A `node` on `PATH`

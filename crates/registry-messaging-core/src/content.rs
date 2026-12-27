@@ -765,7 +765,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sample_is_oversized_when_an_access_profile_that_lists_it_cannot_send_it() {
-        let oversized = |maximums: &[u64], text: &str| {
+        // `case-notices` may use the SMS sender profiles of `maximums`. With
+        // `second`, `other-notices` may use all of them but the first.
+        let oversized_for = |maximums: &[u64], text: &str, second: bool| {
             let mut value = manifest_value();
             let sms = value["senderProfiles"]["notices-sms"].clone();
             let mut ids = vec!["transactional".to_owned()];
@@ -774,6 +776,12 @@ pub(crate) mod tests {
                 value["senderProfiles"][&id] = sms.clone();
                 value["senderProfiles"][&id]["maximumSegments"] = json!(maximum);
                 ids.push(id);
+            }
+            if second {
+                let mut other = value["accessProfiles"]["case-notices"].clone();
+                other["requesterClients"] = json!(["other-system"]);
+                other["senderProfiles"] = json!(ids[2..]);
+                value["accessProfiles"]["other-notices"] = other;
             }
             value["accessProfiles"]["case-notices"]["senderProfiles"] = json!(ids);
             let mut source = sms_source("1", text);
@@ -786,6 +794,7 @@ pub(crate) mod tests {
             .unwrap()
             .oversized_samples()
         };
+        let oversized = |maximums: &[u64], text: &str| oversized_for(maximums, text, false);
         let two_segments = "a".repeat(200);
         let found = oversized(&[1], &two_segments);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -799,6 +808,10 @@ pub(crate) mod tests {
         assert_eq!(oversized(&[1, 2], &two_segments), []);
         assert_eq!(oversized(&[], &two_segments), []);
         assert_eq!(oversized(&[1], &"a".repeat(160)), []);
+        // Each access profile counts by itself: the first can send the text
+        // here, and the second cannot.
+        assert_eq!(oversized_for(&[2, 1], &two_segments, true).len(), 1);
+        assert_eq!(oversized_for(&[1, 2], &two_segments, true), []);
     }
 
     #[test]
