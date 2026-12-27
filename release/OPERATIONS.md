@@ -1579,6 +1579,10 @@ at the exact source SHA; attestation cannot run until that job succeeds.
 That push run is short when a merge queue run already tested the same push: it
 verifies the queue run, links it in the `Changed paths` summary, and runs only
 what the queue leaves out. Otherwise it runs every selected job itself.
+The queue run can in turn leave out a job that a successful review run did at
+the exact pull request head it merges, when the difference between the two
+trees cannot affect that job. Its own `Changed paths` summary links that run. A
+successful push run therefore still stands for every selected job.
 Add `--wait-for-ci` only to wait locally before dispatch; this optional wait
 refreshes protected `main` again immediately before dispatch. `--wait` follows
 only that uniquely identified candidate run.

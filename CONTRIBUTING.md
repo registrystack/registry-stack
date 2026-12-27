@@ -164,7 +164,8 @@ request. Each remains a job of `RegistryStack CI` (`.github/workflows/ci.yml`),
 owned by the maintainers, runs in every nightly full sweep, and passed in that
 workflow's scheduled full sweep before it moved: on 2026-09-24 for platform
 assurance, the Linux release recipe and docs archives, and on 2026-09-27 for
-the heavy integration tier and the Casework review examples:
+the heavy integration tier and the Casework review examples. A pull request that
+edits one of these jobs in `ci.yml` runs that job in review, whatever its tier:
 
 - Platform fuzz smoke runs on the merge queue whenever the platform crates,
   a product file they read, the fuzz workspace or the root Rust inputs change,
@@ -219,11 +220,32 @@ of the pushed commit, built on the commit `main` left. When it finds one, the
 push runs only what the queue leaves out, today platform line coverage, plus the
 checks that run on every event. Its job summary links the queue run. Without
 such a run the push selects its work as before: after a direct push, after
-entries that merged together, or when GitHub does not list the runs. A green
-main push run therefore still means that the whole push was tested, which is
-what the release and Evidence development checks read. The shared Cargo caches
-are saved from `main`, so a dependency change reaches them with the nightly
-sweep.
+entries that merged together, or when GitHub does not list the runs.
+
+A merge queue run leaves out what a review run of the same change already
+proved, and a pull request run leaves out what its previous run proved.
+`Changed paths` publishes a `ci-selection` record of the tree each run tests,
+the work it does and the work it takes from an earlier run. A later run
+rebuilds that tree from its commits, compares it with its own tree and repeats
+every job, package or lane that the difference selects. The job summary links
+the runs and names what was left out. The rules are in
+`.github/scripts/ci_evidence.py`:
+
+- The merge queue uses only work that a successful run did itself at the exact
+  head commit it merges. It never uses work that run took from an earlier push,
+  because nobody approved the workflow of that push.
+- Records expire after seven days, so old results do not stand for advisories,
+  tools and images that have moved.
+- A missing or mismatching record, a changed target, a change to a shared input
+  or to the routing scripts, and every full sweep, manual run and main push
+  select their work as usual.
+
+A green main push run therefore still means that the whole push was tested,
+which is what the release and Evidence development checks read: each selected
+job passed in that run, in its merge queue run, or in a review run of the
+approved head on a tree whose difference cannot affect the job. The shared
+Cargo caches are saved from `main`, so a dependency change reaches them with the
+nightly sweep.
 
 Files under `products/platform/`, `products/render/` and `products/identity/`
 select the crates that read them, as `PRODUCT_FILE_READERS` in
@@ -238,7 +260,12 @@ yourself.
 Merge-queue checks and main pushes select affected work using the event's
 exact before/after commits, including every commit in a multi-commit push and both
 owners of a renamed path. Shared build and CI inputs still select the broad
-matrix. A `Cargo.lock` change without them selects the workspace packages that
+matrix. An edit of `ci.yml` selects the jobs it changes, the jobs that share
+their selector, the shared binaries they download or build, and the release
+tooling checks. It selects the broad matrix when it changes anything outside the
+jobs, removes a job, or changes `Changed paths` or a job that reports results. A
+job condition that `.github/scripts/ci_workflow.py` cannot read has the same
+effect. A `Cargo.lock` change without them selects the workspace packages that
 reach a changed locked package, and still selects the broad matrix when the
 lock cannot be parsed or compared, its format changes, a native, build-helper
 or git-sourced package changes, or the change reaches half the workspace or
