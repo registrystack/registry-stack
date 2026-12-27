@@ -76,6 +76,7 @@ class WorkflowReaderTest(unittest.TestCase):
                 "documents-contracts": {
                     "documents_contracts", "documents_postgres", "standalone_contracts",
                 },
+                "journey-binaries": {"acceptance_journeys", "journey_binaries"},
                 "messaging-postgres": {"messaging_contracts", "messaging_postgres"},
                 "release-tool": {"release_tool"} | baseline,
                 "rust-policy": {"release_tool", "rust_policy"},
