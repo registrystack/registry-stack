@@ -57,16 +57,16 @@
               },
               "type": "object"
             },
-            "kind": {
-              "const": "render",
-              "type": "string"
-            },
             "packageDigest": {
               "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "const": "render",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "packageDigest",
             "data"
           ],
@@ -91,16 +91,16 @@
                 }
               ]
             },
-            "kind": {
-              "const": "store",
-              "type": "string"
-            },
             "policy": {
               "$ref": "#/$defs/DeliveryPolicy"
+            },
+            "type": {
+              "const": "store",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "policy",
             "custodian",
             "contentRole"
@@ -126,16 +126,16 @@
                 }
               ]
             },
-            "kind": {
-              "const": "grant",
-              "type": "string"
-            },
             "policy": {
               "$ref": "#/$defs/DeliveryPolicy"
+            },
+            "type": {
+              "const": "grant",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "policy",
             "custodian",
             "directory"
@@ -170,16 +170,16 @@
             "directory": {
               "$ref": "#/$defs/DeliveryDirectory"
             },
-            "kind": {
-              "const": "message",
-              "type": "string"
-            },
             "transport": {
               "$ref": "#/$defs/DeliveryChannel"
+            },
+            "type": {
+              "const": "message",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "transport",
             "directory",
             "data"
@@ -1207,13 +1207,13 @@
               "type": "array",
               "uniqueItems": true
             },
-            "kind": {
+            "type": {
               "const": "batch",
               "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "ids"
           ],
           "type": "object"
@@ -1234,17 +1234,17 @@
               },
               "type": "object"
             },
-            "kind": {
-              "const": "query",
-              "type": "string"
-            },
             "snapshot": {
               "description": "When true every continuation must belong to one retained snapshot.",
               "type": "boolean"
+            },
+            "type": {
+              "const": "query",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "snapshot",
             "equals"
           ],
@@ -1255,10 +1255,6 @@
           "properties": {
             "from": {
               "$ref": "#/$defs/ExternalId"
-            },
-            "kind": {
-              "const": "relationship",
-              "type": "string"
             },
             "path": {
               "$ref": "#/$defs/LocalId"
@@ -1271,10 +1267,14 @@
             },
             "sourceRoute": {
               "$ref": "#/$defs/LocalId"
+            },
+            "type": {
+              "const": "relationship",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "sourceRecordType",
             "sourceRoute",
             "path",
@@ -1603,10 +1603,6 @@
                 }
               ]
             },
-            "kind": {
-              "const": "current",
-              "type": "string"
-            },
             "proposalId": {
               "$ref": "#/$defs/ExternalId"
             },
@@ -1623,12 +1619,16 @@
             "state": {
               "$ref": "#/$defs/ExternalId"
             },
+            "type": {
+              "const": "current",
+              "type": "string"
+            },
             "version": {
               "$ref": "#/$defs/ExternalId"
             }
           },
           "required": [
-            "kind",
+            "type",
             "proposalId",
             "version",
             "state",
@@ -1655,10 +1655,6 @@
             "effect": {
               "$ref": "#/$defs/ExternalId"
             },
-            "kind": {
-              "const": "retained",
-              "type": "string"
-            },
             "proposalId": {
               "$ref": "#/$defs/ExternalId"
             },
@@ -1674,10 +1670,14 @@
             },
             "submissionVersion": {
               "$ref": "#/$defs/ExternalId"
+            },
+            "type": {
+              "const": "retained",
+              "type": "string"
             }
           },
           "required": [
-            "kind",
+            "type",
             "proposalId",
             "submissionVersion",
             "current",
@@ -1688,10 +1688,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "kind": {
-              "const": "for-target",
-              "type": "string"
-            },
             "maximumItems": {
               "format": "uint32",
               "maximum": 10000,
@@ -1725,12 +1721,16 @@
             "target": {
               "$ref": "#/$defs/ExternalId"
             },
+            "type": {
+              "const": "for-target",
+              "type": "string"
+            },
             "version": {
               "$ref": "#/$defs/ExternalId"
             }
           },
           "required": [
-            "kind",
+            "type",
             "target",
             "recordType",
             "reference",
