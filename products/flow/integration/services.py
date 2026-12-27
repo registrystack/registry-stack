@@ -123,17 +123,21 @@ class Owners:
             codes = re.findall(r"'code': '([a-z0-9._-]{1,90})'", str(error))
             raise RuntimeError(f"rstack dev {args[0]} failed {codes}") from None
 
-    def token(self, person):
-        if person not in self.roles:
-            [item] = self.dev("token", self.run, "--as", person)["credentials"]
+    def token(self, person, product=None):
+        if person in self.roles:  # A separately provisioned single-product identity.
+            return self.roles[person]
+        key = person, product
+        if key not in self.roles:
+            items = self.dev("token", self.run, "--as", person)["credentials"]
+            [item] = [c for c in items if product is None or c["product"] == product]
             path = Path(item["header_file"])
             if path.stat().st_mode & 0o077:
                 raise RuntimeError("expected a private credential file")
-            self.roles[person] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
-        return self.roles[person]
+            self.roles[key] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
+        return self.roles[key]
 
     def request(self, product, path, person=None, *, key=None, revision=None, headers=None, **options):
-        request = dict(self.token(person)) if person else {}
+        request = dict(self.token(person, product)) if person else {}
         request.update(headers or {})
         if key:
             request["Idempotency-Key"] = key
