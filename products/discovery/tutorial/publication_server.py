@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,7 +42,16 @@ def main() -> None:
     PublicationHandler.descriptions = {
         "/evidence.jsonld": (args.descriptions / "evidence.jsonld").read_bytes(),
     }
-    server = ThreadingHTTPServer((args.address, args.port), PublicationHandler)
+    try:
+        server = ThreadingHTTPServer((args.address, args.port), PublicationHandler)
+    except OSError as error:
+        message = f"cannot listen on {args.address} port {args.port}: {error.strerror}."
+        if error.errno == errno.EADDRINUSE:
+            message += (
+                " Stop the program that uses the port. Or choose another one with --port,"
+                " and write the same port in catalogUrl in origins.yaml."
+            )
+        parser.exit(1, f"{message}\n")
     server.serve_forever()
 
 

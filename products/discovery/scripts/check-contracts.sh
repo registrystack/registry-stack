@@ -10,6 +10,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/validate_contract_artifacts.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/validate_profile_rdf.py" --check
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$script_dir/test_contract_artifacts.py"
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$script_dir/test_profile_rdf.py"
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$script_dir/test_publication_server.py"
 command -v uv >/dev/null || {
   echo "uv is required to install the locked Discovery standards-oracle environment" >&2
   exit 1
