@@ -58,6 +58,11 @@ fn failed_call_returns_the_verified_receipt_substitution() {
     assert_eq!(d["mapping"]["complete"], true);
     assert_eq!(d["mapping"]["process"], "permit_issue");
     assert_eq!(d["mapping"]["input"], "approval");
+    let expected = &d["mapping"]["expected"];
+    assert_eq!(expected["type"], "reference");
+    assert_eq!(expected["origin"]["field"], "receipt");
+    assert_eq!(expected["origin"]["settings"]["policy"], "street_event");
+    assert_eq!(expected["on"], json!(["approved"]));
     assert_eq!(d["source"]["line"], 45);
     assert_eq!(r["projectStatus"], "invalid");
     assert_eq!(r["simulation"]["run"], 0);
