@@ -11,10 +11,20 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-# napi-rs generates unsafe Node-API registration glue outside this crate's
-# authored source. The workspace-wide `unsafe_code = "forbid"` lint would
-# reject that generated glue, so this crate denies unsafe code directly in
-# `src/lib.rs` instead of inheriting the workspace lint table.
+# napi-rs and its macros generate unsafe registration code, so this crate cannot
+# inherit `unsafe_code = "forbid"`. Every other lint is the workspace's, which
+# `.github/scripts/check_crate_lints.py` checks.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+ignore_without_reason = "warn"
+iter_over_hash_type = "warn"
+mem_forget = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
 
 [dependencies]
 napi.workspace = true

@@ -133,8 +133,24 @@ license = "Apache-2.0"
 description = "RegistryStack source workspace."
 repository = "https://github.com/registrystack/registry-stack"
 
+# A crate takes these with `[lints] workspace = true`, and
+# `.github/scripts/check_crate_lints.py` refuses a crate that does not. CI turns
+# every warning into an error.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+ignore_without_reason = "warn"
+# A hash map has a new order in each process, and so does everything written
+# from it. Use a BTreeMap, or sort first.
+iter_over_hash_type = "warn"
+# `forget` skips `Drop`, which left containers and directories behind.
+mem_forget = "warn"
+todo = "warn"
+unimplemented = "warn"
+# A bare `.ok();` drops a failure without a trace.
+unused_result_ok = "warn"
 
 [workspace.dependencies]
 registry-cli-api = { path = "crates/registry-cli-api", version = "0.63.0" }

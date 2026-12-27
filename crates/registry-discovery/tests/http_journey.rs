@@ -185,7 +185,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let inputs = StartupInputs::load(&runtime, PRODUCTION).unwrap();
     let service = tokio::spawn(inputs.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let mut stream = tokio::time::timeout(Duration::from_secs(60), async {
         loop {

@@ -9496,7 +9496,7 @@ async fn retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_j
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let reader = f.token("operator", "operator", "coordinator:operate");
     let operator = f.token("operator-a", "operator-a", "coordinator:operate");
@@ -9696,7 +9696,7 @@ async fn retry_confirmation_never_reschedules_a_step_the_run_advanced_to() {
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let operator = f.token("operator-a", "operator-a", "coordinator:operate");
     let input = json!({
@@ -10502,7 +10502,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let input = json!({
         "applicationId": "00000000-0000-4000-8000-000000000001",

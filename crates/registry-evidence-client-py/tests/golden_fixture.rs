@@ -269,7 +269,7 @@ fn write_pretty<T: serde::Serialize>(path: &Path, value: &T) {
 /// used once and discarded here. Not run by the ordinary suite; see the
 /// module doc comment for the exact command.
 #[tokio::test]
-#[ignore]
+#[ignore = "rewrites the committed fixture files"]
 async fn regenerate_golden_fixture() {
     let signer = fixture_signer();
 

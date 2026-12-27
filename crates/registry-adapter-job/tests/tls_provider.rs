@@ -28,6 +28,10 @@ fn broker_provider_policy_is_independent_of_client_construction_order() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the probe installs the provider an earlier client would"
+)]
 fn provider_process_probe() {
     let Ok(mode) = std::env::var(PROBE) else {
         return;

@@ -7078,7 +7078,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
         runtime,
         registry_scheduling::config::DEFAULT_POSTURE,
         async {
-            stopped.await.ok();
+            let _ = stopped.await;
         },
     ));
     let client = registry_platform_httputil::reqwest_client();
@@ -7255,7 +7255,7 @@ async fn a_package_replaced_after_the_load_does_not_change_what_is_served() {
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let service = tokio::spawn(inputs.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let client = registry_platform_httputil::reqwest_client();
     let answer = tokio::time::timeout(Duration::from_secs(30), async {
@@ -7399,7 +7399,7 @@ impl Served {
         let task = tokio::spawn(
             inputs
                 .serve_until(async {
-                    stopped.await.ok();
+                    let _ = stopped.await;
                 })
                 .with_subscriber(log.subscriber()),
         );

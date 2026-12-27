@@ -1052,7 +1052,7 @@ fn serve(
     }
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let service = inputs.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     });
     (
         stop,

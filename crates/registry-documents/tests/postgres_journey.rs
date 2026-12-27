@@ -226,7 +226,7 @@ async fn a_rendered_document_reaches_a_named_recipient_and_outlives_its_share() 
     let base = url::Url::parse(&format!("http://{}/v1/", prepared.local_addr().unwrap())).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(prepared.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let client = Client {
         http: registry_platform_httputil::reqwest_client(),

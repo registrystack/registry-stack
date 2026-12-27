@@ -594,10 +594,7 @@ mod tests {
     #[test]
     fn debug_output_carries_no_connection_details() {
         let client = TransitDataKeyClient {
-            client: {
-                crate::tls::install_default_provider().expect("the TLS provider installs");
-                reqwest::Client::new()
-            },
+            client: build_transit_client(std::path::Path::new(SOCKET)).expect("the client builds"),
             metadata_url: String::new(),
             datakey_url: String::new(),
             decrypt_url: String::new(),

@@ -304,7 +304,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     )
     .unwrap();
     let service = tokio::spawn(inputs.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let client = registry_platform_httputil::reqwest_client();
     let health = format!(

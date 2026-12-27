@@ -1328,7 +1328,7 @@ mod tests {
             JoinSet::new(),
             stops,
             async {
-                stopped.await.ok();
+                let _ = stopped.await;
             },
             SHUTDOWN_GRACE,
         ));

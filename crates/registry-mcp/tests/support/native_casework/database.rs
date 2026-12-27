@@ -15,6 +15,8 @@ pub struct NativeDatabases {
     pub breg_live_migration: String,
     pub breg_live_runtime: String,
     pub casework: String,
+    /// `finish` removed everything, so `Drop` has nothing left to do.
+    finished: bool,
 }
 
 /// Drops the policy roles `bregctl provision` granted to the runtime role.
@@ -134,6 +136,7 @@ impl NativeDatabases {
             breg_live_migration: breg_urls[1][0].clone(),
             breg_live_runtime: breg_urls[1][1].clone(),
             casework,
+            finished: false,
         };
         result.write_secrets(secret_root);
         result
@@ -178,16 +181,19 @@ impl NativeDatabases {
         Ok(())
     }
 
-    pub async fn finish(self) {
+    pub async fn finish(mut self) {
         self.cleanup()
             .await
             .expect("remove only fixture-owned PostgreSQL objects");
-        std::mem::forget(self);
+        self.finished = true;
     }
 }
 
 impl Drop for NativeDatabases {
     fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
         let admin_url = self.admin_url.clone();
         let databases = self.breg_databases.clone();
         let roles = self.breg_roles.clone();

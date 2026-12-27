@@ -1134,15 +1134,15 @@ fn validate_verifier_profile(
         return Err(AuthenticationConfigError::InvalidVerifierProfile);
     }
     if let Some(scope_map) = &config.scope_map {
-        for (source, mapped) in scope_map {
-            if !valid_scope_value(source)
-                || mapped.is_empty()
-                || mapped.len() > MAX_SCOPE_VALUES
-                || mapped.iter().any(|scope| !valid_scope_value(scope))
-                || mapped.iter().collect::<BTreeSet<_>>().len() != mapped.len()
-            {
-                return Err(AuthenticationConfigError::InvalidVerifierProfile);
-            }
+        let valid = scope_map.iter().all(|(source, mapped)| {
+            valid_scope_value(source)
+                && !mapped.is_empty()
+                && mapped.len() <= MAX_SCOPE_VALUES
+                && mapped.iter().all(|scope| valid_scope_value(scope))
+                && mapped.iter().collect::<BTreeSet<_>>().len() == mapped.len()
+        });
+        if !valid {
+            return Err(AuthenticationConfigError::InvalidVerifierProfile);
         }
     }
     Ok(())

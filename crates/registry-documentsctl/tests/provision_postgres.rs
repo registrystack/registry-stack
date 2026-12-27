@@ -280,7 +280,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     let address = prepared.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(prepared.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let response = tokio::task::spawn_blocking(move || {
         use std::io::{Read as _, Write as _};

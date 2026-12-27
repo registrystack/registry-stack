@@ -55,6 +55,10 @@ pub struct TlsProviderConflict;
 /// [`TlsProviderConflict`] when a different provider is already installed:
 /// the process would otherwise negotiate with key exchange groups or cipher
 /// suites this crate did not choose.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that installs the provider"
+)]
 pub fn install_default_provider() -> Result<(), TlsProviderConflict> {
     let expected = build();
     if let Some(installed) = CryptoProvider::get_default() {

@@ -15,6 +15,15 @@ readme = "README.md"
 # that FFI boundary; the workspace-wide forbid cannot express such a scope.
 unsafe_code = "deny"
 
+[lints.clippy]
+dbg_macro = "warn"
+ignore_without_reason = "warn"
+iter_over_hash_type = "warn"
+mem_forget = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+
 [features]
 default = []
 fixture = []

@@ -2826,7 +2826,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     let server = tokio::spawn(registry_breg::startup::serve_until_shutdown(
         prepared,
         async move {
-            stopped.await.ok();
+            let _ = stopped.await;
             Ok(())
         },
     ));

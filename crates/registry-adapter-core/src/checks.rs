@@ -6130,7 +6130,7 @@ fn linear_resume_checks(
             "Use the Idempotency-Key header as the outer idempotentConsumer expression.",
         ));
     }
-    let mut declared: HashMap<String, String> = HashMap::new();
+    let mut declared: BTreeMap<String, String> = BTreeMap::new();
     let mut used: HashSet<String> = HashSet::new();
     let last = consumer.steps.len().saturating_sub(1);
     for (step_index, step) in consumer.steps.iter().enumerate() {
