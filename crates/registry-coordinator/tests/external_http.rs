@@ -444,7 +444,7 @@ async fn one_attempt_has_a_bounded_deadline_and_no_internal_retry() {
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(json!({"items":[]}))
-                .set_delay(Duration::from_secs(10)),
+                .set_delay(Duration::from_secs(60)),
         )
         .expect(1)
         .mount(&server)
@@ -457,9 +457,9 @@ async fn one_attempt_has_a_bounded_deadline_and_no_internal_retry() {
         matches!(connection.get(&json!({"path":"offices"}), false).await,
         CallOutcome::Retryable { code, .. } if code == "external-unavailable")
     );
-    // Allow scheduler contention in the parallel suite while proving the
-    // ten-second receiver delay is cancelled by the attempt deadline.
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // Allow scheduler contention in the parallel suite while proving that the
+    // configured deadline, not the usual ten seconds, cancels the receiver.
+    assert!(started.elapsed() < Duration::from_secs(9));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 

@@ -139,10 +139,10 @@ fn held_start_reference() -> String {
 
 impl Site {
     /// Serve the metrics of every file that is written from now on.
-    fn metrics(&mut self) -> String {
-        let address = format!("127.0.0.1:{}", next_service_port());
-        self.f.doc["deployment"]["metricsListener"] = json!({"bind": address});
-        format!("http://{address}")
+    fn metrics(&mut self) -> ReservedPort {
+        let port = ReservedPort::new();
+        self.f.doc["deployment"]["metricsListener"] = json!({"bind": port.address()});
+        port
     }
 
     /// Wait until `count` sessions of the service wait for a lock.
@@ -245,7 +245,7 @@ impl Site {
 struct Due {
     site: Site,
     file: File,
-    metrics: String,
+    metrics: ReservedPort,
     step: Uuid,
     retry: Uuid,
     timer: Uuid,
@@ -282,8 +282,7 @@ impl Due {
         )
         .await;
         assert_eq!(status, 200, "{body}");
-        router.abort();
-        let _ = router.await;
+        router.stop().await;
         // Its attempt ended before a request was saved. The test of a repeated
         // read has the attempt that ended after it.
         site.sql(&format!(
@@ -332,7 +331,7 @@ async fn a_held_start_places_the_restore_hold_and_nothing_due_goes_out() {
 
     let held = Held::serving(&due.file).await;
     assert_eq!(site.holds().await, json!([true, true]));
-    let metrics = scrape_metrics(&site.http, &due.metrics).await;
+    let metrics = scrape_metrics(&site.http, &due.metrics.origin()).await;
     for series in [
         "coordinator_sending_held 1",
         "coordinator_hold_active{hold=\"restore\"} 1",
@@ -824,7 +823,7 @@ async fn only_a_held_start_places_the_hold() {
         let again = Process::serving(&file, options).await;
         assert!(!again.seen.iter().any(|line| line.contains(HOLD)));
         let gauge = format!("coordinator_sending_held {sends_nothing}");
-        let metrics = scrape_metrics(&site.http, &metrics).await;
+        let metrics = scrape_metrics(&site.http, &metrics.origin()).await;
         assert!(metrics.lines().any(|line| line == gauge), "{metrics}");
         again.stop().await;
         assert_eq!(site.written().await, before, "{options:?}");

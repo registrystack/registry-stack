@@ -1629,8 +1629,11 @@ impl Store {
         self
     }
 
-    #[cfg(all(test, feature = "postgres-test"))]
-    pub(crate) fn with_attempt_timeouts(
+    /// Give a test's attempts the time that a stalled database can take. The
+    /// usual attempt pays for its database work out of the same ten seconds.
+    #[cfg(feature = "postgres-test")]
+    #[must_use]
+    pub fn with_attempt_timeouts(
         mut self,
         timeouts: impl Iterator<Item = (String, Duration)>,
     ) -> Self {

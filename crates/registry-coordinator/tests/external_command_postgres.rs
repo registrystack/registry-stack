@@ -16,8 +16,9 @@ use std::{
 use async_trait::async_trait;
 use registry_coordinator::{
     definition::Definition,
-    external_http::{ExternalHttpConfig, ExternalHttpConnection},
+    external_http::ExternalHttpConnection,
     protocol::{AdapterSet, CallOutcome, CallRequest, Operation},
+    runtime::ConnectionConfig,
     store::Store,
     worker::Worker,
 };
@@ -42,6 +43,32 @@ mod sent_record;
 const APPLICATION: &str = "application-body-canary";
 const TOKEN: &str = "synthetic-command-token-canary";
 const BINDING: &str = "external-command-binding";
+/// Long enough for a busy machine. Only the test of the timeout has less.
+const CALL: Duration = Duration::from_secs(30);
+
+/// The operator's connection to `base`, whose call may take `call`.
+fn connection(base: &str, call: Duration) -> ConnectionConfig {
+    serde_json::from_value(json!({
+        "type":"external-http",
+        "baseUrl":base, "paths":["bills/status"], "commandPath":"bills",
+        "responseSchema":{"type":"object"},
+        "attemptTimeoutMilliseconds":u64::try_from(call.as_millis()).unwrap(),
+        "authorization":{
+            "tokenEndpoint":"http://127.0.0.1:9999/token", "clientId":"bill-issuer",
+            "clientAssertionAudience":"http://127.0.0.1:9999",
+            "signingKeyRef":"secret:file/bill-issuer",
+            "resource":"https://payments.example.test", "scopes":["bills.create"]
+        }
+    }))
+    .unwrap()
+}
+
+/// The store as the runtime opens it: an attempt has room for the whole call.
+async fn connect(url: &str, namespace: &str) -> Arc<Store> {
+    let store = Store::connect(url, namespace).await.unwrap();
+    let connections = [("payments".to_owned(), connection("http://127.0.0.1", CALL))].into();
+    Arc::new(store.with_connections(&connections))
+}
 
 /// The runtime's command adapter, recording each frozen request id it is
 /// asked to send. It can stall once after the command is persisted, the
@@ -108,7 +135,7 @@ impl Harness {
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");
         let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
-        let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
+        let store = connect(&url, &namespace).await;
         store.migrate().await.unwrap();
         Self {
             _project: project,
@@ -123,19 +150,13 @@ impl Harness {
     /// The operator's connection: the destination, command path and
     /// credential come only from here.
     fn adapter(&self, base: &str, stall: bool) -> Arc<CommandAdapter> {
-        let mut config: ExternalHttpConfig = serde_json::from_value(json!({
-            "baseUrl":base, "paths":["bills/status"], "commandPath":"bills",
-            "responseSchema":{"type":"object"},
-            "authorization":{
-                "tokenEndpoint":"http://127.0.0.1:9999/token", "clientId":"bill-issuer",
-                "clientAssertionAudience":"http://127.0.0.1:9999",
-                "signingKeyRef":"secret:file/bill-issuer",
-                "resource":"https://payments.example.test", "scopes":["bills.create"]
-            }
-        }))
-        .unwrap();
-        // Use the full crate-private operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS budget.
-        config.attempt_timeout_milliseconds = 2_000.try_into().unwrap();
+        self.adapter_with(base, stall, CALL)
+    }
+
+    fn adapter_with(&self, base: &str, stall: bool, call: Duration) -> Arc<CommandAdapter> {
+        let ConnectionConfig::ExternalHttp(config) = connection(base, call) else {
+            unreachable!("the fixture connection is an external service");
+        };
         let tokens = Arc::new(StaticToken::new(TOKEN).unwrap());
         Arc::new(CommandAdapter {
             connection: ExternalHttpConnection::new(&config, Some(tokens)).unwrap(),
@@ -563,9 +584,10 @@ async fn a_timeout_holds_as_uncertain_and_never_claims_a_provider_failure() {
     let silent = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        std::future::pending::<()>().await;
     });
-    let adapters = h.adapter(&format!("http://{address}"), false);
+    let base = format!("http://{address}");
+    let adapters = h.adapter_with(&base, false, Duration::from_secs(2));
     let run = h.start().await;
     h.drain(&worker(&h.store, &adapters)).await;
 
@@ -596,7 +618,7 @@ async fn a_restart_between_persist_and_send_sends_the_prepared_command_once() {
     h.sql("UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'").await;
 
     // A restarted process cannot know whether the command left, so it holds.
-    let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+    let restarted = connect(&h.url, &h.namespace).await;
     let adapters = h.adapter(&base, false);
     let second = worker(&restarted, &adapters);
     h.drain(&second).await;

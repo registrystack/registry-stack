@@ -25,13 +25,14 @@ use axum::{
     response::Response,
     Router,
 };
+use registry_platform_testing::ReservedPort;
 use serde_json::json;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{
-    private_file, require_env, reserve_loopback_port, EphemeralRoot, LocalDistrictIssuer,
-    CASEWORK_PRODUCER_CLIENT, MESSAGING_AUDIENCE,
+    private_file, require_env, EphemeralRoot, LocalDistrictIssuer, CASEWORK_PRODUCER_CLIENT,
+    MESSAGING_AUDIENCE,
 };
 
 #[derive(Clone, Debug)]
@@ -100,6 +101,7 @@ pub struct NativeMessaging {
     schema: String,
     // Drop order: stop child process before dropping isolated schema and root.
     _process: ServiceProcess,
+    _port: ReservedPort,
     _owned_schema: OwnedMessagingSchema,
     _root: EphemeralRoot,
 }
@@ -222,8 +224,8 @@ impl NativeMessaging {
             private_file(&root.path().join(name), bytes);
         }
 
-        let reserved_port = reserve_loopback_port().await;
-        let address = reserved_port.addr();
+        let reserved_port = ReservedPort::new();
+        let address = reserved_port.address();
         let upstream_origin = format!("http://{address}");
         let runtime_config_path = root.path().join("messaging-runtime.yaml");
         private_file(
@@ -286,7 +288,6 @@ impl NativeMessaging {
             .append(true)
             .open(&service_log_path)
             .expect("open Messaging service log");
-        reserved_port.release();
         let mut process = ServiceProcess(
             Command::new(&service_binary)
                 .arg("--runtime-config")
@@ -361,6 +362,7 @@ impl NativeMessaging {
             database,
             schema,
             _process: process,
+            _port: reserved_port,
             _owned_schema: owned_schema,
             _root: root,
         }

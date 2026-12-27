@@ -11,11 +11,12 @@ use registry_coordinator::{
 };
 use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm};
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use std::{
     fs,
     io::Write as _,
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -42,8 +43,8 @@ async fn independent_enrollment_precedes_signed_two_role_acquisition() {
     private_dir(&office);
     let register = MockServer::start().await;
     let issuer = MockServer::start().await;
-    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = reservation.local_addr().unwrap();
+    let reservation = ReservedPort::new();
+    let addr = reservation.address();
     let origin = format!("http://{addr}/");
     let provider = Provider::package(
         root,
@@ -70,7 +71,6 @@ async fn independent_enrollment_precedes_signed_two_role_acquisition() {
     let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
     store.migrate().await.unwrap();
     let digest = config.binding_digest_for(&definition.workflow).unwrap();
-    drop(reservation);
     let _service = provider.start(addr);
     let mut releases = 0;
     for (case, candidate, expected) in [
@@ -507,8 +507,8 @@ async fn two_households_require_the_exact_checked_roster_even_when_both_contain_
     private_dir(&office);
     let register = MockServer::start().await;
     let issuer = MockServer::start().await;
-    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = reservation.local_addr().unwrap();
+    let reservation = ReservedPort::new();
+    let addr = reservation.address();
     let provider = Provider::package(
         root,
         "evidence/fixtures/household-membership",
@@ -543,7 +543,6 @@ async fn two_households_require_the_exact_checked_roster_even_when_both_contain_
     );
     store.migrate().await.unwrap();
     let digest = config.binding_digest_for(&definition.workflow).unwrap();
-    drop(reservation);
     let _service = provider.start(addr);
     let mut accesses = 0;
     let mut releases = 0;

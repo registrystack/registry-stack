@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use registry_platform_testing::TestAuthorizationServer;
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer};
 use serde_json::json;
 
 fn binary(variable: &str) -> PathBuf {
@@ -44,6 +44,7 @@ pub struct Messaging {
     pub admin: Arc<tokio_postgres::Client>,
     schema: String,
     child: Option<Child>,
+    _port: ReservedPort,
 }
 
 impl Messaging {
@@ -127,12 +128,12 @@ impl Messaging {
             &root.path().join("audit-key"),
             b"synthetic-audit-key-of-at-least-32-bytes",
         );
-        let (address, _reservation) = super::reserve_loopback_port();
+        let port = ReservedPort::new();
         let path = root.path().join("messaging-runtime.yaml");
         std::fs::write(&path, serde_norway::to_string(&json!({
             "apiVersion":"id.registrystack.org/formats/messaging/runtime/v1alpha1", "kind":"MessagingRuntimeConfig",
             "identity":{"databaseId":"coordinator-messaging"}, "package":{"root":package},
-            "listener":{"bind":address.to_string(), "tlsTermination":"development-loopback"},
+            "listener":{"bind":port.address().to_string(), "tlsTermination":"development-loopback"},
             "secretProviders":{"file":{"root":root.path()}},
             "database":{"runtimeUrlRef":"secret:file/database", "migrationUrlRef":"secret:file/database", "transport": "loopback-plaintext"},
             "authentication":{"oidc":{"issuers":{"main":{"issuer":issuer.issuer(), "audience":"urn:example:messaging",
@@ -164,10 +165,11 @@ impl Messaging {
             .unwrap();
         let mut service = Self {
             _root: root,
-            base_url: format!("http://{address}"),
+            base_url: port.origin(),
             admin: Arc::new(admin),
             schema,
             child: Some(child),
+            _port: port,
         };
         let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()

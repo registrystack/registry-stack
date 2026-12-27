@@ -98,7 +98,7 @@ async fn submit(
         support::private_file(&app.receipt, &serde_json::to_vec(&record).unwrap());
         if app.interrupt {
             app.committed.notify_one();
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
     }
     Json(body)
@@ -230,7 +230,7 @@ pub async fn suggest(
 
     let mut worker = Process::worker(&config);
     if interrupt {
-        tokio::time::timeout(Duration::from_secs(15), app.committed.notified())
+        tokio::time::timeout(Duration::from_secs(60), app.committed.notified())
             .await
             .expect("processor committed before the lost reply");
         worker.terminate();

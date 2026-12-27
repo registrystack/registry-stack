@@ -89,6 +89,10 @@ fn read_record(directory: &OwnedFd) -> Option<Record> {
 }
 
 /// Holds the project for one run. The system lets go of it when the run ends.
+///
+/// Closing the directory is not enough to let go of it earlier: a child that
+/// this process is starting holds a copy of every open descriptor until it runs
+/// its own program. An explicit unlock lets go of every copy.
 pub(crate) struct Lock {
     path: PathBuf,
     root: OwnedFd,
@@ -108,6 +112,15 @@ impl Lock {
             Err(_) => false,
         };
         Ok(Self { path, root, held })
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if self.held {
+            // Closing the directory right after this is the only other way.
+            let _ = flock(&self.root, FlockOperation::Unlock);
+        }
     }
 }
 
@@ -1461,6 +1474,18 @@ mod tests {
         let error = Promotion::start(lock).map(|_| ()).unwrap_err();
         assert_eq!(error.code, "coordinator.output.file-system");
         assert_eq!(tree(root), before);
+    }
+
+    /// The duplicate stands in for a child that this process is starting.
+    #[test]
+    fn a_dropped_lock_lets_go_of_the_project_a_starting_child_still_copies() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = Lock::project(directory.path()).unwrap();
+        assert!(first.held);
+        let copied = first.root.try_clone().unwrap();
+        drop(first);
+        Lock::project(directory.path()).map(drop).unwrap();
+        drop(copied);
     }
 
     #[test]

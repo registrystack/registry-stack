@@ -14,6 +14,7 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_testing::ReservedPort;
 use registry_scheduling_client::{
     BearerToken, SchedulingAuth, SchedulingClient, SchedulingClientConfig,
 };
@@ -68,6 +69,7 @@ pub struct Scheduling {
     signing_key: PrivateJwk,
     schema: String,
     child: Option<Child>,
+    _port: ReservedPort,
 }
 
 impl Scheduling {
@@ -158,7 +160,7 @@ impl Scheduling {
                 .to_string()
                 .as_bytes(),
         );
-        let (address, _reservation) = super::reserve_loopback_port();
+        let port = ReservedPort::new();
         let path = root.path().join("scheduling-runtime.yaml");
         let mut destinations = json!({"hooks":{
             "confirmed":{"url":format!("{relay_origin}/v1/events/scheduling-lifecycle/confirmed"),"hmacSha256KeyRef":"secret:file/confirmed-key","maximumAttempts":1},
@@ -187,7 +189,7 @@ impl Scheduling {
                 "kind":"SchedulingRuntimeConfig",
                 "identity":{"databaseId":format!("coordinator-scheduling-{}", uuid::Uuid::new_v4().simple())},
                 "package":{"root":package},
-                "listener":{"bind":address.to_string(),"tlsTermination":"development-loopback"},
+                "listener":{"bind":port.address().to_string(),"tlsTermination":"development-loopback"},
                 "secretProviders":{"file":{"root":root.path()}},
                 "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport": "loopback-plaintext"},
                 "authentication":{"oidc":{"readsScope":"scheduling:read","issuers":{"main":{
@@ -236,7 +238,7 @@ impl Scheduling {
             .stderr(Stdio::from(log))
             .spawn()
             .unwrap();
-        let base_url = format!("http://{address}");
+        let base_url = port.origin();
         let client = SchedulingClient::new(SchedulingClientConfig::new_without_peer_policy(
             base_url.parse().expect("Scheduling URL"),
         ))
@@ -249,6 +251,7 @@ impl Scheduling {
             signing_key,
             schema,
             child: Some(child),
+            _port: port,
         };
         let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()

@@ -12,7 +12,6 @@ pub mod services;
 
 use std::{
     collections::BTreeMap,
-    net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -315,35 +314,6 @@ pub fn require_distinct_databases() -> (String, String) {
         "COORDINATOR_TEST_DATABASE_URL and COORDINATOR_CASEWORK_TEST_DATABASE_URL must be distinct disposable databases"
     );
     (coordinator_db, casework_db)
-}
-
-/// Loopback TCP port reservation kept bound until immediately before the
-/// target child service spawns, preventing sibling parallel tests from
-/// stealing the ephemeral port during CLI package/plan/apply steps.
-pub struct ReservedLoopbackPort {
-    addr: SocketAddr,
-    listener: Option<tokio::net::TcpListener>,
-}
-
-impl ReservedLoopbackPort {
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    pub fn release(mut self) {
-        drop(self.listener.take());
-    }
-}
-
-pub async fn reserve_loopback_port() -> ReservedLoopbackPort {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve loopback port");
-    let addr = listener.local_addr().expect("read reserved loopback addr");
-    ReservedLoopbackPort {
-        addr,
-        listener: Some(listener),
-    }
 }
 
 /// Ephemeral directory removed on normal exit and retained on panic so logs

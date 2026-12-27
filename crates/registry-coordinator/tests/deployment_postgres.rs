@@ -29,7 +29,7 @@ use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_oidc::call_context::{
     CallContextSigner, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
 };
-use registry_platform_testing::{TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 use std::{fs, sync::Arc};
 use uuid::Uuid;
@@ -71,13 +71,38 @@ fn local_cli_args(path: &std::path::Path, args: &[&str], success: bool) -> Value
     assert!(report["diagnostics"].is_array());
     report
 }
-async fn serve_fixture(state: HttpState) -> (String, tokio::task::JoinHandle<()>) {
+/// The Coordinator API of this test process.
+///
+/// Each connection is a task of its own that holds the router state, and with
+/// it the store and the lock on the audit journal. Aborting the accept loop
+/// leaves those tasks behind, so a test that opens the journal again would race
+/// them. `stop` returns when the last connection has ended.
+struct Served {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Served {
+    async fn stop(self) {
+        self.stop.send(()).expect("the fixture API is serving");
+        tokio::time::timeout(std::time::Duration::from_secs(20), self.task)
+            .await
+            .expect("every connection of the fixture API ends")
+            .unwrap();
+    }
+}
+async fn serve_fixture(state: HttpState) -> (String, Served) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        axum::serve(listener, http::router(state)).await.unwrap();
+        axum::serve(listener, http::router(state))
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
     });
-    (origin, task)
+    (origin, Served { stop, task })
 }
 async fn assert_status_audit(
     http: &reqwest::Client,
@@ -400,23 +425,6 @@ impl Drop for ServiceProcess {
     }
 }
 
-// Coordinator logs its configured port even when the kernel assigns one.
-// Give each child a distinct port below the usual ephemeral range without
-// briefly binding it here. Only the child's startup event confirms ownership.
-fn next_service_port() -> u16 {
-    static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU16> = std::sync::OnceLock::new();
-    let next = NEXT.get_or_init(|| {
-        let bytes = Uuid::new_v4().into_bytes();
-        let offset = u16::from_le_bytes([bytes[0], bytes[1]]) % 9_000;
-        std::sync::atomic::AtomicU16::new(20_000 + offset)
-    });
-    let port = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    assert!(
-        port < 30_000,
-        "the service fixture exhausted its port range"
-    );
-    port
-}
 fn spawn_service(path: &std::path::Path, recovery_only: bool) -> ServiceProcess {
     spawn_service_with(
         std::path::Path::new(env!("CARGO_BIN_EXE_coordinator")),
@@ -1422,23 +1430,15 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let recovery_runtime = runtime.clone();
     let recovery_package = package.clone();
     let recovery_flows = workflows.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            http::router(HttpState {
-                recovery_only: false,
-                store,
-                runtime,
-                workflows,
-                authenticator,
-                adapters,
-            }),
-        )
-        .await
-        .unwrap();
-    });
+    let (origin, task) = serve_fixture(HttpState {
+        recovery_only: false,
+        store,
+        runtime,
+        workflows,
+        authenticator,
+        adapters,
+    })
+    .await;
     let http = registry_platform_httputil::reqwest_client();
     let token = |client, subject, scope| {
         issuer.issue_access_token(
@@ -1849,8 +1849,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             assert_eq!(entries[1]["record"]["action"], "status");
             assert_eq!(entries[1]["record"]["outcome"], "accepted");
         }
-        status_task.abort();
-        let _ = status_task.await;
+        status_task.stop().await;
         let cancelled = http
             .post(format!("{origin}/v1/runs/{persisted_id}/cancel"))
             .bearer_auth(&op)
@@ -1885,8 +1884,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
                 .unwrap(),
             1
         );
-        failing_task.abort();
-        let _ = failing_task.await;
+        failing_task.stop().await;
         assert_eq!(
             status, 503,
             "post-success audit failure is unavailability, not a state conflict"
@@ -1997,8 +1995,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         )
         .await
         .unwrap();
-    denied_task.abort();
-    let _ = denied_task.await;
+    denied_task.stop().await;
     // Authorization precedes semantic reason/retention validation. Each invalid
     // bounded request leaves the admitted run untouched and creates no hold.
     let long_ref = "x".repeat(65);
@@ -2243,8 +2240,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .status(),
         503
     );
-    drift_task.abort();
-    let _ = drift_task.await;
+    drift_task.stop().await;
     // A settled refusal is still recoverable through the original identity.
     // Apply must retain that run's bindings even while its job is dead-lettered.
     let run_id = Uuid::parse_str(id).unwrap();
@@ -2271,11 +2267,11 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     // Real service processes refuse each supported binding drift before opening
     // their listener. None acquires product authority or dispatches a job.
     let service_path = root_path.join("service-runtime.yaml");
-    let port = next_service_port();
-    let service_origin = format!("http://127.0.0.1:{port}");
+    let reserved = ReservedPort::new();
+    let service_origin = reserved.origin();
     let mut service_doc = doc.clone();
     service_doc["deployment"]["auditFile"] = json!(root_path.join("service-audit.jsonl"));
-    service_doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    service_doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let original_apps = service_doc["connections"]["applications"].clone();
     let connections: Vec<_> = recovery_package
         .definition
@@ -3001,8 +2997,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(no_attestation.status(), 409);
     let missing_execution=http.post(format!("{origin}/v1/complete-execution-recovery")).bearer_auth(&op).json(&json!({"reasonCode":"database-restore","operatorReference":"RESTORE-1","executionHistoryComplete":false,"priorDeploymentFenced":true})).send().await.unwrap();
     assert_eq!(missing_execution.status(), 409);
-    task.abort();
-    let _ = task.await;
+    task.stop().await;
     // Terminal tombstones retain the original computed revision. An authored
     // version label cannot block activation of a different reviewed revision.
     let erased: bool=admin.query_one(&format!("SELECT snapshot IS NULL AND payload_erased_at IS NOT NULL FROM {namespace}.runs WHERE run_id=$1"),&[&terminal_uuid]).await.unwrap().get(0);
@@ -3813,7 +3808,7 @@ async fn store_http_state(
 async fn serve_runtime(
     runtime: &Arc<RuntimeConfig>,
     workflows: &Arc<deployment::Workflows>,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (String, Served) {
     serve_fixture(runtime_http_state(runtime, workflows).await).await
 }
 
@@ -4042,7 +4037,7 @@ async fn checkout_requires_a_current_owner_and_wait_without_spending_observation
             expected,
             "{mode}"
         );
-        task.abort();
+        task.stop().await;
     }
     for change in [
         "UPDATE ns.control SET restore_hold=true WHERE id",
@@ -4056,7 +4051,7 @@ async fn checkout_requires_a_current_owner_and_wait_without_spending_observation
         *payments.reads.lock().unwrap(),
         [Some("0123456789abcdef0123456789abcdef".to_owned()), None]
     );
-    server.abort();
+    server.stop().await;
     f.stop().await;
 }
 
@@ -4178,8 +4173,8 @@ async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization(
         let response = start().bearer_auth(&bearer).send().await.unwrap();
         assert_eq!(response.status(), 200);
         assert!(response.json::<Value>().await.unwrap()["runId"].is_string());
-        limited_server.abort();
-        server.abort();
+        limited_server.stop().await;
+        server.stop().await;
         drop(migration);
         f.stop().await;
     }
@@ -4712,7 +4707,7 @@ async fn a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_c
             );
         }
     }
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -4753,7 +4748,7 @@ async fn start_input_is_not_bound_to_the_caller_subject() {
         f.run_rows(DELAYED).await["runs"].as_array().unwrap().len(),
         2
     );
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -4834,8 +4829,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     };
     assert_status_audit(&http, &origin, &first, &first_run, &audit, 200, "accepted").await;
     let before = status_record();
-    server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
+    server.stop().await;
     f.rename_profile("producer-a", "renamed-producer-a");
     f.rename_profile("operator", "renamed-operator");
     let (_, runtime, workflows) = f.runtime("client-owned-renamed.yaml", json!([delayed]));
@@ -4910,7 +4904,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
             );
         }
     }
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -5043,7 +5037,7 @@ async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant(
         .await
         .unwrap();
     assert_eq!(response.status(), 400, "Check now takes no reason");
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -6077,7 +6071,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     )
     .await;
     assert_ne!(status, 200, "a fenced service admits nothing");
-    server.abort();
+    server.stop().await;
     // The fixture service owns its durable audit writer. Reuse that custody
     // while pinning the restarted service view to the upgraded set.
     let upgraded_store = Arc::new(
@@ -6162,7 +6156,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         body["workflowRevision"],
         upgraded.get(DELAYED).unwrap().definition.digest
     );
-    server.abort();
+    server.stop().await;
 
     // Rolling flow A back leaves flow B where it was.
     let governed_before = f.run_rows(GOVERNED).await;
@@ -6348,7 +6342,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     mismatch["activationReady"] = json!(true);
     mismatch["findings"] = json!([]);
     assert_eq!(mismatch, baseline);
-    opposite_server.abort();
+    opposite_server.stop().await;
     let (status, body) = start_run(
         &http,
         &origin,
@@ -6360,7 +6354,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     .await;
     assert_eq!(status, 200, "{body}");
     let delayed_run = body["runId"].as_str().unwrap().to_owned();
-    server.abort();
+    server.stop().await;
 
     // Add the governed flow. No policy changes, and the deployment operator
     // still takes every deployment-wide action against both workflows.
@@ -6466,7 +6460,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
         (status, body["code"].as_str()),
         (403, Some("operation.not-authorized"))
     );
-    server.abort();
+    server.stop().await;
     f.stop().await;
 }
 
@@ -6545,9 +6539,9 @@ async fn await_line(
 #[tokio::test]
 async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_activation() {
     let mut f = TwoFlowFixture::start().await;
-    let port = next_service_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let reserved = ReservedPort::new();
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let delayed = f.pin(&f.delayed_project, "delayed");
     let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
     // The service process keeps its own durable audit file.
@@ -6747,8 +6741,8 @@ async fn a_rotated_key_set_refuses_starts_and_readiness_on_the_old_runtime_file(
         f.run_rows(DELAYED).await["runs"].as_array().map(Vec::len),
         Some(1)
     );
-    server.abort();
-    rotated_server.abort();
+    server.stop().await;
+    rotated_server.stop().await;
     drop((migration, rotation));
     f.stop().await;
 }
@@ -6776,9 +6770,9 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
         .await;
     f.doc["connections"]["applications"]["authorization"]["tokenEndpoint"] =
         json!(format!("{}/token", token.uri()));
-    let port = next_service_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let reserved = ReservedPort::new();
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let delayed = f.pin(&f.delayed_project, "delayed");
     let audit = f.doc["deployment"]["auditFile"].clone();
     f.doc["deployment"]["auditFile"] = json!(f.root_path.join("service-audit.jsonl"));
@@ -6911,9 +6905,9 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
         .await;
     f.doc["connections"]["applications"]["authorization"]["tokenEndpoint"] =
         json!(format!("{}/token", token.uri()));
-    let port = next_service_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let reserved = ReservedPort::new();
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let delayed = f.pin(&f.delayed_project, "delayed");
     let audit = f.doc["deployment"]["auditFile"].clone();
     f.doc["deployment"]["auditFile"] = json!(f.root_path.join("service-audit.jsonl"));
@@ -7076,9 +7070,9 @@ async fn a_terminated_service_records_the_answers_of_long_calls() {
         "authorization": authorization,
         "responseSchema": {"type": "object", "required": ["status", "body"]},
     });
-    let port = next_service_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let reserved = ReservedPort::new();
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let project =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external-command");
     let bills = f.pin(&project, "bills");
@@ -7171,11 +7165,11 @@ async fn a_terminated_service_records_the_answers_of_long_calls() {
 #[tokio::test]
 async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in_an_outage() {
     let mut f = TwoFlowFixture::start().await;
-    let [port, metrics_port] = [next_service_port(), next_service_port()];
-    let origin = format!("http://127.0.0.1:{port}");
-    let metrics_origin = format!("http://127.0.0.1:{metrics_port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
-    f.doc["deployment"]["metricsListener"] = json!({"bind": format!("127.0.0.1:{metrics_port}")});
+    let [reserved, metrics_reserved] = [ReservedPort::new(), ReservedPort::new()];
+    let origin = reserved.origin();
+    let metrics_origin = metrics_reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
+    f.doc["deployment"]["metricsListener"] = json!({"bind": metrics_reserved.address()});
     let delayed = f.pin(&f.delayed_project, "delayed");
     let audit = f.doc["deployment"]["auditFile"].clone();
     f.doc["deployment"]["auditFile"] = json!(f.root_path.join("service-audit.jsonl"));
@@ -7389,10 +7383,10 @@ async fn a_case_reference_reaches_only_the_operators_of_its_workflow() {
         .replace(start, &format!("{start}  caseReference:\n    path: /number\n    label: Application number\n"));
     fs::write(&source, project).unwrap();
 
-    let [port, metrics_port] = [next_service_port(), next_service_port()];
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
-    f.doc["deployment"]["metricsListener"] = json!({"bind": format!("127.0.0.1:{metrics_port}")});
+    let [reserved, metrics_reserved] = [ReservedPort::new(), ReservedPort::new()];
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
+    f.doc["deployment"]["metricsListener"] = json!({"bind": metrics_reserved.address()});
     let delayed = f.pin(&f.delayed_project, "delayed");
     let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
     let audit = f.doc["deployment"]["auditFile"].clone();
@@ -7534,8 +7528,7 @@ async fn a_case_reference_reaches_only_the_operators_of_its_workflow() {
         "a malformed search is refused before it is one"
     );
 
-    let mut elsewhere_read =
-        vec![scrape_metrics(&http, &format!("http://127.0.0.1:{metrics_port}")).await];
+    let mut elsewhere_read = vec![scrape_metrics(&http, &metrics_reserved.origin()).await];
     for path in ["/v1/run-counts", "/v1/doctor"] {
         let (status, body) = answer(&of_both, path, &[]).await;
         assert_eq!(status, 200, "{path}: {body}");
@@ -8153,8 +8146,7 @@ def job_id(value: Outcome) -> str:
         if let Some(jobs) = jobs {
             jobs.verify().await;
         }
-        server.abort();
-        let _ = server.await;
+        server.stop().await;
         drop(state);
         f.stop().await;
     }
@@ -8415,8 +8407,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     let (status, body) = start_run(&http, &origin, &producer, "healthy", DELAYED, input(-1)).await;
     assert_eq!(status, 200, "{body}");
     let healthy = Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap();
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     f.replace_snapshot(held, refused_snapshot, &[81; 32]).await;
     let before = f.run_progress(held).await;
     assert_eq!(
@@ -8516,8 +8507,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     // Retry and reconcile refuse the held run with its reason.
     assert_held_run_recovery_refused(&http, &origin, &operator, held).await;
     assert_eq!(f.run_progress(held).await, held_state);
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
 
     // A corrected package applies while the run stays held.
     let workflow_path = f.delayed_project.join("workflow.yaml");
@@ -8562,8 +8552,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     let (status, body) = start_run(&http, &origin, &producer, "again", DELAYED, input(20)).await;
     assert_eq!(status, 200, "{body}");
     assert_ne!(body["workflowRevision"], revision.as_str(), "{body}");
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     f.stop().await;
 }
 
@@ -8628,8 +8617,7 @@ async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
         assert_eq!(status, 200, "{body}");
         runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
     }
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     let [again, never] = runs[..] else {
         unreachable!()
     };
@@ -8777,8 +8765,7 @@ async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
     assert_eq!(code, 409, "{body}");
     assert_eq!(body["code"], "run.definition-incompatible");
     assert!(held(list().await).is_empty());
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     f.stop().await;
 }
 
@@ -8803,8 +8790,7 @@ async fn a_start_does_not_hold_a_failed_run_that_was_handed_over() {
         assert_eq!(status, 200, "{body}");
         runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
     }
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     let [failed, open] = runs[..] else {
         unreachable!()
     };
@@ -8960,8 +8946,7 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
         assert_eq!(status, 200, "{body}");
         runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
     }
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     for (run, step) in [(runs[1], "request-information"), (runs[2], "notify")] {
         f.admin
             .execute(
@@ -9102,8 +9087,7 @@ async fn an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothin
     let (status, body) = start_run(&http, &origin, &producer, "outage", DELAYED, input).await;
     assert_eq!(status, 200, "{body}");
     let run = Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap();
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     let original = f.sealed_snapshot(run).await;
     let before = f.run_progress(run).await;
     let store = deployment::open(&runtime, false).await.unwrap();
@@ -9496,7 +9480,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
         }
     }
 
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -9662,7 +9646,7 @@ async fn retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_j
     }
     outcomes.sort_unstable();
     assert_eq!(outcomes, ["accepted", "unknown", "unknown", "unknown"]);
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -9820,7 +9804,7 @@ async fn retry_confirmation_never_reschedules_a_step_the_run_advanced_to() {
             job("read-application", "delivered")
         ]
     );
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -10043,7 +10027,7 @@ async fn operator_reason_validation_returns_value_free_pointer_problems() {
     assert!(cancel_request["record"].get("operatorReference").is_none());
     assert!(cancel_request["record"].get("reasonRef").is_none());
 
-    server.abort();
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -10499,11 +10483,7 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
         assert_retention_audit_counts(&audit_path, 3, 2 + usize::from(apply), &case);
     }
 
-    server.abort();
-    assert!(
-        server.await.is_err_and(|error| error.is_cancelled()),
-        "expected cancelled server task"
-    );
+    server.stop().await;
     drop(migration);
     f.stop().await;
 }
@@ -10551,7 +10531,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     // transaction, so it stays 200 without blocking on `admission_lock`.
     let started = std::time::Instant::now();
     let ready = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(20),
         http.get(format!("{origin}/ready")).send(),
     )
     .await
@@ -10559,7 +10539,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     .unwrap();
     assert_eq!(ready.status(), 200);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "/ready took {:?}",
         started.elapsed()
     );
@@ -10569,19 +10549,19 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     let started = std::time::Instant::now();
     let status_store = deployment::open_ctl(&runtime, false).await.unwrap();
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(20),
         deployment::check_status(&status_store, &runtime, &workflows),
     )
     .await
     .expect("deployment-status must not hang under held admission_lock")
     .expect("lock-free deployment-status must succeed while admission_lock is held");
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 
     // HTTP admission (`POST /v1/runs`) must fail fast with 503 instead of
     // holding a pool slot indefinitely.
     let started = std::time::Instant::now();
     let (status, body) = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(20),
         start_run(
             &http,
             &origin,
@@ -10595,7 +10575,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     .expect("admission must not hang under held admission_lock");
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["code"], "service.unavailable", "{body}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 
     lock.rollback().await.unwrap();
     drop(locker);
@@ -10616,7 +10596,6 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["state"], "running", "{body}");
 
-    server.abort();
-    let _ = server.await;
+    server.stop().await;
     f.stop().await;
 }

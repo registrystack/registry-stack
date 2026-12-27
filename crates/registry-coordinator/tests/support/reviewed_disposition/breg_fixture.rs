@@ -23,13 +23,14 @@ use registry_breg_client::{
     BRegRecordFormat, BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig,
     RegistryRecordSingleResponse, StaticToken,
 };
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::breg_service::drop_policy_roles;
 use crate::office_answer::{
-    coordinator::NativeCoordinator, private_file, reserve_loopback_port, LocalDistrictIssuer,
-    CASEWORK_PRODUCER_CLIENT, CASEWORK_PRODUCER_SUBJECT, EVENT_SIGNING_KEY,
+    coordinator::NativeCoordinator, private_file, LocalDistrictIssuer, CASEWORK_PRODUCER_CLIENT,
+    CASEWORK_PRODUCER_SUBJECT, EVENT_SIGNING_KEY,
 };
 
 pub const BREG_AUDIENCE: &str = "urn:coordinator:reviewed-disposition:breg";
@@ -176,6 +177,7 @@ pub struct DispositionBreg {
     databases: [String; 2],
     roles: [String; 2],
     child: Option<Child>,
+    port: ReservedPort,
     relay: EventRelay,
     relay_origin: String,
     relay_task: tokio::task::JoinHandle<()>,
@@ -222,6 +224,7 @@ impl DispositionBreg {
                 format!("disp_breg_run_{suffix}"),
             ],
             child: None,
+            port: ReservedPort::new(),
             relay,
             relay_origin,
             relay_task,
@@ -332,8 +335,7 @@ impl DispositionBreg {
         let empty_package = service.root.join("empty-package");
         std::fs::create_dir(&empty_package).expect("create empty rehearsal package dir");
 
-        let port = reserve_loopback_port().await;
-        let bind_address = port.addr();
+        let bind_address = service.port.address();
         let rehearsal = service.root.join("rehearsal.yaml");
         write_yaml(
             &rehearsal,
@@ -418,8 +420,6 @@ impl DispositionBreg {
             &service.root.join("apply.log"),
         );
 
-        port.release();
-
         let log_path = service.root.join("service.log");
         private_file(&log_path, b"");
         let log = std::fs::OpenOptions::new()
@@ -434,7 +434,7 @@ impl DispositionBreg {
             .spawn()
             .expect("spawn BReg runtime");
         service.child = Some(child);
-        service.base_url = format!("http://{bind_address}");
+        service.base_url = service.port.origin();
 
         let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()

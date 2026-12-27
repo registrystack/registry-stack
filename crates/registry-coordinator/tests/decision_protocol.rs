@@ -428,14 +428,14 @@ async fn status_refusal_timeout_redirect_and_response_bounds_never_trigger_hidde
         server.reset().await;
     }
     let mut cfg = config(&server.uri(), "system-one");
-    cfg.attempt_timeout_milliseconds = registry_platform_yaml::BoundedU64::new(800).unwrap();
+    cfg.attempt_timeout_milliseconds = registry_platform_yaml::BoundedU64::new(3_000).unwrap();
     let client = connection(&cfg);
     let prepared = client.prepare(&input).unwrap_or_else(|_| panic!("prepare"));
     Mock::given(method("POST"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(system_reply())
-                .set_delay(Duration::from_millis(2000)),
+                .set_delay(Duration::from_secs(60)),
         )
         .expect(1)
         .mount(&server)

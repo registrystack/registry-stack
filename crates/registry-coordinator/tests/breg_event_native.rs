@@ -14,6 +14,7 @@ use registry_breg_client::{
 };
 use registry_coordinator::{deployment, runtime::RuntimeConfig};
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -180,6 +181,7 @@ async fn start(config: &Path, origin: &str) -> Process {
 struct Coordinator {
     _process: Process,
     _owned: OwnedCoordinator,
+    _port: ReservedPort,
     root: std::path::PathBuf,
     origin: String,
 }
@@ -238,10 +240,8 @@ impl Coordinator {
             support::private_file(&root.join(format!("{trigger}-key")), &[*byte; 32]);
             keys[trigger] = json!({"hmacSha256KeyRef":format!("secret:file/{trigger}-key")});
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let origin = format!("http://{address}");
+        let port = ReservedPort::new();
+        let origin = port.origin();
         let mut runtime = support::config(&root, issuer, &breg.base_url, "http://127.0.0.1:1")
             .document()
             .unwrap();
@@ -255,7 +255,7 @@ impl Coordinator {
         runtime["deployment"] = json!({"databaseId":"native-event-proof","runtimeRole":role,
         "operatorProfiles":[],"recoveryProfiles":[],
         "workflows":{id:{"package":{"root":package,"expectedDigest":digest},"startingProfiles":[],"operatorProfiles":["application-reader"],"recoveryProfiles":[]}},
-        "listener":{"bind":address.to_string(),"tlsTermination":"loopback-plaintext"},
+        "listener":{"bind":port.address().to_string(),"tlsTermination":"loopback-plaintext"},
         "authentication":{"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:native-event","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},
             "accessProfiles":{"application-reader":{"actsAs":"operator","requesterClients":["application-reader"],"subjects":["coordinator-reader"],"requiredScopes":["coordinator:operate"]}}},
         "auditFile":root.join("audit/events.jsonl"),"auditKeyRef":"secret:file/audit-key","activeStateKey":1,"stateKeys":{"1":{"keyRef":"secret:file/state-key"}},"admissionKeyRef":"secret:file/admission-key"});
@@ -278,6 +278,7 @@ impl Coordinator {
         Self {
             _process: process,
             _owned: owned,
+            _port: port,
             root,
             origin,
         }
