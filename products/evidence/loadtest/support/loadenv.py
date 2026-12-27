@@ -16,7 +16,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import stat
 import subprocess
 import sys
@@ -98,16 +97,6 @@ def _require_root(root: Path) -> Path:
     if marker.read_text(encoding="ascii").strip() != MARKER:
         raise LoadtestError("load-test run directory has no matching ownership marker")
     return resolved
-
-
-def reserve_port() -> int:
-    """Return a free loopback port for the source mock."""
-    listener = socket.socket()
-    try:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
-    finally:
-        listener.close()
 
 
 def client_ids(count: int) -> list[str]:
@@ -550,7 +539,6 @@ def fresh_headers(root: Path, repository: Path) -> Path:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
-    commands.add_parser("port")
     clients = commands.add_parser("clients")
     clients.add_argument("--count", type=int, required=True)
     openapi = commands.add_parser("openapi")
@@ -585,9 +573,7 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     arguments = parser().parse_args()
     try:
-        if arguments.command == "port":
-            print(reserve_port())
-        elif arguments.command == "clients":
+        if arguments.command == "clients":
             print("\n".join(client_ids(arguments.count)))
         elif arguments.command == "openapi":
             render_openapi(arguments.template, arguments.port, arguments.out)

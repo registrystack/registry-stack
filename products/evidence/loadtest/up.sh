@@ -99,7 +99,9 @@ cleanup_failed_start() {
 }
 trap cleanup_failed_start EXIT
 
-mock_port=$(python3 "$support" port)
+# The port stays reserved for the source mock until this script ends.
+mock_address=$(python3 "$repository_root/products/breg/scripts/reserve_port.py" --for-process "$$")
+mock_port=${mock_address##*:}
 
 printf '%s\n' '== Preparing the synthetic adult-status project'
 python3 "$support" openapi --template "$tracked/source.openapi.yaml" --port "$mock_port" --out "$run_dir/source.openapi.yaml"

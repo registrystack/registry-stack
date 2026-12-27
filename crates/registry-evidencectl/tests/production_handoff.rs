@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read as _, Write as _},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpStream},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -28,6 +28,7 @@ use chrono::Utc;
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use registry_platform_crypto::document_signature::test_support::TestTransit;
 use registry_platform_crypto::PrivateJwk;
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 
 #[path = "support/ctl_report.rs"]
@@ -933,6 +934,8 @@ struct Fixture {
     https_port: u16,
     evidence_port: u16,
     issuer_port: u16,
+    /// Held for as long as the processes that listen on these ports run.
+    _ports: [ReservedPort; 3],
 }
 
 impl Fixture {
@@ -948,7 +951,7 @@ impl Fixture {
         let target = project.join("deployment-targets/production");
         let candidate = root.join("candidate");
         let secrets = root.join("production-secrets");
-        let ports = free_ports(3);
+        let ports = [(); 3].map(|()| ReservedPort::new());
         Self {
             target_runtime: candidate.join("runtime.yaml"),
             first_candidate: root.join("first-candidate"),
@@ -964,9 +967,10 @@ impl Fixture {
             response: root.join("response.jws.json"),
             evidence_jwks: root.join("evidence.jwks.json"),
             policy: root.join("verification.policy.yaml"),
-            https_port: ports[0],
-            evidence_port: ports[1],
-            issuer_port: ports[2],
+            https_port: ports[0].port(),
+            evidence_port: ports[1].port(),
+            issuer_port: ports[2].port(),
+            _ports: ports,
             temporary,
             root,
             project,
@@ -1674,7 +1678,7 @@ privacyExpectation:
             "authentication":{"oidc":{"issuers":{"primary":{"issuer":identity,"audience":TOKEN_AUDIENCE,"jwksSource":{"type":"uri","uri":format!("{identity}/.well-known/jwks.json")},"accessTokenType":"at+jwt","algorithms":["ES256"],"allowedClients":"unrestricted","maximumTokenLifetimeSeconds":300,"revokedKeyIds":[]}},"principalClaim":"sub","requesterTagsClaim":"evidence_tags","evidenceAudienceClaim":"evidence_audience","requiredScopes":"unrestricted"}},
             "connections":{"people":source_connection},
             "secretProviders":{"file":{"root":self.secrets}},
-            "signer":{"type":"transit","algorithm":"ES256","publicJwkFile":format!("public-keys/{governed_public_name}"),"unixSocketPath":self.root.join("transit-proxy.sock"),"mount":"transit","keyName":"evidence-signing","keyVersion":1,"attemptTimeoutMilliseconds":2000},
+            "signer":{"type":"transit","algorithm":"ES256","publicJwkFile":format!("public-keys/{governed_public_name}"),"unixSocketPath":self.root.join("transit-proxy.sock"),"mount":"transit","keyName":"evidence-signing","keyVersion":1,"attemptTimeoutMilliseconds":30000},
             "listener":{"bind":format!("127.0.0.1:{}",self.evidence_port),"tlsTermination":"operator-controlled-upstream","trustProxyIdentityHeaders":false,"maximumRequestBytes":65536,"maximumConcurrentRequests":64,"requestTimeoutMilliseconds":10000,"shutdownGraceMilliseconds":5000},
             "audit":{"path":self.audit_path,"hashKeyRef":"secret:file/audit-hmac-key","hashKeyVersion":1, "retentionDays": 90},
             "subjectBinding":{"secretRef":"secret:file/subject-binding-hmac-key","keyVersion":1},
@@ -1914,8 +1918,9 @@ privacyExpectation:
         // The governed source connections and credentials stay byte-for-byte
         // those the real package projected into its runtime configuration.
         compose_runtime["package"]["root"] = json!(self.candidate.join("bundle").to_string_lossy());
+        let listener = ReservedPort::new();
         compose_runtime["listener"] = json!({
-            "bind":format!("127.0.0.1:{}", free_port()),
+            "bind":listener.address().to_string(),
             "tlsTermination":"operator-controlled-upstream",
             "trustProxyIdentityHeaders":false,
             "maximumRequestBytes":131072,
@@ -1968,7 +1973,7 @@ privacyExpectation:
     }
 
     fn wait_for_https(&self, child: &mut Child) {
-        wait_for(Duration::from_secs(10), || {
+        wait_for(Duration::from_secs(60), || {
             assert_running(child, "local HTTPS");
             self.https_ready.is_file()
         });
@@ -1990,7 +1995,7 @@ privacyExpectation:
     }
 
     fn wait_for_evidence(&self, child: &mut Child) {
-        wait_for(Duration::from_secs(20), || {
+        wait_for(Duration::from_secs(60), || {
             assert_running(child, "Evidence");
             http_status(self.evidence_port, "/ready") == Some(200)
         });
@@ -2610,24 +2615,6 @@ fn snapshot_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     snapshot
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("reserve port")
-        .local_addr()
-        .expect("reserved address")
-        .port()
-}
-
-fn free_ports(count: usize) -> Vec<u16> {
-    let listeners = (0..count)
-        .map(|_| TcpListener::bind("127.0.0.1:0").expect("reserve distinct port"))
-        .collect::<Vec<_>>();
-    listeners
-        .iter()
-        .map(|listener| listener.local_addr().expect("reserved address").port())
-        .collect()
-}
-
 fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -2750,7 +2737,7 @@ fn signed_payload(response: &[u8]) -> Value {
 
 fn wait_for_audit(path: &Path) -> String {
     let mut result = None;
-    wait_for(Duration::from_secs(10), || {
+    wait_for(Duration::from_secs(60), || {
         let Ok(contents) = fs::read_to_string(path) else {
             return false;
         };

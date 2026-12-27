@@ -253,11 +253,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_list_is_unavailable() {
-        // A port nothing listens on: bind one, then release it.
-        let address = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a loopback port is free");
-        let url = Url::parse(&format!("http://{address}{LIST_PATH}")).expect("URL parses");
+        let closed = registry_platform_testing::RefusingPort::new();
+        let url = Url::parse(&format!("{}{LIST_PATH}", closed.origin())).expect("URL parses");
         assert_eq!(
             fetch(&hardened_client(), url, 1024).await,
             Err(StatusUnavailable::NotFetched)

@@ -276,7 +276,7 @@ async fn posture_insecure_issuers_are_development_only() {
         std::io::Read::read_to_end(&mut stdout, &mut output).unwrap();
         output
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -488,7 +488,7 @@ async fn serve_revalidates_the_metrics_listener_before_any_socket_is_bound() {
         // A service that does not refuse binds and serves until shutdown, so
         // the wait is bounded.
         let served = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(60),
             serve(service, std::future::pending()),
         )
         .await

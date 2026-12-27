@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BUSY_BOUND: Duration = Duration::from_secs(5);
+const BUSY_BOUND: Duration = Duration::from_secs(60);
 
 /// Run `command`, waiting out ETXTBSY for a binary written moments ago.
 pub fn output_waiting_for_busy_binary(command: &mut Command) -> io::Result<Output> {

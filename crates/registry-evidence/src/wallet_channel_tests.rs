@@ -794,7 +794,7 @@ async fn the_credential_age_bound_caps_the_assertion_validity() {
 async fn a_source_profile_request_reaches_only_the_source_channel() {
     let issuer = TrustedIssuer::generate();
     let fixture = WalletRuntime::start(&issuer, &Deployment::standard()).await;
-    mount_adult_source(&fixture.source, None).await;
+    mount_adult_source(&fixture.source).await;
     let http = fixture.http();
 
     let response = authorized(http.post("/v1/evidence"))
@@ -934,7 +934,7 @@ async fn a_batch_naming_one_session_twice_yields_no_assertion_from_the_repeat() 
 async fn a_source_profile_batch_reaches_only_the_source_channel() {
     let issuer = TrustedIssuer::generate();
     let fixture = WalletRuntime::start(&issuer, &Deployment::standard()).await;
-    mount_adult_source_expecting(&fixture.source, None, 2).await;
+    mount_adult_source_expecting(&fixture.source, 2).await;
     let http = fixture.http();
 
     let response = bearer(http.post("/v1/evidence/batch"))
@@ -1589,7 +1589,7 @@ async fn a_comparison_value_the_attribution_refuses_is_an_invalid_selector() {
     let fixture = WalletRuntime::start(&issuer, &deployment).await;
     let token = access_token(None);
 
-    mount_adult_source_expecting(&fixture.source, None, 1).await;
+    mount_adult_source_expecting(&fixture.source, 1).await;
     fixture
         .runtime
         .evaluate(

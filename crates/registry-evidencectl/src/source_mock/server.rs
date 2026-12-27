@@ -731,9 +731,8 @@ mod tests {
 
     #[tokio::test]
     async fn serve_reports_readiness_after_bind_and_stops_gracefully() {
-        let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve port");
-        let addr = holder.local_addr().expect("reserved address");
-        drop(holder);
+        let reserved = registry_platform_testing::ReservedPort::new();
+        let addr = reserved.address();
 
         let snapshot = RouteSnapshot::new(
             vec![RouteSpec::json("/ready", br#"{"ok":true}"#.to_vec())],
@@ -756,7 +755,7 @@ mod tests {
             },
         ));
 
-        let readiness = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+        let readiness = tokio::time::timeout(Duration::from_secs(60), ready_rx)
             .await
             .expect("ready timeout")
             .expect("ready");

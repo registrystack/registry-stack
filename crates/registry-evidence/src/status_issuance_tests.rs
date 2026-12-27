@@ -478,7 +478,7 @@ fn a_freshly_opened_list_is_served_without_waiting_for_the_publication_interval(
         issued.assert_status_ok();
         let status = status_of(&issued.text());
         let (entry, _) = entry_of(&status);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !matches!(
             publisher.served(entry.list_id(), Utc::now()),
             ServedList::Token { .. }

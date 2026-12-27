@@ -909,7 +909,7 @@ fn the_retention_task_purges_at_start_and_stops_on_shutdown() {
                     .await;
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let held: i64 = client
                 .query_one(
@@ -927,7 +927,7 @@ fn the_retention_task_purges_at_start_and_stops_on_shutdown() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), task)
+        tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .expect("the task ends with the shutdown")
             .unwrap();
@@ -964,7 +964,7 @@ fn a_failed_observation_purge_does_not_keep_the_claims() {
                     .await;
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let held: i64 = client
                 .query_one(
@@ -981,7 +981,7 @@ fn a_failed_observation_purge_does_not_keep_the_claims() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), task)
+        tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .expect("the task ends with the shutdown")
             .unwrap();

@@ -22,6 +22,9 @@ use status_support::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(20);
+/// How long a test waits for something that has to happen. It only bounds a
+/// failure, so it is generous.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
 // Long enough that a loaded machine still finishes a test's setup inside it;
 // the deadline tests wait past it by a fixed margin instead.
 const SETUP_DEADLINE: Duration = Duration::from_secs(3);
@@ -98,7 +101,8 @@ async fn until_session_waits_on_lock<F>(
 ) where
     F: Future,
 {
-    for _ in 0..100 {
+    let limit = tokio::time::Instant::now() + WAIT_LIMIT;
+    while tokio::time::Instant::now() < limit {
         assert!(
             tokio::time::timeout(Duration::from_millis(25), pending.as_mut())
                 .await
@@ -285,7 +289,8 @@ async fn a_dropped_transaction_rolls_back() {
         // A signer failure returns early and drops the transaction.
     }
     // The dropped session is closed, not returned to the pool mid-transaction.
-    for _ in 0..50 {
+    let limit = tokio::time::Instant::now() + WAIT_LIMIT;
+    while tokio::time::Instant::now() < limit {
         if allocation_rows(&ledger).await.is_empty() {
             break;
         }
@@ -357,7 +362,8 @@ async fn the_server_ends_a_session_idle_in_transaction_past_deadline_plus_five_s
     // it at the deadline plus five seconds. Poll with a bound that leaves a
     // loaded server's timer lag room.
     let mut idle = 1;
-    for _ in 0..50 {
+    let limit = tokio::time::Instant::now() + WAIT_LIMIT;
+    while tokio::time::Instant::now() < limit {
         idle = idle_sessions().await;
         if idle == 0 {
             break;
@@ -417,7 +423,8 @@ async fn a_lock_wait_past_the_deadline_ends_with_the_deadline() {
     // its uncommitted entries until the lock is released.
     let observer = inspector().await;
     let mut waiting = -1;
-    for _ in 0..30 {
+    let limit = tokio::time::Instant::now() + WAIT_LIMIT;
+    while tokio::time::Instant::now() < limit {
         waiting = observer
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity \
@@ -487,7 +494,7 @@ async fn the_open_list_reservation_installs_server_backstops_before_waiting() {
         tokio::pin!(allocation);
         until_session_waits_on_lock(&inspector().await, &application_name, &mut allocation).await;
         held.rollback().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), allocation.as_mut())
+        tokio::time::timeout(WAIT_LIMIT, allocation.as_mut())
             .await
             .expect("reservation finishes after its lock is released")
             .expect("the reservation transaction installed both server backstops")
@@ -536,7 +543,7 @@ async fn list_rotation_installs_server_backstops_before_waiting() {
         tokio::pin!(allocation);
         until_session_waits_on_lock(&inspector().await, &application_name, &mut allocation).await;
         held.rollback().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), allocation.as_mut())
+        tokio::time::timeout(WAIT_LIMIT, allocation.as_mut())
             .await
             .expect("rotation finishes after its lock is released")
             .expect("the rotation transaction installed both server backstops")

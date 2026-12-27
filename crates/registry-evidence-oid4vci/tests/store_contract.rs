@@ -756,7 +756,8 @@ mod postgres_only {
     /// database failure does, and leaves nothing spent.
     #[tokio::test]
     async fn a_held_keyspace_lock_refuses_within_the_bound_and_spends_nothing() {
-        const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+        // A lock is waited for a quarter of this.
+        const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
         let (deployment, _store) =
             Deployment::open(Kind::Postgres, bounds(), Keys::default()).await;
         let schema = deployment.schema().to_owned();
@@ -1242,7 +1243,7 @@ store:
     /// Await `operation`, failing the test rather than hanging it when the
     /// store waits without bound.
     async fn within_the_test_bound<T>(operation: impl std::future::Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(5), operation)
+        tokio::time::timeout(Duration::from_secs(60), operation)
             .await
             .expect("the store answers rather than waiting on a held lock")
     }

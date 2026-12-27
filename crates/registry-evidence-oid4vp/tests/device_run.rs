@@ -798,12 +798,13 @@ async fn a_simulated_wallet_completes_the_device_run_harness() {
     )
     .expect("the key set is written");
     let receipt_path = dir.path().join("receipt.json");
+    let listen = registry_platform_testing::ReservedPort::new();
     let values = vec![
         (
             "DEVICE_RUN_PUBLIC_URL",
             "https://verifier.example.net".to_owned(),
         ),
-        ("DEVICE_RUN_LISTEN_PORT", journey::free_port().to_string()),
+        ("DEVICE_RUN_LISTEN_PORT", listen.port().to_string()),
         ("DEVICE_RUN_CLIENT_IDENTIFIER", "did-web".to_owned()),
         (
             "DEVICE_RUN_ISSUER",

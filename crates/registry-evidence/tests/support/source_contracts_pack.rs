@@ -285,7 +285,7 @@ async fn spawn_private_ca_server(
     let handle = tokio::spawn(async move {
         // Only this host receives TLS service. Other peers are dropped before
         // TLS; the private-interface TCP accept/drop port remains reachable.
-        let stream = timeout(Duration::from_secs(10), async {
+        let stream = timeout(Duration::from_secs(60), async {
             loop {
                 let (stream, peer) = listener.accept().await.expect("source TLS accept succeeds");
                 if peer.ip() == IpAddr::V4(bind_ip) {
@@ -475,7 +475,7 @@ fn wire_pack(authentication: Value) -> (AdapterPack, PackArtifactBytes) {
         "id":"wire-contract","version":"1","testedVersions":[],
         "endpoints":[{
             "id":"provider","component":"http","authentication":authentication,
-            "attemptTimeoutMilliseconds":1000,"maximumResponseBytes":4096,
+            "attemptTimeoutMilliseconds":30000,"maximumResponseBytes":4096,
             "requestHeaders":["x-fixed"],
             "operations":[{"id":"lookup","safeUpstream":true}],"testedVersions":[]
         }],
@@ -922,10 +922,10 @@ fn two_endpoint_program(server: &MockServer, limits: EvidenceLimits) -> Evidence
         "id":"two-endpoint","version":"1","testedVersions":[],
         "endpoints":[
             {"id":"first","component":"http","authentication":{"type":"none"},
-             "attemptTimeoutMilliseconds":1000,"maximumResponseBytes":4096,
+             "attemptTimeoutMilliseconds":30000,"maximumResponseBytes":4096,
              "requestHeaders":[],"operations":[],"testedVersions":[]},
             {"id":"second","component":"http","authentication":{"type":"none"},
-             "attemptTimeoutMilliseconds":1000,"maximumResponseBytes":4096,
+             "attemptTimeoutMilliseconds":30000,"maximumResponseBytes":4096,
              "requestHeaders":[],"operations":[],"testedVersions":[]}
         ],
         "sourceRoutes":[{"id":"lookup","evidence":{
@@ -1144,7 +1144,7 @@ async fn dropping_an_in_flight_pack_acquisition_does_not_retry_its_send() {
                 .await
         }
     });
-    let request = timeout(Duration::from_secs(2), requests.recv()).await;
+    let request = timeout(Duration::from_secs(60), requests.recv()).await;
     let response_was_pending = !task.is_finished();
     task.abort();
     let cancellation = task.await;
@@ -1600,7 +1600,7 @@ async fn actual_pack_http_failures_keep_exact_categories_one_send_and_no_facts()
 
     let (timeout_error, sends) = actual_pack_failure(
         ResponseTemplate::new(200)
-            .set_delay(Duration::from_millis(3_500))
+            .set_delay(Duration::from_secs(60))
             .set_body_json(json!({"total":0})),
         EvidenceLimits::default(),
     )

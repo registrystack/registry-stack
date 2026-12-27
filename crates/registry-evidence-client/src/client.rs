@@ -2058,7 +2058,8 @@ mod tests {
         AssuranceProfile, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_SD_JWT_VC_MEDIA_TYPE,
     };
     use registry_platform_httputil::BoundedReadError;
-    use std::{net::TcpListener, sync::Arc, time::Duration};
+    use registry_platform_testing::RefusingPort;
+    use std::{sync::Arc, time::Duration};
     use wiremock::{
         matchers::{any, header, method, path},
         Mock, MockServer, ResponseTemplate,
@@ -2368,19 +2369,6 @@ mod tests {
 
     fn client_for(base_url: &str, fixture: &SignedEvidenceFixture) -> EvidenceClient {
         EvidenceClient::new(config_for(base_url, fixture)).expect("the client is configured")
-    }
-
-    /// A loopback origin with nothing listening on it. The port is reserved and
-    /// released, so the connection attempt is refused rather than answered.
-    fn closed_loopback_origin() -> String {
-        let reservation =
-            TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port is available");
-        let port = reservation
-            .local_addr()
-            .expect("the reservation has an address")
-            .port();
-        drop(reservation);
-        format!("http://127.0.0.1:{port}")
     }
 
     fn client(fixture: &SignedEvidenceFixture) -> EvidenceClient {
@@ -3641,7 +3629,7 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header(TRACEPARENT_HEADER, TRACEPARENT)
-                    .set_delay(Duration::from_secs(2)),
+                    .set_delay(Duration::from_secs(60)),
             )
             .mount(&server)
             .await;
@@ -3660,8 +3648,9 @@ mod tests {
             TransportKind::Timeout
         );
 
+        let closed = RefusingPort::new();
         let refused = http
-            .get(closed_loopback_origin())
+            .get(closed.origin())
             .send()
             .await
             .expect_err("nothing is listening");
@@ -3981,7 +3970,8 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_deployment_reports_a_connection_failure() {
         let fixture = signed_evidence();
-        let client = client_for(&closed_loopback_origin(), &fixture);
+        let closed = RefusingPort::new();
+        let client = client_for(&closed.origin(), &fixture);
         let prepared = client
             .prepare(spec(SubjectExpectations::AcceptFirstUse))
             .expect("the specification is accepted");
@@ -4006,7 +3996,7 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header(TRACEPARENT_HEADER, TRACEPARENT)
-                    .set_delay(Duration::from_secs(2)),
+                    .set_delay(Duration::from_secs(60)),
             )
             .mount(&server)
             .await;
@@ -4266,7 +4256,8 @@ mod tests {
             ))
             .mount(&stub)
             .await;
-        let closed = closed_loopback_origin().replacen("http://", "https://", 1);
+        let refusing_port = RefusingPort::new();
+        let closed = format!("https://{}", refusing_port.address());
         let plain_http = format!("https://{}", stub.address());
         for provider in [closed, plain_http] {
             let refusing = client(&fixture);

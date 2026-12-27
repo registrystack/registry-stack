@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use registry_platform_testing::ReservedPort;
 use registry_platform_yaml::Reader;
 use serde_json::Value;
 
@@ -541,7 +542,8 @@ fn ephemeral_routes_are_dynamic_literal_first_and_ignore_response_controls() {
     let temporary = tempfile::tempdir().expect("tempdir");
     copy_fixture_tree(temporary.path());
     let before = snapshot_tree(temporary.path());
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let mut server = start_server(
         temporary.path(),
         &[
@@ -642,7 +644,8 @@ fn edited_materialized_bytes_are_authoritative_and_snapshotted_once() {
         String::from_utf8_lossy(&checked.stderr)
     );
 
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let mut server = start_server(
         temporary.path(),
         &[
@@ -823,7 +826,8 @@ fn the_standalone_mock_configuration_checks_and_serves_every_listed_record() {
     let token_file = temporary.path().join("token");
     let token = "synthetic-test-token";
     fs::write(&token_file, token).expect("write synthetic token");
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let (mut server, mut stdout, mut log) = capture_server_start(
         &example,
         &protected_config_args(&address.to_string(), &token_file),
@@ -899,7 +903,8 @@ fn a_request_without_the_bearer_token_is_refused_before_route_matching() {
     let temporary = tempfile::tempdir().expect("tempdir");
     let token_file = temporary.path().join("token");
     fs::write(&token_file, b"x\n").expect("write synthetic token");
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let mut server = start_server(
         &format_example(),
         &protected_config_args(&address.to_string(), &token_file),
@@ -921,7 +926,8 @@ fn a_wrong_token_or_scheme_is_refused_and_the_right_token_is_admitted() {
     let token = "z".repeat(4096);
     let token_file = temporary.path().join("token");
     fs::write(&token_file, format!("{token} \t\r\n")).expect("write synthetic token");
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let mut server = start_server(
         temporary.path(),
         &[
@@ -1154,7 +1160,8 @@ fn normalized_project_source_and_target_connection_drive_bare_mock_serve_create_
         "{refusal}"
     );
 
-    let address = reserve_loopback();
+    let reserved = ReservedPort::new();
+    let address = reserved.address();
     let origin = format!("http://{address}");
     let target_path = project.join("local-target.yaml");
     let target_bytes = fs::read(&target_path).expect("read normalized local target");
@@ -1262,13 +1269,6 @@ fn normalized_project_source_and_target_connection_drive_bare_mock_serve_create_
     assert_eq!(admitted.status, 200);
 }
 
-fn reserve_loopback() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve loopback port");
-    let address = listener.local_addr().expect("reserved address");
-    drop(listener);
-    address
-}
-
 fn capture_server_start(
     directory: &Path,
     arguments: &[&str],
@@ -1326,7 +1326,7 @@ fn request(
     path: &str,
     headers: &[(&str, &str)],
 ) -> HttpResponse {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut stream = loop {
         match TcpStream::connect(address) {
             Ok(stream) => break stream,

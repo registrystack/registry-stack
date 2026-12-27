@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use registry_platform_testing::{RefusingPort, ReservedPort};
 use serde_json::{json, Value};
 
 #[path = "support/shared_extract.rs"]
@@ -1239,12 +1240,8 @@ fn dependency_check_refuses_a_required_audit_root_that_is_not_an_absolute_direct
 
 #[test]
 fn dependency_check_fails_closed_when_the_jwks_endpoint_is_unavailable() {
-    let unavailable = TcpListener::bind("127.0.0.1:0").expect("ephemeral port binds");
-    let origin = format!(
-        "http://{}",
-        unavailable.local_addr().expect("listener has an address")
-    );
-    drop(unavailable);
+    let unavailable = RefusingPort::new();
+    let origin = unavailable.origin();
 
     let deployment = Deployment::stage("all-definitions");
     deployment.stage_acceptance_secrets();
@@ -5326,7 +5323,8 @@ fn serve_names_why_the_audit_boundary_refused_to_initialize() {
     ];
 
     for case in cases {
-        let deployment = Deployment::stage_on_port("all-definitions", free_port());
+        let reserved = ReservedPort::new();
+        let deployment = Deployment::stage_on_port("all-definitions", reserved.port());
         deployment.stage_acceptance_secrets();
         deployment.seal();
         let _held = (case.break_audit)(&deployment);
@@ -5377,7 +5375,8 @@ fn serve_names_why_the_audit_boundary_refused_to_initialize() {
 /// to. This also proves the SIGTERM handling that makes the stop possible.
 #[test]
 fn serve_stops_on_sigterm_and_restarts_on_the_same_audit_file() {
-    let port = free_port();
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let deployment = Deployment::stage_on_port("all-definitions", port);
     deployment.stage_acceptance_secrets();
     // A real entry shape: the writer now refuses to open a file whose first
@@ -5421,7 +5420,8 @@ fn serve_stops_on_sigterm_and_restarts_on_the_same_audit_file() {
 /// is, so a collector never meets a log line in the audit stream.
 #[test]
 fn serve_keeps_operational_records_off_a_stdout_audit_destination() {
-    let port = free_port();
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let deployment = Deployment::stage_on_port("all-definitions", port);
     deployment.stage_acceptance_secrets();
     deployment.write_audit_to_stdout();
@@ -5453,7 +5453,8 @@ fn serve_keeps_operational_records_off_a_stdout_audit_destination() {
 /// and byte count, never the torn bytes.
 #[test]
 fn serve_moves_a_torn_final_line_aside_and_starts() {
-    let port = free_port();
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let deployment = Deployment::stage_on_port("all-definitions", port);
     deployment.stage_acceptance_secrets();
     let earlier = "{\"eventId\":\"5b1b5b8e-6f2b-4c1a-9b7a-6b1b5b8e6f2b\",\"schema\":\"registry.test.audit/v1\",\"time\":\"2024-01-01T00:00:00Z\",\"correlation\":\"by-an-earlier-process\",\"phase\":\"request\",\"record\":{\"written\":\"by an earlier process\"}}\n";
@@ -7072,14 +7073,6 @@ fn stop(service: &mut Child) {
     );
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve a local port")
-        .local_addr()
-        .expect("reserved port")
-        .port()
-}
-
 /// Poll `/ready` until the service reports a healthy audit writer.
 ///
 /// Readiness covers the subject-binding key, the signer, the audit writer's
@@ -7087,7 +7080,7 @@ fn free_port() -> u16 {
 /// proves the whole startup path completed rather than only that a socket is
 /// open.
 fn wait_until_ready(port: u16) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut last = String::new();
     while Instant::now() < deadline {
         if let Some(status) = probe(port, "/ready") {

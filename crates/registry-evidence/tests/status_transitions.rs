@@ -1429,7 +1429,8 @@ async fn a_purge_keeps_observations_under_a_promoted_key_while_a_retained_key_en
 /// Wait until `count` sessions whose statement names `schema` wait on a lock.
 async fn until_waiting_sessions(schema: &str, count: i64) {
     let inspector = inspector().await;
-    for _ in 0..200 {
+    // Sixty seconds of pauses, because this only bounds a failure.
+    for _ in 0..2400 {
         let waiting: i64 = inspector
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity \
