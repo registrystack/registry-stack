@@ -1556,3 +1556,118 @@ fn required_answers_pin_the_answer_policies_and_leave_prior_closures_unchanged()
         );
     }
 }
+
+/// A single answer policy may serve two independently pinned roles. The
+/// selected result fields are projected for signers only after owner checks.
+fn grouped_answers() -> Value {
+    let mut source = project_value();
+    let mut answer = source["reviewPolicies"]["notice-review"].clone();
+    answer["purpose"] = json!("answer");
+    answer["stages"][0]["requiredApprovals"] = json!(1);
+    answer["outcomes"] = json!({
+        "clear":{"label":"Clear","settlement":"answered","reasonRequired":false,"publicReason":"none","resultRequired":true},
+        "blocked":{"label":"Blocked","settlement":"answered","reasonRequired":false,"publicReason":"none"},
+        "revisit":{"label":"Revisit","settlement":"answered","reasonRequired":false,"publicReason":"none"}
+    });
+    answer["resultSchema"] = json!({"type":"object","additionalProperties":false,
+        "required":["finding"],"properties":{"finding":{"type":"string","maxLength":160}}});
+    source["reviewPolicies"]["assessment"] = answer;
+    source["trustedProducers"]["notice-service"]["reviewPolicies"] =
+        json!(["assessment", "notice-review"]);
+    let pin = decode(source.clone())
+        .compile_policy("assessment")
+        .unwrap()
+        .binding();
+    source["reviewPolicies"]["notice-review"]["answerRoles"] = json!({
+        "file":{"policy":pin,"procedure":"check_file","step":"ask","cardinality":"one",
+                "outcomes":["clear"],"question":{"title":"title"},"result":{"finding":"finding"}},
+        "sites":{"policy":pin,"procedure":"visit","step":"ask","cardinality":"each",
+                 "relationship":"sites","maximumItems":2,"outcomes":["clear"],
+                 "question":{"title":"title"},"result":{"finding":"finding"},
+                 "revisit":{"outcome":"revisit","maximumPasses":3}}
+    });
+    source
+}
+
+#[test]
+fn answer_roles_bind_final_outcomes_and_bounded_revisits_in_the_reviewed_closure() {
+    let source = grouped_answers();
+    let project = decode(source.clone());
+    project.check().unwrap();
+    let approval = project.compile_policy("notice-review").unwrap();
+    let stored = serde_json::to_value(&approval).unwrap();
+    assert_eq!(stored["format"], "registry-casework-review-policy/v6");
+    assert_eq!(
+        stored["answerRoles"],
+        source["reviewPolicies"]["notice-review"]["answerRoles"]
+    );
+    assert_eq!(ReviewPolicyClosure::from_stored(&stored).unwrap(), approval);
+    let mut changed = stored;
+    changed["answerRoles"]["sites"]["maximumItems"] = json!(1);
+    assert!(ReviewPolicyClosure::from_stored(&changed).is_err());
+    let mut new_source = source.clone();
+    new_source["reviewPolicies"]["notice-review"]["answerRoles"]["sites"]["maximumItems"] =
+        json!(1);
+    let replacement = decode(new_source).compile_policy("notice-review").unwrap();
+    assert_ne!(approval.binding(), replacement.binding());
+    for (path, value) in [
+        ("/notice-review/answerRoles", json!({})),
+        (
+            "/notice-review/answerRoles/sites/policy/version",
+            json!("2"),
+        ),
+        (
+            "/notice-review/answerRoles/sites/policy/id",
+            json!("notice-review"),
+        ),
+        ("/notice-review/answerRoles/sites/cardinality", json!("one")),
+        ("/notice-review/answerRoles/sites/relationship", json!("")),
+        ("/notice-review/answerRoles/sites/maximumItems", json!(0)),
+        ("/notice-review/answerRoles/sites/maximumItems", json!(65)),
+        ("/notice-review/answerRoles/sites/outcomes", json!([])),
+        (
+            "/notice-review/answerRoles/sites/outcomes",
+            json!(["clear", "clear"]),
+        ),
+        (
+            "/notice-review/answerRoles/sites/outcomes",
+            json!(["unknown"]),
+        ),
+        (
+            "/notice-review/answerRoles/sites/revisit/outcome",
+            json!("clear"),
+        ),
+        (
+            "/notice-review/answerRoles/sites/revisit/outcome",
+            json!("unknown"),
+        ),
+        (
+            "/notice-review/answerRoles/sites/revisit/maximumPasses",
+            json!(1),
+        ),
+        ("/notice-review/answerRoles/file/cardinality", json!("each")),
+        ("/notice-review/answerRoles/file/procedure", json!("visit")),
+        (
+            "/notice-review/answerRoles/file/result",
+            json!({"unknown":"finding"}),
+        ),
+        (
+            "/notice-review/answerRoles/file/question",
+            json!({"title":"unknown"}),
+        ),
+        ("/notice-review/stages/0/excludeInitiator", json!(false)),
+        ("/assessment/stages/0/excludeInitiator", json!(false)),
+        (
+            "/assessment/resultSchema/properties/finding/maxLength",
+            json!(159),
+        ),
+    ] {
+        let mut invalid = source.clone();
+        *invalid["reviewPolicies"].pointer_mut(path).unwrap() = value;
+        let result = CaseworkProject::from_slice(&serde_json::to_vec(&invalid).unwrap());
+        assert!(
+            !matches!(result,Ok(project) if project.check().is_ok()),
+            "{path}"
+        );
+    }
+}
