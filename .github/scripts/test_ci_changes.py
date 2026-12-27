@@ -32,6 +32,7 @@ from ci_changes import (
     CI_BINARY_PACKAGES,
     RSTACK_DEV_HOST_PACKAGES,
     BREG_CONTRACTS_LANES,
+    BREG_LIBRARY_LANE,
     BREG_POSTGRES_SHARDS,
     BREG_REVIEW_LANES,
     BREG_TUTORIAL_INPUTS,
@@ -1922,14 +1923,14 @@ class CiChangesTest(unittest.TestCase):
                     set(packages),
                     {package for part in parts.values() for package in part.packages},
                 )
-        rows = rust_test_matrix(self.workspace.package_names)
+        rows = rust_test_matrix(self.workspace.package_names, BREG_REVIEW_LANES)
         self.assertEqual([list(job) for job in RUST_TEST_JOBS], [row["shards"] for row in rows])
 
     def test_a_rust_job_runs_only_the_selected_packages(self) -> None:
-        self.assertEqual([], rust_test_matrix(()))
+        self.assertEqual([], rust_test_matrix((), BREG_REVIEW_LANES))
         for package in sorted(self.workspace.package_names):
             with self.subTest(package=package):
-                rows = rust_test_matrix((package,))
+                rows = rust_test_matrix((package,), BREG_REVIEW_LANES)
                 expected = [name for job in RUST_TEST_JOBS for name in job if package in RUST_TEST_PARTS[name].packages]
                 self.assertEqual(expected, [run["name"] for row in rows for run in row["runs"]])
                 for row in rows:
@@ -1939,7 +1940,7 @@ class CiChangesTest(unittest.TestCase):
 
     def test_split_shards_run_every_cargo_target_of_a_plain_test_run(self) -> None:
         ran: dict[str, list[str]] = {}
-        for row in rust_test_matrix(self.workspace.package_names):
+        for row in rust_test_matrix(self.workspace.package_names, BREG_REVIEW_LANES):
             for run in row["runs"]:
                 for command in test_commands(run, False, self.metadata):
                     named = cargo_test_targets(command, self.metadata)
@@ -1961,7 +1962,7 @@ class CiChangesTest(unittest.TestCase):
             step for step in self.workflow_jobs["breg-contracts"]["steps"]
             if step.get("name") == "Base Registry Engine schema-gated tests"
         )
-        self.assertEqual("matrix.lane == 'schema'", step["if"])
+        self.assertEqual(f"matrix.lane == '{BREG_LIBRARY_LANE}'", step["if"])
         command = shlex.split(step["run"])
         self.assertIn("--lib", command)
         self.assertNotIn("--", command)
@@ -1971,19 +1972,60 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertIn("schema", BREG_REVIEW_LANES)
         self.assertIn("schema", BREG_CONTRACTS_LANES)
-        # A pull request that selects the package selects the lane.
-        breg = next(entry for entry in self.metadata["packages"] if entry["name"] == "registry-breg")
+        # A change that selects the package selects the lane.
         reached = 0
         for package in self.workspace.package_names:
             for pull_request in (True, False):
                 outputs = classify(
                     self.workspace, (f"crates/{package}/src/lib.rs",), pull_request=pull_request
                 )
-                if breg["name"] in outputs["rust_packages"]:
+                if "registry-breg" in outputs["rust_packages"]:
                     reached += 1
                     self.assertTrue(outputs["breg_contracts"], package)
-                    self.assertIn("schema", outputs["breg_contracts_lanes"])
+                    self.assertIn(BREG_LIBRARY_LANE, outputs["breg_contracts_lanes"])
         self.assertGreater(reached, 2)
+
+    def test_the_rust_job_runs_the_breg_library_when_its_lane_is_not_selected(self) -> None:
+        def library_owner(lanes: tuple[str, ...]) -> dict[str, Any]:
+            (row,) = rust_test_matrix(("registry-breg",), lanes)
+            (run,) = row["runs"]
+            return run
+
+        self.assertEqual(["lib"], library_owner((BREG_LIBRARY_LANE,))["skip"])
+        for lanes in (
+            (),
+            tuple(lane for lane in BREG_CONTRACTS_LANES if lane != BREG_LIBRARY_LANE),
+        ):
+            with self.subTest(lanes=lanes):
+                run = library_owner(lanes)
+                self.assertEqual([], run["skip"])
+                (command,) = test_commands(run, False, self.metadata)
+                # A plain command builds every target, so it runs the library
+                # and each target the lane would have run.
+                self.assertEqual(
+                    [
+                        "cargo", "test", "--locked", "-p", "registry-breg", "--features",
+                        "registry-breg/runtime,registry-breg/tooling,registry-breg/schema",
+                    ],
+                    command,
+                )
+        # classify passes the lanes it selects. Whatever a change selects, the
+        # library has exactly one owner.
+        for path in ("crates/registry-breg/src/lib.rs", "Cargo.lock", ".github/workflows/ci.yml"):
+            for pull_request in (True, False):
+                outputs = classify(self.workspace, (path,), pull_request=pull_request)
+                runs = [
+                    run for row in outputs["rust_matrix"]["include"] for run in row["runs"]
+                    if run["name"] == "breg"
+                ]
+                if not runs:
+                    continue
+                with self.subTest(path=path, pull_request=pull_request):
+                    lane = (
+                        outputs["breg_contracts"]
+                        and BREG_LIBRARY_LANE in outputs["breg_contracts_lanes"]
+                    )
+                    self.assertEqual(lane, runs[0]["skip"] == ["lib"])
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
