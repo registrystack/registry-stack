@@ -338,3 +338,20 @@ fn changing_the_start_exposes_the_confirmed_fields_on_the_named_edge() {
         );
     }
 }
+
+#[test]
+fn blank_project_supplies_copyable_event_and_edge_commands() {
+    let home = tempfile::tempdir().unwrap();
+    connect(home.path());
+    for (point, reference) in [
+        ("start", "register.application_submitted"),
+        ("finish", "register.read"),
+    ] {
+        let output = run(home.path(), &["inspect", "draft", "--at", "request", point]);
+        let command = format!("flow inspect . --at request {point} --scaffold {reference}");
+        assert!(
+            output.lines().any(|s| s.trim() == command),
+            "{command} missing"
+        );
+    }
+}
