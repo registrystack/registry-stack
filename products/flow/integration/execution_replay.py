@@ -142,7 +142,7 @@ def check_history(case, index, ordinals):
             if key in spent or key in unknown:
                 require(status not in {"available", "dispatched", "reserved"},
                         at + ("disposition",))
-            if status in {"completed", "spent"}:
+            if status in {"completed", "spent", "confirmed", "committed", "closed", "prevented"}:
                 spent.add(key)
                 unknown.discard(key)
             elif status == "unknown":
