@@ -9,6 +9,10 @@
   the rule, and what to write instead.
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
   codes stay the same.
+- `schedulingctl test` prints one line for each failing fixture case, with its
+  file, name and reason, and then how many cases passed and failed. Before, it
+  printed the results of all cases as one line of JSON. `--format json` is
+  unchanged.
 - A live hold survives a policy change that leaves its offerings alone. Before,
   every published policy, and some release upgrades, made each open hold answer
   `policy.changed`. Confirming now compares the whole entry of every offering the

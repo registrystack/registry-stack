@@ -1268,6 +1268,10 @@ fn render_human(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
             {
                 continue;
             }
+            if key == "fixtures" {
+                write_fixture_results(value, stdout)?;
+                continue;
+            }
             let rendered = value
                 .as_str()
                 .map(str::to_owned)
@@ -1291,6 +1295,32 @@ fn render_human(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// One line for each failing fixture case, then the count of each result.
+fn write_fixture_results(fixtures: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
+    let (mut passed, mut failed) = (0, 0);
+    for fixture in fixtures.as_array().into_iter().flatten() {
+        let file = fixture["file"].as_str().unwrap_or_default();
+        if let Some(refusal) = fixture["calendarRefusal"].as_str() {
+            failed += 1;
+            writeln!(stdout, "failed: {file}: {refusal}")?;
+        }
+        for case in fixture["cases"].as_array().into_iter().flatten() {
+            if case["status"] == "pass" {
+                passed += 1;
+                continue;
+            }
+            failed += 1;
+            writeln!(
+                stdout,
+                "failed: {file}: {}: {}",
+                case["name"].as_str().unwrap_or_default(),
+                case["detail"].as_str().unwrap_or_default()
+            )?;
+        }
+    }
+    writeln!(stdout, "fixture cases: {passed} passed, {failed} failed")
 }
 
 /// The diagnostics a command that read the project's files reports beside
@@ -2407,6 +2437,27 @@ mod tests {
         assert!(detail.contains("expected"), "{detail}");
         assert!(detail.contains("capacity.exhausted"), "{detail}");
         assert!(detail.contains("booking.duplicate-active"), "{detail}");
+
+        let mut stdout = Vec::new();
+        main_entry_from(
+            ["schedulingctl", "test", project.to_str().unwrap()],
+            &mut stdout,
+            &mut Vec::new(),
+        );
+        let text = String::from_utf8(stdout).unwrap();
+        let failures: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("failed: "))
+            .collect();
+        assert_eq!(
+            failures,
+            [format!(
+                "failed: fixtures/counter-stations.yaml: same-key-retry-is-refused: {detail}"
+            )],
+            "{text}"
+        );
+        assert!(text.contains(" passed, 1 failed\n"), "{text}");
+        assert!(!text.contains("\"cases\""), "{text}");
     }
 
     #[test]
