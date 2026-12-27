@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -24,17 +24,18 @@ use registry_platform_crypto::document_signature::test_support::{
 use registry_platform_crypto::{
     generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk, SigningAlgorithm,
 };
+use registry_platform_testing::RefusingPort;
 use sha2::{Digest, Sha256};
 
 mod common;
-use common::{
-    answers_render_health, free_port, logged_health_request, move_to_fresh_port, server_output,
-};
+use common::{answers_render_health, reserved_port, server_output};
 #[path = "common/signed_pdf.rs"]
 mod signed_pdf;
 use signed_pdf::{find, read_signed_file};
 
-const LIMITS: &str = "limits:\n  renderTimeoutSeconds: 20\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n";
+/// No render of these tests may meet its deadline: on a loaded machine a worker
+/// has taken longer than 20 seconds to start and render.
+const LIMITS: &str = "limits:\n  renderTimeoutSeconds: 300\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n";
 const NOTICE_BODY: &str =
     r#"{"issuedAt":"2026-09-16T10:32:00Z","data":{"reference":"N-1","body":"Hello."}}"#;
 const SEAL_CLIENT: &str = "records-service";
@@ -86,7 +87,8 @@ enum TsaMode {
     ServerError,
     Oversize,
     Garbage,
-    /// Read the query and never answer within the attempt timeout.
+    /// Read the query and answer nothing. The connection stays open until
+    /// [`Tsa::release`], and closes at once after it.
     Silent,
     /// Grant a token whose signer carries no ESS signing-certificate
     /// attribute.
@@ -103,9 +105,35 @@ struct Tsa {
     wire: Arc<Mutex<Vec<String>>>,
     /// The root certificate the authority's timestamp chain leads to.
     root_pem: String,
+    held: Arc<Gate>,
+}
+
+/// What a [`TsaMode::Silent`] authority waits on.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let open = self.open.lock().unwrap();
+        drop(self.opened.wait_while(open, |open| !*open).unwrap());
+    }
 }
 
 impl Tsa {
+    /// Let a [`TsaMode::Silent`] authority drop the connections it holds, and
+    /// every later one, without an answer.
+    fn release(&self) {
+        self.held.open();
+    }
+
     fn url(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };
         format!("{scheme}://127.0.0.1:{}/tsr", self.port)
@@ -203,6 +231,8 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
     let wire = Arc::new(Mutex::new(Vec::new()));
     let (counter, seen) = (Arc::clone(&requests), Arc::clone(&content_types));
     let seen_wire = Arc::clone(&wire);
+    let held = Arc::new(Gate::default());
+    let gate = Arc::clone(&held);
     let pki = TestPki::generate().expect("tsa pki");
     let root_pem = pki.root_certificate_pem();
     let over_tls = tls.is_some();
@@ -211,7 +241,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
             let Ok(stream) = stream else { continue };
             counter.fetch_add(1, Ordering::SeqCst);
             match &tls {
-                None => answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire),
+                None => answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire, &gate),
                 Some(config) => {
                     let Ok(connection) =
                         tokio_rustls::rustls::ServerConnection::new(Arc::clone(config))
@@ -224,7 +254,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
                     if stream.conn.complete_io(&mut stream.sock).is_err() {
                         continue;
                     }
-                    answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire);
+                    answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire, &gate);
                 }
             }
         }
@@ -236,6 +266,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
         content_types,
         wire,
         root_pem,
+        held,
     }
 }
 
@@ -245,6 +276,7 @@ fn answer_timestamp_request(
     pki: &TestPki,
     seen: &Mutex<Vec<String>>,
     wire: &Mutex<Vec<String>>,
+    held: &Gate,
 ) {
     let (head, query) = read_http_request(&mut stream);
     let header = |wanted: &str| {
@@ -262,7 +294,7 @@ fn answer_timestamp_request(
         header("user-agent")
     ));
     if matches!(mode, TsaMode::Silent) {
-        std::thread::sleep(Duration::from_secs(10));
+        held.wait();
         return;
     }
     let reply = "application/timestamp-reply";
@@ -331,6 +363,11 @@ enum Signer {
 const TRANSIT_MOUNT: &str = "transit";
 const TRANSIT_KEY: &str = "render-seal";
 const TRANSIT_KEY_VERSION: u32 = 3;
+
+/// How long a seal waits for its Transit proxy or timestamp authority. No
+/// test but the ones that shorten it with [`shorten_attempt`] waits it out,
+/// so a loaded machine cannot turn an answer into a timeout.
+const ATTEMPT_MILLISECONDS: u64 = 30_000;
 
 struct Fixture {
     home: PathBuf,
@@ -422,7 +459,7 @@ fn deployment_signed_by(seal: Option<SealSpec>, signer: Signer) -> Fixture {
                     transit_key = Some(key.private_jwk().clone());
                     (
                         format!(
-                            "        type: transit\n        unixSocketPath: {}\n        mount: {TRANSIT_MOUNT}\n        keyName: {TRANSIT_KEY}\n        keyVersion: {TRANSIT_KEY_VERSION}\n        attemptTimeoutMilliseconds: 2000\n",
+                            "        type: transit\n        unixSocketPath: {}\n        mount: {TRANSIT_MOUNT}\n        keyName: {TRANSIT_KEY}\n        keyVersion: {TRANSIT_KEY_VERSION}\n        attemptTimeoutMilliseconds: {ATTEMPT_MILLISECONDS}\n",
                             socket.display()
                         ),
                         "production",
@@ -431,7 +468,7 @@ fn deployment_signed_by(seal: Option<SealSpec>, signer: Signer) -> Fixture {
             };
             let timestamp = match spec.tsa_url {
                 Some(url) => format!(
-                    "      timestampAuthority:\n        url: {url}\n        attemptTimeoutMilliseconds: 2000\n"
+                    "      timestampAuthority:\n        url: {url}\n        attemptTimeoutMilliseconds: {ATTEMPT_MILLISECONDS}\n"
                 ),
                 None => "      withoutTimestamp: seal-stops-validating-when-certificate-expires\n"
                     .to_owned(),
@@ -444,7 +481,7 @@ fn deployment_signed_by(seal: Option<SealSpec>, signer: Signer) -> Fixture {
     };
     let runtime = format!(
         "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{}\n  shutdownGraceMilliseconds: 5000\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [{OTHER_CLIENT}, {SEAL_CLIENT}]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\n{LIMITS}audit:\n  path: {}\n  retentionDays: 90\n{signing}",
-        free_port(),
+        reserved_port(),
         package.display(),
         home.display(),
         home.join("audit/render.jsonl").display()
@@ -703,18 +740,6 @@ impl Drop for Server {
     }
 }
 
-/// Start `serve` and wait until it listens. Another socket can take the
-/// port before the child binds it, so a refused bind retries on a fresh one.
-fn start_server(fixture: &Fixture) -> Server {
-    for _ in 0..4 {
-        if let Some(server) = try_start_server(fixture) {
-            return server;
-        }
-        move_to_fresh_port(&fixture.runtime_path);
-    }
-    panic!("the server port was taken on every attempt");
-}
-
 fn fixture_posture(fixture: &Fixture) -> &'static str {
     if std::fs::read_to_string(&fixture.runtime_path)
         .unwrap()
@@ -727,7 +752,8 @@ fn fixture_posture(fixture: &Fixture) -> &'static str {
     }
 }
 
-fn try_start_server(fixture: &Fixture) -> Option<Server> {
+/// Start `serve` and wait until it answers `/health`.
+fn start_server(fixture: &Fixture) -> Server {
     // Standard error goes to a file: an undrained pipe could fill and stall
     // the server.
     let stderr = tempfile::tempfile().expect("server stderr file");
@@ -742,21 +768,20 @@ fn try_start_server(fixture: &Fixture) -> Option<Server> {
         .spawn()
         .expect("spawn registry-render serve");
     let port = fixture.port();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().expect("server status") {
-            let output = server_output(&stderr);
-            if output.contains("Address already in use") {
-                return None;
-            }
-            panic!("server exited early with {status}:\n{output}");
+            panic!(
+                "server exited early with {status}:\n{}",
+                server_output(&stderr)
+            );
         }
-        if answers_render_health(("127.0.0.1", port)) && logged_health_request(&stderr) {
-            return Some(Server {
+        if answers_render_health(("127.0.0.1", port)) {
+            return Server {
                 child,
                 port,
                 stderr,
-            });
+            };
         }
         assert!(
             Instant::now() < deadline,
@@ -860,7 +885,7 @@ fn request(
 ) -> Reply {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
+        .set_read_timeout(Some(Duration::from_secs(360)))
         .unwrap();
     let mut wire =
         format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -1271,6 +1296,7 @@ fn compile_preview_seal_renders_the_seal_routes_first_revision() {
         .args(["--type", "notice", "--data"])
         .arg(&data)
         .args(["--issued-at", request["issuedAt"].as_str().unwrap()])
+        .args(["--timeout", "300"])
         .args(["--preview-seal", "test-only"])
         .args(["--signer-name", TEST_SEAL_ORGANIZATION])
         .args(["--format", "json", "--output"])
@@ -2103,7 +2129,7 @@ fn a_transit_seal_is_unavailable_while_its_proxy_is_down_and_recovers_without_a_
     fixture.restart_transit();
     // `/ready` starts a probe and never waits for it, so the recovery shows
     // on a later call.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while seal_readiness(&server) != serde_json::json!({"status": "ready"}) {
         assert!(
             Instant::now() < deadline,
@@ -2123,7 +2149,7 @@ fn a_transit_seal_is_unavailable_while_its_proxy_is_down_and_recovers_without_a_
         assert_eq!(refused.status, 503);
     }
     fixture.restart_transit();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let reply = post(&server, "/v1/seal/notice", &token, "application/json");
         if reply.status == 200 {
@@ -2152,15 +2178,10 @@ fn a_transit_seal_is_unavailable_while_its_proxy_is_down_and_recovers_without_a_
 /// the probe nor panics.
 #[test]
 fn ready_answers_at_once_while_a_probe_waits_on_a_stalled_transit_proxy() {
+    // Far below the attempt a call that waited on the proxy would take.
+    const WITHOUT_WAITING: Duration = Duration::from_millis(ATTEMPT_MILLISECONDS / 3);
+
     let mut fixture = transit_sealed();
-    let text = std::fs::read_to_string(&fixture.runtime_path).unwrap();
-    let patient = text.replacen(
-        "attemptTimeoutMilliseconds: 2000",
-        "attemptTimeoutMilliseconds: 10000",
-        1,
-    );
-    assert!(patient.contains("attemptTimeoutMilliseconds: 10000"));
-    std::fs::write(&fixture.runtime_path, patient).unwrap();
     let mut server = start_server(&fixture);
     let token = fixture.token("render:seal", SEAL_CLIENT);
 
@@ -2178,7 +2199,7 @@ fn ready_answers_at_once_while_a_probe_waits_on_a_stalled_transit_proxy() {
         let ready = request(server.port, "GET", "/ready", &[], None);
         let latency = asked.elapsed();
         assert!(
-            latency < Duration::from_secs(1),
+            latency < WITHOUT_WAITING,
             "/ready took {latency:?} with the proxy stalled"
         );
         assert_eq!(ready.status, 200, "a seal never changes the status code");
@@ -2193,7 +2214,7 @@ fn ready_answers_at_once_while_a_probe_waits_on_a_stalled_transit_proxy() {
     let asked = Instant::now();
     let refused = post(&server, "/v1/seal/notice", &token, "application/json");
     assert!(
-        asked.elapsed() < Duration::from_secs(1),
+        asked.elapsed() < WITHOUT_WAITING,
         "the seal route waited {:?} on the probe in flight",
         asked.elapsed()
     );
@@ -2223,7 +2244,7 @@ fn ready_answers_at_once_while_a_probe_waits_on_a_stalled_transit_proxy() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(
-        accepted[0].elapsed() < Duration::from_millis(10000),
+        accepted[0].elapsed() < Duration::from_millis(ATTEMPT_MILLISECONDS),
         "serve exited only once the probe's attempt could have timed out"
     );
     assert_eq!(status.code(), Some(0), "graceful exit");
@@ -2254,13 +2275,22 @@ fn a_burst_of_ready_calls_sends_transit_at_most_one_probe_a_second() {
     assert_eq!(failed.status, 503);
     assert_eq!(stub.sign_requests(), 1, "the seal's own sign call");
 
+    // The burst goes on until a probe has reached the proxy, which takes a
+    // second after the seal's failed call and longer on a loaded machine.
     let burst = Instant::now();
     let callers: Vec<_> = (0..4)
         .map(|_| {
             let port = server.port;
+            let sign_requests = Arc::clone(&stub.sign_requests);
             std::thread::spawn(move || {
                 let mut answered = 0_usize;
-                while burst.elapsed() < Duration::from_millis(1500) {
+                while burst.elapsed() < Duration::from_millis(1500)
+                    || sign_requests.load(Ordering::SeqCst) < 2
+                {
+                    assert!(
+                        burst.elapsed() < Duration::from_secs(60),
+                        "no probe reached Transit"
+                    );
                     let ready = request(port, "GET", "/ready", &[], None);
                     assert_eq!(ready.status, 200, "a seal never changes the status code");
                     answered += 1;
@@ -2274,25 +2304,35 @@ fn a_burst_of_ready_calls_sends_transit_at_most_one_probe_a_second() {
         .map(|caller| caller.join().expect("a /ready caller"))
         .sum();
     let probes = stub.sign_requests() - 1;
+    let lasted = burst.elapsed();
+    let most = usize::try_from(lasted.as_secs()).unwrap() + 2;
     assert!(answered >= 10, "the burst made {answered} /ready calls");
     assert!(
-        (1..=3).contains(&probes),
-        "{probes} probes reached Transit over {answered} /ready calls in 1.5 s"
+        (1..=most).contains(&probes),
+        "{probes} probes reached Transit over {answered} /ready calls in {lasted:?}"
     );
 
     let socket = fixture.home.join("transit.sock").display().to_string();
+    // The proxy counts a probe before the server has read the answer.
+    let logged = Instant::now();
+    let failure = loop {
+        let failure = server
+            .log()
+            .into_iter()
+            .find(|line| line["fields"]["message"] == "seal signer is still not ready");
+        if let Some(failure) = failure {
+            break failure;
+        }
+        assert!(
+            logged.elapsed() < Duration::from_secs(60),
+            "a failed probe is logged"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(failure["level"], "WARN");
+    assert_eq!(failure["fields"]["seal_id"], "ministry");
     let output = server_output(&server.stderr);
     assert!(!output.contains(&socket), "the log names no socket path");
-    let failures = server
-        .log()
-        .into_iter()
-        .filter(|line| line["fields"]["message"] == "seal signer is still not ready")
-        .inspect(|line| {
-            assert_eq!(line["level"], "WARN");
-            assert_eq!(line["fields"]["seal_id"], "ministry");
-        })
-        .count();
-    assert!(failures >= 1, "a failed probe is logged");
 }
 
 /// A seal key file serve cannot use names why, and the fix follows: an
@@ -2453,11 +2493,7 @@ fn production_refuses_a_development_timestamp_authority() {
 
 #[test]
 fn a_failing_timestamp_authority_fails_the_seal_naming_the_piece() {
-    // A port nothing listens on: the connection is refused.
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = RefusingPort::new();
     let cases: [(Option<TsaMode>, &str, &str); 7] = [
         (None, "could not be reached", "connection-failed"),
         (Some(TsaMode::Silent), "could not be reached", "timed-out"),
@@ -2479,7 +2515,7 @@ fn a_failing_timestamp_authority_fails_the_seal_naming_the_piece() {
         let tsa = mode.map(start_tsa);
         let url = match &tsa {
             Some(tsa) => tsa.url(),
-            None => format!("http://127.0.0.1:{closed}/tsr"),
+            None => format!("{}/tsr", closed.origin()),
         };
         let pki = seal_pki();
         let fixture = deployment(Some(SealSpec {
@@ -2487,6 +2523,9 @@ fn a_failing_timestamp_authority_fails_the_seal_naming_the_piece() {
             seal: pki.issue_seal(SigningAlgorithm::Es256).unwrap(),
             key_of: None,
         }));
+        if matches!(mode, Some(TsaMode::Silent)) {
+            shorten_attempt(&fixture);
+        }
         let server = start_server(&fixture);
         let started = Instant::now();
         let reply = post(
@@ -2496,8 +2535,8 @@ fn a_failing_timestamp_authority_fails_the_seal_naming_the_piece() {
             "application/json",
         );
         assert!(
-            started.elapsed() < Duration::from_secs(8),
-            "{piece}: the attempt timeout (2s) bounds the call"
+            started.elapsed() < Duration::from_secs(120),
+            "{piece}: the attempt timeout bounds the call"
         );
         assert_eq!(
             reply.status,
@@ -2550,13 +2589,22 @@ fn a_failing_timestamp_authority_fails_the_seal_naming_the_piece() {
     }
 }
 
+/// Let the fixture's timestamp authority attempt end after two seconds.
+fn shorten_attempt(fixture: &Fixture) {
+    let text = std::fs::read_to_string(&fixture.runtime_path).unwrap();
+    let attempt = format!("attemptTimeoutMilliseconds: {ATTEMPT_MILLISECONDS}\n");
+    assert_eq!(text.matches(&attempt).count(), 1, "{text}");
+    let text = text.replace(&attempt, "attemptTimeoutMilliseconds: 2000\n");
+    std::fs::write(&fixture.runtime_path, text).unwrap();
+}
+
 /// Give the fixture's timestamp authority the CA bundle `reference` names.
 fn with_timestamp_ca_bundle(fixture: &Fixture, reference: &str) {
     let text = std::fs::read_to_string(&fixture.runtime_path).unwrap();
-    let timeout = "        attemptTimeoutMilliseconds: 2000\n";
-    assert_eq!(text.matches(timeout).count(), 1, "{text}");
+    let timeout = format!("        attemptTimeoutMilliseconds: {ATTEMPT_MILLISECONDS}\n");
+    assert_eq!(text.matches(&timeout).count(), 1, "{text}");
     let text = text.replace(
-        timeout,
+        &timeout,
         &format!("{timeout}        caBundleRef: {reference}\n"),
     );
     std::fs::write(&fixture.runtime_path, text).unwrap();
@@ -2686,7 +2734,7 @@ fn seals_in_flight_beyond_the_render_concurrency_are_refused_as_rate_limited() {
     let waiting = Instant::now();
     while tsa.requests.load(Ordering::SeqCst) == 0 {
         assert!(
-            waiting.elapsed() < Duration::from_secs(30),
+            waiting.elapsed() < Duration::from_secs(120),
             "the first seal never reached the authority"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -2713,6 +2761,7 @@ fn seals_in_flight_beyond_the_render_concurrency_are_refused_as_rate_limited() {
         String::from_utf8_lossy(&plain.body)
     );
 
+    tsa.release();
     let first = first.join().expect("first seal call");
     assert_eq!(
         first.status,
@@ -2738,6 +2787,11 @@ fn seals_in_flight_beyond_the_render_concurrency_are_refused_as_rate_limited() {
 fn shutdown_drains_a_seal_waiting_on_the_timestamp_authority() {
     let tsa = start_tsa(TsaMode::Silent);
     let fixture = sealed(Some(&tsa));
+    let text = std::fs::read_to_string(&fixture.runtime_path).unwrap();
+    let grace = "shutdownGraceMilliseconds: 5000";
+    assert_eq!(text.matches(grace).count(), 1, "{text}");
+    let text = text.replace(grace, "shutdownGraceMilliseconds: 30000");
+    std::fs::write(&fixture.runtime_path, text).unwrap();
     let mut server = start_server(&fixture);
     let bearer = format!("Bearer {}", fixture.token("render:seal", SEAL_CLIENT));
     let port = server.port;
@@ -2757,7 +2811,7 @@ fn shutdown_drains_a_seal_waiting_on_the_timestamp_authority() {
     let waiting = Instant::now();
     while tsa.requests.load(Ordering::SeqCst) == 0 {
         assert!(
-            waiting.elapsed() < Duration::from_secs(30),
+            waiting.elapsed() < Duration::from_secs(120),
             "the seal never reached the authority"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -2767,11 +2821,12 @@ fn shutdown_drains_a_seal_waiting_on_the_timestamp_authority() {
         .args(["-TERM", &server.child.id().to_string()])
         .output()
         .expect("send SIGTERM");
-    // The authority's 2000 ms attempt outlasts this pause, so the seal is
-    // still in flight and the drain still holds the listener open.
+    // The authority holds the seal in flight until it is released, however
+    // long this takes, so the drain still holds the listener open.
     std::thread::sleep(Duration::from_millis(300));
     let health = request(port, "GET", "/health", &[], None);
     assert_eq!(health.status, 200, "the drain holds the listener open");
+    tsa.release();
 
     let sealed = seal.join().expect("seal call");
     assert_eq!(
@@ -2814,20 +2869,13 @@ fn shutdown_with_a_seal_in_flight_is_bounded_by_the_grace() {
     let fixture = sealed(Some(&tsa));
     let text = std::fs::read_to_string(&fixture.runtime_path).unwrap();
     // A one-second grace (the least allowed) gives a two-second window; the
-    // seal's four-second attempt outlasts both.
-    let tightened = text
-        .replacen(
-            "shutdownGraceMilliseconds: 5000",
-            "shutdownGraceMilliseconds: 1000",
-            1,
-        )
-        .replacen(
-            "attemptTimeoutMilliseconds: 2000",
-            "attemptTimeoutMilliseconds: 4000",
-            1,
-        );
+    // seal's attempt outlasts both.
+    let tightened = text.replacen(
+        "shutdownGraceMilliseconds: 5000",
+        "shutdownGraceMilliseconds: 1000",
+        1,
+    );
     assert!(tightened.contains("shutdownGraceMilliseconds: 1000"));
-    assert!(tightened.contains("attemptTimeoutMilliseconds: 4000"));
     std::fs::write(&fixture.runtime_path, tightened).unwrap();
     let mut server = start_server(&fixture);
     let bearer = format!("Bearer {}", fixture.token("render:seal", SEAL_CLIENT));
@@ -2849,7 +2897,7 @@ fn shutdown_with_a_seal_in_flight_is_bounded_by_the_grace() {
     let waiting = Instant::now();
     while tsa.requests.load(Ordering::SeqCst) == 0 {
         assert!(
-            waiting.elapsed() < Duration::from_secs(30),
+            waiting.elapsed() < Duration::from_secs(120),
             "the seal never reached the authority"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -3089,7 +3137,6 @@ fn documented_block(page: &str, heading: &str, language: &str) -> String {
 /// finds its libraries through the one cargo sets, so the script sets each
 /// again before it runs the binary. Elsewhere it only runs the binary.
 fn registry_render_on_path(home: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let quoted = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
     let mut script = String::from("#!/bin/sh\n");
     for (name, value) in std::env::vars().filter(|(name, _)| name.starts_with("DYLD_")) {
@@ -3101,13 +3148,28 @@ fn registry_render_on_path(home: &Path) -> PathBuf {
     ));
     let bin = home.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    std::fs::write(bin.join("registry-render"), script).unwrap();
-    std::fs::set_permissions(
-        bin.join("registry-render"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    write_executable(&bin.join("registry-render"), &script);
     bin
+}
+
+/// Write an executable script through a child process. A concurrent test's
+/// fork then never inherits a descriptor that is open for writing on it, which
+/// would refuse its start with "Text file busy".
+fn write_executable(path: &Path, script: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 #[test]

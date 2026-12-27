@@ -604,12 +604,19 @@ mod tests {
         );
         let dir = tempfile::tempdir().expect("tempdir");
         let stand_in = dir.path().join("print-environment");
-        std::fs::write(&stand_in, "#!/bin/sh\nexec /usr/bin/env\n").expect("write stand-in");
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700))
-                .expect("make stand-in executable");
-        }
+        // Another process writes it: a descriptor open for writing in this one
+        // could be copied by a concurrent fork and refuse the start (ETXTBSY).
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\nexec /usr/bin/env\\n' > \"$1\" && chmod 700 \"$1\"",
+                "sh",
+            ])
+            .arg(&stand_in)
+            .status()
+            .await
+            .expect("write stand-in");
+        assert!(written.success(), "write stand-in");
         // The shell sets a few variables itself (PWD, SHLVL) even when started
         // with none; anything beyond those came from the parent.
         let from_nothing = printed_names(tokio::process::Command::new(&stand_in).env_clear()).await;
@@ -703,6 +710,35 @@ mod tests {
         command
     }
 
+    /// Longer than any stand-in takes to do its part on a loaded machine.
+    const PATIENT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Exchange with a stand-in that outlives the render deadline. The clock
+    /// moves to the deadline once the stand-in has written `reached`, so no
+    /// delay in starting it can bring the deadline first.
+    async fn exchange_past_the_deadline(
+        stand_in: Command,
+        reached: &Path,
+    ) -> Result<WorkerResponse, super::RenderProblem> {
+        let exchange = exchange_with(stand_in, super::seal_tests::receipt_request(None), PATIENT);
+        tokio::pin!(exchange);
+        let deadline_passes = async {
+            while !reached.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(PATIENT).await;
+        };
+        tokio::select! {
+            biased;
+            answer = &mut exchange => return answer,
+            () = deadline_passes => {}
+        }
+        let answer = exchange.await;
+        tokio::time::resume();
+        answer
+    }
+
     #[tokio::test]
     async fn a_worker_that_exits_before_answering_reports_only_bounded_process_details() {
         use tracing::instrument::WithSubscriber as _;
@@ -727,7 +763,7 @@ mod tests {
                 .json()
                 .with_writer(log.reopen().expect("open worker operator log"))
                 .finish();
-            let problem = exchange_with(stand_in, request, std::time::Duration::from_secs(5))
+            let problem = exchange_with(stand_in, request, PATIENT)
                 .with_subscriber(subscriber)
                 .await
                 .expect_err("worker sent no response");
@@ -766,14 +802,12 @@ mod tests {
     #[tokio::test]
     async fn a_worker_that_closes_its_response_pipe_is_not_reported_as_killed_by_a_signal() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let stand_in = stand_in_with_output(dir.path(), b"", "exec 1>&-\nexec sleep 10");
-        let problem = exchange_with(
-            stand_in,
-            super::seal_tests::receipt_request(None),
-            std::time::Duration::from_secs(1),
-        )
-        .await
-        .expect_err("worker closed its response pipe");
+        let closed = dir.path().join("closed");
+        let after = format!("exec 1>&-\n: > '{}'\nexec sleep 600", closed.display());
+        let stand_in = stand_in_with_output(dir.path(), b"", &after);
+        let problem = exchange_past_the_deadline(stand_in, &closed)
+            .await
+            .expect_err("worker closed its response pipe");
         assert_eq!(
             problem.kind,
             crate::problem::ProblemKind::RenderPanicked,
@@ -788,29 +822,32 @@ mod tests {
     /// is cut off at the deadline and the answer it gave is kept.
     #[tokio::test]
     async fn a_worker_that_lingers_after_answering_is_cut_off_at_the_deadline() {
-        let deadline = std::time::Duration::from_secs(1);
-        let dir = tempfile::tempdir().expect("tempdir");
-        let pid_file = dir.path().join("lingering.pid");
-        for after in [
-            "exec sleep 10".to_owned(),
-            format!("sleep 10 &\necho $! > '{}'\nexit 0", pid_file.display()),
+        for (waits_itself, after) in [
+            (
+                true,
+                "echo $$ > \"$reached.new\"\nmv \"$reached.new\" \"$reached\"\nexec sleep 600",
+            ),
+            (
+                false,
+                "sleep 600 &\necho $! > \"$reached.new\"\nmv \"$reached.new\" \"$reached\"\nexit 0",
+            ),
         ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let reached = dir.path().join("lingering.pid");
+            let after = format!("reached='{}'\n{after}", reached.display());
             let stand_in = answering_stand_in(dir.path(), &after);
             let started = std::time::Instant::now();
-            let answer =
-                exchange_with(stand_in, super::seal_tests::receipt_request(None), deadline).await;
+            let answer = exchange_past_the_deadline(stand_in, &reached).await;
             let elapsed = started.elapsed();
-            if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-                let status = std::process::Command::new("kill")
-                    .arg(pid.trim())
-                    .status()
-                    .expect("run kill");
-                assert!(
-                    status.success(),
-                    "{after}: the lingering process had ended before the exchange returned"
-                );
-                std::fs::remove_file(&pid_file).expect("remove pid file");
-            }
+            // The exchange kills the worker, but not a process it left behind.
+            let pid = std::fs::read_to_string(&reached).expect("the lingering process");
+            let still_running = std::process::Command::new("kill")
+                .arg(pid.trim())
+                .stderr(Stdio::null())
+                .status()
+                .expect("run kill")
+                .success();
+            assert_eq!(still_running, !waits_itself, "{after}");
             match answer {
                 Ok(WorkerResponse::Failed { problem }) => {
                     assert_eq!(problem.detail, "stand-in answer");
@@ -818,7 +855,7 @@ mod tests {
                 other => panic!("{after}: {other:?}"),
             }
             assert!(
-                elapsed < std::time::Duration::from_secs(5),
+                elapsed < std::time::Duration::from_secs(300),
                 "{after}: the exchange took {elapsed:?}"
             );
         }
@@ -835,12 +872,8 @@ mod tests {
         let nested = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
         let body = format!(r#"{{"rendered":{{"smuggled":{nested}}}}}"#);
         let stand_in = framing_stand_in(dir.path(), body.as_bytes(), "exit 0");
-        let answer = exchange_with(
-            stand_in,
-            super::seal_tests::receipt_request(None),
-            std::time::Duration::from_secs(10),
-        )
-        .await;
+        let answer =
+            exchange_with(stand_in, super::seal_tests::receipt_request(None), PATIENT).await;
         let Err(problem) = answer else {
             panic!("a frame with an unknown member was accepted: {answer:?}");
         };

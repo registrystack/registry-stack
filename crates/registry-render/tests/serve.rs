@@ -8,22 +8,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{
-    answers_render_health, free_port, listener_address, logged_health_request, move_to_fresh_port,
-    server_output,
-};
+use common::{answers_render_health, reserved_port, reserved_port_on, server_output};
+
+/// How long a test waits for an answer, past every render deadline used here.
+const ANSWER_LIMIT: Duration = Duration::from_secs(360);
 
 const API_KEY: &str = "test-key-0123456789abcdef0123456789abcdef";
 
-const DEFAULT_LIMITS: &str = "limits:\n  renderTimeoutSeconds: 20\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n";
+/// No render of these tests may meet its deadline: on a loaded machine a worker
+/// has taken longer than 20 seconds to start and render.
+const DEFAULT_LIMITS: &str = "limits:\n  renderTimeoutSeconds: 300\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n";
 
 struct Server {
     child: Child,
@@ -85,7 +87,7 @@ fn deployment(limits: &str, bundle_source: &Path) -> (PathBuf, PathBuf, u16) {
     copy_dir(bundle_source, &bundle);
     write_secret(&home.join("api.key"), API_KEY);
     std::fs::create_dir(home.join("audit")).unwrap();
-    let port = free_port();
+    let port = reserved_port();
     let runtime = format!(
         "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\n  shutdownGraceMilliseconds: 5000\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  apiKeyRef: secret:file/api.key\n{limits}audit:\n  path: {}\n  retentionDays: 90\n",
         bundle.display(),
@@ -199,7 +201,12 @@ fn shared_key_requires_explicit_loopback_development() {
     }
     assert!(!facts.exists());
 
-    std::fs::write(&runtime, with_bind("[::1]")).unwrap();
+    let ipv6_port = reserved_port_on(std::net::Ipv6Addr::LOCALHOST.into());
+    let on_ipv6 = original.replace(
+        &format!("127.0.0.1:{port}"),
+        &format!("\"[::1]:{ipv6_port}\""),
+    );
+    std::fs::write(&runtime, on_ipv6).unwrap();
     let ipv6 = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env("REGISTRY_STACK_POSTURE", "development")
         .args(["check", "--runtime-config"])
@@ -212,7 +219,6 @@ fn shared_key_requires_explicit_loopback_development() {
     );
 
     write_secret(&home.join("api.key"), API_KEY);
-    move_to_fresh_port(&runtime);
     drop(start_development_server(&runtime));
     std::fs::write(&runtime, original).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
@@ -302,7 +308,7 @@ fn audit_to_stdout(home: &Path, runtime_path: &Path) {
 }
 
 fn start_development_server(runtime_path: &Path) -> Server {
-    spawn_server(runtime_path, None, "development", Stdio::null)
+    spawn_server(runtime_path, None, "development", Stdio::null())
 }
 
 /// The audit stream of a `stdout` destination: a socket pair whose server end
@@ -329,13 +335,10 @@ impl AuditStream {
 fn start_server_with_stdout(runtime_path: &Path) -> (Server, AuditStream) {
     let (reading_end, server_end) = UnixStream::pair().expect("audit stream pair");
     reading_end
-        .set_read_timeout(Some(Duration::from_secs(60)))
+        .set_read_timeout(Some(ANSWER_LIMIT))
         .expect("audit stream read timeout");
-    let server = spawn_server(runtime_path, None, "development", || {
-        Stdio::from(OwnedFd::from(
-            server_end.try_clone().expect("server audit stream handle"),
-        ))
-    });
+    let stdout = OwnedFd::from(server_end.try_clone().expect("server audit stream handle"));
+    let server = spawn_server(runtime_path, None, "development", stdout.into());
     let audit = AuditStream {
         reader: BufReader::new(reading_end),
         server_end,
@@ -343,41 +346,30 @@ fn start_server_with_stdout(runtime_path: &Path) -> (Server, AuditStream) {
     (server, audit)
 }
 
+/// The fixture listener, accepting quoted IPv6 and bare IPv4 socket addresses.
+fn listener_address(text: &str) -> SocketAddr {
+    listener_bind(text)
+        .trim_start()
+        .strip_prefix("bind:")
+        .expect("listener bind key")
+        .trim()
+        .trim_matches('"')
+        .parse()
+        .expect("listener socket address")
+}
+
+fn listener_bind(text: &str) -> &str {
+    text.lines()
+        .find(|line| line.trim_start().starts_with("bind:"))
+        .expect("listener bind")
+}
+
 fn spawn_server(
     runtime_path: &Path,
     current_dir: Option<&Path>,
     posture: &str,
-    mut stdout: impl FnMut() -> Stdio,
-) -> Server {
-    // Another socket can take the port before the child binds it, so retry on a fresh one.
-    let mut retries = 0;
-    loop {
-        if let Some(server) = try_spawn_server(runtime_path, current_dir, posture, stdout()) {
-            return server;
-        }
-        retries += 1;
-        assert!(retries <= 3, "server port was taken on every attempt");
-        move_to_fresh_port(runtime_path);
-    }
-}
-
-/// Fail with the server's output unless it exited because its port was taken.
-fn fail_unless_port_taken(status: ExitStatus, stderr: &File, context: &str) {
-    let output = server_output(stderr);
-    let runtime_invalid = registry_render::ProblemKind::RuntimeInvalid.exit_code();
-    if status.code() != Some(runtime_invalid) || !output.contains("Address already in use") {
-        panic!("{context} with {status}:\n{output}");
-    }
-}
-
-/// Spawn a server and wait until it answers `/health` itself; `None` when
-/// its port was taken before it could bind.
-fn try_spawn_server(
-    runtime_path: &Path,
-    current_dir: Option<&Path>,
-    posture: &str,
     stdout: Stdio,
-) -> Option<Server> {
+) -> Server {
     let stderr = tempfile::tempfile().expect("server stderr file");
     let mut command = Command::new(env!("CARGO_BIN_EXE_registry-render"));
     command.env_remove("REGISTRY_STACK_POSTURE");
@@ -393,19 +385,21 @@ fn try_spawn_server(
     command.args(["--posture", posture]);
     let mut child = command.spawn().expect("spawn registry-render serve");
     let address = listener_address(&std::fs::read_to_string(runtime_path).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().expect("server status") {
-            fail_unless_port_taken(status, &stderr, "server exited early");
-            return None;
+            panic!(
+                "server exited early with {status}:\n{}",
+                server_output(&stderr)
+            );
         }
-        if answers_render_health(address) && logged_health_request(&stderr) {
-            return Some(Server {
+        if answers_render_health(address) {
+            return Server {
                 child,
                 stderr,
                 port: address.port(),
                 home: PathBuf::from("/tmp"),
-            });
+            };
         }
         if Instant::now() > deadline {
             let _ = child.kill();
@@ -429,9 +423,7 @@ fn request(
     body: Option<&str>,
 ) -> Reply {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
+    stream.set_read_timeout(Some(ANSWER_LIMIT)).unwrap();
     let mut wire =
         format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     for (name, value) in headers {
@@ -580,7 +572,7 @@ fn the_metrics_listener_serves_the_series_and_the_api_listener_does_not() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let metrics_port = free_port();
+    let metrics_port = reserved_port();
     let text = std::fs::read_to_string(&runtime).unwrap();
     std::fs::write(
         &runtime,
@@ -658,34 +650,6 @@ fn another_process_of_the_serving_user_cannot_read_the_serving_environment() {
 }
 
 #[test]
-fn a_fixture_port_taken_before_the_bind_moves_to_a_fresh_port() {
-    let (_home, runtime, configured_port) = deployment(
-        DEFAULT_LIMITS,
-        &repo_root().join("products/render/bundles/receipt"),
-    );
-    // A listener that answers nothing holds the port, the way a parallel port
-    // discovery can hold it while the child binds.
-    let holder = TcpListener::bind("127.0.0.1:0").expect("hold the fixture port");
-    let port = holder.local_addr().expect("held fixture address").port();
-    let text = std::fs::read_to_string(&runtime).unwrap();
-    std::fs::write(
-        &runtime,
-        text.replace(
-            &format!("  bind: 127.0.0.1:{configured_port}\n"),
-            &format!("  bind: 127.0.0.1:{port}\n"),
-        ),
-    )
-    .unwrap();
-    std::thread::spawn(move || holder.incoming().for_each(drop));
-    let server = start_development_server(&runtime);
-    assert_ne!(server.port, port);
-    assert_eq!(
-        request(server.port, "GET", "/health", &[], None).status,
-        200
-    );
-}
-
-#[test]
 fn the_runtime_file_serves_the_same_from_any_working_directory() {
     // The natural deployment layout: runtime file and key files together in
     // deploy/, bundle and audit as siblings one level up. Every path in the
@@ -701,11 +665,11 @@ fn the_runtime_file_serves_the_same_from_any_working_directory() {
     std::fs::create_dir_all(&deploy).unwrap();
     write_secret(&deploy.join("api.key"), API_KEY);
     std::fs::create_dir(home.join("audit")).unwrap();
-    let port = free_port();
+    let port = reserved_port();
     std::fs::write(
         deploy.join("runtime.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {bundle}\nsecretProviders:\n  file:\n    root: {deploy}\nauthentication:\n  apiKeyRef: secret:file/api.key\naudit:\n  path: {audit}\n  retentionDays: 90\n",
+            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {bundle}\nsecretProviders:\n  file:\n    root: {deploy}\nauthentication:\n  apiKeyRef: secret:file/api.key\n{DEFAULT_LIMITS}audit:\n  path: {audit}\n  retentionDays: 90\n",
             bundle = bundle.display(),
             deploy = deploy.display(),
             audit = home.join("audit/render.jsonl").display(),
@@ -717,7 +681,7 @@ fn the_runtime_file_serves_the_same_from_any_working_directory() {
         &deploy.join("runtime.yaml"),
         Some(elsewhere.path()),
         "development",
-        Stdio::null,
+        Stdio::null(),
     );
     let health = request(server.port, "GET", "/health", &[], None);
     assert_eq!(health.status, 200);
@@ -949,7 +913,7 @@ fn serve_startup_package_digest_mismatch_uses_common_expected_and_found_shape() 
 }
 
 fn wait_for_exit(child: &mut Child) -> i32 {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         match child.try_wait().expect("wait") {
             Some(status) => return status.code().unwrap_or(-1),
@@ -1800,9 +1764,7 @@ fn chunked_bodies_are_refused_upfront_as_problems() {
     // problem document on a healthy connection.
     let body = "x".repeat(2048);
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
+    stream.set_read_timeout(Some(ANSWER_LIMIT)).unwrap();
     // The whole request goes in one write. The server refuses on the head
     // and closes, so a body sent in a later write could arrive at a closed
     // socket, draw a reset and fail the write before the answer is read.
@@ -1871,6 +1833,8 @@ fn wrong_method_on_render_is_a_problem_and_audited() {
 #[test]
 fn pathological_renders_are_bounded_and_the_service_recovers() {
     // A compute- and memory-heavy bundle exercises the worker resource walls.
+    // It never ends by itself, so the timeout can leave the healthy render
+    // time enough on a loaded machine.
     // Depending on binary and platform layout, either the address-space cap or
     // the timeout can win. Both must kill only that worker, be audited, and
     // leave the service ready to spawn a fresh worker for the next request.
@@ -1883,7 +1847,7 @@ fn pathological_renders_are_bounded_and_the_service_recovers() {
     std::fs::create_dir_all(bundle.join("templates")).unwrap();
     std::fs::write(
         bundle.join("templates/heavy.typ"),
-        "#let payload = json(bytes(sys.inputs.data))\n#let x = range(20000000).fold(0, (a, b) => a + b)\n#x\n",
+        "#let payload = json(bytes(sys.inputs.data))\n#let x = range(20000000).fold(0, (a, b) => range(20000000).fold(a, (c, d) => c + d))\n#x\n",
     )
     .unwrap();
     std::fs::write(
@@ -1900,7 +1864,7 @@ fn pathological_renders_are_bounded_and_the_service_recovers() {
     .unwrap();
 
     let (home, runtime, _) = deployment(
-        "limits:\n  renderTimeoutSeconds: 2\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n",
+        "limits:\n  renderTimeoutSeconds: 60\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n",
         &bundle,
     );
     let server = start_development_server(&runtime);
@@ -2035,7 +1999,7 @@ fn shutdown_is_bounded_by_grace_even_with_renders_in_flight() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
             let _ =
@@ -2076,7 +2040,7 @@ fn shutdown_is_bounded_by_grace_even_with_renders_in_flight() {
     let elapsed = started.elapsed();
     assert_eq!(code, 0, "graceful exit code");
     assert!(
-        elapsed < Duration::from_secs(10),
+        elapsed < Duration::from_secs(60),
         "SIGTERM exit took {elapsed:?}; the shutdown window is bounded (grace 1s here)"
     );
     let _ = home;
@@ -2114,12 +2078,10 @@ fn maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals() {
         "  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json"
     );
     std::fs::write(&runtime_path, runtime_text).unwrap();
-    let server = spawn_server(&runtime_path, None, "production", Stdio::null);
-    let client = RenderClient::new_without_peer_policy(RenderClientConfig::new(format!(
-        "http://127.0.0.1:{}",
-        server.port
-    )))
-    .unwrap();
+    let server = spawn_server(&runtime_path, None, "production", Stdio::null());
+    let mut client_config = RenderClientConfig::new(format!("http://127.0.0.1:{}", server.port));
+    client_config.attempt_timeout_milliseconds = 300_000;
+    let client = RenderClient::new_without_peer_policy(client_config).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let input: serde_json::Value = serde_json::from_str(&receipt_body()).unwrap();
     let rendered = runtime

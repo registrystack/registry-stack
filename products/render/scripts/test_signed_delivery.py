@@ -185,6 +185,24 @@ def timestamp_authority(directory, *, tls=None):
             thread.join()
 
 
+@contextmanager
+def reserved_port():
+    """Hold a loopback port for a server that is told its number.
+
+    The socket never listens. On Linux a listener that sets SO_REUSEADDR, as
+    Render and OpenBao do, can bind the port meanwhile, and nothing else is
+    given it. Other systems refuse that second bind, so there the port is
+    released before the server starts.
+    """
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+        if sys.platform != "linux":
+            reservation.close()
+        yield port
+
+
 def request(port, path, *, token=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=25)
     try:
@@ -202,13 +220,15 @@ def request(port, path, *, token=None):
         connection.close()
 
 
-def delivery(
-    binary, directory, issuer_key, *, tsa_url=None, transit_socket=None,
+def delivery(binary, directory, issuer_key, **options):
+    with reserved_port() as port:
+        return delivery_on(port, binary, directory, issuer_key, **options)
+
+
+def delivery_on(
+    port, binary, directory, issuer_key, *, tsa_url=None, transit_socket=None,
     tsa_ca=False, expect_timestamp_failure=False,
 ):
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
     audit = directory / "audit.jsonl"
     runtime = directory / "runtime.yaml"
     if tsa_url is None:
@@ -226,7 +246,7 @@ def delivery(
         signer = (
             f"type: transit\n        unixSocketPath: {json.dumps(str(transit_socket))}\n"
             "        mount: transit\n        keyName: render-seal\n        keyVersion: 1\n"
-            "        attemptTimeoutMilliseconds: 2000"
+            "        attemptTimeoutMilliseconds: 10000"
         )
         expected_warnings = []
     write_private(runtime, f"""\
@@ -276,7 +296,8 @@ signing:
         stdout=subprocess.DEVNULL, stderr=log,
     ) as server:
         try:
-            for _ in range(100):
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError(f"Render exited before readiness ({server.returncode})")
                 try:
