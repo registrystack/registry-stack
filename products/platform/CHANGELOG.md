@@ -6,6 +6,9 @@
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is
   still running keeps the lock until it ends, as before.
+- On Linux, `rstack dev` keeps each loopback port it chose reserved until the
+  product or application on it has stopped. Before, another program could take
+  the port just before the start, which then failed with `EADDRINUSE`.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.
