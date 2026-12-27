@@ -363,11 +363,17 @@ impl Register {
     }
 
     async fn metadata(&self, client: &BaseRegistryClient, profile: &str) -> Result<BRegMetadata> {
-        let meta = client
+        let response = client
             .registry_contract(Some(profile))
             .await
-            .map_err(breg_error)?
-            .value;
+            .map_err(breg_error)?;
+        if self.config.action.is_some()
+            && self.export.recovery.settlement == Some(registry_flow_core::Settlement::ByKey)
+            && !response.metadata.supports_action_settlement()
+        {
+            return Err(Error::Incompatible);
+        }
+        let meta = response.value;
         if meta.registry_identifier() != self.config.source.as_str()
             || meta.registry_revision() != self.config.registry_revision.as_str()
         {
@@ -382,7 +388,14 @@ impl Register {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
-        require(matches!(mode, Mode::Dispatch | Mode::Lookup) && accepted.is_none())?;
+        require(
+            (matches!(mode, Mode::Dispatch | Mode::Lookup)
+                || mode == Mode::Close
+                    && self.config.action.is_some()
+                    && self.export.recovery.settlement
+                        == Some(registry_flow_core::Settlement::ByKey))
+                && accepted.is_none(),
+        )?;
         let values = self.values(request)?;
         let mut result = if let Some(action) = &self.config.action {
             action.observe(self, request, mode).await?
@@ -516,7 +529,10 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
+            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+            Err(Error::Unavailable) if matches!(mode, Mode::Lookup | Mode::Close) => {
+                Observation::Pending
+            }
             Err(Error::Unavailable) if self.config.action.is_some() => Observation::NotDispatched,
             Err(error) => crate::failed_attempt(error),
         }

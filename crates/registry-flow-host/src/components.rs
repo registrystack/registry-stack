@@ -137,7 +137,9 @@ impl Variant {
         // Only installed owners implementing the matching settlement
         // protocol may create work under the extended contract.
         if let Some(method) = op.recovery.settlement {
-            if method != registry_flow_core::Settlement::ByKey || !op.activity.human() {
+            if method != registry_flow_core::Settlement::ByKey
+                || !(op.activity.human() || op.activity == RunRegistryAction)
+            {
                 return false;
             }
         }

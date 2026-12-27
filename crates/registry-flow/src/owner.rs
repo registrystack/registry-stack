@@ -62,7 +62,7 @@ pub enum Mode {
     /// This mode must never reserve, publish, or return to ordinary dispatch.
     ResumeUpload,
     Lookup,
-    /// Settle an existing review through the owner. Never create a task here.
+    /// Settle by key with the owner. Never create work or invoke an action.
     Close,
 }
 
@@ -98,7 +98,7 @@ pub enum Observation {
         evidence: Value,
         expired_at: DateTime<Utc>,
     },
-    /// Verified review closure after withdrawal.
+    /// Verified closure or prevention of a commit on the original key.
     Closed {
         evidence: Value,
     },

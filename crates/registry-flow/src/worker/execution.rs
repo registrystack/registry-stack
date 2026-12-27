@@ -230,7 +230,6 @@ fn choose(
 ) -> Option<(DateTime<Utc>, Mode)> {
     let key: &str = e.get("step");
     let phase: &str = e.get("phase");
-    let human = matches!(e.get::<_, &str>("kind"), "review" | "answer");
     let cutoff: DateTime<Utc> = e.get("recovery_until");
     let due = e.get::<_, Option<DateTime<Utc>>>("next_check");
     let expired = now >= cutoff;
@@ -244,13 +243,9 @@ fn choose(
                 .all(|reason| reason == "unknown" || recheck && access_hold(reason))
     });
     let mode = if stopping {
-        // Only the owner may prevent an in-flight create. A missing
-        // acceptance is not evidence that the operation was never sent.
-        if human {
-            Mode::Close
-        } else {
-            Mode::Lookup
-        }
+        // Reads and unsent work were suppressed under the run lock.
+        // Settle each remaining key through its pinned owner.
+        Mode::Close
     } else if matches!(phase, "unsent" | "retryable") {
         if expired || !permitted {
             return None;
@@ -528,6 +523,13 @@ impl Flow {
             return block(tx, ticket, "binding-invalid").await;
         }
         let operation = request.selected(plan).ok_or(Error::Incompatible)?;
+        let mode = if mode == Mode::Close
+            && operation.recovery.settlement != Some(registry_flow_core::Settlement::ByKey)
+        {
+            Mode::Lookup
+        } else {
+            mode
+        };
         let after_budget = operation
             .http
             .as_ref()
@@ -867,7 +869,10 @@ impl Flow {
                 ));
             }
             Observation::Closed { evidence }
-                if stopping && a.mode == Mode::Close && evidence.is_object() =>
+                if stopping
+                    && a.mode == Mode::Close
+                    && evidence.is_object()
+                    && (human || evidence["prevented"] == true) =>
             {
                 let disposition = if evidence["prevented"] == true {
                     "prevented"

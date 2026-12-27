@@ -3,7 +3,7 @@
 //! condition. Receipt observation can only inspect that original command.
 use super::*;
 use registry_breg_client::{
-    BRegActionBinding, BRegActionInvocationRequest, BRegActionMode,
+    BRegActionBinding, BRegActionInvocationRequest, BRegActionMode, BRegActionSettlement,
     BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
     TransportKind,
 };
@@ -421,7 +421,27 @@ impl Action {
                     .observe_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                     .await
             }
-            Mode::Close | Mode::ResumeUpload => return Err(Error::Invalid),
+            Mode::Close => match host
+                .client
+                .settle_action_receipt(&binding, &frozen, &command.inputs, &command.key)
+                .await
+            {
+                Ok(response) => match response.value {
+                    BRegActionSettlement::Prevented => {
+                        return Ok(Observation::Closed {
+                            evidence: json!({"prevented":true,"key":request.operation_key}),
+                        })
+                    }
+                    BRegActionSettlement::Committed(receipt) => {
+                        Ok(registry_breg_client::BRegComplete {
+                            value: receipt,
+                            metadata: response.metadata,
+                        })
+                    }
+                },
+                Err(e) => Err(e),
+            },
+            Mode::ResumeUpload => return Err(Error::Invalid),
         };
         match response {
             Ok(response) => {
@@ -449,7 +469,9 @@ impl Action {
                 kind: TransportKind::Connect,
             }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
             Err(error) => Ok(match breg_error(error) {
-                Error::Unavailable if mode == Mode::Lookup => Observation::Pending,
+                Error::Unavailable if matches!(mode, Mode::Lookup | Mode::Close) => {
+                    Observation::Pending
+                }
                 Error::Unavailable => Observation::Unknown,
                 Error::Denied => Observation::Denied,
                 _ => Observation::Invalid,
