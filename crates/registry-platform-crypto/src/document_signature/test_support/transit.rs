@@ -175,7 +175,7 @@ impl TransitKey {
     fn answer(&self, stream: &mut UnixStream, signatures: &AtomicUsize) {
         let (status, document) = match stream
             .set_nonblocking(false)
-            .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
+            .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(30))))
             .map_err(|_| ())
             .and_then(|()| read_request(stream))
         {
