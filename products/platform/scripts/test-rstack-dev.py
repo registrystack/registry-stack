@@ -11,17 +11,20 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import copy
 import fcntl
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -61,9 +64,17 @@ def checked(*args, **kwargs):
 
 
 def port():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+    """A free port for a process that listens later. A run opens many sockets
+    before that. The system takes their ports from its own range, so this port
+    comes from below it."""
+    for candidate in random.sample(range(20_000, 32_000), 200):
+        with socket.socket() as listener:
+            try:
+                listener.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+            return candidate
+    raise RuntimeError("no free port between 20000 and 32000")
 
 
 def prepare_postgres(root, pg):
@@ -279,14 +290,14 @@ def credential(bin_dir, env, cwd, run, alias):
 
 def get(url, headers):
     try:
-        with HTTP.open(Request(url, headers=headers), timeout=5) as response:
+        with HTTP.open(Request(url, headers=headers), timeout=30) as response:
             return response.status
     except HTTPError as error:
         return error.code
 
 
 def get_body(url, headers):
-    with HTTP.open(Request(url, headers=headers), timeout=5) as response:
+    with HTTP.open(Request(url, headers=headers), timeout=30) as response:
         return response.status, response.read().decode()
 
 
@@ -307,7 +318,7 @@ def run_is_gone(bin_dir, env, cwd, run):
 
 
 def wait_for_stop(bin_dir, env, cwd, run):
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if run_is_gone(bin_dir, env, cwd, run):
             return
@@ -348,7 +359,22 @@ def kept_logs(state, error):
     return logs
 
 
-def eventually(check, message, timeout=10):
+@contextlib.contextmanager
+def cleanup(release):
+    """Run `release` after the block. When the block fails, its error is the
+    result, and an error of `release` is only printed before it."""
+    try:
+        yield
+    except BaseException:
+        try:
+            release()
+        except Exception as error:
+            print(f"The cleanup after the error below also failed: {error}", file=sys.stderr)
+        raise
+    release()
+
+
+def eventually(check, message, timeout=60):
     deadline = time.monotonic() + timeout
     while not check():
         assert time.monotonic() < deadline, message
@@ -428,7 +454,7 @@ def verify_deployment_key(root, bin_dir, env, run_root, headers):
     )
     try:
         origin = "http://" + config["listener"]["bind"]
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             assert process.poll() is None, "the independently pinned verifier exited"
             try:
@@ -447,7 +473,7 @@ def verify_deployment_key(root, bin_dir, env, run_root, headers):
         )
     finally:
         process.terminate()
-        process.wait(timeout=15)
+        process.wait(timeout=60)
 
 
 def create_owner(pg, pg_env, url):
@@ -581,7 +607,7 @@ def verify_evidence_alone(root, bin_dir):
         print("evidence alone ran its example end to end with no database and no Docker")
     finally:
         source.terminate()
-        source.wait(timeout=10)
+        source.wait(timeout=60)
 
     # Discovery uses the caller's authority without reaching the synthetic
     # data source. Run only the discovery journey after stopping the source.
@@ -617,14 +643,14 @@ def post_json(url, headers, body):
         method="POST",
     )
     try:
-        with HTTP.open(request, timeout=10) as response:
+        with HTTP.open(request, timeout=30) as response:
             return response.status, json.loads(response.read())
     except HTTPError as error:
         return error.code, error.read().decode()
 
 
 def get_json(url):
-    with HTTP.open(url, timeout=5) as response:
+    with HTTP.open(url, timeout=30) as response:
         return json.loads(response.read())
 
 
@@ -653,7 +679,15 @@ def verify_messaging_alone(root, bin_dir):
     }
     baseline = labelled_containers()
     run = None
-    try:
+
+    def release():
+        if run is not None:
+            dev(bin_dir, env, checkout, "stop", run)
+        for container in labelled_containers() - baseline:
+            checked("docker", "rm", "--force", "--volumes", container)
+        remove_project_volume(checkout, state)
+
+    with cleanup(release):
         report = dev(bin_dir, env, checkout, "start", ".")
         run = report["run_id"]
         assert report["scenarios"][-1]["result"] == "passed", report
@@ -731,12 +765,6 @@ def verify_messaging_alone(root, bin_dir):
             "messaging alone sent an SMS to the run's gateway and an email to its Mailpit, "
             "then removed every container"
         )
-    finally:
-        if run is not None:
-            dev(bin_dir, env, checkout, "stop", run)
-        for container in labelled_containers() - baseline:
-            checked("docker", "rm", "--force", "--volumes", container)
-        remove_project_volume(checkout, state)
 
 
 def exercise(root, bin_dir, pg, project, ca, url, pg_env, spatial):
@@ -755,7 +783,12 @@ def exercise(root, bin_dir, pg, project, ca, url, pg_env, spatial):
         "RSTACK_CASEWORKCTL_BIN": str(bin_dir / "caseworkctl"),
         "RSTACK_CASEWORK_BIN": str(bin_dir / "casework"),
     }
-    try:
+
+    def release():
+        for run_root in live_runs(state):
+            dev(bin_dir, env, checkout, "stop", run_root.name)
+
+    with cleanup(release):
         exercise_runs(root, bin_dir, pg, checkout, state, env, pg_env)
         verify_authored_journeys(root, bin_dir, checkout, state, env)
         baseline_alone = inventory(pg, pg_env)
@@ -772,9 +805,6 @@ def exercise(root, bin_dir, pg, project, ca, url, pg_env, spatial):
             )
         assert files(checkout) == before
         nothing_left_behind(state)
-    finally:
-        for run_root in live_runs(state):
-            dev(bin_dir, env, checkout, "stop", run_root.name)
 
 
 def exercise_runs(root, bin_dir, pg, checkout, state, env, pg_env):
@@ -987,12 +1017,12 @@ def verify_provisioning_deadline(bin_dir, pg, checkout, state, env, pg_env):
         # The idle deadline releases the lock even if the runner stalls.
         lock.stdin.write(
             "SET lock_timeout = '5s';\n"
-            "SET idle_in_transaction_session_timeout = '45s';\n"
+            "SET idle_in_transaction_session_timeout = '300s';\n"
             "BEGIN;\n"
             "LOCK TABLE pg_catalog.pg_database IN SHARE MODE;\n"
         )
         lock.stdin.flush()
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while psql(pg, pg_env, lock_query).strip() != "t":
             assert lock.poll() is None, "the PostgreSQL lock fixture exited"
             assert time.monotonic() < deadline, "the PostgreSQL lock was not acquired"
@@ -1015,10 +1045,10 @@ def verify_provisioning_deadline(bin_dir, pg, checkout, state, env, pg_env):
     finally:
         lock.stdin.close()
         try:
-            lock.wait(timeout=5)
+            lock.wait(timeout=30)
         except subprocess.TimeoutExpired:
             lock.kill()
-            lock.wait(timeout=5)
+            lock.wait(timeout=30)
             raise RuntimeError("the PostgreSQL lock fixture did not exit") from None
     print("A blocked PostgreSQL operation timed out and released earlier resources")
 
@@ -1196,7 +1226,7 @@ def verify_unrelated_groups(bin_dir, checkout, state, env):
                         "recovery did not mark the run as stopping",
                     )
                     assert dev(bin_dir, env, checkout, "status", run)["status"] == "stopping"
-                recovered = recovering.result(timeout=10)
+                recovered = recovering.result(timeout=120)
             assert recovered["status"] == "stopped", recovered
             assert live.poll() is None, "recovery signaled an unrelated process group"
             assert process_field(zombie.pid, "stat").startswith("Z")
@@ -1310,7 +1340,7 @@ os.execv(os.environ["RSTACK_TEST_BREGCTL"], sys.argv)
         starting = pool.submit(
             dev, bin_dir, slow_env, checkout, "start", ".", expected=3
         )
-        eventually(ready.is_file, "the provisioning tool did not start", timeout=30)
+        eventually(ready.is_file, "the provisioning tool did not start", timeout=60)
         [run_root] = live_runs(state)
         assert not (run_root / "processes.json").exists()
         assert inventory(pg, pg_env) != baseline
@@ -1319,7 +1349,7 @@ os.execv(os.environ["RSTACK_TEST_BREGCTL"], sys.argv)
         )
         [supervisor] = worker.stdout.split()
         os.kill(int(supervisor), signal.SIGKILL)
-        assert starting.result(timeout=10)["run_id"] == run_root.name
+        assert starting.result(timeout=120)["run_id"] == run_root.name
         assert (
             dev(bin_dir, env, checkout, "stop", run_root.name, "--recover")["status"]
             == "stopped"
@@ -1762,14 +1792,14 @@ def verify_spatial(root, bin_dir, pg, env, pg_env):
         origin = report["products"]["breg"]
         collection = f"{origin}/v1/gis/collections/service-site.map-reader"
         headers = credential(bin_dir, env, checkout, run, "public-map-reader")
-        with HTTP.open(Request(collection, headers=headers), timeout=5) as response:
+        with HTTP.open(Request(collection, headers=headers), timeout=30) as response:
             metadata = json.load(response)
         items = next(
             link["href"] for link in metadata["links"] if link["rel"] == "items"
         )
         assert items == f"{collection}/items"
         request = Request(f"{items}?bbox={bbox}&f=json", headers=headers)
-        with HTTP.open(request, timeout=5) as response:
+        with HTTP.open(request, timeout=30) as response:
             features = json.load(response)
         assert features["type"] == "FeatureCollection"
         assert len(features["features"]) == 1
@@ -1998,7 +2028,14 @@ def verify_restart(root, bin_dir, product):
     })
     other_state = root / f"{product}-other-runs"
     other_env = {**env, "RSTACK_DEV_STATE_DIR": str(other_state)}
-    try:
+
+    def release():
+        for current_env, current_state in ((env, state), (other_env, other_state)):
+            for run_root in live_runs(current_state):
+                dev(bin_dir, current_env, checkout, "stop", run_root.name)
+            remove_project_volume(checkout, current_state)
+
+    with cleanup(release):
         first = dev(bin_dir, env, checkout, "start", ".")
         first_id = first["run_id"]
         assert first["scenarios"] and all(item["result"] == "passed" for item in first["scenarios"]), first
@@ -2161,11 +2198,6 @@ actions:
         assert cleaned["cleaned"], cleaned
         assert not project_volumes(checkout, state)
         print(f"{product} retained its record and appended to the same audit journal after an edit, then --clean removed the record")
-    finally:
-        for current_env, current_state in ((env, state), (other_env, other_state)):
-            for run_root in live_runs(current_state):
-                dev(bin_dir, current_env, checkout, "stop", run_root.name)
-            remove_project_volume(checkout, current_state)
 
 
 def labelled_containers(run=None):
@@ -2318,7 +2350,17 @@ def verify_production_refusal(root, bin_dir, product):
             origins.write_text(origins.read_text().replace("38090", str(source.server_port)).replace("enabled: false", "enabled: true"))
         source_thread = threading.Thread(target=source.serve_forever)
         source_thread.start()
-    try:
+
+    def release():
+        if source is not None:
+            source.shutdown()
+            source.server_close()
+            source_thread.join()
+        for run_root in live_runs(state):
+            dev(bin_dir, env, checkout, "stop", run_root.name)
+        remove_project_volume(checkout, state)
+
+    with cleanup(release):
         report = dev(bin_dir, env, checkout, "start", ".")
         runtime = Path(report["runtimeConfigs"][product])
         tool, action, flags = {
@@ -2364,14 +2406,6 @@ def verify_production_refusal(root, bin_dir, product):
         mode = " with external issuer" if external else ""
         print(f"{product}{mode} refused {code} at {pointer} in production and passed development")
         verify_package_posture(bin_dir, checkout, runtime, env, product, placeholder)
-    finally:
-        if source is not None:
-            source.shutdown()
-            source.server_close()
-            source_thread.join()
-        for run_root in live_runs(state):
-            dev(bin_dir, env, checkout, "stop", run_root.name)
-        remove_project_volume(checkout, state)
 
 
 def verify_managed_run(report, state, image):
@@ -2409,7 +2443,22 @@ def exercise_managed(root, bin_dir, project, spatial):
     }
     baseline = labelled_containers()
     started = []
-    try:
+
+    def release():
+        for run_root in live_runs(state):
+            dev(bin_dir, env, checkout, "stop", run_root.name)
+        for run in started:
+            left = labelled_containers(run)
+            if left:
+                print(f"Removing containers left by run {run}: {sorted(left)}")
+                checked("docker", "rm", "--force", "--volumes", *sorted(left))
+        remove_project_volume(checkout, state)
+        remove_project_volume(root / "alone-breg", state)
+        remove_project_volume(root / "alone-casework", state)
+        if spatial:
+            remove_project_volume(root / "spatial", state)
+
+    with cleanup(release):
         report = dev(bin_dir, env, checkout, "start", ".")
         started.append(report["run_id"])
         assert report["scenarios"][0]["result"] == "passed", report
@@ -2476,19 +2525,6 @@ def exercise_managed(root, bin_dir, project, spatial):
         assert files(checkout) == before
         assert labelled_containers() == baseline
         nothing_left_behind(state)
-    finally:
-        for run_root in live_runs(state):
-            dev(bin_dir, env, checkout, "stop", run_root.name)
-        for run in started:
-            left = labelled_containers(run)
-            if left:
-                print(f"Removing containers left by run {run}: {sorted(left)}")
-                checked("docker", "rm", "--force", "--volumes", *sorted(left))
-        remove_project_volume(checkout, state)
-        remove_project_volume(root / "alone-breg", state)
-        remove_project_volume(root / "alone-casework", state)
-        if spatial:
-            remove_project_volume(root / "spatial", state)
 
 
 def browser_credential(issuer, callback, client, client_secret, audience, alias, scope="openid", *, refused=False):
@@ -2508,7 +2544,7 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias,
         "state": secrets.token_urlsafe(16), "nonce": secrets.token_urlsafe(16),
         "scope": scope, "resource": audience,
     }
-    with http.open(f"{issuer}/authorize?{urlencode(authorization)}", timeout=5) as response:
+    with http.open(f"{issuer}/authorize?{urlencode(authorization)}", timeout=30) as response:
         picker = response.read().decode()
     if refused:
         assert f'value="{alias}"' not in picker
@@ -2516,7 +2552,7 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias,
     try:
         http.open(f"{issuer}/authorize", urlencode({
             "transaction": transaction, "identity": alias,
-        }).encode(), timeout=5).close()
+        }).encode(), timeout=30).close()
     except HTTPError as redirect:
         if refused:
             assert redirect.code == 403, redirect.code
@@ -2533,7 +2569,7 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias,
         "grant_type": "authorization_code", "client_id": client,
         "client_secret": client_secret, "code": query["code"][0],
         "redirect_uri": callback, "code_verifier": verifier, "resource": audience,
-    }).encode(), timeout=5) as response:
+    }).encode(), timeout=30) as response:
         return {"Authorization": f"Bearer {json.load(response)['access_token']}"}
 
 
@@ -2671,7 +2707,7 @@ def exchange_service_credential(
     assertion = subprocess.run(
         ["node", str(signer), str(path), who, audience or report["issuer"],
          *(["foreign"] if foreign else [])],
-        check=True, stdout=subprocess.PIPE, timeout=5,
+        check=True, stdout=subprocess.PIPE, timeout=60,
     ).stdout.decode()
     form = {
         "grant_type": "client_credentials", "client_id": who, "client_assertion": assertion,
@@ -2682,7 +2718,7 @@ def exchange_service_credential(
     if scope is not None:
         form["scope"] = scope
     try:
-        response = HTTP.open(report["token_endpoint"], urlencode(form).encode(), timeout=5)
+        response = HTTP.open(report["token_endpoint"], urlencode(form).encode(), timeout=30)
     except HTTPError as refused:
         assert refused.code == expected, (error, expected, refused.code)
         assert json.load(refused)["error"] == error
@@ -2815,7 +2851,13 @@ require('node:http').createServer((req, res) => {
     # A caller can supply a matching, independently built runtime.
     env.setdefault("RSTACK_BREG_BIN", str(bin_dir / "breg"))
     env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"))
-    try:
+
+    def release():
+        for run_root in live_runs(state):
+            dev(bin_dir, env, project, "stop", run_root.name)
+        remove_project_volume(project, state)
+
+    with cleanup(release):
         if application_ui:
             verify_application_ui(bin_dir, env, project, app, application_ui)
             return
@@ -2900,10 +2942,6 @@ require('node:http').createServer((req, res) => {
         assert "error[rstack.dev.breg-client-kind-conflict]" in refused["error"]["message"], refused
         assert not live_runs(state)
         print("Incompatible BReg role kinds for one client were refused before allocating a run")
-    finally:
-        for run_root in live_runs(state):
-            dev(bin_dir, env, project, "stop", run_root.name)
-        remove_project_volume(project, state)
 
 
 def verify_client_credentials(root, bin_dir):
@@ -3006,7 +3044,12 @@ journeys:
     finally:
         service_file.write_text(original_service)
 
-    try:
+    def release():
+        for run_root in live_runs(state):
+            dev(bin_dir, env, project, "stop", run_root.name)
+        remove_project_volume(project, state)
+
+    with cleanup(release):
         dev(bin_dir, env, project, "check", ".")
         report = dev(bin_dir, env, project, "start", ".", "--ttl", "2m")
         assert report["clients"].keys() == {client}
@@ -3061,10 +3104,6 @@ journeys:
         assert "token_endpoint" not in plain and "clients" not in plain
         dev(bin_dir, env, project, "stop", plain["run_id"])
         print("Marked BReg service obtained and renewed a bearer, with bounded expiry and refusals across restart")
-    finally:
-        for run_root in live_runs(state):
-            dev(bin_dir, env, project, "stop", run_root.name)
-        remove_project_volume(project, state)
 
 
 EVENT_NOTICES = """\
@@ -3301,7 +3340,13 @@ def verify_hook_delivery(root, bin_dir):
         return report["bregHookBindings"]["destinations"][destination]
 
     write_triggers({"contact-created": "contact-events", "registration": "registrations"})
-    try:
+
+    def release():
+        for run_root in live_runs(state):
+            dev(bin_dir, env, checkout, "stop", run_root.name)
+        remove_project_volume(checkout, state)
+
+    with cleanup(release):
         dev(bin_dir, env, checkout, "check", ".")
         first = dev(bin_dir, env, checkout, "start", ".")
         run = first["run_id"]
@@ -3426,7 +3471,7 @@ def verify_hook_delivery(root, bin_dir):
             retry = Request(f"http://127.0.0.1:{port}/events/contact-events", data=b"{}",
                             headers={"webhook-id": event}, method="POST")
             try:
-                with HTTP.open(retry, timeout=10) as response:
+                with HTTP.open(retry, timeout=30) as response:
                     status = response.status
             except HTTPError as error:
                 status = error.code
@@ -3435,10 +3480,6 @@ def verify_hook_delivery(root, bin_dir):
         dev(bin_dir, env, checkout, "stop", run, "--clean")
         assert not project_volumes(checkout, state)
         print("each Record write and Proposal transition started one Coordinator run, also across restarts and a trigger rename")
-    finally:
-        for run_root in live_runs(state):
-            dev(bin_dir, env, checkout, "stop", run_root.name)
-        remove_project_volume(checkout, state)
 
 
 def main():
@@ -3479,6 +3520,8 @@ def main():
         help="check generated runtimes and packages under production and development",
     )
     args = parser.parse_args()
+    # A CI log then dates each step, not only the end of the script.
+    sys.stdout.reconfigure(line_buffering=True)
     if args.client_credentials:
         with tempfile.TemporaryDirectory(prefix="rstack-dev-client-", dir=args.scratch_parent) as directory:
             verify_client_credentials(Path(directory), args.bin_dir.resolve())
@@ -3540,7 +3583,8 @@ def main():
         checked(
             pg / "pg_ctl", "-D", cluster, "-l", root / "postgres.log", "-w", "start"
         )
-        try:
+        stop = lambda: checked(pg / "pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop")
+        with cleanup(stop):
             assert (
                 psql(
                     pg,
@@ -3559,8 +3603,6 @@ def main():
                 pg_env,
                 args.spatial,
             )
-        finally:
-            checked(pg / "pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -19,6 +19,28 @@ import {
 } from './service-preview-guardian.mjs'
 
 const execute = promisify(execFile)
+
+// A free port for a process that listens later. A preview opens many sockets
+// before that. The system takes their ports from its own range, so this port
+// comes from below it.
+export async function freePort() {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const listener = createServer()
+    try {
+      listener.listen(randomInt(20_000, 32_000), '127.0.0.1')
+      await once(listener, 'listening')
+    } catch (error) {
+      if (error.code === 'EADDRINUSE') continue
+      throw error
+    }
+    const { port } = listener.address()
+    const closed = once(listener, 'close')
+    listener.close()
+    await closed
+    return port
+  }
+  throw new Error('No free port between 20000 and 32000.')
+}
 const example = fileURLToPath(new URL('../examples/service-previews/business-registration/', import.meta.url))
 const people = Object.freeze({
   registrar: '00000000-0000-4000-8000-000000000201',
@@ -422,12 +444,7 @@ async function previewSessionRestarts({ browserModule, project, start, dev, fail
   let withoutFunctions = before.replace(/^functions:\n[\s\S]*?(?=^roles:\n)/mu, '')
   assert.notEqual(withoutFunctions, before)
   if (forwarded) {
-    const listener = createServer().listen(0, '127.0.0.1')
-    await once(listener, 'listening')
-    const { port } = listener.address()
-    const closed = once(listener, 'close')
-    listener.close()
-    await closed
+    const port = await freePort()
     await writeFile(join(project, 'web', 'forwarded-preview.mjs'), `import { createServer } from 'node:http'
 createServer((_request, response) => {
   response.writeHead(200, { 'Content-Type': 'text/html' })
