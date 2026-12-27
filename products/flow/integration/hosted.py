@@ -14,6 +14,7 @@ import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager, ExitStack
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -398,6 +399,9 @@ def check_renewal_effects(rows, route, event, record, proposed, result):
         if step == route.read:
             assert attempts == 1 and values == dict(recordId=record, revision=2)
             assert evidence["recordId"] == record and evidence["revision"] == 2
+            assert evidence.get("submission", {}).get("firstSubmittedAt")
+            filed_at = datetime.fromisoformat(evidence["submission"]["firstSubmittedAt"])
+            assert filed_at.tzinfo is not None
         elif step == route.review:
             assert evidence["result"] == result
         else:
@@ -406,7 +410,7 @@ def check_renewal_effects(rows, route, event, record, proposed, result):
             assert evidence["results"] == dict(licence=dict(recordType="licence", recordId=record, revision=3))
             application = evidence["applicationId"]
             assert application
-    return application
+    return application, filed_at
 
 
 def observe_renewal(service, db, names, route, run_id, event, reference, source, record, proposed, result):
@@ -422,13 +426,22 @@ def observe_renewal(service, db, names, route, run_id, event, reference, source,
             "WHERE run_id=%s", (run_id,)).fetchall()
     event = dict(eventId=event, reference=reference, revision=2, source=source,
                  eventType="renewal_filed", objectType="licence")
-    application = check_renewal_effects(rows, route, event, record, proposed, result)
+    application, filed_at = check_renewal_effects(rows, route, event, record, proposed, result)
+    source_record = service.request(
+        "breg", "/v1/records/licences/" + record + "/revisions/2?accessProfile=licensing_read",
+        "read-worker")[1]["data"]
+    assert source_record["recordId"] == record and int(source_record["revisionId"]) == 2
+    filing = source_record["domainData"]
+    assert datetime.fromisoformat(filing["firstSubmittedAt"]) == filed_at
+    assert filing["submitterSubject"] == read(service.source / "dev.yaml")["people"]["clerk"]["subject"]
     with owner_observer(service, "casework") as office:
         assert office.execute(
             "SELECT r.request_id::text, r.policy_id, r.subject_version, r.work_procedure, r.work_step, "
-            "r.lifecycle, t.state FROM casework_review_requests r LEFT JOIN casework_review_tasks t "
+            "r.lifecycle, t.state, r.first_submitted_at, r.initiator_issuer, r.initiator_subject "
+            "FROM casework_review_requests r LEFT JOIN casework_review_tasks t "
             "USING(request_id) WHERE r.subject_id=%s", (record,)).fetchall() == [
-                (result["requestId"], "licence_renewal", "2", names.trigger, route.review, result["status"], "decided")]
+                (result["requestId"], "licence_renewal", "2", names.trigger, route.review, result["status"],
+                 "decided", filed_at, filing["submitterIssuer"], filing["submitterSubject"])]
     with register_observer(service) as registry:
         assert registry.execute(
             "SELECT a.application_id::text, r.target_record_revision, r.mutation_kind, a.result_count "
@@ -436,6 +449,10 @@ def observe_renewal(service, db, names, route, run_id, event, reference, source,
             "JOIN registry_internal.registry_immediate_action_applications a USING(key_reference, action_id) "
             "WHERE r.action_id='renew_licence' AND r.target_record_id=%s", (record,)).fetchall() == (
                 [(application, 3, "patch", 1)] if application else [])
+        assert not registry.execute(
+            "SELECT 1 FROM registry_internal.registry_immediate_action_applications "
+            "WHERE action_id NOT IN ('create_licence','file_renewal','renew_licence')").fetchone()
+    print("Filing time and initiator match at all three products. No permit action.", flush=True)
     print("Renewal observations", "reads=1", "decisions=1", f"applications={int(bool(application))}", flush=True)
 
 

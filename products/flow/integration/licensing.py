@@ -421,7 +421,12 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
              ends=None, renewal=None, observe=None):
     approval = variant != "enquiry"
     bindings = policies(service.source, service.bin_dir)
-    office.staff_office(service)
+    previous = {}
+    if renewal:
+        filer = read(service.source / "dev.yaml")["people"]["clerk"]["subject"]
+        office.staff_queue(service, "licensing", "licensing-office", ["staff", "relief", filer])
+    else:
+        office.staff_office(service)
     policy = bindings["licence_renewal" if approval else "premises_inspection"]
     cases = list(register.CASES)
     if approval or different:
@@ -452,6 +457,13 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
         service.request("casework", "/v1/review-requests/" + task["requestId"] + "/result",
                         office.WORKER, expected=(202,))
         if renewal:
+            # Both members are on the same active roster. Only the filing
+            # initiator must be excluded from claiming this specific task.
+            _, refusal, _ = service.request(
+                "casework", "/v1/review-tasks/" + task["taskId"] + "/claim", "clerk", method="POST",
+                key="own-filing-" + task["taskId"], revision=task["revision"], expected=(403,))
+            assert refusal["code"] == "review.initiator-excluded"
+            print("Casework excluded the filing initiator from self-review.", flush=True)
             filed = register.inspect_licence(service, record)
             assert filed["recordId"] == record and int(filed["revisionId"]) == revision
             fields = filed["domainData"]
@@ -546,12 +558,17 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
             if not updated:
                 assert not data.get("approvalRequestId") and not data.get("approvalResultId")
             observe(admission["run"], event, reference, host.hook["source"], record, proposed, result)
+            assert record not in previous
+            previous[record] = (row["data"]["revisionId"], data)
         assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
         if repeated:
             assert first["requestId"] != result["requestId"] and first["resultId"] != result["resultId"]
         count = 4 if repeated else 3 if findings else 1
         print("Owner proof", variant, result["outcome"], f"requests={count}",
               f"signatures={len(signers)}", f"writes={int(updated)}", flush=True)
+    for record, expected_record in previous.items():
+        actual = register.inspect_licence(service, record)
+        assert (actual["revisionId"], actual["domainData"]) == expected_record
     if recovery:
         check_recovery(recovery, requests)
         print("Recovered", len(requests), "distinct owner receipts by original key", flush=True)

@@ -229,6 +229,12 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
             if candidate is not None:
                 from licensing import stage_definitions
                 stage_definitions(candidate / "owners", source)
+                if variant == "renewal":
+                    # A filer who also works at the office must still be excluded
+                    # from deciding this filing. Only the test roster changes.
+                    people = read(source / "dev.yaml")
+                    people["people"]["clerk"]["roles"].append("staff")
+                    write(source / "dev.yaml", people)
             group = None
             if variant == "grouped":
                 import group_runs
