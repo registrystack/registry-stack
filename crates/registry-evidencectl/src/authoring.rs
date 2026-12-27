@@ -1194,7 +1194,8 @@ fn write_bundle(
     let config_path = bundle.join("evidence.yaml");
     refuse_undeclared_connections(&plan.bundle, deployment_target_root.is_some())?;
     let description =
-        render_discovery_description(evidence_bin, &config_path, deployment_target_root.is_some())?;
+        render_discovery_description(evidence_bin, &config_path, deployment_target_root.is_some())
+            .map_err(|error| name_refused_definition(error, &plan.bundle))?;
     // Evidence prints a description only for a bundle that declares a
     // publication, and prints nothing for one that does not. Which of the two
     // this is was decided by the bundle written just above, so nothing back
@@ -1492,6 +1493,40 @@ fn render_discovery_description(
         message,
     }
     .into())
+}
+
+/// Move a refusal of one compiled requirement to the definition it came from.
+///
+/// Evidence reads the compiled bundle, so it names a requirement by position
+/// in a staged file the author never sees. The rule it states is about the
+/// authored definition, not about the publication that was being rendered.
+/// Any other refusal is returned unchanged.
+fn name_refused_definition(error: anyhow::Error, bundle: &Value) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<AuthoredDiagnostic>() else {
+        return error;
+    };
+    let mut lines = refusal.message.lines();
+    let handle = lines
+        .find_map(|line| {
+            let (_, pointer) = line
+                .strip_prefix("error[")?
+                .rsplit_once(" /requirements/")?;
+            let index = pointer.split('/').next()?.parse::<usize>().ok()?;
+            bundle.get("requirements")?.get(index)?.get("handle")
+        })
+        .and_then(Value::as_str);
+    let (Some(handle), Some(rule)) = (handle, lines.next()) else {
+        return error;
+    };
+    AuthoredDiagnostic {
+        code: "evidence.definition.invalid".to_owned(),
+        path: format!(
+            "evidence.yaml:/assertionDefinitions/{}",
+            handle.replace('~', "~0").replace('/', "~1")
+        ),
+        message: format!("Evidence refused this definition: {}", rule.trim()),
+    }
+    .into()
 }
 
 /// Refuse a bundle whose Source names a connection the target does not
