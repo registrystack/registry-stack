@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
+kind: CaseworkFixture
+id: seed-lot-retest
+review:
+  policy: seed-tests
+  display:
+    lot: LOT-T19
+    samplingVisit: VISIT-R2
+expect:
+  queue: laboratory
+  outcomes: [could-not-test, tested]
