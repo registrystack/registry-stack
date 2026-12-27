@@ -5,15 +5,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-pub(super) const READ: &str = "register.read";
-pub(super) const ASK: &str = "offices.ask";
-pub(super) const REVIEW: &str = "offices.review";
-pub(super) const ISSUE: &str = "register.action";
+pub(crate) const READ: &str = "register.read";
+pub(crate) const ASK: &str = "offices.ask";
+pub(crate) const REVIEW: &str = "offices.review";
+pub(crate) const ISSUE: &str = "register.action";
 // Wire names of the installed projection and immediate Action. Neither
 // a free-form Action nor a caller-selected read surface is supported.
-pub(super) const ACTION: &str = "issue_permit";
-pub(super) const ATTENDANCE: &str = "permit_review_attendance";
-pub(super) const CURRENT: &str = "permit_review_current";
+pub(crate) const ACTION: &str = "issue_permit";
+pub(crate) const ATTENDANCE: &str = "permit_review_attendance";
+pub(crate) const CURRENT: &str = "permit_review_current";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

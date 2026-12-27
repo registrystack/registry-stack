@@ -2,6 +2,8 @@
 //! Operator-owned provider exports, credentials and delivery routes. Only the
 //! digest, logical destination and operation policy enter the execution plan.
 
+pub mod target;
+
 use registry_flow::{Binding, Error, Kind, Result};
 use registry_flow_core::{Activity, FlowProvider, Protection};
 use registry_platform_config as cfg;
@@ -427,7 +429,7 @@ impl Installation {
                 return Err(Error::Incompatible);
             }
         }
-        Ok(())
+        target::validate(self, plan, roles)
     }
 }
 

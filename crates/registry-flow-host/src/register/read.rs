@@ -204,7 +204,7 @@ impl Read {
             .collect()
     }
 
-    pub(super) fn check(&self, op: &Operation) -> Result<()> {
+    pub(crate) fn check(&self, op: &Operation) -> Result<()> {
         let mut inputs = BTreeSet::from([self.record_id.as_str()]);
         require(
             op.inputs

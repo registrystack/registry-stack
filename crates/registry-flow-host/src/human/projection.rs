@@ -70,7 +70,7 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
 }
 
 impl Config {
-    pub(super) fn check_operation(&self, op: &Operation) -> Result<()> {
+    pub(crate) fn check_operation(&self, op: &Operation) -> Result<()> {
         let binding = self.binding()?;
         let answer = op.activity == Activity::AskAnOffice;
         let mut inputs = BTreeSet::from([self.subject.as_str()]);

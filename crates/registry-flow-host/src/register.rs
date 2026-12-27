@@ -284,7 +284,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     }))
 }
 
-fn check_resource(field: &Field, source: &str, record_type: &str) -> Result<()> {
+pub(crate) fn check_resource(field: &Field, source: &str, record_type: &str) -> Result<()> {
     let field = serde_json::to_value(field)?;
     if let Some(resource) = field.get("resource") {
         require(

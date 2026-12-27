@@ -166,7 +166,7 @@ impl Collection {
         self.fields.values().map(ExternalId::as_str).collect()
     }
 
-    pub(super) fn check(&self, op: &Operation, source: &str) -> Result<()> {
+    pub(crate) fn check(&self, op: &Operation, source: &str) -> Result<()> {
         check_status(op, &self.status)?;
         let rows = row_fields(op, self.output.as_str(), self.maximum_items.get())?;
         let mut seen = BTreeSet::new();
