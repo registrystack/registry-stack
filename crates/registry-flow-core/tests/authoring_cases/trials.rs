@@ -240,3 +240,44 @@ fn all_compatible_sources_fill_the_trial_limit() {
         LIMIT
     );
 }
+
+#[test]
+fn draft_variants_share_the_selection_budget_even_when_the_earlier_trials_reject() {
+    let mut files = project(128, 1);
+    revise(&mut files, CONTRACT, |p| {
+        let rows = p["operations"]["batch"].as_array_mut().unwrap();
+        let mut extra = rows[0].clone();
+        extra["settings"] = json!({"projection":"extended"});
+        rows.push(extra);
+    });
+    for (id, first_complete) in [("batch", true), ("more", false)] {
+        let result = analyze_sources(files.clone(), Some(("supply", id)), Some("office.batch"));
+        assert!(result.project.is_ok());
+        let facts = result.authoring;
+        assert_eq!(facts.trials["supply"], LIMIT);
+        assert!(facts.blocker.is_some() && !facts.complete && !facts.partial);
+        assert_eq!(facts.wiring.len(), 2);
+        assert_eq!(facts.wiring[0].complete, first_complete);
+        assert_eq!(facts.wiring[0].combined, first_complete);
+        let later = &facts.wiring[1];
+        assert_eq!(later.settings["projection"], "extended");
+        assert!(!later.complete && !later.combined);
+        assert!(later.verified.is_empty() && later.potential.is_empty());
+        assert!(later.blockers.iter().any(|b| b.contains("limit")));
+    }
+}
+
+#[test]
+fn earlier_draft_trials_remain_charged_when_a_later_call_fails() {
+    let mut files = project(128, 1);
+    replace(&mut files, FROM, BAD);
+    let selected = analyze_sources(files, Some(("supply", "entry")), Some("office.single"));
+    let errors = selected.project.unwrap_err();
+    let facts = selected.authoring;
+    assert_eq!(facts.trials["supply"], LIMIT);
+    assert!(facts.partial && !facts.complete);
+    assert!(facts.wiring[0].complete && facts.wiring[0].combined);
+    let advice = errors[0].mapping.as_ref().unwrap();
+    assert!(!advice.complete && advice.reason.contains("limit"));
+    assert!(!advice.reason.contains("<flow:input"));
+}

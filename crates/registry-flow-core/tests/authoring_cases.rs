@@ -7,6 +7,8 @@ use registry_flow_core::{
 };
 use serde_json::{json, Value};
 
+#[path = "authoring_cases/drafts.rs"]
+mod drafts;
 #[path = "authoring_cases/trials.rs"]
 mod trials;
 

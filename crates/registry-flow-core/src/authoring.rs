@@ -12,6 +12,9 @@ use registry_platform_config::sha256_uri;
 use serde::Serialize;
 use std::{collections::BTreeSet, path::Path};
 
+mod wiring;
+pub use wiring::Wiring;
+
 const TRIALS: usize = 16_384;
 const NARROW:&str="The selection search reached its limit. Inspect one process and step with --at or narrow the upstream projection.";
 
@@ -85,6 +88,9 @@ pub struct Authoring {
     pub trials: Index<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Point>,
+    /// Native drafts consume these facts separately from ordinary discovery.
+    #[serde(skip)]
+    pub wiring: Vec<Wiring>,
 }
 
 pub struct Analysis {
@@ -97,6 +103,7 @@ pub struct Analysis {
 #[derive(Default)]
 pub(crate) struct Query {
     target: Option<(String, String)>,
+    scaffold: Option<String>,
     pub(crate) additional: Errors,
     facts: Authoring,
 }
@@ -147,6 +154,7 @@ pub fn analyze_sources(
 ) -> Analysis {
     let mut query = Query {
         target: point.map(|(p, s)| (p.into(), s.into())),
+        scaffold: scaffold.map(str::to_owned),
         ..Query::default()
     };
     let mut findings = Vec::new();
@@ -413,6 +421,7 @@ pub(crate) struct Scopes {
     // Keep at most the prefix that can be inspected with this invocation's
     // budget. The node requested by the caller always goes first.
     sites: Index<(usize, Fields)>,
+    insertion: Option<(String, Fields)>,
     cost: usize,
     truncated: bool,
 }
@@ -426,6 +435,12 @@ impl Scopes {
         step: &Step,
         state: &Fields,
     ) {
+        // The edge callback has the exact post-condition scope. The next
+        // visit provides the plan, even when the target is a join or the
+        // first call which fails validation.
+        if let Some((id, scope)) = self.insertion.take() {
+            query.wire(plan, p, &id, &scope, Index::new());
+        }
         let selected = query.selected(p, &step.id);
         if selected {
             query.facts.at = Some(Point::new(p, &step.id, state))
@@ -460,6 +475,9 @@ impl Scopes {
     pub(crate) fn edge(&mut self, query: &mut Query, p: &Process, edge: &Route, next: &Fields) {
         if query.selected(p, &edge.id) {
             query.facts.at = Some(Point::new(p, &edge.id, next));
+            if query.scaffold.is_some() {
+                self.insertion = Some((edge.id.clone(), next.clone()));
+            }
         }
     }
     pub(crate) fn finish(self, query: &mut Query, plan: &Plan, p: &mut Process) {
@@ -478,7 +496,7 @@ impl Scopes {
                 .clone_from(&at.eligible_inputs);
         }
         for (id, (_, state)) in self.sites {
-            let (choices, complete) = eligible(plan, p, &p.steps[&id], &state, &mut budget);
+            let (choices, complete) = eligible(plan, p, &p.steps[&id], &state, &mut budget, None);
             p.steps.get_mut(&id).unwrap().eligible_inputs = choices;
             if !complete {
                 incomplete = true;
@@ -500,9 +518,21 @@ fn eligible(
     step: &Step,
     state: &Fields,
     budget: &mut usize,
+    mut draft: Option<&mut Index<Vec<String>>>,
 ) -> (Index<Vec<String>>, bool) {
     let mut choices = Index::<Vec<String>>::new();
     let op = plan.operation(step);
+    // One substitution cannot validate an otherwise unwired multi-input
+    // task. Collect potential sources in this same pass, then try at most
+    // one combined mapping with the mandatory checker.
+    let several_missing = draft.is_some()
+        && op.is_some_and(|o| {
+            o.inputs
+                .iter()
+                .filter(|(k, f)| !f.optional && !step.inputs.contains_key(*k))
+                .nth(1)
+                .is_some()
+        });
     let inputs: Vec<&str> = match step.kind {
         Kind::User | Kind::Service => op
             .into_iter()
@@ -532,6 +562,20 @@ fn eligible(
                 Kind::User | Kind::Service | Kind::Call => {
                     if required.is_some_and(|input| !input.accepts_type(from)) {
                         continue;
+                    }
+                    if let Some(potential) = draft.as_deref_mut() {
+                        if let Some(origin) = op.and_then(|o| o.origins.get(name)) {
+                            if plan
+                                .origin(p, state, &mut Index::new(), origin, key, &step.id)
+                                .is_err()
+                            {
+                                continue;
+                            }
+                        }
+                        potential.entry(name.into()).or_default().push(key.clone());
+                        if several_missing {
+                            continue;
+                        }
                     }
                     let trial = if current == Some(key.as_str()) {
                         step
@@ -602,16 +646,29 @@ impl Query {
         state: &Fields,
     ) -> (Index<Vec<String>>, bool) {
         let mut budget = self.remaining(p);
-        let (choices, exhaustive) = eligible(plan, p, step, state, &mut budget);
+        let mut potential = Index::new();
+        let selected = self.selected(p, &step.id);
+        let draft = selected && self.scaffold.as_deref() == Some(step.reference.as_str());
+        let (choices, exhaustive) = eligible(
+            plan,
+            p,
+            step,
+            state,
+            &mut budget,
+            draft.then_some(&mut potential),
+        );
         self.facts.trials.insert(p.id.clone(), TRIALS - budget);
         if !exhaustive {
             self.facts.blocker = Some(NARROW.to_owned());
         }
-        if self.selected(p, &step.id) {
+        if selected {
             if let Some(point) = &mut self.facts.at {
                 point.eligible_inputs.clone_from(&choices);
                 point.complete = exhaustive;
                 point.blocker = (!exhaustive).then(|| NARROW.to_owned());
+            }
+            if matches!(step.kind, Kind::User | Kind::Service) {
+                self.wire(plan, p, &step.id, state, potential);
             }
         }
         (choices, exhaustive)
@@ -632,6 +689,9 @@ impl Query {
             original.code.as_str(),
             "flow.mapping.origin" | "flow.mapping.invalid"
         ) {
+            if self.scaffold.is_some() && self.selected(p, &step.id) {
+                self.choices(plan, p, step, state);
+            }
             return original;
         }
         let mut implicated = BTreeSet::<String>::new();
