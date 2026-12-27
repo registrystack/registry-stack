@@ -328,6 +328,16 @@ fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Erro
     Ok(decoded)
 }
 
+const fn project_version(format: FormatSpec<'static>) -> ApiVersion<'static> {
+    match format.envelope {
+        EnvelopeRule::ApiVersionKind {
+            api_versions: [version],
+            ..
+        } => *version,
+        _ => panic!("a project schema must have exactly one version"),
+    }
+}
+
 /// Check an in-memory editor snapshot. File names are project relative and all
 /// references resolve against these bytes alone. No filesystem access occurs.
 pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
@@ -346,16 +356,36 @@ pub(crate) fn load_nested(
         return Err(fail());
     }
     let root = files.get(ROOT).ok_or_else(fail)?;
-    let (decoded, composition) = match project_manifest(&files) {
-        Ok(d) => (d, None),
-        Err(e) if e.len() == 1 && e[0].code == "config.unsupported-api-version" => {
-            let Decoded { value, document } =
-                decode::<crate::ProjectV2>(ROOT, root, &PROJECT_V2_FORMAT)?;
-            let (value, c) = value.split().map_err(|d| vec![d.at(ROOT)])?;
-            (Decoded { value, document }, Some(c))
-        }
-        Err(e) => return Err(e),
+    // Read a single envelope with both supported project versions. Dispatch
+    // using the declared version before decoding fields, even when another
+    // diagnostic is present. Never infer a version from a decoding failure.
+    let versions = [
+        project_version(PROJECT_FORMAT),
+        project_version(PROJECT_V2_FORMAT),
+    ];
+    let spec = FormatSpec {
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &versions,
+            retired_api_versions: &[],
+        },
+        ..PROJECT_FORMAT
     };
+    let document = Reader::new(ROOT)
+        .with_hook(&mut AuthoredExpressions)
+        .read(root, &Expect::one(&spec))
+        .map_err(report)?;
+    let (value, composition) = match document.envelope().api_version.as_deref() {
+        Some(name) if name == versions[0].name => {
+            (project_manifest(&files)?.value, None)
+        }
+        Some(name) if name == versions[1].name => {
+            let value = document.decode::<crate::ProjectV2>().map_err(report)?;
+            let (value, c) = value.split().map_err(|d| vec![d.at(ROOT)])?;
+            (value, Some(c))
+        }
+        _ => return Err(fail()),
+    };
+    let decoded = Decoded { value, document };
     let v2 = composition.is_some();
     let manifest = decoded.value;
     if manifest.project.version.is_empty()
