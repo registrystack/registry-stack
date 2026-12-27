@@ -412,10 +412,21 @@ pub struct PostgresStore {
     operational_page_paused: Arc<Notify>,
     #[cfg(feature = "postgres-test")]
     resume_operational_page: Arc<Notify>,
-    /// A statement another session runs, in a transaction it holds open for
-    /// the given time, just before the next read-back.
+    /// What another session does just before the next read-back.
     #[cfg(feature = "postgres-test")]
-    read_back_interleave: Arc<std::sync::Mutex<Option<(String, Duration)>>>,
+    read_back_interleave: Arc<std::sync::Mutex<Option<ReadBackInterleave>>>,
+    /// The session holding a witness lock, until the test releases it.
+    #[cfg(feature = "postgres-test")]
+    held_witness_lock: Arc<std::sync::Mutex<Option<deadpool_postgres::Client>>>,
+}
+
+/// What another session does just before a read-back.
+#[cfg(feature = "postgres-test")]
+enum ReadBackInterleave {
+    /// Run a statement and commit it: a change the read-back must see.
+    Commit(String),
+    /// Take the lock the read-back must wait on, and keep it.
+    HoldWitnessLock,
 }
 
 impl PostgresStore {
@@ -501,53 +512,83 @@ impl PostgresStore {
         self.fail_read_back.store(true, Ordering::SeqCst);
     }
 
-    /// Just before the next read-back, run `statement` on another session in
-    /// its own transaction. With a zero `hold` the transaction commits before
-    /// the read-back starts: a change the read-back must see. Otherwise it
-    /// commits after `hold`, while the read-back runs: a lock the read-back
-    /// must wait on. Test-only.
+    /// Just before the next read-back, run `statement` on another session and
+    /// commit it: a change the read-back must see. Test-only.
     #[cfg(feature = "postgres-test")]
-    pub fn interleave_before_next_read_back(&self, statement: &str, hold: Duration) {
+    pub fn commit_before_next_read_back(&self, statement: &str) {
+        self.set_read_back_interleave(ReadBackInterleave::Commit(statement.to_owned()));
+    }
+
+    /// Just before the next read-back, take the witness lock that read-back
+    /// waits on, on another session, and keep it until
+    /// [`Self::release_witness_lock`]. Test-only.
+    #[cfg(feature = "postgres-test")]
+    pub fn hold_witness_lock_at_next_read_back(&self) {
+        self.set_read_back_interleave(ReadBackInterleave::HoldWitnessLock);
+    }
+
+    /// Release the lock [`Self::hold_witness_lock_at_next_read_back`] had
+    /// taken. Test-only.
+    #[cfg(feature = "postgres-test")]
+    pub async fn release_witness_lock(&self) {
+        let client = self
+            .held_witness_lock
+            .lock()
+            .expect("the held witness lock is never held across a panic")
+            .take()
+            .expect("a read-back ran while the witness lock was held");
+        client
+            .batch_execute("COMMIT")
+            .await
+            .expect("the interleaved session commits");
+    }
+
+    #[cfg(feature = "postgres-test")]
+    fn set_read_back_interleave(&self, interleave: ReadBackInterleave) {
         *self
             .read_back_interleave
             .lock()
-            .expect("the read-back interleave is never held across a panic") =
-            Some((statement.to_owned(), hold));
+            .expect("the read-back interleave is never held across a panic") = Some(interleave);
     }
 
-    /// Run the interleaved statement, if one is set. Test-only.
+    /// Run the interleaved session's part, if one is set. Test-only.
     #[cfg(feature = "postgres-test")]
-    async fn run_read_back_interleave(&self) {
+    async fn run_read_back_interleave(&self, witness: Witness) {
         let interleave = self
             .read_back_interleave
             .lock()
             .expect("the read-back interleave is never held across a panic")
             .take();
-        let Some((statement, hold)) = interleave else {
+        let Some(interleave) = interleave else {
             return;
         };
         let client = self
             .client()
             .await
             .expect("the interleaved session connects");
-        client
-            .batch_execute(&format!("BEGIN; {statement}"))
-            .await
-            .expect("the interleaved statement runs");
-        if hold.is_zero() {
-            client
-                .batch_execute("COMMIT")
+        match interleave {
+            ReadBackInterleave::Commit(statement) => client
+                .batch_execute(&format!("BEGIN; {statement}; COMMIT"))
                 .await
-                .expect("the interleaved session commits");
-            return;
+                .expect("the interleaved statement commits"),
+            ReadBackInterleave::HoldWitnessLock => {
+                let (Witness::Attempt(id) | Witness::Activation(id)) = witness else {
+                    panic!("only a witness that is read back has a lock");
+                };
+                client
+                    .batch_execute("BEGIN")
+                    .await
+                    .expect("the interleaved session begins");
+                client
+                    .execute("SELECT pg_advisory_xact_lock($1)", &[&witness_lock(id)])
+                    .await
+                    .expect("the interleaved session takes the witness lock");
+                *self
+                    .held_witness_lock
+                    .lock()
+                    .expect("the held witness lock is never held across a panic") = Some(client);
+            }
         }
-        tokio::spawn(async move {
-            tokio::time::sleep(hold).await;
-            client
-                .batch_execute("COMMIT")
-                .await
-                .expect("the interleaved session commits");
-        });
     }
 
     /// Pause the next operational page after its parent rows are read and
@@ -697,7 +738,7 @@ impl PostgresStore {
             return ReadBack::Unknown;
         }
         #[cfg(feature = "postgres-test")]
-        self.run_read_back_interleave().await;
+        self.run_read_back_interleave(witness).await;
         let Ok(mut client) = self.client().await else {
             return ReadBack::Unknown;
         };
@@ -1309,6 +1350,8 @@ impl PostgresStore {
             resume_operational_page: Arc::default(),
             #[cfg(feature = "postgres-test")]
             read_back_interleave: Arc::default(),
+            #[cfg(feature = "postgres-test")]
+            held_witness_lock: Arc::default(),
         })
     }
 
