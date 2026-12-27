@@ -815,6 +815,11 @@ fn ask_refusal(
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<ExitCode> {
     let (message, action) = match error {
+        // A rate limit arrives as a refusal, but no grant is missing.
+        EvidenceClientError::Denied { ref code, .. } if code == "evidence.rate-limited" => (
+            "Evidence received too many requests.",
+            "Wait a second, then ask again.",
+        ),
         EvidenceClientError::NotAvailable { .. }
         | EvidenceClientError::NotAvailableStatus { .. } => (
             "Evidence unavailable. This says nothing about the subject.",

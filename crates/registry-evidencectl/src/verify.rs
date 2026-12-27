@@ -11,7 +11,9 @@ use std::{
 use anyhow::{bail, Context as _, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use clap::Args;
-use registry_evidence_client::RetainedEvidenceVerification;
+use registry_evidence_client::{
+    EvidenceClientError, RetainedEvidenceVerification, VerificationError,
+};
 use registry_platform_crypto::canonicalize_json;
 use zeroize::Zeroize as _;
 
@@ -37,14 +39,18 @@ pub struct VerifyArgs {
 pub fn run(args: VerifyArgs) -> Result<ExitCode> {
     validate_output_path(&args.output)?;
     let context = read_bounded_regular_input(&args.context, MAX_CONTEXT_BYTES, true)
-        .context("Evidence response verification failed")?;
+        .context("Evidence response verification failed: could not read the --context file")?;
     let context: RetainedEvidenceVerification = serde_json::from_slice(&context)
-        .map_err(|_| anyhow::anyhow!("Evidence response verification failed"))?;
+        // new-code: allow(discarded-cause): the parse error can repeat a value of the context
+        .map_err(|_| anyhow::anyhow!("Evidence response verification failed: {NOT_A_CONTEXT}"))?;
     let response = read_bounded_regular_input(&args.response, MAX_RESPONSE_BYTES, false)
-        .context("Evidence response verification failed")?;
-    let verified = context
-        .verify(&response)
-        .map_err(|_| anyhow::anyhow!("Evidence response verification failed"))?;
+        .context("Evidence response verification failed: could not read the response file")?;
+    let verified = context.verify(&response).map_err(|error| {
+        anyhow::anyhow!(
+            "Evidence response verification failed: {}",
+            refusal_reason(&error)
+        )
+    })?;
     let mut output = canonicalize_json(&serde_json::to_value(verified.evidence())?)
         .context("Evidence response verification failed")?;
     output.push(b'\n');
@@ -59,6 +65,54 @@ pub fn run(args: VerifyArgs) -> Result<ExitCode> {
     staged.publish(&args.output)?;
     println!("VERIFIED");
     Ok(ExitCode::SUCCESS)
+}
+
+const NOT_A_CONTEXT: &str = "the --context file is not a usable verification context; use the \
+     verification.json that `evidencectl request prepare` wrote for this request";
+
+/// The check that refused the response and what to look at next. It names no
+/// value from either file.
+fn refusal_reason(error: &EvidenceClientError) -> &'static str {
+    let EvidenceClientError::Verification(error) = error else {
+        return NOT_A_CONTEXT;
+    };
+    match error {
+        VerificationError::MalformedJws | VerificationError::ProtectedHeader => {
+            "the file is not a signed Evidence response in the requested format; pass the \
+             response body exactly as Evidence returned it"
+        }
+        VerificationError::Key => {
+            "the context does not trust the signing key; use the context prepared for this \
+             request, or prepare a new request if the provider changed its key"
+        }
+        VerificationError::Signature => {
+            "the signature does not match the content; the response was changed or was signed \
+             by another key, so do not rely on it"
+        }
+        VerificationError::Disclosure => {
+            "a disclosed claim does not match the signed content; the response was changed, so \
+             do not rely on it"
+        }
+        VerificationError::Payload => {
+            "the signed content is not a valid Evidence assertion; ask the provider for a new \
+             response"
+        }
+        VerificationError::Policy => {
+            "the response does not answer the request this context was prepared for; use the \
+             context and response of the same request"
+        }
+        VerificationError::Time => {
+            "the response is outside its validity period; check this computer's clock, or \
+             request new Evidence"
+        }
+        VerificationError::KeyBinding => {
+            "the presentation does not prove that the presenter holds the credential's key"
+        }
+        VerificationError::Status => {
+            "the credential status does not allow it to be accepted; this offline command \
+             cannot fetch a status list"
+        }
+    }
 }
 
 fn read_bounded_regular_input(
