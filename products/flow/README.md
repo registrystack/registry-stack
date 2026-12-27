@@ -7,6 +7,13 @@ release artifacts.
 
 ## Check a project offline
 
+With the installed CLI, start at [Configure a service offline](authoring.md).
+The [report schema](generated/authoring/report.v1alpha2.schema.json) includes
+[starter output](examples/ctl-report/init-v1alpha2.json) and
+[repair diagnostics](examples/ctl-report/approval-source-v1alpha2.json).
+The [target schema](generated/authoring/target.schema.json) describes the
+operator snapshot for an offline comparison.
+
 From the repository root, use the pinned Rust toolchain and Cargo lockfiles.
 Choose an installation directory that you own. The installer links the commands
 to this checkout's build output.

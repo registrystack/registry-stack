@@ -1,6 +1,7 @@
-# Check a permit process offline with Registry Flow
+# Configure a service offline with Registry Flow
 
-Trace the approval a register needs to issue a permit and see where a refusal stops the process.
+Bring the approved exports, the operator’s role and connection names, and the business rules.
+You can start from a blank request. The optional permit exercise illustrates a common mapping error.
 Start in an empty directory with the `flow` executable on your path.
 You need no source checkout, Rust, network connection or credentials.
 Keep notes and comparison copies outside the project directories.
@@ -10,6 +11,9 @@ flow --version
 flow help --format json
 ```
 
+Keep the supplied source version. The blank project uses `v1alpha1`.
+A `v1alpha2` project uses ordered events for examples and can import callable procedures.
+The CLI reports both source versions through `FlowReport` `v1alpha2`.
 If `inspect` lacks `--at` or `--scaffold`, ask for the matching authoring build before continuing.
 
 ## Start with one request
@@ -29,7 +33,74 @@ Its input and simulated responses are both `{}`.
 It expects no calls, the route `start` then `received`, the end `received` and output `{}`.
 To try a failure, change only `expect.end` to `other`, repeat `flow test draft`, then restore `received` and retest.
 
-## Trace an approval to its source
+## Connect the blank project to your own service
+
+Use the operator's aliases and the exact provider identities in the approved files.
+Put each original export in `draft/contracts/providers/<provider>.json`.
+Declare the aliases together under `connections` in `draft/flow.yaml`.
+Each entry maps a local alias to the export's `provider` value.
+For a `v1alpha1` export declaring `capabilityVersion: 2`, add that same top-level field to the `v1alpha1` manifest.
+A `v1alpha2` project already includes those capabilities and uses `v1alpha2` providers.
+Keep the operator snapshot outside the project. Give the project its own ID.
+When the operator has assigned a process ID, use it for the manifest key, BPMN process ID and example `process` together.
+
+Run `flow inspect draft`. Identify the event and the read that belongs to it.
+The next commands illustrate the form with one register export.
+Substitute the process, alias and operation names you just found.
+You can do this without opening any other project.
+
+```sh
+flow inspect draft --at request start --scaffold register.application_submitted
+# Complete the event edits and update the invented input.
+flow check draft
+flow inspect draft --at request finish --scaffold register.read
+```
+
+1. **Start.** Apply the proposed message and event definition together with the start fragment and namespaces.
+   Keep the node `start` and the edge `finish`. For an event, remove `callers` from that process.
+   Move the local request schema outside the project once its last use is gone.
+   Update `examples/received.json` with invented input of the declared shape, including any required revision.
+   Keep the original route and end for this check. Ask the operator to bind the event before deployment.
+2. **Read.** Choose one settings tuple. Set the process's `asService.role` to the assigned role and
+   `asService.products` to the aliases it must call. Follow the proposed edge edit.
+   Supply a destination for every status. Inspect the successful **edge** with `--at` to see which fields become available.
+   In the register example only `current` provides the application. Handle `superseded` and `withdrawn` separately.
+3. **Review and act.** Scaffold the office operation on the successful edge.
+   Check the source of the subject, initiator and every displayed field together.
+   A proposed value and a confirmed fact can share a type. Follow the export's `origins` and `basis`.
+   Inspect the approval edge before mapping any conditional write.
+   Route other outcomes to their own destinations. The owner verifies the approval and record version.
+
+A scaffold leaves the files unchanged. An incomplete draft groups snippets, companion edits and open questions.
+Resolve the business choices and write the examples yourself.
+A complete preview has passed the loader and example checks in memory.
+Save its unified diff outside the project, inspect it and apply it to a disposable copy using the paths in the diff.
+Check and test that copy. Regenerate the preview whenever the originals change.
+
+## Write success and refusal examples
+
+Create one JSON file per case in `examples/`. For a `v1alpha1` example use the starter's envelope.
+Supply `input` and synthetic `responses` keyed by **task ID** for the selected route.
+Use the exact outcome codes and only fields available for that outcome.
+For `v1alpha2`, use ordered `events` instead. A response names its `step` and `response`.
+An `advanceSeconds` event moves time. Only the owner response can establish expiry.
+
+Independently specify each route and what the office should see.
+
+- Under `expect.calls`, list `step`, `operation`, exact `values` and applicable `policy`, `initiator` and `deadlineSeconds` in send order.
+  A refusal that stops at review should have no later write call.
+- Under `expect.disclosures`, key by task and assert `operation`, `recipient`, `purpose`, `settings`, `fields` and `verifiedInitiator`.
+- Include `expect.route` in visit order, `expect.end` and the complete public `expect.output`.
+  Use `expect.rule` and `expect.values` for decision assertions.
+
+Run `flow test draft --format json`. Compare the passed, failed and skipped counts with the files you intended to run.
+Only passing simulations cover outcomes. Two statuses on a shared edge count separately.
+An invalid source can leave coverage unknown. An empty suite fails `test`.
+A simulated commitment sends nothing. Use `flow review draft` to check disclosures and effects with the owner,
+then `flow check draft --target office.json` if you have the snapshot.
+Once the owner accepts the proposal, `flow build draft --output package` writes a new package and reports its digest.
+
+## Optional permit exercise
 
 ```sh
 flow init permits --template permit
@@ -53,7 +124,9 @@ For another service, start from its owners' reviewed exports and grants.
 3. Compare the suggested task with `review`.
    The `street_event` review sends the subject reference, venue, day and band to `permits-office`.
    The initiator must come from the same read.
-   Casework controls who can decide.
+   Casework controls who can decide. Keep the existing gateway and its four routes.
+   Only `approved` supplies `receipt`. Only `rejected` supplies `publicReason`.
+   The other routes are `superseded` and `withdrawn`.
 4. Only approval supplies `review.receipt` for `issue.approval`.
    `read.application` is also a reference, but it identifies the application.
    The register needs the receipt for that application and band to consider `issue_permit`.
@@ -63,7 +136,9 @@ For another service, start from its owners' reviewed exports and grants.
 Check each field's `basis`, the outcomes on which it exists and any required `origins`.
 A proposed value cannot establish a confirmed fact.
 To test this receipt rule, change only the `approval` input in `issue` to `from="read.application"`.
-Run `flow check permits`, then restore `from="review.receipt"` before continuing.
+Run `flow check permits`. The `flow.mapping.origin` diagnostic points to the consuming input.
+Restore `from="review.receipt"` and check again. When multiple verified sources remain, choose the correct record and version with the owner.
+An incomplete search leaves that decision open.
 
 ## Check the result with the owner
 
@@ -77,17 +152,18 @@ Compare `examples/approved.json` and `examples/refused.json`.
 Check the expected calls, end and public output with the office.
 Simulations exercise only those routes and create no task or permit.
 
+Ask the owner to name the recipients, fields, authority for each action, maximum demand and possible endings.
 If you have an earlier copy called `previous`, run `flow review permits --against previous`.
-A local copy carries no proof of approval.
+Compare the displayed baseline digest with the independently approved one. A local copy carries no proof of approval.
 If it cannot be read, correct the path before comparing.
 
 ## Compare one installation
 
 Ask the operator for a snapshot for this service.
-The operator runs this on the host with their own files and a fresh output path.
+For the local development host, the operator runs this with their own files and a fresh output path. Request a fresh snapshot after a change to grants, installed handlers or approved exports.
 
 ```sh
-flow-host --installation installation.yaml catalogue --service service.yaml --for-check target.json
+flow-host --posture development --installation installation.yaml catalogue --service service.yaml --for-check target.json
 ```
 
 Keep configuration, credentials and owner reports with the operator.
@@ -103,3 +179,7 @@ For an unresolved check, ask which evidence is missing.
 Skipping the snapshot leaves compatibility unchecked.
 The projection grants no authority and cannot prove current policy, service availability, a valid approval or a live write.
 The operator still needs a current host plan and the owners still check each request.
+
+An invalid local project needs a source fix even when the target is missing.
+Both text and JSON use exits `0` for success, `1` for a rejected input or mismatch,
+`2` for command syntax and `3` for an operational error such as an unavailable export.
