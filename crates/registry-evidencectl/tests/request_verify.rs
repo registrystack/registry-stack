@@ -269,6 +269,7 @@ fn ask_keeps_refusals_distinct_and_withholds_unverified_answers() {
         ("missing", "unavailable", "not-available"),
         ("ambiguous", "unavailable", "not-available"),
         ("denied", "denied", "denied"),
+        ("rate-limited", "too many requests", "denied"),
         ("tampered", "verification", "verification"),
         ("replay", "verification", "verification"),
         ("wrong-binding", "verification", "verification"),
@@ -1077,6 +1078,108 @@ fn failed_client_verification_removes_the_unpublished_output() {
         .all(|name| !name.starts_with(".verify-")));
 }
 
+/// Each cause reads differently, so the person holding the files knows whether
+/// to change the file, the context or nothing at all.
+#[test]
+fn a_refused_response_says_which_check_failed() {
+    let fixture = Fixture::new();
+    assert_success(&fixture.prepare("first-assertion"));
+    fixture.write_signed_adult_response();
+    let response = fixture.root.join("assertion.jws.json");
+    let context = fixture
+        .root
+        .join(".evidence/requests/first-assertion/verification.json");
+    let signed: Value = serde_json::from_slice(&fs::read(&response).unwrap()).unwrap();
+    let retained: Value = serde_json::from_slice(&fs::read(&context).unwrap()).unwrap();
+    let request: Value = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .root
+                .join(".evidence/requests/first-assertion/request.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let kid = fixture.signing_jwk["kid"].as_str().unwrap();
+
+    let mut tampered = signed.clone();
+    tampered["signature"] = json!(URL_SAFE_NO_PAD.encode([0u8; 64]));
+    let unknown_key = Fixture::signed_response(&request, &fixture.signing_key, &"A".repeat(43));
+    let mut other_request = request.clone();
+    other_request["requestNonce"] = json!(URL_SAFE_NO_PAD.encode([1u8; 32]));
+    let other_answer = Fixture::signed_response(&other_request, &fixture.signing_key, kid);
+    let mut expired: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(signed["payload"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    for (member, age) in [
+        ("issuedAt", 7200),
+        ("observedAt", 7200),
+        ("validUntil", 6900),
+    ] {
+        expired[member] =
+            json!((Utc::now() - Duration::seconds(age)).to_rfc3339_opts(SecondsFormat::Secs, true));
+    }
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&expired).unwrap());
+    let protected = signed["protected"].as_str().unwrap();
+    let signature: Signature = fixture
+        .signing_key
+        .sign(format!("{protected}.{payload}").as_bytes());
+    let expired = json!({
+        "protected": protected,
+        "payload": payload,
+        "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+    });
+
+    let refuses = |reason: &str| {
+        let output = fixture.verify("refused.json");
+        assert_eq!(output.status.code(), Some(1), "{reason}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with(&format!(
+                "evidencectl: Evidence response verification failed: {reason}"
+            )),
+            "{reason}: {stderr}"
+        );
+        for private in ["person-123", "is_adult", BINDING, kid] {
+            assert!(!stderr.contains(private), "{reason}");
+        }
+    };
+    for (bytes, reason) in [
+        (
+            b"response".to_vec(),
+            "the file is not a signed Evidence response",
+        ),
+        (
+            serde_json::to_vec(&tampered).unwrap(),
+            "the signature does not match the content",
+        ),
+        (
+            serde_json::to_vec(&unknown_key).unwrap(),
+            "the context does not trust the signing key",
+        ),
+        (
+            serde_json::to_vec(&other_answer).unwrap(),
+            "the response does not answer the request",
+        ),
+        (
+            serde_json::to_vec(&expired).unwrap(),
+            "the response is outside its validity period",
+        ),
+    ] {
+        fs::write(&response, bytes).unwrap();
+        refuses(reason);
+    }
+
+    fs::write(&response, serde_json::to_vec(&signed).unwrap()).unwrap();
+    fs::write(&context, b"{}").unwrap();
+    refuses("the --context file is not a usable verification context");
+    fs::write(&context, serde_json::to_vec(&retained).unwrap()).unwrap();
+    assert_success(&fixture.verify("verified.json"));
+}
+
 #[test]
 fn request_prepare_accepts_optional_and_explicit_output_base_for_definition_and_profile() {
     let fixture = Fixture::new();
@@ -1447,11 +1550,14 @@ async fn test_assertion(
         .unwrap()
         .to_owned();
     let trace = ("traceparent", TRACEPARENT);
-    if matches!(subject.as_str(), "missing" | "ambiguous" | "denied") {
-        let (status, code) = if subject == "denied" {
-            (StatusCode::FORBIDDEN, "evidence.denied")
-        } else {
-            (StatusCode::UNPROCESSABLE_ENTITY, "evidence.unavailable")
+    if matches!(
+        subject.as_str(),
+        "missing" | "ambiguous" | "denied" | "rate-limited"
+    ) {
+        let (status, code) = match subject.as_str() {
+            "denied" => (StatusCode::FORBIDDEN, "evidence.denied"),
+            "rate-limited" => (StatusCode::TOO_MANY_REQUESTS, "evidence.rate-limited"),
+            _ => (StatusCode::UNPROCESSABLE_ENTITY, "evidence.unavailable"),
         };
         let problem = json!({
             "type": format!("https://id.registrystack.org/problems/registry-evidence/{}", code.replace('.', "/")),

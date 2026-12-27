@@ -27,6 +27,12 @@
   and counted as a changed source response, nor counted in
   `evidence_source_requests_total`. The operator log says that no source request
   was sent. The caller still receives `source.unavailable`.
+- `evidencectl ask` says that Evidence received too many requests when it answers
+  429, instead of sending the reader to check grants.
+- `evidencectl verify` says which check refused the response: a file that is not
+  a response, an untrusted key, a signature or disclosure that does not match,
+  another request, an expired response, or a wrong `--context` file. It prints
+  no value from either file.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
