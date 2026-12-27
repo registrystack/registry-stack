@@ -20,9 +20,29 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::Arc,
 };
+
+/// Write an executable script through a child process. A concurrent test's
+/// fork then never inherits a descriptor that is open for writing on it, which
+/// would refuse its start with "Text file busy".
+fn write_executable(path: &Path, script: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
 
 const RECIPES: [(&str, &str); 2] = [
     ("dhis2-tracker", "dhis2-tracker"),
@@ -418,8 +438,6 @@ fn source_review_commands_forward_posture_to_every_delegated_validation() {
 }
 
 fn source_review_commands_use_local_target(recording: bool) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let recipe = recipe_root("dhis2-tracker");
 
     for name in ["import", "diff", "update"] {
@@ -457,8 +475,10 @@ fn source_review_commands_use_local_target(recording: bool) {
             let evidence = if recording {
                 let executable = workspace.path().join("evidence");
                 let digest = format!("sha256:{}", "0".repeat(64));
-                fs::write(&executable, format!(
-                    r#"#!/bin/sh
+                write_executable(
+                    &executable,
+                    &format!(
+                        r#"#!/bin/sh
 printf '%s\n' "$*" >> "$EVIDENCE_RECORDED_CALLS"
 case "$1" in
     --version) printf 'evidence %s\n' '{}' ;;
@@ -466,9 +486,10 @@ case "$1" in
     bundle-check) printf '%s\n' '{{"packageDigest":"{digest}","requirements":[{{"id":"record-active","configurationRevision":"{digest}"}}]}}' ;;
     bundle-evaluate) printf 'Evidence fixture passed (1 evaluated cases)\n' ;;
 esac
-"#, registry_platform_buildinfo::DISPLAY_VERSION,
-                )).unwrap();
-                fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+                        registry_platform_buildinfo::DISPLAY_VERSION,
+                    ),
+                );
                 executable.into_os_string()
             } else {
                 std::env::var_os("EVIDENCE_BIN").expect("real Evidence binary")

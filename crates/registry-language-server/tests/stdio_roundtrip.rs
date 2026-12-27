@@ -188,7 +188,7 @@ fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<Value>> {
 }
 
 fn receive_until(receiver: &Receiver<Value>, predicate: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let message = receiver

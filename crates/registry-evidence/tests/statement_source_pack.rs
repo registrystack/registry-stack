@@ -212,7 +212,7 @@ fn derived_parameter_program(
             "id": "people",
             "component": "sqlite-extract",
             "authentication": {"type": "none"},
-            "attemptTimeoutMilliseconds": 2000,
+            "attemptTimeoutMilliseconds": 30000,
             "maximumResponseBytes": 8192,
             "sqliteExtract": {
                 "extractProfile": "people",

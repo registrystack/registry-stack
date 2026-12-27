@@ -983,9 +983,12 @@ fn outcome_within(deadline: std::time::Duration, work: impl FnOnce() + Send + 's
 fn the_deadline_probe_tells_blocking_from_falling_over() {
     use std::time::Duration;
 
+    // Work that ends is given long enough that a loaded machine cannot be
+    // mistaken for a blocked one.
+    let patient = Duration::from_secs(30);
     let deadline = Duration::from_millis(200);
     assert!(matches!(
-        outcome_within(deadline, || {}),
+        outcome_within(patient, || {}),
         Outcome::Finished(_)
     ));
     // The case the named-pipe control below depends on being able to see. The
@@ -994,7 +997,7 @@ fn the_deadline_probe_tells_blocking_from_falling_over() {
     // dropped the sender, and the hook has run by then.
     let reporting = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let fell_over = outcome_within(deadline, || panic!("a deliberate panic"));
+    let fell_over = outcome_within(patient, || panic!("a deliberate panic"));
     std::panic::set_hook(reporting);
     assert_eq!(
         fell_over,

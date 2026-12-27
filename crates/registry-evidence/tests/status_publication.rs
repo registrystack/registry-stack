@@ -369,7 +369,7 @@ async fn a_ledger_outage_serves_the_last_token_until_its_exp_then_nothing() {
             })
             .await;
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let check_at = Utc::now();
             if let ServedList::Token { token, .. } =
@@ -389,7 +389,7 @@ async fn a_ledger_outage_serves_the_last_token_until_its_exp_then_nothing() {
     .await
     .expect("publication loop recovered after ledger outage");
     let _ = stop.send(());
-    tokio::time::timeout(Duration::from_secs(5), task)
+    tokio::time::timeout(Duration::from_secs(60), task)
         .await
         .expect("publication loop shut down")
         .unwrap();

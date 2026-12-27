@@ -12,6 +12,7 @@
 //! example, posts one hit and misses to `/v1/public-check`, and reads the audit
 //! history back through the core's minimized view.
 
+use registry_platform_testing::ReservedPort;
 use serde_json::Value;
 use std::{
     fs,
@@ -82,18 +83,6 @@ fn set_tree_mode(path: &Path, directory_mode: u32, file_mode: u32) {
     } else {
         fs::set_permissions(path, fs::Permissions::from_mode(file_mode)).expect("file mode");
     }
-}
-
-fn unused_ports<const N: usize>() -> [u16; N] {
-    let listeners: Vec<TcpListener> = (0..N)
-        .map(|_| TcpListener::bind("127.0.0.1:0").expect("reserve port"))
-        .collect();
-    let ports = listeners
-        .iter()
-        .map(|listener| listener.local_addr().expect("address").port())
-        .collect::<Vec<_>>();
-    drop(listeners);
-    ports.try_into().expect("port count")
 }
 
 /// A writable copy of the example with its keys generated and its target
@@ -391,7 +380,7 @@ fn post_check(port: u16, body: &Value) -> (u16, Value) {
     let payload = body.to_string();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to Evidence");
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(60)))
         .expect("read timeout");
     write!(
         stream,
@@ -442,7 +431,9 @@ fn the_packaged_example_answers_a_hit_and_an_identical_miss_and_audits_neither_s
     let evidence = PathBuf::from(
         std::env::var_os("EVIDENCE_BIN").expect("set EVIDENCE_BIN for the exact public check gate"),
     );
-    let [evidence_port, issuer_port, source_port] = unused_ports();
+    let reserved = [(); 3].map(|()| ReservedPort::new());
+    let [evidence_port, issuer_port, source_port] =
+        reserved.each_ref().map(|reserved| reserved.port());
     let packaged = package_example(Some([evidence_port, issuer_port, source_port]));
 
     let secrets = packaged.project.join(".generated/secrets");

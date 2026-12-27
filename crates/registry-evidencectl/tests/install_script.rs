@@ -841,8 +841,7 @@ exit 1
         let toolset = self.install_dir.join(".evidence-toolset.earlier");
         fs::create_dir_all(&toolset).unwrap();
         let path = toolset.join("evidence");
-        fs::write(&path, "evidence previous binary\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, "evidence previous binary\n");
         std::os::unix::fs::symlink(
             ".evidence-current/evidence",
             self.install_dir.join("evidence"),
@@ -1165,9 +1164,24 @@ fn reinterpret(source: Command, shell: &Path) -> Command {
 }
 
 #[cfg(unix)]
-fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+/// Write an executable script through a child process. A concurrent test's
+/// fork then never inherits a descriptor that is open for writing on it, which
+/// would refuse its start with "Text file busy".
+fn write_executable(path: &Path, script: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 /// A release asset that starts: it answers `--version` the way a build of

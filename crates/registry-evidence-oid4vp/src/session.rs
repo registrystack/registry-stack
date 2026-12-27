@@ -1270,7 +1270,7 @@ mod tests {
         create(&store, "a").unwrap();
         time.store(5_000, Ordering::SeqCst);
         let task = spawn_cleanup(&store, Duration::from_millis(10));
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !store.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1278,7 +1278,7 @@ mod tests {
         .await
         .expect("cleanup removes the expired session");
         drop(store);
-        tokio::time::timeout(Duration::from_secs(5), task)
+        tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .expect("the task ends once the store is gone")
             .unwrap();

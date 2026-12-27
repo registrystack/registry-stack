@@ -223,7 +223,7 @@ fn request_count(requests: &[wiremock::Request], request_path: &str) -> usize {
 }
 
 async fn wait_for_request(server: &MockServer, request_path: &str) {
-    timeout(Duration::from_secs(3), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             if server
                 .received_requests()
@@ -402,11 +402,15 @@ async fn readiness_joins_refresh_without_data_admission_and_stalled_admission_sh
     // credential, but it must not acquire the data semaphore or send data.
     let readiness_task = tokio::spawn(async move { readiness_executor.credentials_ready().await });
     wait_for_request(&sharing_server, "/events/search").await;
-    timeout(Duration::from_millis(500), readiness_task)
+    timeout(Duration::from_secs(60), readiness_task)
         .await
-        .expect("readiness must not wait for the occupied data slot")
+        .expect("readiness finishes")
         .expect("readiness task joins")
         .expect("readiness uses the concurrently filled shared cache");
+    assert!(
+        !data_task.is_finished(),
+        "readiness must not wait for the occupied data slot"
+    );
     let (lookup, hooks) = data_task.await.expect("data task joins");
     assert_private_lookup(&lookup);
     assert_eq!(hooks.credentials.load(Ordering::SeqCst), 1);
@@ -427,7 +431,7 @@ async fn readiness_joins_refresh_without_data_admission_and_stalled_admission_sh
     let (refreshing, shed_waiter) = executors(&bundle, &stalled_server, resolver(&secret_root), 1);
     let stalled_refresh = tokio::spawn(async move { refreshing.credentials_ready().await });
     wait_for_request(&stalled_server, "/token").await;
-    let error = timeout(Duration::from_secs(7), shed_waiter.credentials_ready())
+    let error = timeout(Duration::from_secs(60), shed_waiter.credentials_ready())
         .await
         .expect("the token-cache admission bound is finite")
         .expect_err("a waiter behind a stalled refresh is shed");

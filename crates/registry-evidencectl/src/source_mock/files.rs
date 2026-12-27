@@ -286,7 +286,7 @@ where
     let root = open_directory(root_path, "mock root")?;
     let (parent, leaf) = open_parent(&root, relative_path, false, None, "replacement path")?
         .context("replacement parent does not exist")?;
-    lock_replacement(&parent)?;
+    let _lock = ReplacementLock::acquire(&parent)?;
     refuse_changed_file(&parent, &leaf, expected)?;
 
     let mut staged_name = None;
@@ -377,9 +377,27 @@ where
     result
 }
 
-fn lock_replacement(parent: &OwnedFd) -> Result<()> {
-    rustix::fs::flock(parent, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-        .context("another source-mock config update is already active")
+/// The lock on the directory of a config being replaced.
+///
+/// Closing the directory is not enough to release it: a child process that
+/// this process is starting holds a copy of every open descriptor until it
+/// runs its own program, and the lock stays held as long as any copy is open.
+/// An explicit unlock releases it for every copy.
+struct ReplacementLock<'a>(&'a OwnedFd);
+
+impl<'a> ReplacementLock<'a> {
+    fn acquire(parent: &'a OwnedFd) -> Result<Self> {
+        rustix::fs::flock(parent, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .context("another source-mock config update is already active")?;
+        Ok(Self(parent))
+    }
+}
+
+impl Drop for ReplacementLock<'_> {
+    fn drop(&mut self) {
+        // Closing the directory still releases the lock if this fails.
+        let _ = rustix::fs::flock(self.0, rustix::fs::FlockOperation::Unlock);
+    }
 }
 
 fn refuse_changed_file(parent: &OwnedFd, leaf: &OsStr, expected: &[u8]) -> Result<()> {
@@ -896,6 +914,21 @@ mod tests {
         assert_eq!(std::fs::read(target).unwrap(), b"outside\n");
     }
 
+    /// The duplicate stands in for the copy a child process holds while this
+    /// process is still starting it.
+    #[test]
+    fn a_finished_replacement_releases_the_lock_a_starting_child_still_copies() {
+        let temporary = tempdir().unwrap();
+        let open = || open_directory(temporary.path(), "mock root").unwrap();
+        let parent = open();
+        let lock = ReplacementLock::acquire(&parent).unwrap();
+        let copied = parent.try_clone().unwrap();
+        drop(lock);
+        drop(parent);
+        ReplacementLock::acquire(&open()).expect("the finished replacement released its lock");
+        drop(copied);
+    }
+
     #[test]
     fn confined_replacement_refuses_a_concurrent_writer_before_the_stale_check() {
         let temporary = tempdir().unwrap();
@@ -914,7 +947,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        lock_replacement(&parent).unwrap();
+        let _held = ReplacementLock::acquire(&parent).unwrap();
 
         let failure = replace_confined(
             temporary.path(),

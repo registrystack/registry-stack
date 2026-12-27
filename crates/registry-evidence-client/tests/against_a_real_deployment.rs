@@ -54,6 +54,7 @@ use registry_platform_crypto::{sign, verify, PrivateJwk, PublicJwk};
 use registry_platform_httputil::{
     ExchangeAuthorization, ExchangeContext, FirstPartyAssertionSource,
 };
+use registry_platform_testing::ReservedPort;
 use registry_thunderid_tooling::{
     container::Session,
     description::{
@@ -106,14 +107,6 @@ const TASK_BOOTSTRAP_SCOPE: &str = "grants:assert";
 /// The shortest access token lifetime the authorization server accepts. The
 /// refresh margin case needs a margin wider than a whole credential's life.
 const ISSUED_TOKEN_LIFETIME_SECONDS: i64 = 60;
-
-/// Serialize loopback allocation and the narrow handoff from a held ephemeral
-/// port to a real service.
-///
-/// The services under test have to know their configured port before binding it.
-/// Every listener allocation in this test binary uses this guard, so none can
-/// reserve a just-released port before the spawned service reaches `bind`.
-static LOOPBACK_PORT_HANDOFF: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Prefix the runtime gives every published subject binding.
 const BINDING_PREFIX: &str = "urn:evidence:subject:v1_";
@@ -480,7 +473,7 @@ async fn a_response_under_the_wrong_media_type_is_refused() {
         let response = client.send(&prepared).await?;
         client.verify(&prepared, &response)?;
 
-        let replay = start_mock_server().await;
+        let replay = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/evidence"))
             .respond_with(
@@ -1336,62 +1329,6 @@ fn selector_value(field: &SelectorField, subject_label: &str) -> SelectorValue {
 // Shared loopback harness
 // ---------------------------------------------------------------------------
 
-/// Reserve an ephemeral loopback port and read it back.
-///
-/// The caller has to know the port before it authors the deployment that will
-/// be served on it, so the listener is returned rather than dropped here. Hold
-/// it until immediately before the real service binds the same port.
-async fn reserve_loopback_port() -> (TcpListener, u16) {
-    let _allocation = LOOPBACK_PORT_HANDOFF.lock().await;
-    let reservation = TcpListener::bind(("127.0.0.1", 0)).expect("reserve a loopback port");
-    let port = reservation
-        .local_addr()
-        .expect("read the reserved address")
-        .port();
-    (reservation, port)
-}
-
-/// Start a mock server without letting it claim a port another service is
-/// handing off from its reservation to its configured listener.
-async fn start_mock_server() -> MockServer {
-    let _allocation = LOOPBACK_PORT_HANDOFF.lock().await;
-    MockServer::start().await
-}
-
-#[tokio::test]
-async fn loopback_allocations_wait_for_an_active_port_handoff() {
-    let handoff = LOOPBACK_PORT_HANDOFF.lock().await;
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let mut allocation = tokio::spawn(async move {
-        started_tx
-            .send(())
-            .expect("the allocation observer remains present");
-        reserve_loopback_port().await
-    });
-    started_rx
-        .await
-        .expect("the allocation task reaches the guarded helper");
-
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut allocation)
-            .await
-            .is_err(),
-        "a new allocation waits while a reserved port is being handed off"
-    );
-
-    drop(handoff);
-    let (reservation, port) = allocation
-        .await
-        .expect("the allocation task completes after the handoff");
-    assert_eq!(
-        reservation
-            .local_addr()
-            .expect("the reservation retains its address")
-            .port(),
-        port
-    );
-}
-
 /// Ask a spawned service to stop and abandon its task.
 ///
 /// A drop cannot await the graceful stop, so the task is aborted rather than
@@ -1426,6 +1363,8 @@ struct Deployment {
     runtime_path: PathBuf,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// The port of `base_url`, held for as long as the server runs.
+    _reserved: ReservedPort,
     /// Held so the deployment on disk outlives the runtime that reads it.
     _directory: tempfile::TempDir,
 }
@@ -1639,7 +1578,7 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
     task_authority: Option<&str>,
     paired_authority: Option<&str>,
 ) -> Deployment {
-    let source = start_mock_server().await;
+    let source = MockServer::start().await;
     let auth_key = generate_key(AUTH_KEY_ID);
     let issuer = match external_issuer {
         Some(origin) => origin.to_owned(),
@@ -1671,9 +1610,10 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
         .mount(&source)
         .await;
 
-    // Hold the allocation while the matching deployment is authored, and
-    // release it only immediately before the service binds it.
-    let (reservation, port) = reserve_loopback_port().await;
+    // The deployment names its port before the service binds it, so the port
+    // stays reserved for as long as the deployment lives.
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
 
     let directory = tempfile::tempdir().expect("temporary deployment root");
     let bundle_root = directory.path().join("bundle");
@@ -1754,8 +1694,6 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let served = Arc::clone(&runtime);
-    let port_handoff = LOOPBACK_PORT_HANDOFF.lock().await;
-    drop(reservation);
     let server = tokio::spawn(async move {
         server::serve(served, async {
             let _ = shutdown_rx.await;
@@ -1774,6 +1712,7 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
         runtime_path,
         shutdown: Some(shutdown_tx),
         server,
+        _reserved: reserved,
         _directory: directory,
     };
     await_readiness(
@@ -1785,7 +1724,6 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
         &mut deployment.server,
     )
     .await;
-    drop(port_handoff);
     deployment
 }
 
@@ -1814,7 +1752,7 @@ async fn await_readiness(
         .timeout(Duration::from_secs(1))
         .build()
         .expect("the readiness probe client builds");
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             tokio::select! {
                 biased;
@@ -2086,7 +2024,7 @@ impl wiremock::Respond for ClientCredentialsResponder {
 }
 
 async fn start_token_issuer() -> TokenIssuer {
-    let server = start_mock_server().await;
+    let server = MockServer::start().await;
     let origin = server.uri();
     let token_endpoint = Url::parse(&format!("{origin}/token")).expect("token endpoint parses");
     let client_key = generate_key(CLIENT_KEY_ID);

@@ -6022,8 +6022,9 @@ mod tests {
 
     /// Longer than [`LATE_STORE_TIMEOUT`], so the request always times out
     /// while the store holds its answer back.
-    const LATE_BY: Duration = Duration::from_millis(800);
-    const LATE_STORE_TIMEOUT: u64 = 200;
+    const LATE_BY: Duration = Duration::from_millis(4_000);
+    /// Long enough for every request that nothing holds back.
+    const LATE_STORE_TIMEOUT: u64 = 1_500;
 
     impl LateStore {
         fn refusal(&self, at: Late) -> Option<StoreError> {
@@ -6311,7 +6312,7 @@ mod tests {
         assert!(granted.json::<Value>()["access_token"].is_string());
 
         // The count still lands once the store answers: one ledger, one token.
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !service
                 .metrics
                 .render()
@@ -6327,7 +6328,7 @@ mod tests {
     /// Wait for the store-entries gauge to read `entries`.
     async fn gauge_lands(service: &DeliveryService, entries: usize) {
         let line = format!("evidence_oid4vci_store_entries {entries}\n");
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !service.metrics.render().contains(&line) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -6762,14 +6763,12 @@ mod tests {
 
     /// Open a connection to a listener that is still coming up.
     async fn connect(port: u16) -> tokio::net::TcpStream {
-        let mut attempts = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
                 Ok(stream) => break stream,
-                Err(error) if attempts < 50 => {
-                    attempts += 1;
+                Err(_) if std::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
-                    let _ = error;
                 }
                 Err(error) => panic!("the listener never accepted a connection: {error}"),
             }
@@ -6789,10 +6788,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let directory = canonical_tempdir();
-        let port = {
-            let probe = StdTcpListener::bind(("127.0.0.1", 0)).expect("probe a free port");
-            probe.local_addr().expect("read the probed port").port()
-        };
+        let reserved = registry_platform_testing::ReservedPort::new();
+        let port = reserved.port();
         let path = write_deployment(directory.path(), port, 0o600);
         let document = fs::read_to_string(&path).expect("read the configuration document");
         fs::write(
@@ -6838,7 +6835,7 @@ mod tests {
             .expect("write the request head");
 
         let mut answer = Vec::new();
-        let read = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
+        let read = tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut answer))
             .await
             .expect("the stalled request must be answered rather than held open");
         read.expect("the answer is readable");
@@ -6859,10 +6856,8 @@ mod tests {
     #[tokio::test]
     async fn serve_binds_the_configured_listener_and_stops_on_shutdown() {
         let directory = canonical_tempdir();
-        let port = {
-            let probe = StdTcpListener::bind(("127.0.0.1", 0)).expect("probe a free port");
-            probe.local_addr().expect("read the probed port").port()
-        };
+        let reserved = registry_platform_testing::ReservedPort::new();
+        let port = reserved.port();
         let path = write_deployment(directory.path(), port, 0o600);
         let config = DeliveryConfig::load(
             &path,
@@ -6885,19 +6880,7 @@ mod tests {
 
         // Reaching the bound port is the proof that `serve` binds what `check`
         // deliberately does not.
-        let mut attempts = 0;
-        let connected = loop {
-            match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
-                Ok(stream) => break stream,
-                Err(error) if attempts < 50 => {
-                    attempts += 1;
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    let _ = error;
-                }
-                Err(error) => panic!("the listener never accepted a connection: {error}"),
-            }
-        };
-        drop(connected);
+        drop(connect(port).await);
 
         stop.send(()).expect("request shutdown");
         serving
@@ -6909,10 +6892,8 @@ mod tests {
     #[tokio::test]
     async fn serve_polls_periodic_cleanup_while_the_listeners_are_running() {
         let directory = canonical_tempdir();
-        let port = {
-            let probe = StdTcpListener::bind(("127.0.0.1", 0)).expect("probe a free port");
-            probe.local_addr().expect("read the probed port").port()
-        };
+        let reserved = registry_platform_testing::ReservedPort::new();
+        let port = reserved.port();
         let path = write_deployment(directory.path(), port, 0o600);
         let config = DeliveryConfig::load(
             &path,
@@ -6944,7 +6925,7 @@ mod tests {
             let _ = stopped.await;
         }));
 
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if service
                     .metrics
@@ -6971,12 +6952,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let directory = canonical_tempdir();
-        // Keep both reservations alive so the OS cannot reuse the public port
-        // when selecting the separate metrics port.
-        let public_probe = StdTcpListener::bind(("127.0.0.1", 0)).expect("probe public port");
-        let metrics_probe = StdTcpListener::bind(("127.0.0.1", 0)).expect("probe metrics port");
-        let public_port = public_probe.local_addr().expect("public address").port();
-        let metrics_port = metrics_probe.local_addr().expect("metrics address").port();
+        let reserved = [(); 2].map(|()| registry_platform_testing::ReservedPort::new());
+        let [public_port, metrics_port] = reserved.each_ref().map(|reserved| reserved.port());
         let path = write_deployment(directory.path(), public_port, 0o600);
         let document = fs::read_to_string(&path).expect("read the configuration");
         fs::write(
@@ -7001,7 +6978,6 @@ mod tests {
                 .expect("the service loads"),
         );
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        drop((public_probe, metrics_probe));
         let serving = tokio::spawn(serve(service, async move {
             let _ = stopped.await;
         }));

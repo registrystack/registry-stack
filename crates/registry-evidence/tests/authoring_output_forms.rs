@@ -248,7 +248,7 @@ fn facts(exchange) {
             "id": "records",
             "component": "http",
             "authentication": {"type": "static-authorization"},
-            "attemptTimeoutMilliseconds": 2000,
+            "attemptTimeoutMilliseconds": 30000,
             "maximumResponseBytes": 4096,
             "requestHeaders": ["accept"],
             "operations": [{"id": "lookup", "safeUpstream": true}],

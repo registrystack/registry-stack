@@ -334,7 +334,8 @@ pub async fn until_waiting_on_pseudonym_lock<F>(
 ) where
     F: std::future::Future,
 {
-    for _ in 0..100 {
+    // Sixty seconds of pauses, because this only bounds a failure.
+    for _ in 0..1200 {
         assert!(
             tokio::time::timeout(Duration::from_millis(50), pending.as_mut())
                 .await

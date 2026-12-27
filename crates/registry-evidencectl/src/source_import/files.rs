@@ -50,9 +50,21 @@ pub(super) struct Contents {
 /// A process-held lock shared by all authored-project readers and import
 /// writers. Its owner-private temporary location also works for read-only
 /// projects which have never used source import.
+///
+/// Closing the file is not enough to release it: a child process that this
+/// process is starting holds a copy of every open descriptor until it runs its
+/// own program, and the lock stays held as long as any copy is open. An
+/// explicit unlock releases it for every copy.
 pub(crate) struct ProjectLock {
     pub(super) root: PathBuf,
-    _file: File,
+    file: File,
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        // Closing the file still releases the lock if this fails.
+        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+    }
 }
 
 impl ProjectLock {
@@ -86,7 +98,7 @@ impl ProjectLock {
         rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).context(
             "another build or source import is using this project; retry after it finishes",
         )?;
-        let guard = Self { root, _file: file };
+        let guard = Self { root, file };
         super::recover(&guard)?;
         Ok(guard)
     }
@@ -453,6 +465,18 @@ pub(super) fn sync_directory(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The duplicate stands in for the copy a child process holds while this
+    /// process is still starting it.
+    #[test]
+    fn a_dropped_project_lock_is_released_while_a_starting_child_copies_it() {
+        let project = tempfile::tempdir().unwrap();
+        let lock = ProjectLock::acquire(project.path()).unwrap();
+        let copied = lock.file.try_clone().unwrap();
+        drop(lock);
+        ProjectLock::acquire(project.path()).expect("the dropped owner released its lock");
+        drop(copied);
+    }
 
     fn project(root: &Path) {
         fs::create_dir_all(root.join("functions")).expect("Function directory");

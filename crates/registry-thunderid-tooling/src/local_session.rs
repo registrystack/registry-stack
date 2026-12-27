@@ -683,6 +683,25 @@ mod tests {
         })
     }
 
+    /// Write an executable script through a child process. A concurrent test's
+    /// fork then never inherits a descriptor that is open for writing on it, which
+    /// would refuse its start with "Text file busy".
+    fn write_executable(path: &Path, script: &str) {
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+
     #[test]
     fn a_cancelled_runner_never_executes_the_engine() {
         let mut runner = DockerRunner {
@@ -766,16 +785,14 @@ mod tests {
         // A stand-in engine that prints the injected value on both streams,
         // and a generated credential the way the pinned setup.sh does.
         let engine = root.join("engine");
-        std::fs::write(
+        write_executable(
             &engine,
             "#!/bin/sh\n\
              printf 'stdout before %s after\\n' \"$ADMIN_PASSWORD\"\n\
              printf 'Direct Auth Secret (Direct API): %s\\n' generated-synthetic-secret\n\
              printf 'stderr %s tail\\n' \"$ADMIN_PASSWORD\" >&2\n\
              exit 3\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let logs = root.join("logs");
         let mut runner = DockerRunner {
             docker: &engine,
@@ -838,7 +855,7 @@ mod tests {
         let password = root.join("password");
         write_owner_only(&password, secret.as_bytes()).unwrap();
         let engine = root.join("engine");
-        std::fs::write(
+        write_executable(
             &engine,
             "#!/bin/sh\n\
              printf 'attempt\\n' >> \"$0.attempts\"\n\
@@ -846,9 +863,7 @@ mod tests {
              printf 'schema stderr %s\\n' \"$ADMIN_PASSWORD\" >&2\n\
              printf 'Direct Auth Secret: canary-generated-credential\\n'\n\
              exit 17\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let logs = root.join("logs");
         let mut runner = DockerRunner {
             docker: &engine,

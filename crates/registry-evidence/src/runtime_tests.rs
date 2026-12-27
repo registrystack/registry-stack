@@ -1602,8 +1602,8 @@ async fn metrics_report_bounded_series_without_disclosing_request_content() {
 #[tokio::test]
 async fn a_configured_metrics_listener_serves_beside_the_evidence_listener() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    let evidence_port = reserved_port();
-    let metrics_port = reserved_port();
+    let reserved = [(); 2].map(|()| registry_platform_testing::ReservedPort::new());
+    let [evidence_port, metrics_port] = reserved.each_ref().map(|reserved| reserved.port());
     let mut document =
         fs::read_to_string(&prepared.runtime_path).expect("runtime configuration is readable");
     replace_exact(
@@ -1684,19 +1684,10 @@ async fn a_configured_metrics_listener_serves_beside_the_evidence_listener() {
         .is_err());
 }
 
-/// Reserve an ephemeral port and release it, so a test can name a port in
-/// configuration that the operating system has just confirmed is free.
-fn reserved_port() -> u16 {
-    let listener =
-        std::net::TcpListener::bind("127.0.0.1:0").expect("an ephemeral port is available");
-    listener
-        .local_addr()
-        .expect("the reserved socket has an address")
-        .port()
-}
-
 async fn await_ready(client: &reqwest::Client, url: &str) {
-    for _ in 0..100 {
+    // Generous because it only bounds a failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         if let Ok(response) = client.get(url).send().await {
             if response.status().is_success() {
                 return;
@@ -2466,7 +2457,7 @@ async fn serving_runtime_never_reloads_merges_or_falls_back_after_package_captur
     );
     assert!(fixture.runtime.bundle().artifact(&fallback_path).is_none());
 
-    mount_adult_source(&fixture.server, None).await;
+    mount_adult_source(&fixture.server).await;
     let request = adult_request();
     let jws = fixture
         .runtime
@@ -2616,7 +2607,7 @@ async fn local_runtime_prepares_a_bearer_free_procedure_and_keeps_the_real_secur
     let definitions = definitions_response.json::<EvidenceDefinitions>();
     assert_eq!(definitions.assurance_profile, AssuranceProfile::Local);
 
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
     let response = http
         .post("/v1/evidence")
         .add_header("authorization", format!("Bearer {token}"))
@@ -2774,7 +2765,7 @@ pub(crate) fn local_procedure_policy(
 async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_usable() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
     let fixture = acceptance_with_call_context(prepared).await;
-    mount_adult_source(&fixture.server, Some(Duration::from_millis(750))).await;
+    let mut source = mount_held_adult_source(&fixture.server, 1).await;
 
     let request = adult_request();
     let client_token = access_token(None);
@@ -2795,7 +2786,7 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
         .await
     });
 
-    wait_for_source_request_count(&fixture.server, 1).await;
+    source.arrived().await;
     let access = fs::read_to_string(&fixture.audit_path).unwrap();
     assert_eq!(access.lines().count(), 1);
     assert!(access.contains("\"callContext\""));
@@ -2807,6 +2798,7 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
             .is_cancelled(),
         "the regression must exercise handler cancellation"
     );
+    source.answer();
 
     let audit = wait_for_audit_counts(&fixture.audit_path, 1, 1).await;
     assert_eq!(audit.matches("\"callContext\"").count(), 1);
@@ -2815,7 +2807,7 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
     wait_for_runtime_ready(&fixture.runtime).await;
 
     fixture.server.reset().await;
-    mount_adult_source(&fixture.server, None).await;
+    mount_adult_source(&fixture.server).await;
     fixture
         .runtime
         .evaluate(
@@ -2834,13 +2826,12 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
 #[tokio::test]
 async fn graceful_shutdown_waits_for_admitted_evaluation_and_terminal_audit() {
     let fixture = acceptance_runtime().await;
-    mount_adult_source(&fixture.server, Some(Duration::from_millis(750))).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+    let mut source = mount_held_adult_source(&fixture.server, 1).await;
+    let reserved = registry_platform_testing::ReservedPort::new();
+    let address = reserved.address();
+    let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("test listener binds");
-    let address = listener
-        .local_addr()
-        .expect("listener address is available");
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let runtime = Arc::clone(&fixture.runtime);
     let serving = tokio::spawn(async move {
@@ -2866,18 +2857,20 @@ async fn graceful_shutdown_waits_for_admitted_evaluation_and_terminal_audit() {
             .await
             .expect("request completes")
     });
-    wait_for_source_request_count(&fixture.server, 1).await;
+    source.arrived().await;
     shutdown_tx
         .send(())
         .expect("server still observes shutdown signal");
+    wait_until_refused(address).await;
     assert!(
         !serving.is_finished(),
         "shutdown cannot finish while protected evaluation is active"
     );
+    source.answer();
 
     let response = response.await.expect("request task completes");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    tokio::time::timeout(Duration::from_secs(3), serving)
+    tokio::time::timeout(WAIT_LIMIT, serving)
         .await
         .expect("server drains before timeout")
         .expect("server task does not panic")
@@ -2890,13 +2883,12 @@ async fn graceful_shutdown_waits_for_admitted_evaluation_and_terminal_audit() {
 #[tokio::test]
 async fn graceful_shutdown_waits_for_admitted_request_batch_and_terminal_audit() {
     let fixture = acceptance_runtime().await;
-    mount_adult_source_expecting(&fixture.server, Some(Duration::from_millis(500)), 2).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+    let mut source = mount_held_adult_source(&fixture.server, 2).await;
+    let reserved = registry_platform_testing::ReservedPort::new();
+    let address = reserved.address();
+    let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("test listener binds");
-    let address = listener
-        .local_addr()
-        .expect("listener address is available");
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let runtime = Arc::clone(&fixture.runtime);
     let serving = tokio::spawn(async move {
@@ -2922,18 +2914,20 @@ async fn graceful_shutdown_waits_for_admitted_request_batch_and_terminal_audit()
             .await
             .expect("request batch completes")
     });
-    wait_for_source_request_count(&fixture.server, 1).await;
+    source.arrived().await;
     shutdown_tx
         .send(())
         .expect("server still observes shutdown signal");
+    wait_until_refused(address).await;
     assert!(
         !serving.is_finished(),
         "shutdown cannot finish while a protected request batch is active"
     );
+    source.answer();
 
     let response = response.await.expect("request task completes");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    tokio::time::timeout(Duration::from_secs(4), serving)
+    tokio::time::timeout(WAIT_LIMIT, serving)
         .await
         .expect("server drains before timeout")
         .expect("server task does not panic")
@@ -3507,7 +3501,7 @@ fn expected_person_call_context() -> Value {
 async fn call_context_on_request_phase_only() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
     let fixture = acceptance_with_call_context(prepared).await;
-    mount_adult_source_expecting(&fixture.server, None, 2).await;
+    mount_adult_source_expecting(&fixture.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
     let bearer = access_token(None);
     let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
@@ -3631,7 +3625,7 @@ async fn access_trace_matches_response_and_keeps_operation_distinct() {
 async fn holder_batch_records_call_context_only_on_the_shared_access() {
     let fixture = acceptance_with_call_context(holder_bound_batch_acceptance(4).await).await;
     let http = TestServer::new(build_app(fixture.runtime));
-    mount_adult_source_expecting(&fixture.server, None, 1).await;
+    mount_adult_source_expecting(&fixture.server, 1).await;
     let bearer = access_token(None);
     let mut claims = service_call_context_claims(&bearer, "webhook");
     claims["rctx"]["callerRole"] = json!("submitter");
@@ -4664,25 +4658,15 @@ async fn admission_gates_refuse_unadmitted_clients_and_missing_scopes() {
 #[tokio::test]
 async fn disclosure_audit_failure_prevents_signed_response_release() {
     let fixture = acceptance_runtime().await;
-    mount_adult_source(&fixture.server, Some(Duration::from_millis(500))).await;
-    let runtime = Arc::clone(&fixture.runtime);
-    let token = access_token(None);
-    let request = adult_request();
-    let evaluation = tokio::spawn(async move {
-        runtime
-            .evaluate("operation-disclosure-audit-failure", &token, &request)
-            .await
-    });
-
-    wait_for_source_request_count(&fixture.server, 1).await;
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&fixture.audit_path)
-        .and_then(|mut file| file.write_all(b"{}\n"))
-        .expect("audit tamper writes after access acceptance");
-    let error = evaluation
+    mount_audit_tampering_adult_source(&fixture).await;
+    let error = fixture
+        .runtime
+        .evaluate(
+            "operation-disclosure-audit-failure",
+            &access_token(None),
+            &adult_request(),
+        )
         .await
-        .expect("evaluation task completes")
         .expect_err("release audit failure cannot return a signed response");
     assert_eq!(error.problem(), ProblemCode::ServiceUnavailable);
 
@@ -4713,7 +4697,7 @@ async fn signing_failure_is_transient_audited_and_never_releases_unsigned_eviden
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(failing_signer);
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
 
     let error = runtime
         .evaluate(
@@ -4762,7 +4746,7 @@ async fn signing_failure_is_transient_audited_and_never_releases_unsigned_eviden
 #[tokio::test]
 async fn singular_release_does_not_begin_after_its_acquisition_deadline() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    set_source_acquisition_deadline(&prepared.runtime_path, 1_000);
+    set_source_acquisition_deadline(&prepared.runtime_path, 5_000);
     let mut runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -4771,13 +4755,13 @@ async fn singular_release_does_not_begin_after_its_acquisition_deadline() {
     let provider: Arc<dyn SigningProvider> = Arc::new(DelayedAfterSelfTestSigner {
         delegate: LocalJwkSigner::new(private).expect("local signer builds"),
         calls: AtomicUsize::new(0),
-        delay: Duration::from_millis(1_500),
+        delay: Duration::from_millis(6_000),
     });
     let signer = EvidenceSigner::initialize(provider, EVIDENCE_KEY_ID)
         .await
         .expect("signer passes its immediate startup self-test");
     runtime.replace_signer_for_test(signer);
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
 
     let error = runtime
         .evaluate(
@@ -4955,7 +4939,7 @@ async fn singular_release_inside_the_task_grant_lifetime_is_released() {
 #[tokio::test]
 async fn singular_unavailable_result_needs_no_source_facts_or_disclosure_release() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    set_source_acquisition_deadline(&prepared.runtime_path, 1_000);
+    set_source_acquisition_deadline(&prepared.runtime_path, 20_000);
     let runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -4991,7 +4975,9 @@ async fn singular_unavailable_result_needs_no_source_facts_or_disclosure_release
 #[tokio::test]
 async fn admitted_release_append_completes_and_returns_bytes_after_deadline() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    set_source_acquisition_deadline(&prepared.runtime_path, 1_000);
+    // The audit stream refuses an append after five seconds, so this one stays
+    // below that and above the acquisition budget.
+    set_source_acquisition_deadline(&prepared.runtime_path, 2_500);
     let mut runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -5003,7 +4989,7 @@ async fn admitted_release_append_completes_and_returns_bytes_after_deadline() {
             Box::new(SlowDisclosureSink {
                 bytes: Arc::clone(&captured),
                 release_started: Arc::clone(&release_started),
-                delay: Duration::from_millis(1_500),
+                delay: Duration::from_millis(4_000),
             }),
             registry_platform_config::Posture::Development,
         ),
@@ -5012,7 +4998,7 @@ async fn admitted_release_append_completes_and_returns_bytes_after_deadline() {
     )
     .expect("test audit builds");
     runtime.replace_audit_for_test(audit);
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
 
     let released = runtime
         .evaluate(
@@ -5029,8 +5015,8 @@ async fn admitted_release_append_completes_and_returns_bytes_after_deadline() {
         .expect("release append started");
 
     assert!(
-        returned_at.duration_since(release_started) >= Duration::from_millis(1_500),
-        "the response waits for the noncancellable append beyond the one-second acquisition budget"
+        returned_at.duration_since(release_started) >= Duration::from_millis(4_000),
+        "the response waits for the noncancellable append beyond the acquisition budget"
     );
     assert!(!released.payload.is_empty());
     let audit = String::from_utf8(captured.lock().expect("captured-audit lock").clone())
@@ -5042,7 +5028,7 @@ async fn admitted_release_append_completes_and_returns_bytes_after_deadline() {
 #[tokio::test]
 async fn request_batch_release_obeys_the_earliest_item_acquisition_deadline() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    set_source_acquisition_deadline(&prepared.runtime_path, 2_000);
+    set_source_acquisition_deadline(&prepared.runtime_path, 6_000);
     let mut runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -5051,13 +5037,13 @@ async fn request_batch_release_obeys_the_earliest_item_acquisition_deadline() {
     let provider: Arc<dyn SigningProvider> = Arc::new(DelayedAfterSelfTestSigner {
         delegate: LocalJwkSigner::new(private).expect("local signer builds"),
         calls: AtomicUsize::new(0),
-        delay: Duration::from_millis(1_500),
+        delay: Duration::from_millis(4_500),
     });
     let signer = EvidenceSigner::initialize(provider, EVIDENCE_KEY_ID)
         .await
         .expect("signer passes its immediate startup self-test");
     runtime.replace_signer_for_test(signer);
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
 
     let error = runtime
         .evaluate_request_batch(
@@ -5089,7 +5075,7 @@ async fn request_batch_release_obeys_the_earliest_item_acquisition_deadline() {
 #[tokio::test]
 async fn request_batch_unavailable_item_contributes_to_the_earliest_deadline() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
-    set_source_acquisition_deadline(&prepared.runtime_path, 2_000);
+    set_source_acquisition_deadline(&prepared.runtime_path, 6_000);
     let mut runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -5098,7 +5084,7 @@ async fn request_batch_unavailable_item_contributes_to_the_earliest_deadline() {
     let provider: Arc<dyn SigningProvider> = Arc::new(DelayedAfterSelfTestSigner {
         delegate: LocalJwkSigner::new(private).expect("local signer builds"),
         calls: AtomicUsize::new(0),
-        delay: Duration::from_millis(1_500),
+        delay: Duration::from_millis(4_500),
     });
     let signer = EvidenceSigner::initialize(provider, EVIDENCE_KEY_ID)
         .await
@@ -5112,7 +5098,7 @@ async fn request_batch_unavailable_item_contributes_to_the_earliest_deadline() {
         .and(body_json(adult_source_request_for("Binta")))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_delay(Duration::from_millis(1_000))
+                .set_delay(Duration::from_millis(2_000))
                 .set_body_json(json!({"total": 0})),
         )
         .expect(1)
@@ -5368,7 +5354,7 @@ async fn target_audience_ceiling_refuses_before_source_effects() {
         "source-a-token",
         BEARER,
     );
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
     http.post("/v1/evidence")
         .add_header("authorization", format!("Bearer {allowed}"))
         .json(&adult_request())
@@ -5389,7 +5375,7 @@ async fn release_audit_binds_activated_authority_revision_and_effective_grants()
         .effective_grant_digest()
         .expect("effective ceiling intersection")
         .to_owned();
-    mount_adult_source_expecting(&prepared.server, None, 3).await;
+    mount_adult_source_expecting(&prepared.server, 3).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let token = access_token(None);
     http.post("/v1/evidence")
@@ -5514,7 +5500,7 @@ async fn configuration_revision_pin_precedes_authority_and_uri_only_uses_active_
         "source-a-token",
         BEARER,
     );
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     for expected in [Some(active.clone()), None] {
         let mut current = adult_request();
         current.expected_configuration_revision = expected;
@@ -5621,7 +5607,7 @@ async fn request_nonce_is_strict_and_never_reaches_source_or_audit() {
 
     // A unique canary nonce is echoed exactly into the signed payload and
     // reaches nothing else: not the source request, not native audit.
-    mount_adult_source(&fixture.server, None).await;
+    mount_adult_source(&fixture.server).await;
     let request = adult_request();
     let nonce = request.request_nonce.clone();
     let response = http
@@ -5984,7 +5970,7 @@ async fn request_batch_sequential_fallback_serves_all_four_coequal_definitions()
 
     for (name, request, token) in cases {
         match name {
-            "adult" => mount_adult_source_expecting(&fixture.server, None, 2).await,
+            "adult" => mount_adult_source_expecting(&fixture.server, 2).await,
             "residence" => mount_residence_source_expecting(&fixture.server, 2).await,
             "licence" => mount_licence_source_expecting(&fixture.server, 2).await,
             "relationship" => {
@@ -6312,7 +6298,7 @@ async fn request_batch_later_signing_failure_releases_no_partial_envelope() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(failing_signer);
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
 
     let http = TestServer::new(build_app(Arc::new(runtime)));
     let response = http
@@ -7002,7 +6988,7 @@ async fn request_batch_response_above_one_mib_releases_no_partial_envelope() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(oversized_signer);
-    mount_adult_source_expecting(&server, None, 16).await;
+    mount_adult_source_expecting(&server, 16).await;
 
     let error = runtime
         .evaluate_request_batch(
@@ -7064,7 +7050,7 @@ async fn accept_negotiation_is_closed_and_fails_before_source_access() {
         .is_empty());
 
     // Missing Accept, */*, and the exact signed media type all select JWS.
-    mount_adult_source(&fixture.server, None).await;
+    mount_adult_source(&fixture.server).await;
     let response = http
         .post("/v1/evidence")
         .add_header("authorization", format!("Bearer {token}"))
@@ -7257,7 +7243,7 @@ async fn unsigned_output_requires_both_bundle_and_grant_permission() {
         1
     );
     // The signed default remains available under the restricted grant.
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
     let signed = http
         .post("/v1/evidence")
         .add_header("authorization", format!("Bearer {token}"))
@@ -7284,7 +7270,7 @@ async fn unsigned_output_requires_both_bundle_and_grant_permission() {
 #[tokio::test]
 async fn unsigned_envelope_is_exact_audited_and_never_a_signing_fallback() {
     let fixture = acceptance_runtime().await;
-    mount_adult_source(&fixture.server, None).await;
+    mount_adult_source(&fixture.server).await;
     let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
     let token = access_token(None);
     let request = adult_request();
@@ -7387,7 +7373,7 @@ async fn unsigned_envelope_is_exact_audited_and_never_a_signing_fallback() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(unready_signer);
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
     let error = runtime
         .evaluate_with_format(
             "operation-unsigned-unready-signing",
@@ -7419,7 +7405,7 @@ async fn signing_failure_returns_a_problem_and_never_an_unsigned_body() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(failing_signer);
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
 
     let http = TestServer::new(build_app(Arc::new(runtime)));
     let response = http
@@ -7442,30 +7428,16 @@ async fn signing_failure_returns_a_problem_and_never_an_unsigned_body() {
 #[tokio::test]
 async fn disclosure_audit_failure_prevents_unsigned_response_release() {
     let fixture = acceptance_runtime().await;
-    mount_adult_source(&fixture.server, Some(Duration::from_millis(500))).await;
-    let runtime = Arc::clone(&fixture.runtime);
-    let token = access_token(None);
-    let request = adult_request();
-    let evaluation = tokio::spawn(async move {
-        runtime
-            .evaluate_with_format(
-                "operation-unsigned-audit-failure",
-                &token,
-                &request,
-                ResponseFormat::UnsignedJson,
-            )
-            .await
-    });
-
-    wait_for_source_request_count(&fixture.server, 1).await;
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&fixture.audit_path)
-        .and_then(|mut file| file.write_all(b"{}\n"))
-        .expect("audit tamper writes after access acceptance");
-    let error = evaluation
+    mount_audit_tampering_adult_source(&fixture).await;
+    let error = fixture
+        .runtime
+        .evaluate_with_format(
+            "operation-unsigned-audit-failure",
+            &access_token(None),
+            &adult_request(),
+            ResponseFormat::UnsignedJson,
+        )
         .await
-        .expect("evaluation task completes")
         .expect_err("release audit failure cannot return an unsigned response");
     assert_eq!(error.problem(), ProblemCode::ServiceUnavailable);
     let audit = fs::read_to_string(&fixture.audit_path).expect("audit is readable");
@@ -7696,7 +7668,7 @@ async fn a_missing_holder_key_is_answered_after_authorization_not_before_it() {
 async fn a_holder_bound_requirement_binds_its_subjects_under_the_presented_key() {
     let prepared = holder_bound_acceptance().await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let request = adult_request();
     let mut body = serde_json::to_value(&request).expect("request serializes");
@@ -7783,7 +7755,7 @@ async fn a_holder_bound_requirement_binds_its_subjects_under_the_presented_key()
 async fn a_holder_bound_release_declares_the_mode_it_was_derived_under() {
     let prepared = holder_bound_acceptance().await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
     body["holderKeys"] = json!([{
@@ -7846,7 +7818,7 @@ async fn a_holder_bound_release_declares_the_mode_it_was_derived_under() {
 async fn a_holder_bound_binding_does_not_move_with_the_requesting_relying_party() {
     let prepared = holder_bound_acceptance().await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
     body["holderKeys"] = json!([{
@@ -7894,7 +7866,7 @@ async fn a_holder_bound_binding_does_not_move_with_the_requesting_relying_party(
     // what the binding is derived from. Those bindings must differ.
     let audience_scoped = sd_jwt_vc_acceptance(true).await;
     let runtime = runtime_for(&audience_scoped).await;
-    mount_adult_source_expecting(&audience_scoped.server, None, 2).await;
+    mount_adult_source_expecting(&audience_scoped.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut scoped_bindings = Vec::new();
     for audience in [
@@ -8036,7 +8008,7 @@ async fn a_holder_bound_release_pseudonym_does_not_vary_with_the_relying_party()
 
     let prepared = holder_bound_acceptance().await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
     body["holderKeys"] = json!([{
@@ -8097,7 +8069,7 @@ fn pseudonyms_for_phase(audit: &str, phase: &str, field: &str) -> Vec<String> {
 async fn an_undeclared_requirement_serves_audience_scoped_whatever_the_caller_supplies() {
     let prepared = sd_jwt_vc_acceptance(true).await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let holder_key = json!({
         "kty": "EC",
@@ -8160,7 +8132,7 @@ async fn holder_key_material_reaches_only_the_signed_confirmation() {
 
     let prepared = holder_bound_acceptance().await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
     body["holderKeys"] = json!([{
@@ -8614,7 +8586,7 @@ async fn a_batch_release_issues_one_independent_credential_for_each_presented_ke
     let prepared = holder_bound_batch_acceptance(4).await;
     let runtime = runtime_for(&prepared).await;
     // The whole point of evaluating once: three credentials, one source read.
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
     body["holderKeys"] = batch_holder_keys(3);
@@ -8810,7 +8782,7 @@ async fn a_repeated_holder_key_thumbprint_is_refused_before_source_access() {
 async fn the_singular_media_type_requires_exactly_one_holder_key() {
     let prepared = holder_bound_batch_acceptance(4).await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
 
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
@@ -8856,7 +8828,7 @@ async fn the_singular_media_type_requires_exactly_one_holder_key() {
 async fn audience_scoped_credential_issuance_answers_at_most_one_holder_key() {
     let prepared = sd_jwt_vc_acceptance(true).await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
 
     // No holder key at all: the historic keyless path.
@@ -8952,7 +8924,7 @@ async fn a_failure_on_a_later_batch_member_releases_nothing() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(failing_signer);
-    mount_adult_source_expecting(&prepared.server, None, 1).await;
+    mount_adult_source_expecting(&prepared.server, 1).await;
 
     let http = TestServer::new(build_app(Arc::new(runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
@@ -9073,7 +9045,7 @@ async fn sd_jwt_format_not_permitted_by_grant() {
     let prepared = sd_jwt_vc_acceptance(true).await;
     let runtime = runtime_for(&prepared).await;
     // One evaluation per response format; both must reach the same source.
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let token = access_token(None);
     let request = adult_request();
@@ -9212,7 +9184,7 @@ async fn sd_jwt_holder_key_with_private_member_rejected() {
 async fn sd_jwt_holder_key_wrong_algorithm_rejected() {
     let prepared = sd_jwt_vc_acceptance(true).await;
     let runtime = runtime_for(&prepared).await;
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
     let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let mut body = serde_json::to_value(adult_request()).expect("request serializes");
 
@@ -9274,7 +9246,7 @@ async fn sd_jwt_signing_failure_no_fallback_format() {
         .await
         .expect("signer passes its startup self-test");
     runtime.replace_signer_for_test(failing_signer);
-    mount_adult_source(&prepared.server, None).await;
+    mount_adult_source(&prepared.server).await;
 
     let http = TestServer::new(build_app(Arc::new(runtime)));
     let response = http
@@ -9313,7 +9285,7 @@ async fn sd_jwt_vc_demo_serves_a_credential_for_curl() {
     let prepared = sd_jwt_vc_acceptance(true).await;
     // One source call per response format. Both formats answer the same
     // request, so neither may reach the source more than once.
-    mount_adult_source_expecting(&prepared.server, None, 2).await;
+    mount_adult_source_expecting(&prepared.server, 2).await;
     let runtime = runtime_for(&prepared).await;
 
     let state_root =
@@ -10443,7 +10415,7 @@ async fn runtime_output_gate_rejects_every_fixture_injected_derivation_without_r
                 .expect("runtime with a syntactically valid injected derivation initializes");
         let (request, token) = match definition {
             "adult" => {
-                mount_adult_source(&prepared.server, None).await;
+                mount_adult_source(&prepared.server).await;
                 (adult_request(), access_token(None))
             }
             "residence" => {
@@ -10577,7 +10549,7 @@ async fn runtime_rejects_an_extra_extracted_fact_before_derivation_or_release() 
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
             .expect("runtime with a syntactically valid pack initializes");
-    mount_adult_source(&server, None).await;
+    mount_adult_source(&server).await;
 
     let error = runtime
         .evaluate(
@@ -10738,7 +10710,7 @@ async fn every_runtime_applicable_acceptance_case_reaches_terminal_audit_and_ver
                 match case.get("sourceFailure").and_then(Value::as_str) {
                     Some("timeout") => ResponseTemplate::new(200)
                         .set_body_json(json!({"total": 1}))
-                        .set_delay(Duration::from_millis(3_050)),
+                        .set_delay(Duration::from_secs(60)),
                     Some("http-503") => ResponseTemplate::new(503),
                     Some("wrong-media-type") => {
                         ResponseTemplate::new(200).set_body_raw("{}", "text/plain")
@@ -12186,7 +12158,7 @@ async fn fetch_set_abandons_acquisition_when_the_declared_budget_is_exhausted() 
         AcceptancePackVariant::FetchSet,
         |_| {},
     );
-    set_source_acquisition_deadline(&prepared.runtime_path, 800);
+    set_source_acquisition_deadline(&prepared.runtime_path, 1_500);
     let runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -14152,7 +14124,7 @@ fn non_parent_candidate() -> Value {
 }
 
 async fn mount_success_sources(server: &MockServer, candidate_is_parent: bool) {
-    mount_adult_source(server, None).await;
+    mount_adult_source(server).await;
     mount_residence_source(server).await;
     mount_licence_source(server).await;
     let parents = if candidate_is_parent {
@@ -14220,8 +14192,8 @@ async fn mount_licence_source_expecting(server: &MockServer, expected: u64) {
         .await;
 }
 
-async fn mount_adult_source(server: &MockServer, delay: Option<Duration>) {
-    mount_adult_source_expecting(server, delay, 1).await;
+async fn mount_adult_source(server: &MockServer) {
+    mount_adult_source_expecting(server, 1).await;
 }
 
 fn set_batch_adult_given_name(batch: &mut EvidenceRequestBatch, index: usize, given_name: &str) {
@@ -14279,13 +14251,95 @@ fn decode_evidence(jws: &FlattenedJws) -> Evidence {
     serde_json::from_slice(&payload).expect("flattened JWS payload is Evidence")
 }
 
-/// The same fixture source mounted for an exact number of evaluations.
-async fn mount_adult_source_expecting(server: &MockServer, delay: Option<Duration>, expected: u64) {
-    let response = ResponseTemplate::new(200).set_body_json(json!({
+/// How long a test waits for something that has to happen. It only bounds a
+/// failure, so it is generous.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+fn adult_source_response() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
         "total": 1,
         "date_of_birth": "2000-01-01"
-    }));
-    let response = delay.map_or(response.clone(), |delay| response.set_delay(delay));
+    }))
+}
+
+/// An adult source that holds its first answer until the test releases it.
+struct HeldSource {
+    arrivals: tokio::sync::mpsc::UnboundedReceiver<()>,
+    hold: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl HeldSource {
+    /// Wait until a request has reached the source.
+    async fn arrived(&mut self) {
+        tokio::time::timeout(WAIT_LIMIT, self.arrivals.recv())
+            .await
+            .expect("source request arrives before the test deadline")
+            .expect("the source is mounted");
+    }
+
+    /// Answer the held request, and every later one at once.
+    fn answer(&mut self) {
+        self.hold = None;
+    }
+}
+
+async fn mount_held_adult_source(server: &MockServer, expected: u64) -> HeldSource {
+    let (arrived, arrivals) = tokio::sync::mpsc::unbounded_channel();
+    let (hold, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let responder = move |_: &wiremock::Request| {
+        let _ = arrived.send(());
+        // The mock server has its own thread. The channel reports a
+        // disconnection once the test lets the answer go.
+        let _ = released
+            .lock()
+            .expect("source hold lock")
+            .recv_timeout(WAIT_LIMIT);
+        adult_source_response()
+    };
+    mount_adult_source_responding(server, responder, expected).await;
+    HeldSource {
+        arrivals,
+        hold: Some(hold),
+    }
+}
+
+/// An adult source that spoils the audit file before it answers, so after the
+/// access attempt is recorded and before the release is.
+async fn mount_audit_tampering_adult_source(fixture: &AcceptanceRuntime) {
+    let audit_path = fixture.audit_path.clone();
+    let responder = move |_: &wiremock::Request| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&audit_path)
+            .and_then(|mut file| file.write_all(b"{}\n"))
+            .expect("audit tamper writes after access acceptance");
+        adult_source_response()
+    };
+    mount_adult_source_responding(&fixture.server, responder, 1).await;
+}
+
+/// Wait until nothing accepts connections on `address` any more.
+async fn wait_until_refused(address: std::net::SocketAddr) {
+    tokio::time::timeout(WAIT_LIMIT, async {
+        while tokio::net::TcpStream::connect(address).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the listener closes before the test deadline");
+}
+
+/// The same fixture source mounted for an exact number of evaluations.
+async fn mount_adult_source_expecting(server: &MockServer, expected: u64) {
+    mount_adult_source_responding(server, adult_source_response(), expected).await;
+}
+
+async fn mount_adult_source_responding(
+    server: &MockServer,
+    responder: impl wiremock::Respond + 'static,
+    expected: u64,
+) {
     Mock::given(method("POST"))
         .and(path("/v1/facts"))
         .and(header("accept", "application/json"))
@@ -14299,7 +14353,7 @@ async fn mount_adult_source_expecting(server: &MockServer, delay: Option<Duratio
             "fields": ["date_of_birth"],
             "limit": 2
         })))
-        .respond_with(response)
+        .respond_with(responder)
         .expect(expected)
         .mount(server)
         .await;
@@ -14348,24 +14402,6 @@ fn parent_source_response(parent_references: Vec<&str>) -> Value {
     })
 }
 
-async fn wait_for_source_request_count(server: &MockServer, expected: usize) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let count = server
-                .received_requests()
-                .await
-                .expect("request journal is available")
-                .len();
-            if count >= expected {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("source request arrives before the test deadline");
-}
-
 fn request_batch_audit_access_indices(path: &Path) -> Vec<Vec<u8>> {
     fs::read_to_string(path)
         .expect("audit is readable")
@@ -14390,7 +14426,7 @@ fn request_batch_audit_execution_bounds(path: &Path) -> Vec<Value> {
 }
 
 async fn wait_for_audit_counts(path: &Path, access: usize, release: usize) -> String {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT_LIMIT, async {
         loop {
             let contents = fs::read_to_string(path).expect("audit is readable");
             if contents.matches("\"phase\":\"access-attempt\"").count() >= access
@@ -14406,7 +14442,7 @@ async fn wait_for_audit_counts(path: &Path, access: usize, release: usize) -> St
 }
 
 async fn wait_for_runtime_ready(runtime: &EvidenceRuntime) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT_LIMIT, async {
         loop {
             if runtime.ready().await {
                 return;
@@ -16125,7 +16161,7 @@ async fn search_then_fetch_fetch_no_match_is_a_dependency_failure() {
 async fn metrics_include_build_source_and_signer_observations() {
     let fixture = acceptance_runtime().await;
     let (_, metrics) = build_app_with_metrics(Arc::clone(&fixture.runtime));
-    mount_adult_source_expecting(&fixture.server, None, 1).await;
+    mount_adult_source_expecting(&fixture.server, 1).await;
     fixture
         .runtime
         .evaluate(

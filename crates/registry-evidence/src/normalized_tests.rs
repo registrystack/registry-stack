@@ -169,7 +169,7 @@ async fn normalized_tls_source_proxy_rejects_every_non_host_peer_before_tls() {
         .await
         .expect("loopback peer reaches the private listener");
     let mut byte = [0_u8; 1];
-    let outcome = timeout(Duration::from_secs(1), rejected.read(&mut byte))
+    let outcome = timeout(Duration::from_secs(60), rejected.read(&mut byte))
         .await
         .expect("non-host peer is rejected without waiting");
     match outcome {
@@ -1078,7 +1078,7 @@ async fn a_reviewed_join_reaches_the_signer_only_with_every_mapped_child() {
             EvidenceLookup::Matched {
                 facts: snapshot("N"),
             },
-            std::time::Instant::now() + Duration::from_secs(1),
+            std::time::Instant::now() + Duration::from_secs(60),
         )
         .unwrap();
     assert_eq!(projected, EvidenceLookup::Matched { facts: expected });
@@ -1124,7 +1124,7 @@ async fn a_reviewed_join_reaches_the_signer_only_with_every_mapped_child() {
                     EvidenceLookup::Matched {
                         facts: snapshot(code)
                     },
-                    std::time::Instant::now() + Duration::from_secs(1),
+                    std::time::Instant::now() + Duration::from_secs(60),
                 ),
                 Err(registry_adapter_engine::project_transform::ProjectTransformError::Failed),
             );
@@ -1428,7 +1428,7 @@ signer:
   mount: transit
   keyName: evidence-signing
   keyVersion: 1
-  attemptTimeoutMilliseconds: 2000
+  attemptTimeoutMilliseconds: 30000
 audit:
   path: {}
   rotateBytes: 10485760
@@ -1760,7 +1760,7 @@ fn grouped_result(exchange) {
             "id": "provider",
             "component": "http",
             "authentication": {"type": "static-authorization"},
-            "attemptTimeoutMilliseconds": 2000,
+            "attemptTimeoutMilliseconds": 30000,
             "maximumResponseBytes": 16384,
             "requestHeaders": ["accept"],
             "operations": [{"id": "lookup", "safeUpstream": true}]

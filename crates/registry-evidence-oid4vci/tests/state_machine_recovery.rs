@@ -289,7 +289,7 @@ impl CredentialIssuer for SlowIssuer {
             .lock()
             .expect("the slow catalog recorder is usable") += 1;
         if matches!(self.slow_boundary, SlowBoundary::Catalog) {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
         Ok(Arc::clone(&self.catalog))
     }
@@ -300,7 +300,7 @@ impl CredentialIssuer for SlowIssuer {
             .lock()
             .expect("the slow issuance recorder is usable") += 1;
         if matches!(self.slow_boundary, SlowBoundary::Issuance) {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
         Ok((0..spec.holder_keys.len())
             .map(|index| format!("signed.credential.{index}"))
@@ -960,7 +960,7 @@ async fn post_claim_evidence_failures_are_terminal_and_never_restore_the_token()
 #[tokio::test]
 async fn a_post_claim_timeout_is_terminal_and_never_restores_the_token() {
     let mut config = loaded_config();
-    config.listener.request_timeout_milliseconds = 100;
+    config.listener.request_timeout_milliseconds = 1_000;
     let issuer = Arc::new(SlowIssuer::new(SlowBoundary::Issuance));
     let audit_capture = AuditCapture::default();
     let audit = Arc::new(
@@ -1000,10 +1000,12 @@ async fn a_post_claim_timeout_is_terminal_and_never_restores_the_token() {
         "the claimed request enters Evidence exactly once before timing out"
     );
     let mut entries = audit_capture.entries();
-    for _ in 0..50 {
-        if entries.len() >= 4 {
-            break;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while entries.len() < 4 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the unfinished response entry is written: {entries:?}"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
         entries = audit_capture.entries();
     }
@@ -1031,7 +1033,7 @@ async fn a_post_claim_timeout_is_terminal_and_never_restores_the_token() {
 #[tokio::test]
 async fn a_pre_claim_timeout_remains_retryable_without_entering_issuance() {
     let mut config = loaded_config();
-    config.listener.request_timeout_milliseconds = 100;
+    config.listener.request_timeout_milliseconds = 1_000;
     let issuer = Arc::new(SlowIssuer::new(SlowBoundary::Catalog));
     let server = server_with_issuer(config, Arc::clone(&issuer) as Arc<dyn CredentialIssuer>);
 

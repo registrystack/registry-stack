@@ -318,12 +318,12 @@ async fn the_time_budget_stops_a_slow_statement() {
     let plan = Plan::default()
         .columns(vec![column("total", ColumnType::Integer)])
         .steps(1_000_000)
-        .timeout(Duration::from_millis(50));
+        .timeout(Duration::from_millis(500));
     let source = open(
         &plan,
         "WITH RECURSIVE counter(n) AS (
              SELECT 1 UNION ALL SELECT n + 1 FROM counter WHERE n < 50000000
-         ) SELECT SUM(length(hex(zeroblob(20000 + n % 2)))) AS total FROM counter",
+         ) SELECT SUM(length(hex(zeroblob(200000 + n % 2)))) AS total FROM counter",
         &snapshot,
     );
     // The worker and the caller's wait share one deadline. Whichever notices
@@ -364,18 +364,24 @@ async fn a_cancelled_request_gives_back_its_connection_and_its_permit() {
     // One cancellation more than the two permits this plan declares catches a
     // pool that loses one connection per cancelled caller.
     for _ in 0..3 {
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(1),
-            statement.execute(&depth(50_000_000)),
-        )
+        // Poll the request once, so its statement starts, and never again:
+        // however long the pause lasts, it is dropped unanswered.
+        let values = depth(50_000_000);
+        let mut request = Box::pin(statement.execute(&values));
+        let waiting = std::future::poll_fn(|context| {
+            let answer = std::future::Future::poll(request.as_mut(), context);
+            std::task::Poll::Ready(answer.is_pending())
+        })
         .await;
         assert!(
-            cancelled.is_err(),
+            waiting,
             "the request resolved before cancellation could exercise pool recovery"
         );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        drop(request);
     }
 
-    let answered = tokio::time::timeout(Duration::from_secs(5), statement.execute(&depth(1)))
+    let answered = tokio::time::timeout(Duration::from_secs(60), statement.execute(&depth(1)))
         .await
         .expect("cancelled work returns its admission permit")
         .expect("cancelled work returns a usable connection");

@@ -19,7 +19,6 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use axum::http::{Method, StatusCode};
@@ -113,23 +112,13 @@ impl PublicCheckRuntime {
             .await;
     }
 
-    async fn mount_response(&self, number: &str, response: ResponseTemplate) {
+    async fn mount_response(&self, number: &str, response: impl Respond + 'static) {
         Mock::given(method("POST"))
             .and(path("/records"))
             .and(body_json(json!({"record_id": number})))
             .respond_with(response)
             .mount(&self.source)
             .await;
-    }
-
-    async fn wait_for_source_requests(&self, expected: usize) {
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while self.source_requests().await < expected {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the source is read before the test deadline");
     }
 
     async fn source_requests(&self) -> usize {
@@ -616,7 +605,7 @@ fn record_result(exchange) {
             "id": "provider",
             "component": "http",
             "authentication": {"type": "static-authorization"},
-            "attemptTimeoutMilliseconds": 2000,
+            "attemptTimeoutMilliseconds": 30000,
             "maximumResponseBytes": 16384,
             "requestHeaders": ["accept"],
             "operations": [{"id": "lookup", "safeUpstream": true}]
@@ -1340,23 +1329,19 @@ async fn an_access_audit_failure_answers_503_before_the_source_is_read() {
 #[tokio::test]
 async fn a_release_audit_failure_answers_503_and_never_the_answer() {
     let fixture = public_check_runtime(Authority::RelyingAndCheck).await;
-    fixture
-        .mount_response(
-            NUMBER,
-            ResponseTemplate::new(200)
-                .set_body_json(record("valid"))
-                .set_delay(Duration::from_millis(300)),
-        )
-        .await;
-    let server = fixture.http();
-    let (response, ()) = tokio::join!(check(&server, NUMBER, CODE), async {
-        fixture.wait_for_source_requests(1).await;
+    // The source spoils the audit file before it answers, so after the access
+    // attempt is recorded and before the release is.
+    let audit_path = fixture.audit_path.clone();
+    let tampering = move |_: &wiremock::Request| {
         fs::OpenOptions::new()
             .append(true)
-            .open(&fixture.audit_path)
+            .open(&audit_path)
             .and_then(|mut file| file.write_all(b"{}\n"))
             .expect("audit tamper writes after the access attempt");
-    });
+        ResponseTemplate::new(200).set_body_json(record("valid"))
+    };
+    fixture.mount_response(NUMBER, tampering).await;
+    let response = check(&fixture.http(), NUMBER, CODE).await;
     assert_eq!(response.status_code(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(problem_code(&response), "service.unavailable");
     assert_absent(

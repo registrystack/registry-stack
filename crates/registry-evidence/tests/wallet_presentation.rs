@@ -450,7 +450,7 @@ fn pack_for(run: &Run) -> (AdapterPack, PackArtifactBytes) {
         "endpoints": [{
             "id": "wallet", "component": "http",
             "authentication": run.authentication,
-            "attemptTimeoutMilliseconds": 1000,
+            "attemptTimeoutMilliseconds": 30000,
             "maximumResponseBytes": 65536,
             "requestHeaders": [], "responseHeaders": [],
             "operations": [{"id": "read", "safeUpstream": true}],

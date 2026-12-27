@@ -628,7 +628,7 @@ fn is_candidate_executable(path: &Path) -> bool {
 /// retry belongs exclusively to tests, never runtime delegation.
 #[cfg(test)]
 pub(crate) fn retry_busy_stub<T>(run: impl FnMut() -> Result<T>) -> Result<T> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     retry_busy_stub_while(run, || {
         if Instant::now() >= deadline {
             return false;
@@ -663,7 +663,7 @@ fn retry_busy_stub_while<T>(
 /// must answer that without side effects or delay.
 #[cfg(test)]
 pub(crate) fn wait_until_executable(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         match std::process::Command::new(path)
             .arg("--version")

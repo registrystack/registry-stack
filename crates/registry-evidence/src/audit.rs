@@ -2825,13 +2825,28 @@ fn last_local_audit_operation_with_bounds(
     collector.finish()
 }
 
-/// Take the writer's lock, refusing while a writer holds it. The lock is
-/// released when the returned file is dropped.
-fn lock_stopped_audit_file(segments: &AuditSegments) -> Result<File, AuditError> {
+/// The writer's lock, held by an offline reader until it is dropped.
+///
+/// Closing the file is not enough to release it: a child process that this
+/// process is starting holds a copy of every open descriptor until it runs its
+/// own program, and the lock stays held as long as any copy is open. An
+/// explicit unlock releases it for every copy.
+struct StoppedAuditLock(File);
+
+impl Drop for StoppedAuditLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::error!(%error, "the audit reader lock was not released");
+        }
+    }
+}
+
+/// Take the writer's lock, refusing while a writer holds it.
+fn lock_stopped_audit_file(segments: &AuditSegments) -> Result<StoppedAuditLock, AuditError> {
     let lock_path = segments.lock();
     let lock = open_local_audit_file(&lock_path)?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(StoppedAuditLock(lock)),
         Err(TryLockError::WouldBlock) => Err(AuditError::SinkLocked {
             path: lock_path.display().to_string(),
             // This lock check is not a companion-process collision; it only
@@ -6224,6 +6239,21 @@ mod tests {
             last_local_audit_operation(&path).is_err(),
             "a line that is not an entry yields no view"
         );
+    }
+
+    /// The duplicate stands in for the copy a child process holds while this
+    /// process is still starting it.
+    #[tokio::test]
+    async fn a_finished_inspection_releases_the_lock_a_starting_child_still_copies() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("inspected.jsonl");
+        drop(file_log(&path).await);
+        let lock = lock_stopped_audit_file(&AuditSegments::new(&path)).expect("reader lock");
+        let copied = lock.0.try_clone().expect("copied descriptor");
+        drop(lock);
+        // The writer starts again: the finished reader no longer holds it out.
+        drop(file_log(&path).await);
+        drop(copied);
     }
 
     #[tokio::test]

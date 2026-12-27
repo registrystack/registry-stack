@@ -12,7 +12,6 @@
 use std::{
     fs,
     io::Read as _,
-    net::TcpListener,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -33,7 +32,7 @@ use registry_platform_crypto::{
     jws::{parse_compact_jws, JwsLimits},
     sign, GeneratedKeyAlgorithm, PrivateJwk, SigningAlgorithm,
 };
-use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestActorKind, TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
@@ -77,14 +76,6 @@ pub fn required_binary(name: &str) -> PathBuf {
     let path = PathBuf::from(path);
     assert!(path.is_file(), "{name} names {path:?}, which is not a file");
     path
-}
-
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("a loopback port is free")
-        .local_addr()
-        .expect("the bound address")
-        .port()
 }
 
 /// A service process killed when dropped. Its log is kept in the deployment
@@ -171,13 +162,16 @@ pub fn replaced(text: &str, from: &str, to: &str) -> String {
     text.replace(from, to)
 }
 
-pub async fn wait_healthy(http: &reqwest::Client, base: &str, service: &Service) {
+pub async fn wait_healthy(http: &reqwest::Client, base: &str, service: &mut Service) {
     let started = Instant::now();
     loop {
         if let Ok(response) = http.get(format!("{base}/health")).send().await {
             if response.status().is_success() {
                 return;
             }
+        }
+        if let Some(status) = service.child.try_wait().expect("the service state") {
+            panic!("{} stopped with {status} before it served", service.name);
         }
         assert!(
             started.elapsed() < STARTUP_DEADLINE,
@@ -396,6 +390,8 @@ fn make_removable(path: &Path) {
 pub struct Deployment {
     _verifier: Service,
     _evidence: Service,
+    /// Held for as long as the services run.
+    _ports: [ReservedPort; 2],
     _directory: Directory,
     pub idp: TestAuthorizationServer,
     /// The verifier's loopback origin, for the portal and Evidence roles.
@@ -429,8 +425,9 @@ impl Deployment {
             .start()
             .await;
         let directory = Directory(canonical_tempdir());
-        let verifier_port = setup.listen_port.unwrap_or_else(free_port);
-        let evidence_port = free_port();
+        let ports = [ReservedPort::new(), ReservedPort::new()];
+        let verifier_port = setup.listen_port.unwrap_or_else(|| ports[0].port());
+        let evidence_port = ports[1].port();
         let verifier = format!("http://127.0.0.1:{verifier_port}");
         let evidence = format!("http://127.0.0.1:{evidence_port}");
         let http = registry_platform_httputil::reqwest_client();
@@ -545,7 +542,7 @@ impl Deployment {
             .arg(&runtime_path)
             .env_remove("EVIDENCE_OID4VP_CONFIG")
             .env_remove("REGISTRY_STACK_POSTURE");
-        let verifier_service = Service::spawn(
+        let mut verifier_service = Service::spawn(
             "evidence-oid4vp",
             command,
             directory.path().join("verifier.log"),
@@ -648,10 +645,10 @@ impl Deployment {
             .args(["serve", "--posture", "development", "--runtime-config"])
             .arg(&runtime_path)
             .env_remove("REGISTRY_STACK_POSTURE");
-        let evidence_service =
+        let mut evidence_service =
             Service::spawn("evidence", command, directory.path().join("evidence.log"));
-        wait_healthy(&http, &verifier, &verifier_service).await;
-        wait_healthy(&http, &evidence, &evidence_service).await;
+        wait_healthy(&http, &verifier, &mut verifier_service).await;
+        wait_healthy(&http, &evidence, &mut evidence_service).await;
 
         // The relying party pins the signing key the project generated.
         let public = fs::read(secrets.join("signing-p256-public.jwk.json"))
@@ -687,6 +684,7 @@ impl Deployment {
         Self {
             _verifier: verifier_service,
             _evidence: evidence_service,
+            _ports: ports,
             _directory: directory,
             idp,
             verifier,

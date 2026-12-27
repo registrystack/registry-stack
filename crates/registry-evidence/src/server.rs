@@ -2086,7 +2086,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished());
         release.send(()).expect("detached task is still running");
-        tokio::time::timeout(Duration::from_secs(1), waiter)
+        tokio::time::timeout(Duration::from_secs(60), waiter)
             .await
             .expect("detached task drains")
             .expect("drain waiter does not panic");
