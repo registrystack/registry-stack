@@ -12,6 +12,7 @@ use registry_platform_config::{
 };
 pub use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_yaml::{Diagnostic, Report};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use serde_json::{json, Value};
 
 mod build;
@@ -20,7 +21,6 @@ mod project;
 mod report;
 #[cfg(feature = "schema")]
 pub mod schema;
-mod selected_binary;
 
 /// Build identity for the independently versioned Discovery product.
 pub mod build_info {
@@ -723,11 +723,16 @@ fn dataset_report(
     ExitCode::from(exit)
 }
 
+const DISCOVERY: HelperSpec = HelperSpec {
+    cli: "discoveryctl",
+    binary: "discovery",
+    component: "discovery",
+    explicit_source: "--discovery-bin or DISCOVERY_BIN",
+    managed_env: "RSTACK_DISCOVERY_BIN",
+};
+
 fn serve(args: ServeArgs, declared: DeclaredPosture, stderr: &mut dyn io::Write) -> ExitCode {
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::DISCOVERY,
-        args.discovery_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(DISCOVERY, args.discovery_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .discovery_bin

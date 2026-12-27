@@ -80,6 +80,7 @@ use registry_messaging_core::{
     MESSAGING_PROJECT_KIND, MESSAGING_RUNTIME_KIND,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -88,7 +89,6 @@ mod cli_contract_tests;
 mod identity_facts;
 mod provision;
 mod report;
-mod selected_binary;
 mod starter;
 mod template_contracts;
 
@@ -1002,6 +1002,14 @@ fn connection(
     }
 }
 
+const MESSAGING: HelperSpec = HelperSpec {
+    cli: "messagingctl",
+    binary: "messaging",
+    component: "messaging",
+    explicit_source: "--messaging-bin or MESSAGING_BIN",
+    managed_env: "RSTACK_MESSAGING_BIN",
+};
+
 fn serve(
     args: ServeArgs,
     declared: DeclaredPosture,
@@ -1025,10 +1033,7 @@ fn serve(
         return ExitCode::from(USAGE_EXIT);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::MESSAGING,
-        args.messaging_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(MESSAGING, args.messaging_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .messaging_bin

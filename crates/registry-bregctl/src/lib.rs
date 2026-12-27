@@ -85,7 +85,6 @@ mod report;
 mod review_recovery;
 mod reviewed_migrations;
 mod safe_path;
-mod selected_binary;
 mod starters;
 mod statistics_lifecycle;
 mod status_extract;
@@ -153,6 +152,7 @@ use statistics_lifecycle::{
 use test_lifecycle::{TestLifecycleError, TestLifecycleRequest};
 
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 
 fn peer_policy(posture: DeclaredPosture) -> registry_platform_httputil::PeerPolicy {
     match posture.posture {
@@ -3766,7 +3766,7 @@ where
                 posture,
                 SupportingServiceInvocation {
                     command: "mcp",
-                    spec: selected_binary::BREG_MCP,
+                    spec: BREG_MCP,
                     explicit_binary: args.breg_mcp_bin,
                     action: args.command,
                 },
@@ -3781,7 +3781,7 @@ where
                 posture,
                 SupportingServiceInvocation {
                     command: "review",
-                    spec: selected_binary::BREG_REVIEW,
+                    spec: BREG_REVIEW,
                     explicit_binary: args.breg_review_bin,
                     action: args.command,
                 },
@@ -4600,6 +4600,30 @@ fn write_posture_usage(
     })
 }
 
+const BREG: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg",
+    component: "breg",
+    explicit_source: "--breg-bin or BREG_BIN",
+    managed_env: "RSTACK_BREG_BIN",
+};
+
+const BREG_MCP: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg-mcp",
+    component: "breg",
+    explicit_source: "--breg-mcp-bin or BREG_MCP_BIN",
+    managed_env: "RSTACK_BREG_MCP_BIN",
+};
+
+const BREG_REVIEW: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg-review",
+    component: "breg",
+    explicit_source: "--breg-review-bin or BREG_REVIEW_BIN",
+    managed_env: "RSTACK_BREG_REVIEW_BIN",
+};
+
 fn serve(
     posture: DeclaredPosture,
     args: ServeArgs,
@@ -4612,15 +4636,14 @@ fn serve(
         return reject_service_format("serve", format, stdout, stderr);
     }
 
-    let binary =
-        match selected_binary::resolve_managed(selected_binary::BREG, args.breg_bin.as_deref()) {
-            Ok(Some(binary)) => binary,
-            Ok(None) => args.breg_bin.unwrap_or_else(|| PathBuf::from("breg")),
-            Err(error) => {
-                let _ = writeln!(stderr, "bregctl serve could not select breg: {error:#}");
-                return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
-            }
-        };
+    let binary = match resolve_managed(BREG, args.breg_bin.as_deref()) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => args.breg_bin.unwrap_or_else(|| PathBuf::from("breg")),
+        Err(error) => {
+            let _ = writeln!(stderr, "bregctl serve could not select breg: {error:#}");
+            return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
+        }
+    };
     let mut command = ProcessCommand::new(binary);
     command
         .arg("--runtime-config")
@@ -4632,7 +4655,7 @@ fn serve(
 
 struct SupportingServiceInvocation {
     command: &'static str,
-    spec: selected_binary::HelperSpec,
+    spec: HelperSpec,
     explicit_binary: Option<PathBuf>,
     action: SupportingServiceCommand,
 }
@@ -4649,10 +4672,7 @@ fn supporting_service(
         return reject_service_format(invocation.command, format, stdout, stderr);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        invocation.spec,
-        invocation.explicit_binary.as_deref(),
-    ) {
+    let binary = match resolve_managed(invocation.spec, invocation.explicit_binary.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => invocation
             .explicit_binary

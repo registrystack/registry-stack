@@ -19,7 +19,6 @@ mod project;
 mod provision;
 pub mod records;
 mod report;
-mod selected_binary;
 mod templates;
 
 use anyhow::Result;
@@ -27,6 +26,7 @@ use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_platform_audit::AuditUnavailable;
 use registry_platform_config::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Report};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use registry_scheduling::config::RuntimeConfigError;
 use registry_scheduling::hooks::HookActivationError;
 use registry_scheduling::runtime::RuntimeError;
@@ -681,6 +681,14 @@ fn run(cli: Cli, declared: DeclaredPosture) -> Result<Value> {
     }
 }
 
+const SCHEDULING: HelperSpec = HelperSpec {
+    cli: "schedulingctl",
+    binary: "scheduling",
+    component: "scheduling",
+    explicit_source: "--scheduling-bin or SCHEDULING_BIN",
+    managed_env: "RSTACK_SCHEDULING_BIN",
+};
+
 fn serve(
     args: ServeArgs,
     declared: DeclaredPosture,
@@ -714,10 +722,7 @@ fn serve(
         return ExitCode::from(USAGE_EXIT);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::SCHEDULING,
-        args.scheduling_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(SCHEDULING, args.scheduling_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .scheduling_bin
