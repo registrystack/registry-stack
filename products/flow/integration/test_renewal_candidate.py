@@ -52,6 +52,23 @@ def candidate():
 
 
 class RenewalCandidateTests(unittest.TestCase):
+    def test_filer_uses_only_the_credential_for_each_product(self):
+        from services import Owners
+        owner = object.__new__(Owners)
+        owner.run, owner.roles = "registration", {}
+        with tempfile.TemporaryDirectory() as directory:
+            credentials = []
+            for product in ("casework", "breg"):
+                path = Path(directory) / product
+                path.write_text("Example: " + product + "\n")
+                path.chmod(0o600)
+                credentials.append(dict(product=product, header_file=path))
+            owner.dev = lambda *_: dict(credentials=credentials)
+            for product in ("breg", "casework", "breg"):
+                self.assertEqual(owner.token("clerk", product), {"Example": product})
+            with self.assertRaises(ValueError):
+                owner.token("clerk")
+
     def test_operator_retains_roles_native_exports_and_hook_path(self):
         examples = Path(__file__).resolve().parents[1] / "examples/renewal"
         pin = "sha256:" + "1" * 64
