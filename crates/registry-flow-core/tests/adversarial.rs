@@ -1443,3 +1443,20 @@ fn installer_uses_the_declared_version_to_require_settlement_on_every_variant() 
     doc["capabilityVersion"] = json!(2);
     assert!(check(&doc).is_err());
 }
+
+#[test]
+fn legacy_import_cannot_bypass_the_version_check_with_null_settlement_fields() {
+    use registry_flow_core::verify_provider;
+    use registry_platform_config::sha256_uri;
+    let source = starter("renewal");
+    let original = &source.sources()["contracts/providers/casework.licensing.json"];
+    for field in ["settlement", "reconciliationIntervalSeconds"] {
+        let mut doc: Value = serde_json::from_slice(original).unwrap();
+        doc["operations"]["review"][0]["recovery"][field] = Value::Null;
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        assert!(
+            verify_provider(&bytes, "casework.licensing", &sha256_uri(&bytes)).is_err(),
+            "{field}"
+        );
+    }
+}
