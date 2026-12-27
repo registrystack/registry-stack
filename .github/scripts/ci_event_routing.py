@@ -11,7 +11,10 @@ from pathlib import Path
 import subprocess
 from typing import Any, Iterable
 
-from ci_changes import LockChange, Workspace, classify, lock_change, write_github_outputs
+from ci_changes import (
+    LockChange, ManifestChange, Workspace, classify, lock_change, manifest_change,
+    write_github_outputs,
+)
 from ci_evidence import (
     CI_WORKFLOW_PATH, EvidenceError, collect, collect_queue_runs, git, proofs, queue_chain,
     read_collected, selection_record,
@@ -26,10 +29,11 @@ class TreeChange:
     """The difference between two trees, as far as routing reads it."""
 
     paths: tuple[str, ...]
-    # Cargo.lock and ci.yml at both sides when they changed; None marks a side
-    # where the file is absent or unreadable.
+    # Cargo.lock, ci.yml and the root Cargo.toml at both sides when they changed;
+    # None marks a side where the file is absent or unreadable.
     lock_texts: tuple[str | None, str | None] | None = None
     workflow_texts: tuple[str | None, str | None] | None = None
+    manifest_texts: tuple[str | None, str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,8 @@ class EventSelection:
     # Cargo.lock at the base and head commits when it changed; None marks a
     # side where it is absent or unreadable, which selects the complete matrix.
     lock_texts: tuple[str | None, str | None] | None = None
+    # The root Cargo.toml at the same commits, on the same terms.
+    manifest_texts: tuple[str | None, str | None] | None = None
     # The merge queue runs that together tested exactly this push to main.
     queue_links: tuple[QueueLink, ...] = ()
     event_name: str = ""
@@ -81,7 +87,9 @@ class EventSelection:
 
     @property
     def change(self) -> TreeChange:
-        return TreeChange(self.paths, self.lock_texts, self.workflow_texts)
+        return TreeChange(
+            self.paths, self.lock_texts, self.workflow_texts, self.manifest_texts
+        )
 
 
 # Product tests that hold the shape of another job of ci.yml: a contracts lane
@@ -135,7 +143,7 @@ def tree_change(repo: Path, base: str, head: str) -> TreeChange | None:
     def both(path: str) -> tuple[str | None, str | None] | None:
         return (file_at(repo, base, path), file_at(repo, head, path)) if path in paths else None
 
-    return TreeChange(paths, both("Cargo.lock"), both(CI_WORKFLOW_PATH))
+    return TreeChange(paths, both("Cargo.lock"), both(CI_WORKFLOW_PATH), both("Cargo.toml"))
 
 
 def proven_runs(
@@ -243,7 +251,7 @@ def select_event(
     return EventSelection(
         change.paths, False, base_commit, True, reason,
         **flags, lock_texts=change.lock_texts, queue_links=links,
-        workflow_texts=change.workflow_texts,
+        workflow_texts=change.workflow_texts, manifest_texts=change.manifest_texts,
         workflow_text=file_at(repo, head_commit, CI_WORKFLOW_PATH),
         proven_runs=(
             proven_runs(repo, event_name, evidence, base_commit, head_commit)
@@ -260,13 +268,21 @@ def selection_lock_change(
     return lock_change(*selection.lock_texts, workspace)
 
 
+def selection_manifest_change(
+    workspace: Workspace, selection: EventSelection | TreeChange
+) -> ManifestChange | None:
+    if selection.manifest_texts is None:
+        return None
+    return manifest_change(*selection.manifest_texts, workspace)
+
+
 def complete_outputs(workspace: Workspace) -> Outputs:
     """The widest selection a change can make, with every package and lane."""
     return classify(workspace, (), run_all=True, main_push=True)
 
 
 def change_outputs(
-    workspace: Workspace, change: TreeChange, event_name: str, **tier: bool
+    workspace: Workspace, change: TreeChange, event_name: str, **tier: Any
 ) -> Outputs:
     """Select the work of one change, routing an edit of ci.yml by its jobs.
 
@@ -274,14 +290,15 @@ def change_outputs(
     tier, so an edit of a heavy job is proven before it reaches the merge
     queue. An edit that cannot be attributed keeps the complete matrix.
     """
-    locked = selection_lock_change(workspace, change)
+    tier["lock_change"] = selection_lock_change(workspace, change)
+    tier["manifest_change"] = selection_manifest_change(workspace, change)
     if change.workflow_texts is not None:
         try:
             base, head = (Workflow(text or "") for text in change.workflow_texts)
             jobs = changed_jobs(base, head)
             outputs = classify(
                 workspace, [path for path in change.paths if path != CI_WORKFLOW_PATH],
-                lock_change=locked, **tier,
+                **tier,
             )
             outputs["release_tool"] = True
             outputs = select_jobs(head, outputs, jobs, event_name, complete_outputs(workspace))
@@ -293,7 +310,7 @@ def change_outputs(
             return outputs
         except WorkflowError as error:
             print(f"ci.yml selection: complete matrix; {error}")
-    return classify(workspace, change.paths, lock_change=locked, **tier)
+    return classify(workspace, change.paths, **tier)
 
 
 def affected_units(
@@ -499,6 +516,9 @@ def main() -> None:
     if (change := selection_lock_change(workspace, selection)) is not None:
         routed = "complete matrix" if change.members is None else "affected packages"
         print(f"Cargo.lock selection: {routed}; {change.reason!r}")
+    if (change := selection_manifest_change(workspace, selection)) is not None:
+        routed = "complete matrix" if change.members is None else "affected packages"
+        print(f"Cargo.toml selection: {routed}; {change.reason!r}")
     for run, units in supplied.items():
         print(f"Run {run} already proved: {summarize(units)}")
     print(json.dumps(outputs, indent=2, sort_keys=True))

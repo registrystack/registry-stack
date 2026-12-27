@@ -276,7 +276,9 @@ effect. A `Cargo.lock` change without them selects the workspace packages that
 reach a changed locked package, and still selects the broad matrix when the
 lock cannot be parsed or compared, its format changes, a native, build-helper
 or git-sourced package changes, or the change reaches half the workspace or
-more. Missing comparison commits select all gates and refuse to claim archive
+more. A root `Cargo.toml` change to the workspace dependencies or members
+selects the packages it reaches in the same way. Any other difference in that
+file, such as a profile or a lint, selects the broad matrix. Missing comparison commits select all gates and refuse to claim archive
 immutability without the required baseline.
 
 The same `RegistryStack CI` workflow runs every gate daily at 22:37 UTC,
