@@ -315,6 +315,16 @@ fn component(
     op: &Operation,
     choice: &crate::components::Variant,
 ) -> Result<Handler> {
+    if choice.external.is_some() {
+        return if op.activity == Activity::CallExternal
+            && op.recovery.method == registry_flow_core::Method::Read
+            && op.http.is_some()
+        {
+            Ok(Handler::Independent)
+        } else {
+            Err(Error::Incompatible)
+        };
+    }
     if let Some(register) = &choice.register {
         crate::register::check_contract(register, op, provider.provider.as_str())?;
         if let Some(action) = &register.action {

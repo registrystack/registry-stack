@@ -709,13 +709,16 @@ fn unsupported_hook_modes_fail_before_publication() {
 fn the_approved_fixed_read_matches_without_disclosing_the_route() {
     let dir = temp();
     let path = dir.join("target.json");
+    let installation = fs::canonicalize("../../products/flow/examples/installation-v2").unwrap();
     let response = std::process::Command::new(env!("CARGO_BIN_EXE_flow-host"))
         .env_clear()
         .env("HOURS_EXPORT", include_str!("../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"))
-        .args(["--posture", "development", "--installation",
-               "../../products/flow/examples/installation-v2/installation.yaml",
-               "catalogue", "--service", "../../products/flow/examples/installation-v2/service.yaml",
-               "--for-check"]).arg(&path).output().unwrap();
+        .args(["--posture", "development", "--installation"])
+        .arg(installation.join("installation.yaml"))
+        .args(["catalogue", "--service"])
+        .arg(installation.join("service.yaml"))
+        .arg("--for-check")
+        .arg(&path).output().unwrap();
     assert!(
         response.status.success(),
         "{}",

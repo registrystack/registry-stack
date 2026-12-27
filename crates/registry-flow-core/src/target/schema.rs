@@ -30,6 +30,10 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         map["maxProperties"] = json!(count);
     }
     let defs = &mut doc["$defs"];
+    defs["Activity"]["enum"]
+        .as_array_mut()
+        .expect("activity list")
+        .push(json!(crate::Activity::CallExternal));
     defs["Capabilities"]["properties"]["controls"]["maxItems"] =
         json!(Control::installed(true).len());
     defs["Provider"]["properties"]["provider"] =
