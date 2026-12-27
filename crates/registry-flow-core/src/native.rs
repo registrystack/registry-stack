@@ -251,31 +251,35 @@ fn named(file: &str, folder: &str, suffix: &str) -> bool {
         .is_some_and(local)
 }
 
-fn read_provider(file: &str, bytes: &[u8], provider: &str) -> Result<FlowProvider, Errors> {
-    let contract = decode::<FlowProvider>(file, bytes, &PROVIDER_FORMAT)?.value;
-    if contract.provider != provider
-        || contract.version.is_empty()
-        || contract.operations.values().flatten().any(|op| {
-            op.recovery.settlement.is_some()
-                || op.recovery.reconciliation_interval_seconds.is_some()
-        })
-    {
-        return Err(vec![file_error(file)]);
-    }
-    Ok(contract)
-}
-
 pub(crate) fn provider_contract(
     name: &str,
     bytes: &[u8],
     provider: &str,
     v2: bool,
 ) -> Result<FlowProvider, Errors> {
-    Ok(if v2 {
-        let mut export = decode::<FlowProvider>(name, bytes, &PROVIDER_V2_FORMAT)?.value;
-        if export.provider != provider || export.version.is_empty() {
-            return Err(vec![file_error(name)]);
-        }
+    let format = if v2 {
+        &PROVIDER_V2_FORMAT
+    } else {
+        &PROVIDER_FORMAT
+    };
+    validate_provider(
+        name,
+        decode::<FlowProvider>(name, bytes, format)?.value,
+        provider,
+        v2,
+    )
+}
+
+fn validate_provider(
+    name: &str,
+    mut export: FlowProvider,
+    provider: &str,
+    v2: bool,
+) -> Result<FlowProvider, Errors> {
+    if export.provider != provider || export.version.is_empty() {
+        return Err(vec![file_error(name)]);
+    }
+    if v2 {
         for (operation, variants) in &export.operations {
             for op in variants {
                 let r = &op.recovery;
@@ -308,10 +312,12 @@ pub(crate) fn provider_contract(
             }
         }
         export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
-        export
-    } else {
-        read_provider(name, bytes, provider)?
-    })
+    } else if export.operations.values().flatten().any(|op| {
+        op.recovery.settlement.is_some() || op.recovery.reconciliation_interval_seconds.is_some()
+    }) {
+        return Err(vec![file_error(name)]);
+    }
+    Ok(export)
 }
 
 /// Import one independently pinned installed export, even before a process
@@ -334,7 +340,20 @@ pub fn verify_provider(
         )]);
     }
     let name = format!("contracts/providers/{provider}.json");
-    let contract = read_provider(&name, bytes, provider)?;
+    let versions = [
+        project_version(PROVIDER_FORMAT),
+        project_version(PROVIDER_V2_FORMAT),
+    ];
+    let spec = FormatSpec {
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &versions,
+            retired_api_versions: &[],
+        },
+        ..PROVIDER_FORMAT
+    };
+    let decoded = decode::<FlowProvider>(&name, bytes, &spec)?;
+    let v2 = decoded.document.envelope().api_version.as_deref() == Some(versions[1].name);
+    let contract = validate_provider(&name, decoded.value, provider, v2)?;
     check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
     Ok(contract)
 }
