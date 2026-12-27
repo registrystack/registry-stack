@@ -133,12 +133,16 @@ RULES = (
         "released-port",
         rust,
         re.compile(
+            # A function that returns the port, or one statement that binds and keeps only the address.
             r"fn \w*ports?\w*(?:<[^>]*>)?\([^)]*\) -> (?:Result<)?(?:u16|SocketAddr|Vec<u16>|\[u16|\(SocketAddr, SocketAddr\))"
-            r"[^{]*\{(?:(?!\n\}|\n    \}).)*?bind\(",
+            r"[^{]*\{(?:(?!\n\}|\n    \}).)*?bind\("
+            r"|\bTcpListener::bind\([^;{}]*?\.local_addr\(\)",
             re.DOTALL,
         ),
-        "the listener closes when this function returns, and another process can take the port before "
-        "the caller binds it. Return the listener with the port, or let the process bind port 0 and report it",
+        "the listener closes at once, and another process can take the port before the caller binds it. "
+        "Keep the listener, or let the process bind port 0 and report it",
+        # A test that needs a refused connection does want the port closed.
+        unless=re.compile(r"closed|refus"),
     ),
     Rule(
         "shared-temp-path",
@@ -156,6 +160,16 @@ RULES = (
         ),
         "a loaded runner misses a deadline this short. A passing test never waits for it, so allow "
         "at least 30 seconds",
+    ),
+    Rule(
+        "short-poll-deadline",
+        lambda path: rust(path) and is_test_file(path),
+        re.compile(
+            r"\bInstant::now\(\)\s*\+\s*(?:std::time::|tokio::time::)?"
+            r"Duration::from_(?:secs\((?:[1-9]|[12]\d)\)|millis\([\d_]+\));\n\s*(?:let (?:mut )?\w+ = )?(?:loop|while)\b"
+        ),
+        "this loop gives up before a loaded runner gets there. A passing test never waits for the "
+        "deadline, so allow at least 30 seconds",
     ),
     Rule(
         "fixed-target-directory",

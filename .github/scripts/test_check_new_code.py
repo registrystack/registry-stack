@@ -84,6 +84,24 @@ class RuleTest(unittest.TestCase):
         # A test that nothing arrives has to wait its deadline out.
         self.assertEqual([], names(TEST, wait.format(1, "is_err()")))
 
+    def test_a_port_closed_in_the_statement_that_picks_it_is_refused(self) -> None:
+        pick = 'let {} = std::net::TcpListener::bind("127.0.0.1:0")\n    .unwrap()\n    .local_addr()\n    .unwrap();\n'
+        self.assertEqual(["released-port"], names(TEST, pick.format("address")))
+        self.assertEqual([], names(TEST, pick.format("closed_port")))
+        kept = 'let listener = TcpListener::bind("127.0.0.1:0").unwrap();\nlet address = listener.local_addr().unwrap();\n'
+        self.assertEqual([], names(TEST, kept))
+
+    def test_a_poll_with_a_short_deadline_is_refused(self) -> None:
+        for wait in ("while !path.exists() {", "loop {", "let state = loop {"):
+            with self.subTest(wait=wait):
+                text = f"    let deadline = Instant::now() + Duration::from_secs(10);\n    {wait}\n"
+                self.assertEqual(["short-poll-deadline"], names(TEST, text))
+                self.assertEqual([], names(TEST, text.replace("10", "30")))
+                # A product may give up when it must.
+                self.assertEqual([], names(SOURCE, text))
+        # The deadline is an input here, not a wait.
+        self.assertEqual([], names(TEST, "let until = Instant::now() + Duration::from_secs(2);\nlet table = map();\n"))
+
     def test_a_fixed_target_directory_is_refused(self) -> None:
         self.assertEqual(["fixed-target-directory"], names("products/x/scripts/a.sh", 'bin="$root/target/debug/breg"'))
         self.assertEqual([], names("products/x/scripts/a.sh", 'bin="$target_directory/debug/breg"'))
