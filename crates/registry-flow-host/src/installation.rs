@@ -14,6 +14,11 @@ pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     kind: "FlowInstallation",
 };
 
+pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
+    api_version: "id.registrystack.org/formats/flow/installation/v1alpha2",
+    kind: "FlowInstallation",
+};
+
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -68,7 +73,8 @@ pub struct Grant {
     pub(crate) variants: Option<Vec<crate::components::Variant>>,
     pub role: LocalId,
     pub profile: LocalId,
-    pub token_ref: cfg::SecretReference,
+    #[cfg_attr(feature = "schema", schemars(required, with = "cfg::SecretReference"))]
+    pub token_ref: Option<cfg::SecretReference>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
 }
 
@@ -211,6 +217,14 @@ impl Provider {
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
         grant.check_variants(variants, export.capability_version.is_some())?;
+        let external = operation.activity == Activity::CallExternal;
+        if external != grant.external()
+            || external == grant.token_ref.is_some()
+            || external
+                && (self.endpoint.is_none() || grant.attempt_timeout_milliseconds.get() > 10_000)
+        {
+            return Err(Error::Incompatible);
+        }
         // A single installed operation may expose several selections. The
         // engine's retry policy must be safe for every one of them.
         let recovery = &operation.recovery;
@@ -228,7 +242,7 @@ impl Provider {
             return Err(Error::Incompatible);
         }
         let kind = match operation.activity {
-            Activity::ReadRecord => Kind::Read,
+            Activity::ReadRecord | Activity::CallExternal => Kind::Read,
             Activity::RequestDecision => Kind::Review,
             Activity::AskAnOffice => Kind::Answer,
             Activity::RunRegistryAction if operation.exclusive_key.is_some() => Kind::Exclusive,

@@ -7,9 +7,9 @@ use registry_flow_core::{
     external::{self, HttpRead, Parameter, ReadResponse},
     Fields, Settings,
 };
+use registry_flow_core::{Occurrence, Operation, Step};
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
-use registry_platform_dispatch::idempotency_key;
 use registry_platform_httputil::{
     self as http,
     destination::{
@@ -25,6 +25,72 @@ use registry_platform_yaml::{ExternalId, LocalId};
 use serde_json::{json, Value};
 use std::{net::IpAddr, time::Duration};
 use url::Url;
+
+#[derive(serde::Deserialize)]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "ExternalRead")
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Config {
+    #[serde(default)]
+    pub(crate) allowed_private_cidrs: registry_platform_config::PrivateRanges,
+    pub(crate) maximum_response_bytes: registry_platform_yaml::BoundedU32<1, 1048576>,
+}
+
+impl Config {
+    pub(crate) fn check(
+        &self,
+        origin: &registry_platform_yaml::Url,
+        posture: Posture,
+    ) -> Result<()> {
+        let ranges = self
+            .allowed_private_cidrs
+            .ranges()
+            .map_err(|_| Error::Denied)?;
+        destination(origin, posture, &ranges).map(|_| ())
+    }
+
+    pub(crate) fn install(
+        &self,
+        package: &Package,
+        process: &str,
+        step: &Step,
+        op: &Operation,
+        origin: &registry_platform_yaml::Url,
+        posture: Posture,
+    ) -> Result<FixedRead> {
+        let install = ReadInstallation {
+            process: process.into(),
+            step: step.id.clone(),
+            operation: step.reference.clone(),
+            destination: package
+                .bindings
+                .get(&step.reference)
+                .ok_or(Error::Incompatible)?
+                .destination
+                .clone(),
+            recipient: op.recipient.clone(),
+            settings: op.settings.clone(),
+            origin: origin.clone(),
+            posture,
+            allowed_private_cidrs: self
+                .allowed_private_cidrs
+                .ranges()
+                .map_err(|_| Error::Denied)?,
+            maximum_response_bytes: self.maximum_response_bytes.get() as usize,
+        };
+        FixedRead::new(
+            package,
+            &package.binding_revision()?,
+            install,
+            op.http.clone().ok_or(Error::Incompatible)?,
+            op.inputs.clone(),
+            op.outputs.clone(),
+        )
+    }
+}
 
 /// Trusted operator inputs for one approved independent read. The installer
 /// must verify the peer, recipient, purpose, exact operation and settings
@@ -55,6 +121,50 @@ pub struct FixedRead {
     inputs: Fields,
     outputs: Fields,
     timeout: Duration,
+}
+
+fn destination(
+    config: &registry_platform_yaml::Url,
+    posture: Posture,
+    ranges: &[PrivateRange],
+) -> Result<(Url, SelectedDestination)> {
+    let origin = Url::parse(config.as_str()).map_err(|_| Error::Incompatible)?;
+    let host = origin
+        .host_str()
+        .ok_or(Error::Incompatible)?
+        .trim_end_matches('.');
+    if authored_http_fixed_path(config.as_str(), &origin) != Ok("/")
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || origin.port_or_known_default() == Some(0)
+        || loopback_host(host).is_some()
+        || host.ends_with(".localhost")
+    {
+        return Err(Error::Denied);
+    }
+    let transport = match posture {
+        Posture::Production => TransportClass::VerifiedTls,
+        Posture::Development => {
+            let ip = host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .map_err(|_| Error::Denied)?;
+            if !ranges.iter().any(|c| c.contains(ip)) {
+                return Err(Error::Denied);
+            }
+            if config.is_https() {
+                TransportClass::VerifiedTls
+            } else {
+                TransportClass::PrivateNetworkPlaintext
+            }
+        }
+    };
+    let selection =
+        select_destination(&origin, Some(transport), ranges).map_err(|_| Error::Denied)?;
+    if !matches!(origin.host(), Some(url::Host::Domain(_))) {
+        validate_selected_fetch(&selection).map_err(|_| Error::Denied)?;
+    }
+    Ok((origin, selection))
 }
 
 impl FixedRead {
@@ -116,43 +226,11 @@ impl FixedRead {
             return Err(Error::Incompatible);
         }
 
-        let origin = Url::parse(install.origin.as_str()).map_err(|_| Error::Incompatible)?;
-        let host = origin
-            .host_str()
-            .ok_or(Error::Incompatible)?
-            .trim_end_matches('.');
-        if authored_http_fixed_path(install.origin.as_str(), &origin) != Ok("/")
-            || origin.query().is_some()
-            || origin.fragment().is_some()
-            || origin.port_or_known_default() == Some(0)
-            || loopback_host(host).is_some()
-            || host.ends_with(".localhost")
-        {
-            return Err(Error::Denied);
-        }
-        let transport = match install.posture {
-            Posture::Production => TransportClass::VerifiedTls,
-            Posture::Development => {
-                let ip = host
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .map_err(|_| Error::Denied)?;
-                if !install.allowed_private_cidrs.iter().any(|c| c.contains(ip)) {
-                    return Err(Error::Denied);
-                }
-                if install.origin.is_https() {
-                    TransportClass::VerifiedTls
-                } else {
-                    TransportClass::PrivateNetworkPlaintext
-                }
-            }
-        };
-        let selection =
-            select_destination(&origin, Some(transport), &install.allowed_private_cidrs)
-                .map_err(|_| Error::Denied)?;
-        if !matches!(origin.host(), Some(url::Host::Domain(_))) {
-            validate_selected_fetch(&selection).map_err(|_| Error::Denied)?;
-        }
+        let (origin, selection) = destination(
+            &install.origin,
+            install.posture,
+            &install.allowed_private_cidrs,
+        )?;
         Ok(Self {
             install,
             binding: binding.clone(),
@@ -170,18 +248,24 @@ impl FixedRead {
 
     fn values<'a>(&self, request: &'a Invocation) -> Result<&'a Value> {
         let installed = &self.install;
-        let run = request.run.to_string();
-        let key = idempotency_key(
-            b"flow-operation-v1",
-            &[
-                self.institution.as_bytes(),
-                self.project.as_bytes(),
-                run.as_bytes(),
-                installed.step.as_bytes(),
-                installed.operation.as_bytes(),
-                self.binding.destination.as_bytes(),
-            ],
-        );
+        let occurrence: Occurrence =
+            serde_json::from_value(request.protected["occurrence"].clone())
+                .map_err(|_| Error::Denied)?;
+        if occurrence.run != request.run.to_string()
+            || occurrence.step != installed.step
+            || request.protected["procedure"] != installed.process
+        {
+            return Err(Error::Denied);
+        }
+        let key = occurrence
+            .effect(
+                &self.institution,
+                &self.project,
+                &installed.operation,
+                &self.binding.destination,
+                "business",
+            )
+            .map_err(|_| Error::Denied)?;
         let call = &request.call;
         if request.run.is_nil()
             || request.operation_key != key
@@ -350,6 +434,24 @@ impl FixedRead {
             evidence,
             completed_at: None,
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl registry_flow::Owner for FixedRead {
+    async fn permits(&self, request: &Invocation) -> bool {
+        self.values(request).is_ok()
+    }
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: registry_flow::Mode,
+        accepted: Option<&registry_flow::Acceptance>,
+    ) -> Observation {
+        if mode != registry_flow::Mode::Dispatch || accepted.is_some() {
+            return Observation::Invalid;
+        }
+        self.observe(request).await
     }
 }
 

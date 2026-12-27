@@ -20,6 +20,8 @@ pub(crate) struct Variant {
     pub human: Option<crate::human::Config>,
     pub delivery: Option<crate::delivery::Config>,
     pub notification: Option<Notification>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub external: Option<crate::external::Config>,
 }
 
 impl<'de> Deserialize<'de> for Variant {
@@ -61,6 +63,8 @@ impl Variant {
             "human"
         } else if self.delivery.is_some() {
             "delivery"
+        } else if self.external.is_some() {
+            "external"
         } else {
             "notification"
         }
@@ -140,6 +144,7 @@ impl Variant {
             self.human.is_some(),
             self.delivery.is_some(),
             self.notification.is_some(),
+            self.external.is_some(),
         ]
         .into_iter()
         .filter(|v| *v)
@@ -151,6 +156,7 @@ impl Variant {
         }
         match op.activity {
             ReadRecord | RunRegistryAction => self.register.is_some(),
+            CallExternal => self.external.is_some() && op.http.is_some(),
             AskAnOffice | RequestDecision => self.human.is_some(),
             RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => {
                 self.delivery.is_some()
@@ -170,6 +176,12 @@ impl Variant {
 }
 
 impl Grant {
+    pub(crate) fn external(&self) -> bool {
+        self.variants
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|s| s.external.is_some()))
+    }
+
     pub(crate) fn selection(&self, op: &Operation) -> Result<&Variant> {
         let mut selected = self
             .variants

@@ -10,7 +10,7 @@ mod contacts;
 mod reviewed;
 
 use crate::{
-    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE},
+    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE, ENVELOPE_V2},
     NotificationInstallation, PermitInstallation, ProductOwner,
 };
 use async_trait::async_trait;
@@ -130,6 +130,7 @@ impl Hook {
 
 struct Site {
     path: PathBuf,
+    envelope: cfg::RuntimeEnvelope,
     posture: DeclaredPosture,
     revision: String,
     config: Installation,
@@ -138,10 +139,54 @@ struct Site {
 
 impl Site {
     fn load(path: &Path, posture: DeclaredPosture) -> Result<Self> {
-        let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
-            .require_trusted_ownership()
-            .load::<Installation>(path)
-            .map_err(|_private_installation_diagnostics| Error::Invalid)?;
+        let load = |envelope| {
+            cfg::RuntimeConfigLoader::new(envelope, posture)
+                .require_trusted_ownership()
+                .load::<Installation>(path)
+        };
+        let (envelope, loaded) = match load(ENVELOPE) {
+            Ok(document) => (ENVELOPE, document),
+            Err(error)
+                if error
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.code == "config.unsupported-api-version") =>
+            {
+                (ENVELOPE_V2, load(ENVELOPE_V2).map_err(|_| Error::Invalid)?)
+            }
+            Err(_) => return Err(Error::Invalid),
+        };
+        if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none() {
+            return Err(Error::Incompatible);
+        }
+        // External connections and ordinary product bearer credentials are
+        // disjoint. A missing credential never changes a product into a peer.
+        for provider in loaded.config.providers.values() {
+            for grant in provider.operations.values() {
+                let external = grant.external();
+                if grant.token_ref.is_some() == external || external && envelope != ENVELOPE_V2 {
+                    return Err(Error::Incompatible);
+                }
+                if let Some(token) = &grant.token_ref {
+                    loaded
+                        .config
+                        .secret_providers
+                        .check_reference("tokenRef", token.as_str())
+                        .map_err(|_| Error::Invalid)?;
+                }
+                for variant in grant.variants.iter().flatten() {
+                    if let Some(config) = &variant.external {
+                        if !external {
+                            return Err(Error::Incompatible);
+                        }
+                        config.check(
+                            provider.endpoint.as_ref().ok_or(Error::Incompatible)?,
+                            posture.posture,
+                        )?;
+                    }
+                }
+            }
+        }
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let providers = &loaded.config.secret_providers;
         providers
@@ -154,6 +199,7 @@ impl Site {
         );
         Ok(Self {
             path: path.to_owned(),
+            envelope,
             posture,
             revision: loaded.effective_digest,
             config: loaded.config,
@@ -185,11 +231,7 @@ impl Site {
             {
                 return Err(Error::Incompatible);
             }
-            for (name, grant) in &provider.operations {
-                self.config
-                    .secret_providers
-                    .check_reference("tokenRef", grant.token_ref.as_str())
-                    .map_err(|_invalid_token_reference| Error::Invalid)?;
+            for name in provider.operations.keys() {
                 let binding = provider.binding(name.as_str(), &export)?;
                 bindings.insert(format!("{alias}.{name}"), binding);
             }
@@ -227,7 +269,11 @@ impl Site {
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
         Ok(Arc::new(Credential {
             resolver: self.resolver.clone(),
-            reference: self.grant(operation)?.token_ref.clone(),
+            reference: self
+                .grant(operation)?
+                .token_ref
+                .clone()
+                .ok_or(Error::Denied)?,
         }))
     }
 
@@ -384,6 +430,9 @@ impl Site {
         let mut connections = BTreeMap::new();
         for (operation, binding) in &runtime.plan.package().bindings {
             let (alias, _) = operation.split_once('.').ok_or(Error::Invalid)?;
+            if self.grant(operation)?.external() {
+                continue;
+            }
             connections.insert(
                 operation.clone(),
                 Connection {
@@ -403,7 +452,6 @@ impl Site {
                 )
             }) {
                 let operation = plan.operation(step).ok_or(Error::Incompatible)?;
-                let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                 let grant = self.grant(&step.reference)?;
                 let variant = grant.selection(operation)?;
                 self.check_reviewed(plan, process, step, variant)?;
@@ -412,6 +460,28 @@ impl Site {
                     crate::components::check_notification(process, step, operation)?;
                     continue;
                 }
+                if let Some(external) = &variant.external {
+                    if plan.composition.is_none() {
+                        return Err(Error::Incompatible);
+                    }
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                    let origin = self
+                        .provider(alias)?
+                        .endpoint
+                        .as_ref()
+                        .ok_or(Error::Incompatible)?;
+                    let reader = external.install(
+                        runtime.plan.package(),
+                        &process.id,
+                        step,
+                        operation,
+                        origin,
+                        self.posture.posture,
+                    )?;
+                    owner.install_component(&process.id, step, Arc::new(reader))?;
+                    continue;
+                }
+                let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                 let context = Context {
                     plan,
                     process,
@@ -451,7 +521,7 @@ impl Site {
             .split_once('.')
             .ok_or(Error::Incompatible)?;
         let provider = self.provider(alias)?;
-        let current = cfg::RuntimeConfigLoader::new(ENVELOPE, self.posture)
+        let current = cfg::RuntimeConfigLoader::new(self.envelope, self.posture)
             .require_trusted_ownership()
             .load::<Installation>(&self.path)
             .map_err(|error| {
@@ -568,14 +638,11 @@ pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> 
         .map_err(|_private_role_diagnostics| Error::Invalid)?;
     let site = Site::load(installation, posture)?;
     for (alias, provider) in &site.config.providers {
-        if provider.endpoint.is_some() {
+        if provider.endpoint.is_some()
+            && (provider.operations.is_empty()
+                || provider.operations.values().any(|g| !g.external()))
+        {
             site.endpoint(alias.as_str())?;
-        }
-        for grant in provider.operations.values() {
-            site.config
-                .secret_providers
-                .check_reference("tokenRef", grant.token_ref.as_str())
-                .map_err(|_invalid_token_reference| Error::Invalid)?;
         }
     }
     for hook in site.config.hooks.values() {
