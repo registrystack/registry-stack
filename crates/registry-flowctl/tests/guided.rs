@@ -391,3 +391,43 @@ fn the_owner_sees_disclosure_changes_even_if_the_procedure_did_not_change() {
     }
     assert_eq!(renamed["review"]["widenings"], json!([]));
 }
+
+#[test]
+fn text_inspect_preserves_provenance_groups_private_evidence_and_trigger_identity() {
+    for (name, facts) in [
+        (
+            "permit",
+            &[
+                "approval ← casework.municipal.review.receipt",
+                "policy=street_event",
+                "approval.subject ← breg.events.read.application",
+                "approval.band ← fee_band.band",
+                "approval.band.level ← breg.events.read.socialLevel",
+                "same occurrence · revision",
+            ][..],
+        ),
+        (
+            "renewal-files",
+            &[
+                "Private prerequisite ← breg.licensing.read.subject",
+                "Initiator ← breg.licensing.read.initiator",
+                "start.recordId",
+                "breg.licensing.renewal_filed version 1",
+                "minimum 1",
+            ][..],
+        ),
+    ] {
+        let project = format!("../../products/flow/examples/{name}");
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .env_clear()
+            .args(["inspect", &project])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let shown = String::from_utf8(result.stdout).unwrap();
+        for detail in facts {
+            assert!(shown.contains(detail), "missing {detail} in {name}");
+        }
+        assert!(!shown.contains("fixture:"));
+    }
+}
