@@ -373,7 +373,11 @@ impl Case<'_> {
                 let mut turns = vec![];
                 for event in &events {
                     if let EventKind::ActivityCompleted { result } = &event.kind {
-                        let turn: Turn = serde_json::from_str(result).unwrap();
+                        // Duroxide 0.2.1 encodes string values without JSON
+                        // quotes, including unit variants such as Continue.
+                        let turn: Turn = serde_json::from_str(result)
+                            .or_else(|_| serde_json::from_value(Value::String(result.clone())))
+                            .unwrap();
                         turns.push(turn);
                     }
                 }
@@ -483,6 +487,26 @@ async fn previous_writer() {
     let upgraded_url = std::env::var("FLOW_TEST_DATABASE_URL").unwrap();
     let reference = Database::local(&reference_url).await.unwrap();
     let upgraded = Database::local(&upgraded_url).await.unwrap();
+    let original_name: String = reference
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one("SELECT current_database()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let new_name: String = upgraded
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one("SELECT current_database()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        original_name != new_name,
+        "two separately restored readers are required"
+    );
     let mut records = vec![];
     for (role, capability) in [
         ("control", "wait"),
@@ -493,26 +517,6 @@ async fn previous_writer() {
         let run = serde_json::from_value(start["run"].clone()).unwrap();
         let original = read(&reference, run, false).await;
         let new = read(&upgraded, run, false).await;
-        let original_name: String = reference
-            .protected_session()
-            .await
-            .unwrap()
-            .query_one("SELECT current_database()", &[])
-            .await
-            .unwrap()
-            .get(0);
-        let new_name: String = upgraded
-            .protected_session()
-            .await
-            .unwrap()
-            .query_one("SELECT current_database()", &[])
-            .await
-            .unwrap()
-            .get(0);
-        assert!(
-            original_name != new_name,
-            "two separately restored readers are required"
-        );
         let archive = &checkpoint["deployment"];
         let prior = start["history"].as_array().unwrap();
         for row in [&original, &new] {
