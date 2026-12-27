@@ -8125,11 +8125,7 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
     Ok(steps)
 }
 
-pub(super) fn schema_people(
-    root: &Path,
-    plan: &Plan,
-    required: bool,
-) -> plan::SemanticResult<Vec<SchemaPerson>> {
+pub(super) fn schema_people(root: &Path, plan: &Plan) -> plan::SemanticResult<Vec<SchemaPerson>> {
     let Some((product_index, entry)) = breg_entry(plan) else {
         if !plan.schema_test_people.is_empty() {
             return plan::refuse(
@@ -8141,7 +8137,7 @@ pub(super) fn schema_people(
         return Ok(Vec::new());
     };
     if !plan.has_named_projects() {
-        return schema_people_for(root, plan, required, product_index, entry);
+        return schema_people_for(root, plan, product_index, entry);
     }
     let mut bindings = Vec::new();
     for (index, entry) in plan
@@ -8150,7 +8146,7 @@ pub(super) fn schema_people(
         .enumerate()
         .filter(|(_, entry)| entry.product == Product::Breg)
     {
-        bindings.extend(schema_people_for(root, plan, required, index, entry)?);
+        bindings.extend(schema_people_for(root, plan, index, entry)?);
     }
     Ok(bindings)
 }
@@ -8158,7 +8154,6 @@ pub(super) fn schema_people(
 fn schema_people_for(
     root: &Path,
     plan: &Plan,
-    required: bool,
     product_index: usize,
     entry: &plan::ProductPlan,
 ) -> plan::SemanticResult<Vec<SchemaPerson>> {
@@ -8168,17 +8163,6 @@ fn schema_people_for(
         Ok(_) | Err(_) => return fixture_file_refusal(plan, &field),
     };
     let path = product_root.join("tests/journeys.yaml");
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && !required
-                && plan.schema_test_people.is_empty() =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(_) => return fixture_file_refusal(plan, &field),
-    }
     let canonical = match path.canonicalize() {
         Ok(path) if path.starts_with(&product_root) && path.is_file() => path,
         Ok(_) | Err(_) => return fixture_file_refusal(plan, &field),
@@ -8980,7 +8964,7 @@ mod tests {
             .unwrap();
         let mut plan = facility_schema_plan(&root);
 
-        let bindings = schema_people(&root, &plan, true).unwrap();
+        let bindings = schema_people(&root, &plan).unwrap();
         assert_eq!(
             bindings
                 .iter()
@@ -9009,7 +8993,7 @@ mod tests {
         }
 
         let assert_refused = |root: &Path, plan: &Plan, step, why: &str| {
-            let Err(refusal) = schema_people(root, plan, true) else {
+            let Err(refusal) = schema_people(root, plan) else {
                 panic!("expected the facility schema assignment to fail for {step}");
             };
             assert_eq!(
@@ -9159,7 +9143,7 @@ mod tests {
                 serde_json::to_vec(&free_text).unwrap(),
             )
             .unwrap();
-            let Err(refusal) = schema_people(&unassigned, &plan, true) else {
+            let Err(refusal) = schema_people(&unassigned, &plan) else {
                 panic!("expected {member} to be refused");
             };
             let refusal = refusal.to_string();
@@ -9172,7 +9156,7 @@ mod tests {
             JOURNEY.to_owned(),
             BTreeMap::from([(CONCEALED.to_owned(), SOUTH.to_owned())]),
         );
-        let bindings = schema_people(&unassigned, &plan, true).unwrap();
+        let bindings = schema_people(&unassigned, &plan).unwrap();
         let binding = bindings
             .iter()
             .find(|binding| binding.step == CONCEALED)

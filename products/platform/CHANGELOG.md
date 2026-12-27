@@ -28,6 +28,9 @@
   event hook delivery is blocked or its payload is about to expire. `registry-compact`
   and `registry-mcp` log when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.
+- Fixed: `rstack dev check` refuses a BReg project without `tests/journeys.yaml`
+  and a canonical review project that is not paired, as `rstack dev start` does.
+  Before, it called them valid.
 - `rstack <product> --help` prints the usage line, the arguments, the
   descriptions, the defaults and the allowed values of a command. Before, it
   listed only names.

@@ -1825,7 +1825,8 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), Some(true))?;
     let journeys = read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     application_ui(root, &decoded.value, &authored_digests)?;
-    if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
+    super::products::require_canonical_review_pair(root, &decoded.value)?;
+    if let Err(refusal) = super::products::schema_people(root, &decoded.value) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
     let inspection = super::products::inspect(
@@ -4673,6 +4674,11 @@ journeys: []
             fs::write(
                 root.join("registry/registry.yaml"),
                 crate::generated_yaml(&registry)?,
+            )?;
+            fs::create_dir(root.join("registry/tests"))?;
+            fs::write(
+                root.join("registry/tests/journeys.yaml"),
+                "apiVersion: id.registrystack.org/formats/breg/journeys/v1\nkind: BRegJourneys\njourneys: []\n",
             )?;
             fs::write(
                 root.join("documents/documents.yaml"),

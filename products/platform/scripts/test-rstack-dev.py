@@ -2801,7 +2801,7 @@ journeys:
         expect: {status: 200}
 """)
     fixtures = project / "registry/tests"
-    fixtures.mkdir()
+    fixtures.mkdir(exist_ok=True)
     (fixtures / "journeys.yaml").write_text(f"""\
 apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
@@ -2982,7 +2982,7 @@ journeys:
         expect: {status: 200}
 """)
     fixtures = project / "registry/tests"
-    fixtures.mkdir()
+    fixtures.mkdir(exist_ok=True)
     (fixtures / "journeys.yaml").write_text("""apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys:
