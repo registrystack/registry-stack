@@ -2753,7 +2753,7 @@ async fn install_spatial_query_context(
         .map_err(|_| ReadServiceError::Unavailable)
 }
 
-async fn install_read_path_context(
+pub(crate) async fn install_read_path_context(
     transaction: &tokio_postgres::Transaction<'_>,
     path_id: &str,
     root_id: &str,

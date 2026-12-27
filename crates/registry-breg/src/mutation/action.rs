@@ -2492,6 +2492,15 @@ impl MutationTransaction {
         )
         .await?;
 
+        // Every native revision writer holds the same history head through
+        // commit. A separate READ COMMITTED statement after allocation sees
+        // all preceding commits, including insertions without an old row to lock.
+        if let Some(proof) = decision {
+            proof
+                .verify_membership(&mut transaction, registry, claims.access_profile())
+                .await?;
+        }
+
         let held = action_held_response(
             action,
             claims,

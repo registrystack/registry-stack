@@ -13,6 +13,7 @@ use registry_review_protocol::{
 use std::borrow::Cow;
 
 mod answers;
+mod groups;
 
 // The envelope may carry restricted form and file values. An Action caller
 // gets the same refusal for a bad representation and an invalid binding.
@@ -111,6 +112,7 @@ pub(super) struct ExpectedApproval {
     result_id: Uuid,
     expires_after_seconds: Option<u32>,
     result_form: Option<Value>,
+    membership: Vec<groups::Membership>,
 }
 
 /// ReviewWork permits an omitted first round. BReg reads can spell the
@@ -164,10 +166,23 @@ fn submission(
     bytes: &[u8],
     producer: &str,
     namespace: &str,
+    grouped: bool,
 ) -> Result<(ReviewCreateRequest, SubmissionDigest, Option<u32>), MutationError> {
     let raw = registry_platform_canonical_json::parse_json_strict(bytes)
-        .map_err(|_may_quote_submission| MutationError::InvalidRequest)?;
-    if raw.get("request").is_some() {
+        .map_err(|_| MutationError::InvalidRequest)?;
+    if grouped {
+        use registry_review_protocol::{work_submission_digest, ReviewWorkSubmission};
+        let work: ReviewWorkSubmission =
+            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+        check_envelope(
+            &raw,
+            serde_json::to_value(&work).map_err(|_| MutationError::InvalidRequest)?,
+            "/request/firstSubmittedAt",
+        )?;
+        let digest = work_submission_digest(producer, namespace, &work)
+            .map_err(|_| MutationError::InvalidRequest)?;
+        Ok((work.request, digest, work.expires_after_seconds))
+    } else if raw.get("request").is_some() {
         let timed: TimedReviewCreateRequest =
             serde_json::from_value(raw.clone()).map_err(invalid_envelope_json)?;
         check_envelope(
@@ -302,6 +317,7 @@ impl MutationTransaction {
             input(&guard.submission)?.as_bytes(),
             producer,
             registry.registry_id(),
+            !guard.answer_groups.is_empty(),
         )?;
         let policy = PolicyBinding {
             id: guard.policy.id.clone(),
@@ -387,12 +403,25 @@ impl MutationTransaction {
         if request.policy.version.is_none()
             || !request.policy.matches(&policy)
             || request.subject != subject
-            || !answers::matches(&request.context, &snapshot, &guard.required_answers)
             || request.initiator.as_ref() != Some(&initiator)
             || request.first_submitted_at != Some(first)
         {
             return Err(MutationError::PreconditionFailed);
         }
+        let membership = if guard.answer_groups.is_empty() {
+            if !answers::matches(&request.context, &snapshot, &guard.required_answers) {
+                return Err(MutationError::PreconditionFailed);
+            }
+            Vec::new()
+        } else {
+            groups::members(
+                &request.context,
+                &snapshot,
+                &policy,
+                &guard.required_answers,
+                &guard.answer_groups,
+            )?
+        };
         let result_form = if guard.result_fields.is_empty() && guard.result_files.is_empty() {
             None
         } else {
@@ -437,6 +466,7 @@ impl MutationTransaction {
         };
         Ok(Some(ExpectedApproval {
             result_form,
+            membership,
             authority: guard.authority.clone(),
             accepted,
             result_id: uuid(&guard.result)?,
@@ -472,7 +502,7 @@ mod tests {
             };
             let parse = |request: &Value| {
                 let bytes = serde_json::to_vec(&envelope(request)).unwrap();
-                submission(&bytes, "sender", "source")
+                submission(&bytes, "sender", "source", false)
             };
             let mut request = approval_request();
             request["work"] = json!({"procedure": "filing", "step": "review"});
@@ -504,7 +534,7 @@ mod tests {
     fn the_original_envelope_and_interval_determine_approval_identity() {
         let original = approval_request();
         let parse =
-            |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source");
+            |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source", false);
         let filed = |timestamp: &str| {
             let mut request = original.clone();
             request["firstSubmittedAt"] = json!(timestamp);
@@ -555,7 +585,72 @@ mod tests {
         wrapper["expiresAfterSeconds"] = json!(600);
         wrapper["dueAt"] = json!("2028-01-02T00:00:00Z");
         assert!(parse(&wrapper).is_err());
-        assert!(submission(br#"{"request":{},"request":{}}"#, "sender", "source").is_err());
+        assert!(submission(br#"{"request":{},"request":{}}"#, "sender", "source", false).is_err());
+    }
+
+    #[test]
+    fn grouped_approval_preserves_the_whole_work_submission() {
+        use registry_review_protocol::{work_submission_digest, ReviewWorkSubmission};
+        let policy =
+            json!({"id":"decide","version":"2","digest":ContentDigest::for_bytes(b"decision")});
+        let mut original = json!({
+            "workId":Uuid::from_u128(88),
+            "request":{
+                "subject":{"source":"source","type":"item","id":"one","version":"9","digest":ContentDigest::for_bytes(b"item")},
+                "policy":policy,"requesterReference":"file",
+                "work":{"procedure":"checks","step":"decide","round":1},
+                "firstSubmittedAt":"2026-01-05T09:00:00+01:00",
+                "initiator":{"issuer":"https://issuer.example.test","principalClaim":"sub","subject":"clerk"},
+                "context":{"mode":"submitted","snapshot":{
+                    "display":{"label":"file"},"decisionPolicy":policy,"work":{"type":"decision","answers":{
+                        "documents":{"entries":[{"proof":{"workId":Uuid::from_u128(1),"round":1,
+                            "requestId":Uuid::from_u128(2),"resultId":Uuid::from_u128(3),
+                            "submissionDigest":SubmissionDigest::for_bytes(b"answer")}}]}
+                    }}
+                }}
+            }
+        });
+        let parse = |value: &Value| {
+            submission(
+                &serde_json::to_vec(value).unwrap(),
+                "sender",
+                "source",
+                true,
+            )
+        };
+        assert!(submission(
+            &serde_json::to_vec(&original).unwrap(),
+            "sender",
+            "source",
+            false
+        )
+        .is_err());
+        assert!(parse(&original["request"]).is_err());
+        assert!(parse(&json!({"request":original["request"], "expiresAfterSeconds":60})).is_err());
+        let work: ReviewWorkSubmission = serde_json::from_value(original.clone()).unwrap();
+        let digest = work_submission_digest("sender", "source", &work).unwrap();
+        let (request, received, duration) = parse(&original).unwrap();
+        assert_eq!(request, work.request);
+        assert_eq!(duration, None);
+        assert_eq!(digest, received);
+        for (path, value) in [
+            ("/workId", json!(Uuid::from_u128(89))),
+            ("/request/work/step", json!("decide_later")),
+            (
+                "/request/context/snapshot/work/answers/documents/entries/0/proof/submissionDigest",
+                json!(SubmissionDigest::for_bytes(b"replacement")),
+            ),
+        ] {
+            let mut changed = original.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert_ne!(parse(&changed).unwrap().1, digest);
+        }
+        original["expiresAfterSeconds"] = json!(60);
+        let (_, timed, duration) = parse(&original).unwrap();
+        assert_eq!(duration, Some(60));
+        assert_ne!(timed, digest);
+        original["request"]["firstSubmittedAt"] = json!("2026-01-05T09:00:00.0000000001+01:00");
+        assert!(parse(&original).is_err());
     }
 
     #[test]
