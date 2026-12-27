@@ -102,14 +102,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-read -r db_port http_port < <(python3 - "$support" <<'PY'
+# The runtime's port stays reserved until this script ends. Docker publishes the
+# database port and needs it free, so that one is given back.
+http_address=$(python3 "$root/products/breg/scripts/reserve_port.py" --for-process "$$")
+http_port=${http_address##*:}
+db_port=$(python3 - <<'PY'
 import socket
-ports = []
-with socket.socket() as first, socket.socket() as second:
-    first.bind(("127.0.0.1", 0))
-    second.bind(("127.0.0.1", 0))
-    ports = [first.getsockname()[1], second.getsockname()[1]]
-print(*ports)
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    print(listener.getsockname()[1])
 PY
 )
 
