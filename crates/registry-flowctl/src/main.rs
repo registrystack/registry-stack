@@ -154,7 +154,7 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
                 body["digest"] = json!(p.digest()?);
             }
             if errors.is_empty() {
-                body["starter"] = json!({"template":template,"ends":p.examples.values().map(|e|e.expect.end.as_str()).collect::<std::collections::BTreeSet<_>>(),"next":format!("flow test {}",directory.display())});
+                body["starter"] = json!({"template":template,"examples":p.examples.keys().collect::<Vec<_>>(),"ends":p.examples.values().map(|e|e.expect.end.as_str()).collect::<std::collections::BTreeSet<_>>(),"next":format!("flow test {}",directory.display())});
             }
             Ok(errors)
         }

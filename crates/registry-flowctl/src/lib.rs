@@ -22,8 +22,11 @@ pub enum Format {
 #[derive(Parser)]
 #[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.",
 after_help="Begin with flow init draft, then flow test draft and flow inspect draft.
-Use --at PROCESS ID for inputs on a node or edge. Review changes with flow review draft.
-Examples use invented responses. Local checks and operator snapshots never grant live access.")]
+Open v1alpha1 or v1alpha2 projects. Commands return FlowReport v1alpha2.
+Use flow inspect draft --at PROCESS ID --scaffold ALIAS.NAME to preview native edits.
+Local exports describe choices. Examples use invented responses and send nothing.
+Review changes with flow review draft. Use flow check draft --target FILE to compare
+a host snapshot. The operator and product owners still check live authority.")]
 pub struct Cli {
     /// Select readable output or a structured report.
     #[arg(long, global = true, value_enum, default_value = "text")]

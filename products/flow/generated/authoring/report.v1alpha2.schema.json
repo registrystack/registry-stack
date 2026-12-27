@@ -3355,6 +3355,12 @@
           },
           "type": "array"
         },
+        "examples": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "next": {
           "type": "string"
         },

@@ -245,7 +245,7 @@ fn document<T: JsonSchema>(
         v["properties"]["projectStatus"] =
             json!({"type":"string","enum":["valid","invalid","unknown"]});
         v["properties"]["starter"] = json!({"type":"object","required":["template","ends","next"],"properties":{
-            "template":{"type":"string"},"ends":{"type":"array","items":{"type":"string"}},"next":{"type":"string"}
+            "examples":{"type":"array","items":{"type":"string"}},"template":{"type":"string"},"ends":{"type":"array","items":{"type":"string"}},"next":{"type":"string"}
         }});
     }
     if version == V2 && matches!(name, "mapping" | "provider" | "report") {

@@ -271,8 +271,9 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
             .join(", ");
         writeln!(
             out,
-            "Created {}. Expected endings include {endings}. Run {}.",
+            "Created {}. Check {} for the expected endings ({endings}). Run {}.",
             starter["template"].as_str().unwrap_or_default(),
+            names(&starter["examples"]),
             starter["next"].as_str().unwrap_or_default()
         )?;
     }
