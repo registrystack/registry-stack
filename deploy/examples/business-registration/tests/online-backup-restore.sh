@@ -263,9 +263,15 @@ docker() {
     return
   fi
   date +%s%3N >"$evidence/started"
-  start_run during &
-  command docker "$@" || return
-  wait
+  # The copy cannot end before its reader takes all of it. So this case starts
+  # during the copy and is at its review when the copy ends. A copy that ends
+  # inside a step holds a lease, and that lapses in stage 2 as a changed step.
+  command docker "$@" | {
+    head -c 1048576 &&
+      start_run during >&2 &&
+      await 60 'The run during the copy did not reach its review.' at_step during await-review </dev/null >&2 &&
+      cat
+  } || return
   node "$recipe/tests/online-backup-journals.mjs" mark "$REFERENCE_CONFIG" >"$evidence/marks.json"
 }
 # shellcheck disable=SC2329
