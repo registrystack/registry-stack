@@ -432,7 +432,7 @@ def exercise(args):
             exercise_expiry(host, service, committed_record, POLICY,
                             lambda: serving(command, env, origin), clock[1], delayed_wake=args.delayed_wake,
                             margin=settings["maximumDelaySeconds"] if args.recover_overdue else None)
-        elif args.review_recovery:
+        elif args.review_recovery and variant == "permits":
             from permit_loss import exercise_review_loss
             exercise_review_loss(host, service, loss, committed_record, POLICY, timed=args.timed)
         elif args.recovery:
@@ -443,7 +443,8 @@ def exercise(args):
             exercise_permits(host, service, committed_record, POLICY, timed=args.timed)
         elif variant == "documents":
             from certificate_runs import exercise_documents
-            exercise_documents(host, service, ISSUER, verdicts)
+            exercise_documents(host, service, ISSUER, verdicts,
+                               recovery=(loss, db) if args.review_recovery else None)
         elif variant in ("submission", "move"):
             notify_or_submit(variant, host, service, box, args.replay)
     print("Flow, owners and database teardown passed")
@@ -472,8 +473,9 @@ if __name__ == "__main__":
         parser.error("recover-overdue requires expiry-clock")
     if arguments.delayed_wake and not arguments.expiry_clock:
         parser.error("delayed-wake requires expiry-clock")
-    if arguments.review_recovery and (arguments.variant != "permits" or arguments.recovery or arguments.expiry_clock):
-        parser.error("review-recovery requires permits without other faults")
+    if arguments.review_recovery and (arguments.variant not in ("permits", "documents")
+                                      or arguments.recovery or arguments.expiry_clock):
+        parser.error("review-recovery requires permits or documents without other faults")
     if arguments.expiry_clock and not arguments.timed:
         parser.error("expiry-clock requires timed")
     if arguments.timed and (arguments.variant != "permits" or arguments.recovery):

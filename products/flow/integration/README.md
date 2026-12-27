@@ -98,6 +98,12 @@ for another reader, revocation and exact text in the local SMS gateway.
 The refusal must leave the store unchanged. Rejection by the verifier must
 create neither a grant nor a message.
 
+Run `python3 hosted.py documents --review-recovery` to drop each successful
+Casework creation reply. Delivery, refusal and verifier rejection must each
+finish with one original task. The test compares the result, the bodyless
+lookup using the original key and digest, and the saved Flow receipt with
+the original Casework acceptance. Use the standard run above as the control.
+
 ## Permit recovery
 
 Use `python3 hosted.py permits --recovery` for the untimed withdrawal races.
