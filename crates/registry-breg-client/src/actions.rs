@@ -2402,7 +2402,57 @@ mod tests {
                 &[br#"{"observeReceipt":"#.as_slice(), &sent.1, b"}"].concat()
             );
         }
-        let before = before + 1;
+        // Settlement is a single explicit exchange with precisely the command
+        // the owner could have accepted under this key.
+        let prior = requests.lock().unwrap().len();
+        assert!(client
+            .settle_action_receipt(&action, &restored, &input, &different)
+            .await
+            .is_err());
+        assert_eq!(requests.lock().unwrap().len(), prior);
+        let committed = client
+            .settle_action_receipt(&action, &restored, &input, &key)
+            .await
+            .unwrap();
+        assert_eq!(
+            committed.value,
+            BRegActionSettlement::Committed(held.value.clone())
+        );
+        let mut mixed = receipt.lock().unwrap().clone();
+        mixed["settlement"] = json!("prevented");
+        for invalid in [
+            mixed,
+            json!({"settlement":"absent"}),
+            json!({"settlement":"prevented","extra":0}),
+        ] {
+            *receipt.lock().unwrap() = invalid;
+            assert!(client
+                .settle_action_receipt(&action, &restored, &input, &key)
+                .await
+                .unwrap_err()
+                .is_outcome_unknown());
+        }
+        *receipt.lock().unwrap() = json!({"settlement":"prevented"});
+        assert_eq!(
+            client
+                .settle_action_receipt(&action, &restored, &input, &key)
+                .await
+                .unwrap()
+                .value,
+            BRegActionSettlement::Prevented
+        );
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), prior + 5);
+            for (key, body) in &calls[prior..] {
+                assert_eq!(key, &sent.0);
+                assert_eq!(
+                    body,
+                    &[br#"{"settleReceipt":"#.as_slice(), &sent.1, b"}"].concat()
+                );
+            }
+        }
+        let before = prior + 4;
         *receipt.lock().unwrap() = Value::Null;
         assert!(client
             .lookup_action_receipt(&action, &restored, &input, &key)
