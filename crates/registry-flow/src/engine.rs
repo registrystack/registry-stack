@@ -423,3 +423,7 @@ mod tests {
         assert!(!supported("duroxide-0.2.1/pg-0.2.1", "2.0.0"));
     }
 }
+
+#[cfg(all(test, feature = "postgres-test"))]
+#[path = "../tests/support/replay_capture.rs"]
+mod replay_capture;
