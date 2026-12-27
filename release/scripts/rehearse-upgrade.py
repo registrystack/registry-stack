@@ -590,10 +590,27 @@ def view_differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]
 # Process, HTTP, and credential helpers.
 
 
+# Sockets that keep each chosen port until the rehearsal ends.
+RESERVED_PORTS: list[socket.socket] = []
+
+
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+    """Choose a port that a product started later listens on by number.
+
+    A port given back to the system can go to an outgoing connection before the
+    product listens. On Linux a bound socket that never listens keeps it, and
+    the product may still listen because both sides set SO_REUSEADDR. Other
+    systems refuse that second bind, so the port is given back there.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind(("127.0.0.1", 0))
+    port = int(probe.getsockname()[1])
+    if sys.platform == "linux":
+        RESERVED_PORTS.append(probe)
+    else:
+        probe.close()
+    return port
 
 
 def write_secret(path: Path, value: str | bytes) -> Path:
