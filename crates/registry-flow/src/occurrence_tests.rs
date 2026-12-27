@@ -713,5 +713,6 @@ async fn v2_refuses_conflicting_bound_completion_field() {
     completion_projection(false).await;
 }
 
+mod external;
 mod independent;
 mod status;
