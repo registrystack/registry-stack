@@ -92,30 +92,22 @@ fn file_error(file: &str) -> Diagnostic {
     problem("project.file","","The project contains an unreadable, missing, unreferenced or unsafe file.","Use regular files inside the project with their declared names and remove unrelated files.").at(file)
 }
 
-fn project_io(error: std::io::Error) -> Errors {
+fn unavailable(file: &str) -> Errors {
     vec![problem(
-        "project.file",
+        "io.read",
         "",
-        &format!("Cannot read the project ({}).", error.kind()),
-        "Check that the project directory exists and that you can read its files.",
+        "A required project source could not be read.",
+        "Restore the declared file with its original name or correct the reference.",
     )
-    .at(ROOT)]
-}
-
-#[test]
-fn missing_root_reports_the_io_kind_without_the_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let errors = read_files(&dir.path().join("private-source"), false).unwrap_err();
-    assert_eq!(errors[0].code, "flow.project.file");
-    assert!(errors[0]
-        .message
-        .contains(&std::io::ErrorKind::NotFound.to_string()));
-    assert!(!errors[0].message.contains("private-source"));
+    .at(file)]
 }
 
 pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, Errors> {
     let error = || vec![file_error(ROOT)];
-    if !fs::symlink_metadata(root).map_err(project_io)?.is_dir() {
+    if !fs::symlink_metadata(root)
+        .map_err(|_| unavailable(ROOT))?
+        .is_dir()
+    {
         return Err(error());
     }
     let mut files = Index::new();
@@ -124,19 +116,19 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
     let mut entries = 0;
     let mut non_regular = false;
     while let Some(dir) = todo.pop() {
-        for e in fs::read_dir(dir).map_err(project_io)? {
+        for e in fs::read_dir(dir).map_err(|_| unavailable(ROOT))? {
             entries += 1;
             if entries > 512 {
                 return Err(error());
             }
-            let e = e.map_err(project_io)?;
+            let e = e.map_err(|_| unavailable(ROOT))?;
             let path = e.path();
             let relative = path.strip_prefix(root).unwrap();
             let name = relative.to_str().ok_or_else(error)?;
             if relative.components().count() > 3 || name.len() > 256 || name.contains('\\') {
                 return Err(error());
             }
-            let ty = e.file_type().map_err(project_io)?;
+            let ty = e.file_type().map_err(|_| unavailable(name))?;
             if ty.is_dir() {
                 todo.push(path);
                 continue;
@@ -161,7 +153,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
             };
             fs::File::open(&path)
                 .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
-                .map_err(project_io)?;
+                .map_err(|_| unavailable(name))?;
             if data.len() > limit {
                 return Err(vec![Diagnostic::from(
                     registry_platform_yaml::Diagnostic::error(
@@ -407,10 +399,8 @@ pub(crate) fn decode_profiles<T: DeserializeOwned>(
     Ok((decoded, v2))
 }
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
-    files
-        .get(name)
-        .and_then(|data| std::str::from_utf8(data).ok())
-        .ok_or_else(|| vec![file_error(name)])
+    let data = files.get(name).ok_or_else(|| unavailable(name))?;
+    std::str::from_utf8(data).map_err(|_| vec![file_error(name)])
 }
 
 fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Errors> {
@@ -548,7 +538,7 @@ pub(crate) fn load_analyzed(
     {
         return Err(fail());
     }
-    let root = files.get(ROOT).ok_or_else(fail)?;
+    let root = files.get(ROOT).ok_or_else(|| unavailable(ROOT))?;
     let (decoded, composition) = manifest(root)?;
     let v2 = composition.is_some();
     let manifest = decoded.value;
@@ -605,7 +595,7 @@ pub(crate) fn load_analyzed(
         if !consumed.insert(name.clone()) {
             return Err(fail());
         }
-        let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
+        let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
         let contract = provider_contract(&name, bytes, &provider, v2)?;
         if let Err(d) = check_provider(&contract) {
             let mut errors = Vec::new();
@@ -717,7 +707,7 @@ pub(crate) fn load_analyzed(
         if let Some(request) = p.steps[&p.start].reference.strip_prefix("local.") {
             let name = format!("contracts/requests/{request}.schema.json");
             if consumed.insert(name.clone()) {
-                let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
+                let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
                 let schema = decode::<RequestSchema>(&name, bytes, &JSON_SCHEMA)?;
                 let fields = schema.value.into_fields().map_err(|mut d| {
                     d.object_id = request.into();

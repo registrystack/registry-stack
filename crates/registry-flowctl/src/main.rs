@@ -260,7 +260,7 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
     }
     if let Some(review) = body.get("review") {
         if let Some(baseline) = review["baselineDigest"].as_str() {
-            writeln!(out, "Local baseline, approval unverified. {baseline}")?;
+            writeln!(out, "{} {baseline}", registry_flow_core::BASELINE_NOTE)?;
             display::review(&mut out, review)?;
         }
         display::summary(&mut out, &review["summary"])?;
@@ -333,8 +333,13 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string(&catalog).unwrap());
             return ExitCode::SUCCESS;
         }
-        Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => e.exit(),
-        Err(_may_quote_argument) => {
+        Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => {
+            if e.exit_code() == 2 {
+                eprintln!("error[flow.cli.usage] The command is incomplete or invalid.");
+            }
+            e.exit()
+        }
+        Err(_) => {
             return output(
                 true,
                 "flow",

@@ -63,9 +63,8 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     let p = match result.project {
         Ok(p) => p,
         Err(mut errors) => {
-            if unavailable(root) {
+            if errors.iter().any(operational) {
                 body["projectStatus"] = json!("unknown");
-                errors.push(read_error());
             } else {
                 body["projectStatus"] = json!("invalid");
             }
@@ -145,6 +144,7 @@ pub(super) fn review(p: &Project, previous: Option<&Project>) -> Result<Value, E
     let mut details = if let Some(before) = previous {
         let mut details = json!(p.review(before));
         details["baselineDigest"] = json!(before.digest()?);
+        details["baselineNote"] = json!(registry_flow_core::BASELINE_NOTE);
         for section in ["examples", "expectations"] {
             for change in details[section].as_object_mut().unwrap().values_mut() {
                 for side in ["before", "after"] {

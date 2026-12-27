@@ -176,6 +176,8 @@ fn describe_analysis(v: &mut Value) {
     for key in ["digest", "baselineDigest"] {
         review["properties"][key] = json!({"$ref":"#/$defs/Digest"});
     }
+    review["properties"]["baselineNote"] =
+        json!({"type":"string","const":crate::review::BASELINE_NOTE});
     review["dependentRequired"] = json!({"baselineDigest":earlier});
     for name in ["Simulation", "ExampleResult"] {
         v["$defs"][name]["properties"]["mode"] = json!({"type":"string","const":"synthetic"});

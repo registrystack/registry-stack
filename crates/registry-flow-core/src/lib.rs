@@ -47,7 +47,7 @@ pub use native::{
     PROJECT_FORMAT, PROJECT_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
 };
 pub use package::verify;
-pub use review::Review;
+pub use review::{Review, BASELINE_NOTE};
 
 use registry_platform_yaml::{Diagnostic as Finding, Source};
 use serde::Serialize;

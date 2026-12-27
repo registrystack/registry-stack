@@ -2610,6 +2610,10 @@
         "baselineDigest": {
           "$ref": "#/$defs/Digest"
         },
+        "baselineNote": {
+          "const": "Local baseline, approval unverified.",
+          "type": "string"
+        },
         "changes": {
           "additionalProperties": {
             "x-registry-passthrough": "Projected values are checked against the referenced contract."
