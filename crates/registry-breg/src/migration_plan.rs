@@ -272,7 +272,7 @@ pub fn read_backup_binding_document(
 }
 
 /// Check a backup binding on its own: what [`ExternalBackupBinding`] must
-/// satisfy before `bregctl migration apply` weighs it against the database,
+/// satisfy before `bregctl apply` weighs it against the database,
 /// the package, and the clock. `Err` carries the reader's refusal; `Ok` the
 /// findings, each placed at the member it concerns.
 #[cfg(feature = "tooling")]
@@ -1910,7 +1910,7 @@ fn descriptor_problems(
             "a reviewed migration covers data-backfill-required, access-or-disclosure-change, or \
              destructive-or-irreversible changes only"
                 .to_owned(),
-            "Name the change class `bregctl migration plan` reports for the covered changes.",
+            "Name the change class `bregctl plan` reports for the covered changes.",
         );
     }
     if descriptor.covers.is_empty() {
@@ -1918,7 +1918,7 @@ fn descriptor_problems(
             "breg.migration.covers",
             "/covers".to_owned(),
             "a descriptor covers at least one change".to_owned(),
-            "List the changes this migration reviews, as `bregctl migration plan` reports them.",
+            "List the changes this migration reviews, as `bregctl plan` reports them.",
         );
     } else if !strictly_sorted(descriptor.covers.iter()) {
         refuse(

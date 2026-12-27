@@ -1254,8 +1254,7 @@ mod tests {
         })
     }
 
-    /// The shape `evidencectl access client add --generate-local-key` writes,
-    /// which is the file the published tutorial hands to this binding.
+    /// A fresh P-256 signing key, as the private JWK an application holds.
     fn generated_es256_private_jwk_json() -> Value {
         let signing_key = p256::ecdsa::SigningKey::generate();
         let point = signing_key.verifying_key().to_sec1_point(false);

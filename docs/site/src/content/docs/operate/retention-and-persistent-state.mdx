@@ -24,7 +24,7 @@ It never sets legal retention periods, erases external source systems, or turns 
 | Product | Persistent state | Owning retention control |
 | --- | --- | --- |
 | Base Registry Engine (BReg) | PostgreSQL records, history, Proposals, access logs, outbox, ingestion runs, external attachments | [BReg retention](../breg-retention/): `execution.proposal.retention.mode`, `retention.receiptRetentionDays`, 24-hour Evidence expiry, and operator erasure commands |
-| Registry Casework | PostgreSQL review requests, snapshots, tasks, decisions, history, clocks | [Casework retention](../casework-retention/): `terminalRetentionDays`, `accountabilityRetentionDays`, `receiptRetentionDays` (automatic worker only, no `caseworkctl retention erase`) |
+| Registry Casework | PostgreSQL review requests, snapshots, tasks, decisions, history, clocks | [Casework retention](../casework-retention/): `terminalRetentionDays`, `accountabilityRetentionDays`, `receiptRetentionDays` (automatic worker only, no `caseworkctl` command) |
 | Registry Messaging | PostgreSQL message records, payloads, delivery attempts, receipts | [Messaging retention](../messaging/#erase-expired-data-on-demand): `payloadRetentionDays`, `recordRetentionDays`, `receiptRetentionDays` |
 | Registry Scheduling | PostgreSQL supply, holds, appointments, outbox, hook payloads | [Scheduling retention](../scheduling/#retention): `receiptRetentionDays`, `hookPayloadRetentionDays`, `claimOwnerRetentionDays` |
 | Registry Coordinator | PostgreSQL workflow runs and terminal payloads | [Coordinator erasure](../coordinator/#erase-ended-payloads): explicit operator cutoff for ended payloads |

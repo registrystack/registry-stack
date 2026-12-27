@@ -14,8 +14,8 @@
 //! with no other.
 //!
 //! Each sealing key also derives one 32-byte person-digest subkey on
-//! construction (HKDF-Expand with SHA-256 and label
-//! `registry-session person-digest v1`, independent of `LAYOUT_VERSION`) to
+//! construction (HKDF-Expand with SHA-256 and `PERSON_DIGEST_LABEL`,
+//! independent of `LAYOUT_VERSION`) to
 //! compute the keyed `person_digest` over length-prefixed raw UTF-8 issuer and
 //! subject bytes. Nothing here carries a key, a nonce, a plaintext, a
 //! ciphertext, an issuer, a subject or a digest into an error or a `Debug`

@@ -148,7 +148,7 @@ On a server without internet, copy the file ending in `.sigstore.json` with the 
 
 If `rstack` refuses a release, read its message before you do anything else:
 
-- **`rstack cannot confirm who published` the release.** Do steps 1 to 4 on another computer. If they succeed, this `rstack` is too old for the release. Run the installer command from the message.
+- **`rstack cannot confirm who published` the release.** Do steps 1 to 4 on another computer. If they succeed, this `rstack` is too old for the release. Run the installer command from the message. {/* cli-reference: allow quotes a message */}
 - **The release is signed, `but not by the job that signs our releases`.** Do not install the files, also not by hand. [Report it privately](../../../security/report-a-vulnerability/).
 - **`This server's clock` differs from the date of the signature.** Correct the clock if it is wrong. If it is right, do not use the files.
 - **`The saved signature` of the release `cannot be confirmed`.** Run the command from the message of `rstack doctor`. It replaces the saved signature with the published one, if that one is good.

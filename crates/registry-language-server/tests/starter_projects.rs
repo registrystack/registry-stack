@@ -7,7 +7,7 @@
 //!
 //! The projects here are the shapes those two commands write, held against the server an adopter
 //! runs: BReg's canonical minimal registry represents the native standalone source contract,
-//! and `evidencectl new --transport sqlite-extract` writes a referenced-form
+//! and `evidencectl init --transport sqlite-extract` writes a referenced-form
 //! project with no description. What the source declares as its transport is not read by the index
 //! at all; the referenced form is what decides whether a description is a prerequisite, so the
 //! fixture below writes the same question shape a SQLite or a fixed-HTTP project writes.
