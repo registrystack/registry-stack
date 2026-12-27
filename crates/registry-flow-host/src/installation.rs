@@ -3,9 +3,9 @@
 //! digest, logical destination and operation policy enter the execution plan.
 
 use registry_flow::{Binding, Error, Kind, Result};
-use registry_flow_core::{Activity, FlowProvider, Protection, PROVIDER_FORMAT};
+use registry_flow_core::{Activity, FlowProvider, Protection};
 use registry_platform_config as cfg;
-use registry_platform_yaml::{BoundedU32, Digest, Expect, ExternalId, LocalId, Reader, Url};
+use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId, Url};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -182,15 +182,7 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
     if cfg::sha256_uri(bytes) != digest {
         return Err(Error::Incompatible);
     }
-    let export = Reader::new("provider.json")
-        .with_hook(&mut cfg::AuthoredExpressions)
-        .decode::<FlowProvider>(bytes, &Expect::one(&PROVIDER_FORMAT))
-        .map_err(|_private_provider_diagnostics| Error::Invalid)?
-        .value;
-    if export.provider != identity || export.version.is_empty() {
-        return Err(Error::Incompatible);
-    }
-    Ok(export)
+    registry_flow_core::verify_provider(bytes, identity, digest).map_err(|_| Error::Invalid)
 }
 
 impl Installation {
