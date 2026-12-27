@@ -18,7 +18,9 @@ from ci_changes import (
     BREG_CONTRACTS_LANES, BREG_REVIEW_LANES, RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify,
 )
 from ci_event_routing import route, select_event, selection_outputs, write_record
-from ci_evidence import EvidenceError, collect, collect_queue_runs, queue_chain
+from ci_evidence import (
+    EvidenceError, collect, collect_queue_runs, proofs, queue_chain,
+)
 from ci_workflow import Workflow
 
 
@@ -683,6 +685,7 @@ class ReusedRunTest(RoutingRepository):
         self.runs: list[dict[str, Any]] = []
         self.records: dict[int, Any] = {}
         self.artifacts: dict[int, dict[str, Any]] = {}
+        self.jobs: dict[int, list[tuple[str, str]]] = {}
 
     # --- A pull request, its runs and the merge queue ------------------------
 
@@ -718,6 +721,13 @@ class ReusedRunTest(RoutingRepository):
                 and query.get("branch", run["head_branch"]) == run["head_branch"]
             ]
             return json.dumps({"workflow_runs": matching}).encode()
+        if "/jobs?" in path:
+            run_id = int(path.split("/runs/", 1)[1].split("/", 1)[0])
+            page = int(path.rsplit("&page=", 1)[1])
+            jobs = [{"name": name, "conclusion": end} for name, end in self.jobs[run_id]]
+            return json.dumps({
+                "total_count": len(jobs), "jobs": jobs[100 * (page - 1):100 * page],
+            }).encode()
         if "/artifacts?" in path:
             run_id = int(path.split("/runs/", 1)[1].split("/", 1)[0])
             artifact = self.artifacts.get(run_id)
@@ -988,6 +998,108 @@ class ReusedRunTest(RoutingRepository):
         self.assertFalse(outputs["rust"])
         self.assertIn("rust-tests[registry-breg]", supplied[1])
 
+    def failed_run(self, *failures: tuple[str, str], conclusion: str = "failure") -> str:
+        """Run one review whose named jobs did not pass."""
+        head = self.push_topic({BREG: "change\n", DOCS: "change\n"})
+        self.review(head, 1, conclusion=conclusion)
+        self.jobs[1] = [
+            ("Changed paths", "success"),
+            ("Rust policy", "success"),
+            ("Rust format and clippy", "success"),
+            ("Rust tests (breg)", "success"),
+            ("Rust tests (evidence)", "success"),
+            ("Docs checks", "success"),
+            *((f"Base Registry Engine product contracts ({lane})", "success")
+              for lane in BREG_REVIEW_LANES),
+            ("Casework PostgreSQL transactions (${{ matrix.part }})", "skipped"),
+        ]
+        failed = dict(failures)
+        self.jobs[1] = [(name, failed.get(name, end)) for name, end in self.jobs[1]]
+        self.assertLessEqual(failed.keys(), dict(self.jobs[1]).keys())
+        return head
+
+    def test_a_failed_review_repeats_only_the_jobs_that_did_not_pass(self) -> None:
+        self.failed_run(("Docs checks", "failure"))
+        second = self.push_topic({RENDER: "change\n"})
+        outputs, supplied = self.review(second, 2)
+        self.assertEqual({1}, set(supplied))
+        self.assertTrue(outputs["docs"])
+        self.assertFalse(outputs["breg_contracts"])
+        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertNotIn("registry-breg", outputs["rust_packages"])
+        # GitHub listed no result for this job, so it runs.
+        self.assertTrue(outputs["breg_postgres_18"])
+        # A change of what passed runs it again, as after a successful run.
+        third = self.push_topic({BREG: "again\n"})
+        self.assertTrue(self.review(third, 3)[0]["breg_contracts"])
+
+    def test_a_matrix_counts_only_when_every_part_passed(self) -> None:
+        lane = f"Base Registry Engine product contracts ({BREG_REVIEW_LANES[-1]})"
+        for conclusion in ("failure", "cancelled", "skipped", "timed_out", "None"):
+            with self.subTest(conclusion=conclusion):
+                self.runs.clear()
+                head = self.failed_run((lane, conclusion), ("Rust tests (breg)", conclusion))
+                outputs, _ = self.run_event("pull_request", self.pull_request(head), self.merge(head))
+                self.assertEqual(list(BREG_REVIEW_LANES), outputs["breg_contracts_lanes"])
+                self.assertIn("registry-breg", outputs["rust_packages"])
+                self.assertFalse(outputs["docs"])
+                self.git("branch", "-qD", "topic")
+
+    def test_a_job_that_left_work_to_the_rust_tests_needs_them_to_pass(self) -> None:
+        # The engine's lanes skip the targets that the Rust tests run.
+        self.assertTrue(WORKFLOW.jobs["breg-contracts"].asks)
+        head = self.failed_run(("Rust tests (evidence)", "failure"))
+        outputs, _ = self.run_event("pull_request", self.pull_request(head), self.merge(head))
+        self.assertIn("registry-breg", outputs["rust_packages"])
+        self.assertEqual(list(BREG_REVIEW_LANES), outputs["breg_contracts_lanes"])
+        self.assertFalse(outputs["docs"])
+
+    def test_a_failed_run_keeps_what_it_inherited(self) -> None:
+        self.review(self.push_topic({BREG: "change\n"}), 1)
+        self.review(self.push_topic({DOCS: "change\n"}), 2, conclusion="failure")
+        self.jobs[2] = [("Changed paths", "success"), ("Docs checks", "failure")]
+        outputs, supplied = self.review(self.push_topic({RENDER: "change\n"}), 3)
+        self.assertIn("rust-tests[registry-breg]", supplied[2])
+        self.assertTrue(outputs["docs"])
+
+    def test_a_failed_or_cancelled_run_never_reaches_the_merge_queue(self) -> None:
+        head = self.failed_run(("Docs checks", "failure"))
+        ordinary, supplied = self.queue(head)
+        self.assertEqual({}, supplied)
+        self.assertTrue(ordinary["breg_contracts"])
+        # Not even when the collected answer claims it.
+        evidence = {
+            "event": "merge_group", "pull_request": 12, "head": head,
+            "runs": [{
+                "run_id": 1, "head": head, "record": self.records[1],
+                "conclusion": "failure", "jobs": self.jobs[1],
+            }],
+        }
+        self.assertEqual([], proofs(self.repo, evidence, "merge_group", self.base))
+        evidence["event"] = "pull_request"
+        self.assertEqual(1, len(proofs(self.repo, evidence, "pull_request", self.base)))
+        for conclusion in ("cancelled", "timed_out", "startup_failure", None):
+            with self.subTest(conclusion=conclusion):
+                self.runs[0]["conclusion"] = conclusion
+                self.assertEqual({}, self.run_event(
+                    "pull_request", self.pull_request(head), self.merge(head)
+                )[1])
+
+    def test_a_failed_run_with_unreadable_jobs_gives_no_evidence(self) -> None:
+        head = self.failed_run()
+        many = [("Docs checks", "success")] * 301
+        for jobs in (many, [], [("Another name", "success")]):
+            with self.subTest(jobs=len(jobs)):
+                self.jobs[1] = jobs
+                _, supplied = self.run_event(
+                    "pull_request", self.pull_request(head), self.merge(head)
+                )
+                self.assertEqual({}, supplied)
+        # Two pages are read together.
+        self.jobs[1] = [("Secret scan", "success")] * 150 + [("Docs checks", "success")]
+        _, supplied = self.run_event("pull_request", self.pull_request(head), self.merge(head))
+        self.assertEqual({1: frozenset({"docs"})}, supplied)
+
     def test_only_runs_of_the_same_pull_request_count(self) -> None:
         head = self.push_topic({BREG: "change\n"})
         self.review(head, 1)
@@ -1101,7 +1213,9 @@ class ReusedRunTest(RoutingRepository):
         self.review(head, 1, "ci:full")
         evidence = {
             "event": "merge_group", "pull_request": 12, "head": head,
-            "runs": [{"run_id": 1, "head": head, "record": self.records[1]}],
+            "runs": [{
+                "run_id": 1, "head": head, "record": self.records[1], "conclusion": "success",
+            }],
         }
         for name, event in (
             ("push", {"before": self.base}),

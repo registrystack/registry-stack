@@ -238,6 +238,9 @@ the runs and names what was left out. The rules are in
 - The merge queue uses only work that a successful run did itself at the exact
   head commit it merges. It never uses work that run took from an earlier push,
   because nobody approved the workflow of that push.
+- A pull request run also uses the jobs that passed in a previous run that
+  failed. A matrix job counts only when every part passed. The merge queue uses
+  no failed run, and a cancelled run gives no evidence at all.
 - Records expire after seven days, so old results do not stand for advisories,
   tools and images that have moved.
 - A missing or mismatching record, a changed target, a change to a shared input
