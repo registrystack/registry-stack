@@ -246,6 +246,9 @@ fn removed_guards_and_new_native_effects_are_reviewed_without_an_xml_edit() {
     );
     let new = load_sources(files).unwrap();
     let report = proposal(&new, Some(&old)).unwrap();
+    assert!(!json!(report.summary)
+        .to_string()
+        .contains("must exclude the verified initiator"));
     contains(
         &report.widenings.join(" "),
         &[

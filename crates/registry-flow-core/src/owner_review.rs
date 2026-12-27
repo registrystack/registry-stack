@@ -352,6 +352,12 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         out.push(format!(
             "The provider needs a verified initiator from {actor}. The identity stays private."
         ));
+        if op.activity == Activity::RequestDecision && op.native.is_some() {
+            out.push("The installed Casework policy must exclude the verified initiator from deciding at every stage. Confirm staff eligibility, grounds for refusal and who can withdraw or replace a filing with the office.".into());
+        }
+    }
+    if op.activity == Activity::RunRegistryAction {
+        out.push("The register checks the request before committing. Confirm which fields may change and which revision it will accept. Returned fields alone do not establish the changes.".into());
     }
     for (required, path) in op.requires.iter().zip(s.evidence_sources()) {
         out.push(format!("Check private evidence {} from {path} against {}. This check sends no additional field.",required.group,guard(required)));
@@ -518,6 +524,7 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
     } else {
         out.push(format!("At most {} external requests and {} delivery attempts per run. Maximum requests by recipient — {}.",
             section.maximum_requests,section.maximum_attempts,list(section.recipients.iter().map(|(r,n)|format!("{r} {n}")))));
+        out.push("The evidence window limits recovery. It does not establish a deletion date. Ask each recipient how long they keep the records.".into());
         out.push("On a stop, recipients keep information already shared and completed effects remain. An unconfirmed request may still take effect. Check with the original owner before retrying. A missing reply proves neither success nor failure.".into());
     }
     // A worklist orders the explanation, visiting each definition once. It
