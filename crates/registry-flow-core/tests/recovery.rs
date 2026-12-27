@@ -69,3 +69,54 @@ fn a_task_requires_independent_close_and_reconciliation() {
         assert!(load_sources(files).is_err());
     }
 }
+
+#[test]
+fn a_called_read_resolves_the_typed_start_even_when_the_bpmn_id_is_begin() {
+    let mut files = project(false);
+    let root = String::from_utf8(files.remove("processes/accept.bpmn").unwrap()).unwrap();
+    let task = root
+        .split_once("<serviceTask")
+        .unwrap()
+        .1
+        .split_once("</serviceTask>")
+        .unwrap()
+        .0;
+    let child = String::from_utf8(files.remove("processes/classify.bpmn").unwrap()).unwrap();
+    let child = child.replace(
+        r#"<sequenceFlow id="enter" sourceRef="begin" targetRef="choose"/>"#,
+        &format!(
+            r#"<serviceTask{task}</serviceTask>
+        <sequenceFlow id="enter" sourceRef="begin" targetRef="question"/>
+        <sequenceFlow id="decide" sourceRef="question" targetRef="choose"/>"#
+        ),
+    );
+    files.insert("processes/classify.bpmn".into(), child.into_bytes());
+    files.insert("processes/accept.bpmn".into(), root.into_bytes());
+    let plan = load_sources(files).unwrap().plan;
+    let initial = plan
+        .begin("synthetic", "accept", &json!({"finding":"clear"}), 0)
+        .unwrap();
+    let first = plan.decide(&initial, 0, Stimulus::Wake).unwrap();
+    let parent = &first.intents[0];
+    let next = plan
+        .decide(
+            &first.state,
+            1,
+            Stimulus::Verified {
+                key: parent.occurrence.key().unwrap(),
+                output: json!({"status":"known"}),
+                receipt: "parent".into(),
+            },
+        )
+        .unwrap();
+    let nested = &next.intents[0];
+    assert_eq!(parent.call.step, nested.call.step);
+    assert_ne!(
+        parent.occurrence.key().unwrap(),
+        nested.occurrence.key().unwrap()
+    );
+    assert_eq!(nested.process, "classify");
+    let child = &plan.processes["classify"];
+    assert_eq!(child.direct_source("start.finding"), Some("start.finding"));
+    assert!(child.receipt_sources("question").unwrap().is_empty());
+}
