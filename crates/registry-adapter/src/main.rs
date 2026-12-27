@@ -6,6 +6,7 @@ use std::io::Write as _;
 
 use clap::Parser;
 use registry_adapter::cli::{Cli, Command};
+use registry_platform_config::logging::operational_targets;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::prelude::*;
 
@@ -13,11 +14,10 @@ use tracing_subscriber::prelude::*;
 async fn main() {
     let cli = Cli::parse();
     tracing_subscriber::registry()
-        .with(
-            Targets::new()
-                .with_target("registry_adapter", LevelFilter::INFO)
-                .with_target("registry_platform_config::posture", LevelFilter::INFO),
-        )
+        .with(Targets::from_iter(operational_targets(
+            &["registry_adapter"],
+            LevelFilter::INFO,
+        )))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()

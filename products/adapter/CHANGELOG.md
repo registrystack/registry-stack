@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `adapter` logs the warnings of its audit writer, such as an audit file that
+  cannot be written. `adapter` and `adapter-job` log when a development posture loads
+  a secret file that production refuses. Before, the log filter hid these warnings.
 - The receipt lookup of a disbursement answers
   `adapter.payment.receipt-unresolved` when the caller has no saved command
   under the key, as the lookup of a collection does. Before, it answered

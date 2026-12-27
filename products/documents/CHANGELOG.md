@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `documents` logs at every level when an event hook delivery is blocked or its
+  payload is about to expire, and when a development posture loads a secret file that
+  production refuses. Before, the log filter hid these warnings.
 - BREAKING: `documentsctl plan` and `documentsctl apply` refuse a changed
   package that drops or renames a document policy while documents are still
   held under it (#3420). Before, `apply` accepted such a package, and custodians

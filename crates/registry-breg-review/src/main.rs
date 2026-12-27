@@ -4,48 +4,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use registry_breg_review::check::{self, CheckRequest, OutputFormat};
-use registry_breg_review::{command, router_with_posture, serve, LogLevel, RuntimeConfig};
+use registry_breg_review::{command, router_with_posture, serve, RuntimeConfig};
 use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
-use tracing::Level;
-use tracing_subscriber::filter::Targets;
+use registry_platform_config::logging::{self, POSTURE_LOG_TARGET};
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
 const LOG_VARIABLE: &str = "BREG_REVIEW_LOG";
-
-/// The operational log level. The vocabulary is closed so a typo cannot
-/// silently turn logging off or on.
-fn operational_log_level(
-    value: Result<String, std::env::VarError>,
-    configured: LogLevel,
-) -> Result<Level, String> {
-    match value {
-        Err(std::env::VarError::NotPresent) => Ok(match configured {
-            LogLevel::Error => Level::ERROR,
-            LogLevel::Warn => Level::WARN,
-            LogLevel::Info => Level::INFO,
-        }),
-        Ok(value) => match value.as_str() {
-            "error" => Ok(Level::ERROR),
-            "warn" => Ok(Level::WARN),
-            "info" => Ok(Level::INFO),
-            _ => Err(format!(
-                "{LOG_VARIABLE} must be one of error, warn, or info"
-            )),
-        },
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-            "{LOG_VARIABLE} must be one of error, warn, or info"
-        )),
-    }
-}
-
-fn operational_targets(level: Level) -> Targets {
-    Targets::new()
-        .with_target("breg_review", level)
-        .with_target("registry_breg_review", level)
-        .with_target("registry_platform_config::posture", Level::INFO)
-        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
-}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -125,15 +91,12 @@ async fn main() -> ExitCode {
         ));
     }
 
-    let environment_level = match std::env::var(LOG_VARIABLE) {
-        Err(std::env::VarError::NotPresent) => None,
-        value => match operational_log_level(value, LogLevel::Info) {
-            Ok(level) => Some(level),
-            Err(error) => {
-                eprintln!("breg-review: {error}");
-                return ExitCode::from(2);
-            }
-        },
+    let environment_level = match logging::environment_log_level(LOG_VARIABLE) {
+        Ok(level) => level,
+        Err(error) => {
+            eprintln!("breg-review: {error}");
+            return ExitCode::from(2);
+        }
     };
 
     // A refused runtime file is reported in the shared human shape on
@@ -146,9 +109,15 @@ async fn main() -> ExitCode {
         }
     };
     let level = environment_level.unwrap_or_else(|| {
-        operational_log_level(Err(std::env::VarError::NotPresent), loaded.config.log_level)
+        logging::operational_log_level(loaded.config.log_level.as_str())
             .expect("the runtime log level was validated")
     });
+    // The posture is declared at any level of the page's own.
+    let targets = Targets::from_iter(logging::operational_targets(
+        &["breg_review", "registry_breg_review"],
+        level,
+    ))
+    .with_target(POSTURE_LOG_TARGET, LevelFilter::INFO);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -162,7 +131,7 @@ async fn main() -> ExitCode {
                         .or_else(std::io::stdout),
                 ),
         )
-        .with(operational_targets(level))
+        .with(targets)
         .init();
 
     // Startup refusals go to standard error, apart from the JSON operational
@@ -202,38 +171,5 @@ mod tests {
     #[test]
     fn the_command_is_well_formed() {
         command().debug_assert();
-    }
-
-    #[test]
-    fn the_log_level_vocabulary_is_closed() {
-        use registry_breg_review::LogLevel;
-
-        assert_eq!(
-            operational_log_level(Err(std::env::VarError::NotPresent), LogLevel::Info),
-            Ok(Level::INFO)
-        );
-        assert_eq!(
-            operational_log_level(Err(std::env::VarError::NotPresent), LogLevel::Warn),
-            Ok(Level::WARN)
-        );
-        assert_eq!(
-            operational_log_level(Ok("error".to_owned()), LogLevel::Warn),
-            Ok(Level::ERROR)
-        );
-        assert_eq!(
-            operational_log_level(Ok("warn".to_owned()), LogLevel::Info),
-            Ok(Level::WARN)
-        );
-        assert!(operational_log_level(Ok("debug".to_owned()), LogLevel::Info).is_err());
-        assert!(operational_log_level(Ok("trace".to_owned()), LogLevel::Info).is_err());
-    }
-}
-
-#[cfg(test)]
-mod audit_logging_tests {
-    #[test]
-    fn the_default_filter_reports_audit_warnings() {
-        let filter = super::operational_targets(tracing::Level::INFO);
-        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }
