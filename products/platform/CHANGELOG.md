@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `registry-platform-audit`: a writer that closes releases its stream lock at
+  once. Before, a process that was starting a child at that moment could be
+  refused with `sink-locked` when it opened the stream again. A write that is
+  still running keeps the lock until it ends, as before.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.

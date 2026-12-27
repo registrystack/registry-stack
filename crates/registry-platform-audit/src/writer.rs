@@ -1835,9 +1835,26 @@ struct SegmentedFile {
     healthy: AtomicBool,
     in_flight: Arc<AtomicUsize>,
     lock_fingerprint: FileFingerprint,
-    writer_lock: File,
+    writer_lock: Arc<WriterLock>,
     #[cfg(test)]
     sync_hook: Option<SyncHook>,
+}
+
+/// The held single-writer lock. The writer and each of its blocking writes
+/// share one reference, so the lock lasts until the last write finishes.
+///
+/// Closing the file is not enough to release it: a child process that this
+/// process is starting holds a copy of every open descriptor until it runs its
+/// own program, and the lock stays held as long as any copy is open. An
+/// explicit unlock releases it for every copy.
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::error!(%error, "the audit writer lock was not released");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1871,10 +1888,10 @@ impl SegmentedFile {
         validate_directory(&parent)?;
 
         let lock_path = lock_path(&path);
-        let writer_lock = open_lock(&lock_path)?;
-        validate_active_file(&writer_lock)?;
-        match writer_lock.try_lock() {
-            Ok(()) => {}
+        let lock = open_lock(&lock_path)?;
+        validate_active_file(&lock)?;
+        let writer_lock = match lock.try_lock() {
+            Ok(()) => Arc::new(WriterLock(lock)),
             Err(TryLockError::WouldBlock) => {
                 return Err(AuditError::SinkLocked {
                     path: lock_path.display().to_string(),
@@ -1882,7 +1899,7 @@ impl SegmentedFile {
                 });
             }
             Err(TryLockError::Error(error)) => return Err(AuditError::Io(error)),
-        }
+        };
 
         let active = open_append(&path)?;
         validate_active_file(&active)?;
@@ -1915,7 +1932,7 @@ impl SegmentedFile {
         retain_or_log(&path, retain);
 
         let fingerprint = file_fingerprint(&active)?;
-        let lock_fingerprint = file_fingerprint(&writer_lock)?;
+        let lock_fingerprint = file_fingerprint(&writer_lock.0)?;
         Ok(Self {
             path,
             lock_path,
@@ -1940,11 +1957,10 @@ impl SegmentedFile {
             return false;
         }
         let state = self.state.lock().await;
-        let (Ok(active), Ok(writer_lock)) =
-            (state.active.try_clone(), self.writer_lock.try_clone())
-        else {
+        let Ok(active) = state.active.try_clone() else {
             return false;
         };
+        let writer_lock = Arc::clone(&self.writer_lock);
         let path = self.path.clone();
         let lock_path = self.lock_path.clone();
         let fingerprint = state.fingerprint;
@@ -1953,7 +1969,7 @@ impl SegmentedFile {
         // legitimately change the active file's fingerprint mid-check.
         let ready = tokio::task::spawn_blocking(move || {
             validate_pinned(&path, &active, fingerprint)?;
-            validate_pinned(&lock_path, &writer_lock, lock_fingerprint)
+            validate_pinned(&lock_path, &writer_lock.0, lock_fingerprint)
         })
         .await
         .ok()
@@ -2020,7 +2036,7 @@ impl SegmentedFile {
             active: state.active.try_clone().map_err(AuditError::Io)?,
             fingerprint: state.fingerprint,
             lock_path: self.lock_path.clone(),
-            writer_lock: self.writer_lock.try_clone().map_err(AuditError::Io)?,
+            writer_lock: Arc::clone(&self.writer_lock),
             lock_fingerprint: self.lock_fingerprint,
             next_sequence: state.next_sequence,
             #[cfg(test)]
@@ -2075,7 +2091,7 @@ struct AppendRequest {
     active: File,
     fingerprint: FileFingerprint,
     lock_path: PathBuf,
-    writer_lock: File,
+    writer_lock: Arc<WriterLock>,
     lock_fingerprint: FileFingerprint,
     next_sequence: u64,
     #[cfg(test)]
@@ -2091,7 +2107,7 @@ struct AppendResult {
 impl AppendRequest {
     fn run(mut self) -> Result<AppendResult, AuditError> {
         validate_pinned(&self.path, &self.active, self.fingerprint)?;
-        validate_pinned(&self.lock_path, &self.writer_lock, self.lock_fingerprint)?;
+        validate_pinned(&self.lock_path, &self.writer_lock.0, self.lock_fingerprint)?;
 
         let mut current = self.fingerprint.length;
         let mut replacement = None;
@@ -2128,7 +2144,7 @@ impl AppendRequest {
             )));
         }
         validate_pinned(&self.path, &self.active, fingerprint)?;
-        validate_pinned(&self.lock_path, &self.writer_lock, self.lock_fingerprint)?;
+        validate_pinned(&self.lock_path, &self.writer_lock.0, self.lock_fingerprint)?;
         Ok(AppendResult {
             replacement,
             fingerprint,
@@ -4683,6 +4699,41 @@ mod tests {
             matches!(second, AuditError::SinkLocked { role: None, .. }),
             "{second:?}"
         );
+    }
+
+    /// A child process being started holds a copy of every open descriptor
+    /// until it runs its own program. The duplicate here stands in for it.
+    #[tokio::test]
+    async fn a_dropped_writer_releases_the_lock_a_starting_child_still_copies() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let first = SegmentedFile::open(destination.clone()).expect("first");
+        let copied = first.writer_lock.0.try_clone().expect("copied descriptor");
+        drop(first);
+        SegmentedFile::open(destination).expect("the dropped writer released its lock");
+        drop(copied);
+    }
+
+    /// A canceled append can leave its blocking write running after the writer
+    /// is dropped. No other writer may open the stream until it finishes.
+    #[tokio::test]
+    async fn an_unfinished_write_keeps_the_lock_after_its_writer_is_dropped() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let first = SegmentedFile::open(destination.clone()).expect("first");
+        let unfinished = {
+            let state = first.state.lock().await;
+            first
+                .append_request(&state, vec!["{}\n".to_owned()])
+                .expect("append request")
+        };
+        drop(first);
+        assert!(matches!(
+            SegmentedFile::open(destination.clone()),
+            Err(AuditError::SinkLocked { .. })
+        ));
+        drop(unfinished);
+        SegmentedFile::open(destination).expect("the finished write released the lock");
     }
 
     #[tokio::test]
