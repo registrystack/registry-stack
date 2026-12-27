@@ -1086,9 +1086,12 @@ pub(crate) fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {
     let field = state.get(key)?;
     if !field.on.is_empty() {
         let producer = key.split_once('.')?.0;
-        let status = state
-            .get(&format!("{producer}.outcome"))
-            .or_else(|| state.get(&format!("{producer}.status")))?;
+        let discriminator = if field.on_outcome {
+            "outcome"
+        } else {
+            "status"
+        };
+        let status = state.get(&format!("{producer}.{discriminator}"))?;
         if !status.codes.iter().all(|code| field.on.contains(code)) {
             return None;
         }

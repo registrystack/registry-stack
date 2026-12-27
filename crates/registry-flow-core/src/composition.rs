@@ -418,7 +418,9 @@ impl Plan {
                 }
                 for (field, codes) in on {
                     if codes.len() != ends.len() {
-                        outputs.get_mut(&field).unwrap().on = UniqueList::new(codes).unwrap();
+                        let output = outputs.get_mut(&field).unwrap();
+                        output.on = UniqueList::new(codes).unwrap();
+                        output.on_outcome = true;
                     }
                 }
                 outputs.insert(

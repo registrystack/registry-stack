@@ -286,6 +286,10 @@ pub enum Basis {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Field {
+    /// Checked conditional return. An owner output called outcome still
+    /// uses its declared status discriminator.
+    #[serde(skip)]
+    pub on_outcome: bool,
     #[serde(rename = "type")]
     pub kind: Type,
     #[serde(skip_serializing_if = "Option::is_none")]
