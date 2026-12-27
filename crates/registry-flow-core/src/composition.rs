@@ -356,7 +356,10 @@ impl Plan {
 
     /// Check children before callers. Each checked body is charged every time
     /// it is called. No expansion of the process graph into copied activities.
-    pub(crate) fn prepare_composition(&mut self) -> Checked<()> {
+    pub(crate) fn prepare_composition(
+        &mut self,
+        query: &mut crate::authoring::Query,
+    ) -> Checked<()> {
         let mut pending = std::mem::take(&mut self.processes);
         while !pending.is_empty() {
             let resolvable = pending
@@ -390,7 +393,7 @@ impl Plan {
             };
             let mut p = pending.remove(&key).unwrap();
             let file = p.definition.file.clone();
-            self.check_process(&mut p).map_err(|d| d.at(&file))?;
+            self.check_process(&mut p, query).map_err(|d| d.at(&file))?;
             let mut products = BTreeSet::new();
             for s in p.steps.values() {
                 match s.kind {

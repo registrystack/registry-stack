@@ -302,7 +302,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     Ok(())
 }
 
-struct CheckedCall<'a> {
+pub(crate) struct CheckedCall<'a> {
     fields: &'a Fields,
     initiator: Option<String>,
     evidence: Vec<String>,
@@ -455,7 +455,7 @@ impl Plan {
         Ok(trigger.fields.clone())
     }
 
-    fn origin(
+    pub(crate) fn origin(
         &self,
         p: &Process,
         fields: &Fields,
@@ -553,7 +553,7 @@ impl Plan {
         Ok(())
     }
 
-    fn check_call<'a>(
+    pub(crate) fn check_call<'a>(
         &'a self,
         p: &Process,
         step: &Step,
@@ -771,140 +771,11 @@ impl Plan {
 
     // Check candidate substitutions with the actual origin groups from the
     // other mappings. A second equally typed read does not by itself qualify.
-    fn call_choices(
+    pub(crate) fn check_process(
         &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        mut trials: Option<usize>,
-        mut add: impl FnMut(&str, &str) -> Checked<()>,
-    ) -> Checked<bool> {
-        let op = self.operation(step).ok_or_else(|| missing(&step.id))?;
-        for key in state.keys() {
-            let from = available(state, key);
-            for (name, field) in &op.inputs {
-                if let Some(left) = &mut trials {
-                    if *left == 0 {
-                        return Ok(false);
-                    }
-                    *left -= 1;
-                }
-                if !from.is_some_and(|f| field.accepts_type(f))
-                    || op
-                        .origins
-                        .get(name)
-                        .is_some_and(|o| key.split_once('.').is_none_or(|(_, f)| f != o.field))
-                {
-                    continue;
-                }
-                let mut candidate = step.clone();
-                candidate
-                    .inputs
-                    .insert(name.clone(), Mapping::From(key.clone()));
-                if self.check_call(p, &candidate, state).is_ok() {
-                    add(name, key)?
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    fn mapping_advice(
-        &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        mut error: Diagnostic,
-    ) -> Diagnostic {
-        if !matches!(
-            error.code.as_str(),
-            "flow.mapping.origin" | "flow.mapping.invalid"
-        ) {
-            return error;
-        }
-        // The first failing call ends this process check. Bound its optional
-        // search independently of the plan's mandatory eligibility budget.
-        const DISPLAY_LIMIT: usize = 4;
-        let mut choices = Vec::new();
-        let mut more = 0;
-        let Ok(complete) = self.call_choices(p, step, state, Some(16_384), |name, key| {
-            if choices.len() < DISPLAY_LIMIT {
-                choices.push(format!("{}.{name} from {key}", step.id));
-            } else {
-                more += 1;
-            }
-            Ok(())
-        }) else {
-            return error;
-        };
-        let mut advice = match choices.as_slice() {
-            [] => format!("Check {}. {}", error.field, error.suggested_action),
-            [only] if complete => format!("Map {only}."),
-            [one] => format!("One checked option is to map {one}."),
-            _ => format!("Choose one mapping. Use {}.", choices.join(" or ")),
-        };
-        if more > 0 {
-            advice.push_str(&format!(" Flow found {more} more."));
-        }
-        if !complete {
-            advice.push_str(" The search for alternatives is incomplete.");
-        }
-        advice.push_str(" Run flow check again.");
-        error.finding.suggested_action = advice;
-        error
-    }
-
-    fn eligible(
-        &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        budget: &mut usize,
-    ) -> Checked<Index<Vec<String>>> {
-        let mut choices = Index::new();
-        let mut add = |name: &str, key: &str| -> Checked<()> {
-            *budget = budget.checked_sub(1).ok_or_else(|| graph(&step.id))?;
-            choices
-                .entry(name.to_string())
-                .or_insert_with(Vec::new)
-                .push(key.to_string());
-            Ok(())
-        };
-        if matches!(step.kind, Kind::User | Kind::Service) {
-            self.call_choices(p, step, state, None, add)?;
-            return Ok(choices);
-        }
-        for key in state.keys() {
-            let Some(from) = available(state, key) else {
-                continue;
-            };
-            match step.kind {
-                Kind::Decide if from.basis != Basis::Proposed => {
-                    for (name, kind) in &self.decisions[&step.reference].inputs {
-                        if kind != &from.kind {
-                            continue;
-                        }
-                        // A change of domain needs a new proof. Restrict the
-                        // picker to proven subdomains without re-running it.
-                        let bound = step.inputs[name].source().and_then(|k| available(state, k));
-                        if bound.is_some_and(|f| f.accepts_type(from)) {
-                            add(name, key)?
-                        }
-                    }
-                }
-                Kind::End if from.publish && !from.optional => add("output", key)?,
-                Kind::Split
-                    if from.kind == Type::Code && !from.optional && from.codes.len() > 1 =>
-                {
-                    add("condition", key)?
-                }
-                _ => {}
-            }
-        }
-        Ok(choices)
-    }
-
-    pub(crate) fn check_process(&self, p: &mut Process) -> Checked<()> {
+        p: &mut Process,
+        query: &mut crate::authoring::Query,
+    ) -> Checked<()> {
         p.input = match self.callable(&p.id) {
             Some(c) => c.inputs.clone(),
             None => self.trigger(p)?,
@@ -934,7 +805,7 @@ impl Plan {
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
-        let mut eligibility_budget = 16_384;
+        let mut scopes = crate::authoring::Scopes::default();
         let mut costs = Index::<crate::Work>::new();
         let mut peak = crate::Work::default();
         while let Some((id, mut state)) = queue.pop_front() {
@@ -942,6 +813,7 @@ impl Plan {
             if !seen.insert(id.clone()) {
                 return Err(graph(&id));
             }
+            scopes.node(self, query, p, step, &state);
             let incoming = step.incoming.len();
             let outgoing = step.outgoing.len();
             let valid = match step.kind {
@@ -972,7 +844,7 @@ impl Plan {
                 Kind::Service | Kind::User => {
                     let checked = self
                         .check_call(p, step, &state)
-                        .map_err(|error| self.mapping_advice(p, step, &state, error))?;
+                        .map_err(|d| query.failed(self, p, step, &state, d))?;
                     hidden = checked.initiator;
                     evidence = checked.evidence;
                     roles = checked.roles;
@@ -1023,7 +895,6 @@ impl Plan {
                         .merge(cost);
                 }
             }
-            let eligible_inputs = self.eligible(p, step, &state, &mut eligibility_budget)?;
             let local_outputs = if matches!(step.kind, Kind::Local | Kind::End) {
                 outputs.clone()
             } else {
@@ -1047,6 +918,7 @@ impl Plan {
                 if let Some((field, codes)) = exits.get(edge) {
                     next.get_mut(field).unwrap().codes = codes.clone();
                 }
+                scopes.edge(query, p, route, &next);
                 let target = &p.steps[&route.target];
                 if target.incoming.len() > 1 {
                     let entry = partial
@@ -1065,7 +937,6 @@ impl Plan {
             step.roles = roles;
             step.local_outputs = local_outputs;
             step.initiator = hidden;
-            step.eligible_inputs = eligible_inputs;
             step.evidence_sources = evidence;
             step.exit_codes = exits
                 .into_iter()
@@ -1078,6 +949,7 @@ impl Plan {
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
         }
+        scopes.finish(query, self, p);
         Ok(())
     }
 }

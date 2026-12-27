@@ -4,6 +4,7 @@
 //! The only input to an execution is a checked plan, an admitted start projection,
 //! and authoritative replies for this run. Neither timers nor an empty response
 //! imply an outcome. The caller owns identity, persistence and dispatch.
+pub mod authoring;
 mod check;
 mod composition;
 mod limits;
@@ -59,6 +60,9 @@ pub struct Diagnostic {
     pub file: String,
     pub examples: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub mapping: Option<Box<authoring::MappingAdvice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub affected: Option<Box<std::collections::BTreeSet<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counterexample: Option<Box<serde_json::Value>>,
@@ -83,6 +87,7 @@ impl From<Finding> for Diagnostic {
             field: finding.path.clone(),
             finding: Box::new(finding),
             examples: Vec::new(),
+            mapping: None,
             affected: None,
             counterexample: None,
         }
@@ -137,4 +142,4 @@ fn problem(code: &str, field: &str, message: &str, fix: &str) -> Diagnostic {
     d
 }
 type Checked<T> = Result<T, Diagnostic>;
-type Errors = Vec<Diagnostic>;
+pub type Errors = Vec<Diagnostic>;

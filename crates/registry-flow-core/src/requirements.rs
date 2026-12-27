@@ -59,7 +59,13 @@ impl Requirements {
         }
     }
     fn activity(&mut self, activity: Activity) {
-        let feature = match activity {
+        self.features.insert(activity.id().into());
+    }
+}
+
+impl Activity {
+    pub fn id(self) -> &'static str {
+        match self {
             Activity::ReadRecord => "read-record",
             Activity::AskAnOffice => "ask-an-office",
             Activity::RequestDecision => "request-decision",
@@ -69,11 +75,9 @@ impl Requirements {
             Activity::StoreDocument => "store-document",
             Activity::GrantDocumentAccess => "grant-document-access",
             Activity::SendMessage => "send-message",
-        };
-        self.features.insert(feature.into());
+        }
     }
 }
-
 impl Plan {
     pub(crate) fn requirements_for(&self, p: &Process) -> Checked<Requirements> {
         let mut r = Requirements::default();

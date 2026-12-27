@@ -265,6 +265,55 @@ fn read_provider(file: &str, bytes: &[u8], provider: &str) -> Result<FlowProvide
     Ok(contract)
 }
 
+pub(crate) fn provider_contract(
+    name: &str,
+    bytes: &[u8],
+    provider: &str,
+    v2: bool,
+) -> Result<FlowProvider, Errors> {
+    Ok(if v2 {
+        let mut export = decode::<FlowProvider>(name, bytes, &PROVIDER_V2_FORMAT)?.value;
+        if export.provider != provider || export.version.is_empty() {
+            return Err(vec![file_error(name)]);
+        }
+        for (operation, variants) in &export.operations {
+            for op in variants {
+                let r = &op.recovery;
+                let valid = match (op.activity, r.settlement) {
+                    (crate::Activity::ReadRecord, None) => {
+                        r.reconciliation_interval_seconds.is_none()
+                    }
+                    (
+                        crate::Activity::RequestDecision | crate::Activity::AskAnOffice,
+                        Some(crate::Settlement::ByKey),
+                    ) => r
+                        .reconciliation_interval_seconds
+                        .is_some_and(|t| t <= r.window_seconds),
+                    (
+                        crate::Activity::RunRegistryAction
+                        | crate::Activity::NotifyASystem
+                        | crate::Activity::RenderDocument
+                        | crate::Activity::StoreDocument
+                        | crate::Activity::GrantDocumentAccess
+                        | crate::Activity::SendMessage,
+                        Some(crate::Settlement::ByKey),
+                    ) => true,
+                    _ => false,
+                };
+                if !valid {
+                    return Err(vec![problem("operation.settlement",operation,
+                        "The selected operation has no supported safe exit.",
+                        "Leave settlement off pure reads. For an owner action provide by-key settlement and a positive reconciliationIntervalSeconds for waiting tasks.").at(name)]);
+                }
+            }
+        }
+        export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
+        export
+    } else {
+        read_provider(name, bytes, provider)?
+    })
+}
+
 /// Import one independently pinned installed export, even before a process
 /// uses it. Check all selections with the native project reader's rules.
 /// The caller supplies identity and digest from outside the draft.
@@ -348,14 +397,17 @@ pub(crate) fn load_nested(
     depth: usize,
     budget: &mut crate::imports::Budget,
 ) -> Result<Project, Errors> {
+    load_analyzed(
+        files,
+        depth,
+        budget,
+        &mut crate::authoring::Query::default(),
+    )
+}
+pub(crate) fn manifest(
+    root: &[u8],
+) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
     let fail = || vec![file_error(ROOT)];
-    if files.len() > 512
-        || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
-        || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
-    {
-        return Err(fail());
-    }
-    let root = files.get(ROOT).ok_or_else(fail)?;
     // Read a single envelope with both supported project versions. Dispatch
     // using the declared version before decoding fields, even when another
     // diagnostic is present. Never infer a version from a decoding failure.
@@ -386,8 +438,7 @@ pub(crate) fn load_nested(
         _ => return Err(fail()),
     };
     let decoded = Decoded { value, document };
-    let v2 = composition.is_some();
-    let manifest = decoded.value;
+    let manifest = &decoded.value;
     if manifest.project.version.is_empty()
         || manifest.project.version.len() > 128
         || manifest.processes.is_empty()
@@ -414,6 +465,25 @@ pub(crate) fn load_nested(
             return Err(collisions.into_iter().map(Diagnostic::from).collect());
         }
     }
+    Ok((decoded, composition))
+}
+pub(crate) fn load_analyzed(
+    files: Index<Vec<u8>>,
+    depth: usize,
+    budget: &mut crate::imports::Budget,
+    query: &mut crate::authoring::Query,
+) -> Result<Project, Errors> {
+    let fail = || vec![file_error(ROOT)];
+    if files.len() > 512
+        || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
+        || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
+    {
+        return Err(fail());
+    }
+    let root = files.get(ROOT).ok_or_else(fail)?;
+    let (decoded, composition) = manifest(root)?;
+    let v2 = composition.is_some();
+    let manifest = decoded.value;
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
         capability_version: manifest.capability_version,
@@ -468,47 +538,7 @@ pub(crate) fn load_nested(
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
-        let contract = if v2 {
-            let mut export = decode::<FlowProvider>(&name, bytes, &PROVIDER_V2_FORMAT)?.value;
-            if export.provider != provider || export.version.is_empty() {
-                return Err(vec![file_error(&name)]);
-            }
-            for (operation, variants) in &export.operations {
-                for op in variants {
-                    let r = &op.recovery;
-                    let valid = match (op.activity, r.settlement) {
-                        (crate::Activity::ReadRecord, None) => {
-                            r.reconciliation_interval_seconds.is_none()
-                        }
-                        (
-                            crate::Activity::RequestDecision | crate::Activity::AskAnOffice,
-                            Some(crate::Settlement::ByKey),
-                        ) => r
-                            .reconciliation_interval_seconds
-                            .is_some_and(|t| t <= r.window_seconds),
-                        (
-                            crate::Activity::RunRegistryAction
-                            | crate::Activity::NotifyASystem
-                            | crate::Activity::RenderDocument
-                            | crate::Activity::StoreDocument
-                            | crate::Activity::GrantDocumentAccess
-                            | crate::Activity::SendMessage,
-                            Some(crate::Settlement::ByKey),
-                        ) => true,
-                        _ => false,
-                    };
-                    if !valid {
-                        return Err(vec![problem("operation.settlement",operation,
-                        "The selected operation has no supported safe exit.",
-                        "Leave settlement off pure reads. For an owner action provide by-key settlement and a positive reconciliationIntervalSeconds for waiting tasks.").at(&name)]);
-                    }
-                }
-            }
-            export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
-            export
-        } else {
-            read_provider(&name, bytes, &provider)?
-        };
+        let contract = provider_contract(&name, bytes, &provider, v2)?;
         if let Err(d) = check_provider(&contract) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
@@ -651,7 +681,7 @@ pub(crate) fn load_nested(
         if let Err(mut d) = if v2 {
             Ok(())
         } else {
-            plan.check_process(&mut p)
+            plan.check_process(&mut p, query)
         } {
             if d.file.is_empty() {
                 d = d.at(&decl.file)
@@ -663,6 +693,10 @@ pub(crate) fn load_nested(
             }
             let source = text(&files, &d.file)?;
             diagnostics.push(xml::locate(d, source));
+            for mut extra in query.additional.drain(..) {
+                extra.examples = affected();
+                diagnostics.push(xml::locate(extra.at(&decl.file), source));
+            }
         }
         plan.processes.insert(p.id.clone(), p);
     }
@@ -671,12 +705,16 @@ pub(crate) fn load_nested(
     }
     if v2 {
         crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
-        plan.prepare_composition().map_err(|d| {
+        plan.prepare_composition(query).map_err(|d| {
             let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
-            vec![match source {
-                Some(t) if d.file.ends_with(".bpmn") => xml::locate(d, t),
-                _ => d,
-            }]
+            let file = d.file.clone();
+            std::iter::once(d)
+                .chain(query.additional.drain(..))
+                .map(|d| match source {
+                    Some(t) if file.ends_with(".bpmn") => xml::locate(d.at(&file), t),
+                    _ => d,
+                })
+                .collect::<Errors>()
         })?;
     }
     if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
