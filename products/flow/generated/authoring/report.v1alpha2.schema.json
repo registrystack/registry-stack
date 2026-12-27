@@ -14,6 +14,44 @@
       ],
       "type": "string"
     },
+    "Alternative": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "node": {
+          "type": "string"
+        },
+        "process": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "process",
+        "node",
+        "edge",
+        "code"
+      ],
+      "type": "object"
+    },
     "Authoring": {
       "additionalProperties": false,
       "properties": {
@@ -279,7 +317,7 @@
           "type": "string"
         },
         "digest": {
-          "type": "string"
+          "$ref": "#/$defs/Digest"
         },
         "element": {
           "type": "string"
@@ -502,6 +540,30 @@
       ],
       "type": "object"
     },
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "exercised": {
+          "items": {
+            "$ref": "#/$defs/Alternative"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "untested": {
+          "items": {
+            "$ref": "#/$defs/Alternative"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "exercised",
+        "untested"
+      ],
+      "type": "object"
+    },
     "Decision": {
       "additionalProperties": false,
       "properties": {
@@ -644,6 +706,44 @@
         "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
       },
       "type": "string"
+    },
+    "ExampleResult": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostics": {
+          "description": "Zero-based references into the supplied TestReport's diagnostics.",
+          "items": {
+            "format": "uint",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "end": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "mode": {
+          "const": "synthetic",
+          "type": "string"
+        },
+        "process": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SimulationStatus"
+        }
+      },
+      "required": [
+        "mode",
+        "file",
+        "process",
+        "status"
+      ],
+      "type": "object"
     },
     "ExpectedInput": {
       "additionalProperties": false,
@@ -1020,6 +1120,7 @@
           "default": {},
           "description": "Only the read-only transport's Accept header may be supplied.",
           "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
             "enum": [
               "Accept"
             ]
@@ -1047,6 +1148,7 @@
           },
           "description": "Exact response codes and an optional default for successful responses.",
           "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
             "pattern": "^(2[0-9]{2}|404|410|default)$"
           },
           "type": "object"
@@ -1787,7 +1889,7 @@
           "type": "string"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/LocalId"
         },
         "process": {
           "type": "string"
@@ -2663,6 +2765,103 @@
       ],
       "type": "string"
     },
+    "Simulation": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Coverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discovered": {
+          "anyOf": [
+            {
+              "format": "uint",
+              "maximum": 512,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failed": {
+          "format": "uint",
+          "maximum": 512,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "guide": {
+          "type": "string"
+        },
+        "liveCalls": {
+          "format": "uint",
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "const": "synthetic",
+          "type": "string"
+        },
+        "passed": {
+          "format": "uint",
+          "maximum": 512,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ExampleResult"
+          },
+          "type": "array"
+        },
+        "run": {
+          "format": "uint",
+          "maximum": 512,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "anyOf": [
+            {
+              "format": "uint",
+              "maximum": 512,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "liveCalls",
+        "run",
+        "passed",
+        "failed",
+        "results",
+        "discovered",
+        "skipped",
+        "coverage"
+      ],
+      "type": "object"
+    },
+    "SimulationStatus": {
+      "enum": [
+        "passed",
+        "failed"
+      ],
+      "type": "string"
+    },
     "Source": {
       "additionalProperties": false,
       "description": "Where a diagnostic points. `file` is the path exactly as the caller gave\nit; `line` and `column` are 1-based and absent when the problem concerns\nthe file as a whole.",
@@ -3141,98 +3340,7 @@
       "type": "boolean"
     },
     "simulation": {
-      "additionalProperties": false,
-      "properties": {
-        "coverage": {
-          "type": "null"
-        },
-        "discovered": {
-          "anyOf": [
-            {
-              "maximum": 9007199254740991,
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "failed": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "mode": {
-          "const": "synthetic",
-          "type": "string"
-        },
-        "passed": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "results": {
-          "additionalProperties": {
-            "additionalProperties": false,
-            "properties": {
-              "diagnostics": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "mode": {
-                "const": "synthetic",
-                "type": "string"
-              },
-              "outcome": {
-                "type": "string"
-              },
-              "passed": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "mode",
-              "passed",
-              "diagnostics"
-            ],
-            "type": "object"
-          },
-          "propertyNames": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "type": "object"
-        },
-        "run": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "skipped": {
-          "anyOf": [
-            {
-              "maximum": 9007199254740991,
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "mode",
-        "discovered",
-        "run",
-        "passed",
-        "failed",
-        "skipped",
-        "results"
-      ],
-      "type": "object"
+      "$ref": "#/$defs/Simulation"
     },
     "starter": {
       "additionalProperties": false,

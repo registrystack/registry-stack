@@ -179,6 +179,7 @@
           "default": {},
           "description": "Only the read-only transport's Accept header may be supplied.",
           "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
             "enum": [
               "Accept"
             ]
@@ -206,6 +207,7 @@
           },
           "description": "Exact response codes and an optional default for successful responses.",
           "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
             "pattern": "^(2[0-9]{2}|404|410|default)$"
           },
           "type": "object"

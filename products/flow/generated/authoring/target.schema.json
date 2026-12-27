@@ -10,7 +10,8 @@
         "render-document",
         "store-document",
         "grant-document-access",
-        "send-message"
+        "send-message",
+        "call-external"
       ],
       "type": "string"
     },
