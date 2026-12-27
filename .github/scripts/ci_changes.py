@@ -330,6 +330,8 @@ CI_BINARIES = (
     "documents", "documentsctl", "scheduling", "schedulingctl",
 )
 CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment", "service_previews")
+# The journey-binaries job follows the same rule for the jobs that run its build.
+JOURNEY_BINARY_CONSUMERS: tuple[str, ...] = ("acceptance_journeys", "casework_tutorial")
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -2821,6 +2823,9 @@ def classify(
     }
     outputs["ci_binaries"] = full_sweep or any(
         outputs[consumer] for consumer in CI_BINARY_CONSUMERS
+    )
+    outputs["journey_binaries"] = any(
+        outputs[consumer] for consumer in JOURNEY_BINARY_CONSUMERS
     )
     return outputs
 

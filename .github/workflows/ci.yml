@@ -83,6 +83,7 @@ env:
     acceptance_journeys
     identifiers
     ci_binaries
+    journey_binaries
     reference_host_smoke
     chart_cluster
   CARGO_TERM_COLOR: always
@@ -168,6 +169,7 @@ jobs:
       acceptance_journeys: ${{ steps.filter.outputs.acceptance_journeys }}
       identifiers: ${{ steps.filter.outputs.identifiers }}
       ci_binaries: ${{ steps.filter.outputs.ci_binaries }}
+      journey_binaries: ${{ steps.filter.outputs.journey_binaries }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4506,7 +4508,7 @@ jobs:
     # ci-binaries job selects other packages, so its features can differ.
     name: Journey binaries
     needs: changes
-    if: needs.changes.outputs.acceptance_journeys == 'true' || needs.changes.outputs.casework_tutorial == 'true'
+    if: needs.changes.outputs.journey_binaries == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -6110,7 +6112,7 @@ jobs:
               "casework-tutorial": "casework_tutorial",
               "casework-development": "casework_tutorial",
               "breg-evidence-composition": "breg_evidence_composition",
-              "journey-binaries": "acceptance_journeys",
+              "journey-binaries": "journey_binaries",
               "acceptance-journeys": "acceptance_journeys",
               "adapter-openbao": "adapter_openbao",
               "session-gateway": "session_gateway",
