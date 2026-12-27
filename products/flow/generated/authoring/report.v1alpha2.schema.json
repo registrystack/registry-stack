@@ -597,8 +597,7 @@
         }
       },
       "required": [
-        "required",
-        "permittedDeadlineSeconds"
+        "required"
       ],
       "type": "object"
     },
@@ -752,7 +751,55 @@
           "$ref": "#/$defs/Service"
         },
         "blocker": {
-          "$ref": "#/$defs/Diagnostic"
+          "additionalProperties": false,
+          "description": "One problem, in the shape every checking command reports (CFG-DIAG-1).\n\nMessages name keys, paths, accepted values, bounds, and the expected\nenvelope without repeating rejected scalar values (CFG-SEC-3). Warning\nacceptance metadata separately identifies the resource and carries the\nproject's deliberately authored reason.",
+          "properties": {
+            "acceptedReason": {
+              "description": "The project's reason for accepting this advisory warning.",
+              "type": "string"
+            },
+            "artifact": {
+              "description": "The document's `kind`, or the expected kind when the document's own is\nabsent or wrong and the reader expected exactly one.",
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "path": {
+              "description": "RFC 6901 JSON pointer into the document as written; `\"\"` is the root.",
+              "type": "string"
+            },
+            "related": {
+              "items": {
+                "$ref": "#/$defs/Related"
+              },
+              "type": "array"
+            },
+            "scope": {
+              "$ref": "#/$defs/CheckScope",
+              "description": "Project-relative identity copied into a check acceptance."
+            },
+            "severity": {
+              "$ref": "#/$defs/Severity"
+            },
+            "source": {
+              "$ref": "#/$defs/Source"
+            },
+            "suggestedAction": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "severity",
+            "code",
+            "path",
+            "message",
+            "suggestedAction"
+          ],
+          "type": "object"
         },
         "companionEdits": {
           "items": {
@@ -849,11 +896,6 @@
         "fragments",
         "companionEdits",
         "questions",
-        "inputs",
-        "outputs",
-        "roles",
-        "machineRoles",
-        "routes",
         "complete"
       ],
       "type": "object"
@@ -1385,6 +1427,9 @@
         "recipient": {
           "$ref": "#/$defs/LocalId"
         },
+        "requiresInitiator": {
+          "type": "boolean"
+        },
         "verifiedInitiator": {
           "type": "boolean"
         }
@@ -1395,6 +1440,7 @@
         "purpose",
         "effects",
         "disclosures",
+        "requiresInitiator",
         "verifiedInitiator"
       ],
       "type": "object"
@@ -2230,9 +2276,7 @@
       "required": [
         "name",
         "type",
-        "optional",
-        "on",
-        "choices"
+        "optional"
       ],
       "type": "object"
     },

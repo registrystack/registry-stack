@@ -114,8 +114,16 @@ fn exercise(project: &Path, report: &Value, seen: &mut BTreeSet<String>) {
         assert!(project.join(row["source"].as_str().unwrap()).is_file());
     }
     for (process, definition) in plan["processes"].as_object().unwrap() {
-        let file = project.join(definition["definition"]["file"].as_str().unwrap());
-        let mut bpmn = fs::read_to_string(&file).unwrap();
+        let origin = definition["definition"]["file"].as_str().unwrap();
+        let package = origin.split_once('#');
+        let mut bpmn = if let Some((archive, inside)) = package {
+            read(&project.join(archive))["sources"][inside]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            fs::read_to_string(project.join(origin)).unwrap()
+        };
         for (id, step) in definition["steps"].as_object().unwrap() {
             assert_eq!(guide["processes"][process][id], step["outgoing"]);
             let reference = &step["reference"];
@@ -163,7 +171,15 @@ fn exercise(project: &Path, report: &Value, seen: &mut BTreeSet<String>) {
                         apply_selection(&mut bpmn, id, "decision", named);
                         &plan["decisions"][reference.as_str().unwrap()]["file"]
                     };
-                    assert_eq!(&named["source"], file);
+                    if let Some((archive, inside)) = file.as_str().unwrap().split_once('#') {
+                        let pin = &plan["composition"]["imports"][reference.as_str().unwrap()];
+                        assert_eq!(named["source"], archive);
+                        assert_eq!(pin["file"], archive);
+                        assert_eq!(named["digest"], pin["digest"]);
+                        assert!(read(&project.join(archive))["sources"][inside].is_string());
+                    } else {
+                        assert_eq!(&named["source"], file);
+                    }
                     kind
                 }
                 "local" if step["local"].get("prepare").is_some() => "prepare",
@@ -175,7 +191,20 @@ fn exercise(project: &Path, report: &Value, seen: &mut BTreeSet<String>) {
             };
             assert!(choices.iter().any(|r| r["kind"] == local), "{local}");
         }
-        fs::write(file, bpmn).unwrap();
+        if let Some((archive, inside)) = package {
+            // Keep the approved pin byte-identical. The supplier itself goes
+            // through the independent native edit below as a standalone project.
+            assert_eq!(
+                bpmn.split_whitespace().collect::<String>(),
+                read(&project.join(archive))["sources"][inside]
+                    .as_str()
+                    .unwrap()
+                    .split_whitespace()
+                    .collect::<String>()
+            );
+        } else {
+            fs::write(project.join(origin), bpmn).unwrap();
+        }
     }
     assert!(
         untried.is_empty(),
