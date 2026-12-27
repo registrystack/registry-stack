@@ -2,9 +2,13 @@ use registry_rstack::store::GenerationStore;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::{copy_executable, write_executable};
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -17,8 +21,7 @@ fn scratch() -> tempfile::TempDir {
 }
 
 fn executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, body, 0o755);
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -127,7 +130,7 @@ impl ManagedInstall {
         ] {
             let destination = staged.path().join(binary);
             fs::create_dir_all(destination.parent().unwrap()).unwrap();
-            fs::copy(current.path().join(binary), destination).unwrap();
+            copy_executable(current.path().join(binary), destination);
         }
         for metadata in ["manifest.json", "selection.json"] {
             let contents = fs::read_to_string(current.path().join(metadata)).unwrap();

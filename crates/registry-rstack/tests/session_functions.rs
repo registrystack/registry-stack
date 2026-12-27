@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::process::{Command, Output};
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+
 #[path = "fixtures/public_functions.rs"]
 mod public_functions;
 

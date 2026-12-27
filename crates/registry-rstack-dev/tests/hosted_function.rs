@@ -13,6 +13,10 @@ use clap::Parser;
 use registry_platform_config::service_compiler::postgres_names;
 use serde_json::{json, Value};
 
+#[path = "../../registry-rstack/tests/fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
+
 #[derive(Parser)]
 struct Host {
     #[command(flatten)]
@@ -535,7 +539,7 @@ fn public_breg_identity_requires_the_selected_project_and_revision() {
         "explanation": explanation,
     });
     let tool = root.join("bregctl");
-    fs::write(
+    write_executable(
         &tool,
         format!(
             "#!/usr/bin/env bash\nset -euo pipefail\n\
@@ -543,9 +547,8 @@ fn public_breg_identity_requires_the_selected_project_and_revision() {
              [[ \"$5\" == \"$(dirname \"$0\")/registry\" && \"$6\" == --production ]]\n\
              printf '%s\\n' '{report}'\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     for (name, selected, revision) in [
         ("checked", &project, "fixture-revision"),
         ("different-project", &other_project, "fixture-revision"),

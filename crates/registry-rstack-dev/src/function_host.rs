@@ -541,7 +541,9 @@ mod preview_lookup_tests {
         symlink("worker.lock", broken.join("worker.lock")).unwrap();
         crate::private_directory(&healthy).unwrap();
         let lock = fs::File::create(healthy.join("worker.lock")).unwrap();
-        crate::flock(&lock, crate::FlockOperation::NonBlockingLockExclusive).unwrap();
+        let _lock = crate::locks::FileLock::try_exclusive(lock)
+            .unwrap()
+            .unwrap();
 
         let snapshot = serde_json::json!({
             "run_id": id, "project": project, "ttl_seconds": 60,

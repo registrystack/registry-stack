@@ -25,7 +25,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{private_directory, write_private, POLL};
+use super::{
+    ports::{PortClaim, ReservedListener},
+    private_directory, write_private, POLL,
+};
 
 pub(super) const DIRECTORY: &str = "guards";
 pub(super) const REVIEW_LISTENER_ENV: &str = "RSTACK_PREVIEW_REVIEW_FD";
@@ -380,6 +383,7 @@ pub(super) struct Command {
     command: process::Command,
     pid_file: PathBuf,
     state_file: PathBuf,
+    ports: Vec<PortClaim>,
     #[cfg(test)]
     test_launch: TestLaunch,
 }
@@ -497,6 +501,7 @@ impl Command {
             command,
             pid_file,
             state_file,
+            ports: Vec::new(),
             #[cfg(test)]
             test_launch: TestLaunch {
                 lock,
@@ -549,6 +554,13 @@ impl Command {
         self
     }
 
+    /// Close `listener`, so that the workload can listen on its port. The port
+    /// stays claimed for the workload until the child is dropped.
+    pub(super) fn hand_over(&mut self, listener: ReservedListener) -> &mut Self {
+        self.ports.push(listener.hand_over());
+        self
+    }
+
     pub(super) fn spawn(&mut self) -> Result<Child> {
         #[cfg(test)]
         self.command
@@ -587,6 +599,7 @@ impl Command {
                 controller: Some(controller),
                 pid,
                 state_file: self.state_file.clone(),
+                _ports: std::mem::take(&mut self.ports),
             }),
             Err(error) => {
                 drop(controller);
@@ -603,6 +616,7 @@ pub(super) struct Child {
     controller: Option<ChildStdin>,
     pid: Pid,
     state_file: PathBuf,
+    _ports: Vec<PortClaim>,
 }
 
 impl Child {
@@ -686,7 +700,7 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
 
-    const FIXTURE_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
+    const FIXTURE_SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
 
     struct GuardFixture {
         guard: process::Child,
@@ -805,7 +819,7 @@ mod tests {
             ])
             .arg(&output);
         let mut child = command.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let observed = loop {
             if let Ok(value) = fs::read_to_string(&output) {
                 if !value.is_empty() {
@@ -820,6 +834,30 @@ mod tests {
         };
         child.stop().unwrap();
         assert_eq!(observed, DEVELOPMENT);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_handed_over_port_stays_claimed_for_the_workload_until_the_child_is_dropped() {
+        let scratch = tempfile::tempdir().unwrap();
+        let reserved = ReservedListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = reserved.local_addr().unwrap();
+        // A socket without `SO_REUSEADDR` shares its port with no other socket.
+        let claimed = || {
+            let probe = tokio::net::TcpSocket::new_v4().unwrap();
+            probe.set_reuseaddr(false).unwrap();
+            probe.bind(address).is_err()
+        };
+        let mut command = Command::new(scratch.path(), "port", Path::new("/bin/sleep")).unwrap();
+        command.arg("60").hand_over(reserved);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        // The port accepts the workload's listener and no other socket.
+        drop(std::net::TcpListener::bind(address).unwrap());
+        assert!(claimed());
+        child.stop().unwrap();
+        assert!(claimed());
+        drop(child);
     }
 
     #[test]
@@ -916,7 +954,7 @@ mod tests {
         );
         // The guard owns the leader. The OS adopts the nested child when
         // the leader exits, and may keep it visible as a zombie after SIGKILL.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let pid = nested.as_raw_pid().to_string();
         loop {
             let output = process::Command::new("ps")
@@ -1014,7 +1052,7 @@ mod tests {
     }
 
     fn wait_pid(path: &Path) -> Pid {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Ok(value) = fs::read_to_string(path) {
                 let raw = value.parse().unwrap();

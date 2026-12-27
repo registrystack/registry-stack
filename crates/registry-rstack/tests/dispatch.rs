@@ -2,9 +2,12 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -30,8 +33,7 @@ fn write_release_launcher(path: &Path) {
     let script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${{1:-}}\" == --version ]]; then printf 'rstack {CURRENT_VERSION}\\n'; exit 0; fi\n# macOS drops DYLD_* across this system-shell hop. A build that unifies rstack with the product tools (the workspace test run) links the AWS-LC FIPS library, so restore the directory the build preparation exports under another name.\nif [[ -n \"${{REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}}\" ]]; then export DYLD_FALLBACK_LIBRARY_PATH=\"$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH\"; fi\nexec '{executable}' \"$@\"\n"
     );
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, script, 0o755);
 }
 
 fn fixture(directory: &Path, product: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -43,7 +45,7 @@ fn fixture(directory: &Path, product: &str) -> (PathBuf, PathBuf, PathBuf) {
     let tool_name = format!("{product}ctl-{release}-{platform}{suffix}");
     let launcher = directory.join(&launcher_name);
     let tool = directory.join(&tool_name);
-    let script = format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${{1:-}}\" == '--version' ]]; then printf '{product}ctl {CURRENT_VERSION}\\n'; exit 0; fi\nif [[ \"${{1:-}}\" == 'hold' ]]; then printf 'ready\\n'; sleep 5; exit 0; fi\nprintf 'generation:%s\\n' \"${{RSTACK_GENERATION_DIR:-}}\"\nprintf 'release:%s\\n' \"${{RSTACK_RELEASE_TAG:-}}\"\nprintf 'selected-evidencectl:%s\\n' \"${{RSTACK_EVIDENCECTL_BIN:-}}\"\nprintf 'selected-bregctl:%s\\n' \"${{RSTACK_BREGCTL_BIN:-}}\"\nprintf 'cwd:%s\\n' \"$PWD\"\nprintf 'arg:%s\\n' \"$@\"\nexit 7\n");
+    let script = format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${{1:-}}\" == '--version' ]]; then printf '{product}ctl {CURRENT_VERSION}\\n'; exit 0; fi\nif [[ \"${{1:-}}\" == 'hold' ]]; then printf 'ready\\n'; cat > /dev/null; exit 0; fi\nprintf 'generation:%s\\n' \"${{RSTACK_GENERATION_DIR:-}}\"\nprintf 'release:%s\\n' \"${{RSTACK_RELEASE_TAG:-}}\"\nprintf 'selected-evidencectl:%s\\n' \"${{RSTACK_EVIDENCECTL_BIN:-}}\"\nprintf 'selected-bregctl:%s\\n' \"${{RSTACK_BREGCTL_BIN:-}}\"\nprintf 'cwd:%s\\n' \"$PWD\"\nprintf 'arg:%s\\n' \"$@\"\nexit 7\n");
     if archived {
         let launcher_binary = format!("rstack-{release}-macos-arm64");
         let tool_binary = format!("{product}ctl-{release}-macos-arm64");
@@ -55,8 +57,7 @@ fn fixture(directory: &Path, product: &str) -> (PathBuf, PathBuf, PathBuf) {
             fs::create_dir(&contents).unwrap();
             let target = contents.join(binary);
             if let Some(bytes) = executable {
-                fs::write(&target, bytes).unwrap();
-                fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+                write_executable(&target, bytes, 0o755);
             } else {
                 write_release_launcher(&target);
             }
@@ -78,8 +79,7 @@ fn fixture(directory: &Path, product: &str) -> (PathBuf, PathBuf, PathBuf) {
         }
     } else {
         write_release_launcher(&launcher);
-        fs::write(&tool, script.as_bytes()).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&tool, script.as_bytes(), 0o755);
     }
     let launcher_bytes = fs::read(&launcher).unwrap();
     let tool_bytes = fs::read(&tool).unwrap();
@@ -379,6 +379,8 @@ fn old_invocation_keeps_its_generation_while_new_one_activates() {
         .arg("--bin-dir")
         .arg(&bin)
         .args(["evidence", "hold"])
+        // The tool runs until this input ends.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -419,6 +421,7 @@ fn old_invocation_keeps_its_generation_while_new_one_activates() {
         Some(registry_rstack::store::PreserveReason::InUse)
     );
     drop(mutation);
+    drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let report = store.lock_mutation().unwrap().cleanup().unwrap();
     assert!(report.removed.contains(&old_name));

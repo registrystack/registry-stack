@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::fs;
 use std::process::Command;
-use std::{fs, os::unix::fs::PermissionsExt};
+
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
 
 fn assert_answer_guidance(help: &str) {
     assert!(help.contains("prints only unencoded answers up to 4 MiB"));
@@ -40,12 +44,11 @@ fn help_explains_answer_limits_and_how_redirect_locations_are_printed() {
 fn missing_caller_file_names_the_flag_and_environment_variable() {
     let scratch = tempfile::tempdir().unwrap();
     let host = scratch.path().join("bregctl");
-    fs::write(
+    write_executable(
         &host,
         "#!/usr/bin/env bash\nprintf 'error: unrecognized subcommand\\n' >&2\nexit 2\n",
-    )
-    .unwrap();
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
         .arg("--install-root")
         .arg(scratch.path().join("no-installation"))
@@ -88,12 +91,11 @@ fn callerless_function_keeps_invalid_dev_state_errors() {
     let host = scratch.path().join("bregctl");
     // When a matching development host is available the public launcher must
     // preserve the host diagnostic and its operational exit.
-    fs::write(
+    write_executable(
         &host,
         "#!/usr/bin/env bash\nprintf 'cannot inspect development state: expected an absolute path\\n' >&2\nexit 3\n",
-    )
-    .unwrap();
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
         .arg("--install-root")
         .arg(scratch.path().join("no-installation"))
@@ -113,7 +115,7 @@ fn callerless_function_keeps_invalid_dev_state_errors() {
 fn callerless_requests_allow_the_host_to_find_a_preview_and_forward_the_role() {
     let scratch = tempfile::tempdir().unwrap();
     let host = scratch.path().join("bregctl");
-    fs::write(
+    write_executable(
         &host,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -125,9 +127,8 @@ fi
 [[ "$3" == --method && "$4" == POST && "$5" == -- && "$6" == draft-notice ]]
 printf '%s' '{"answer":"preview"}'
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     for args in [vec![], vec!["--as", "scheduler"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
             .arg("--install-root")
@@ -147,7 +148,7 @@ printf '%s' '{"answer":"preview"}'
 fn launcher_forwards_the_function_request_and_preserves_the_host_exit() {
     let scratch = tempfile::tempdir().unwrap();
     let host = scratch.path().join("bregctl");
-    fs::write(
+    write_executable(
         &host,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -162,9 +163,8 @@ set -euo pipefail
 printf '%s' '{"answer":"ready"}'
 exit "$TEST_HOST_EXIT"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     for code in [0, 1, 3] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
         command

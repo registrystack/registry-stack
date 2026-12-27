@@ -119,7 +119,7 @@ fn serve_jwks(mut stream: TcpStream, body: &[u8]) {
 /// The listener stays reserved while the run generates its connection tokens.
 pub(super) struct ReservedSourceMock {
     connection: LocalId,
-    listener: TcpListener,
+    listener: ReservedListener,
     token_file: Option<PathBuf>,
 }
 
@@ -422,7 +422,7 @@ impl ProductRunner<'_> {
                 &format!("/sourceMocks/{connection}"),
             )?
             .map(|reference| secrets.join(reference.name()));
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            let listener = ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .context("reserve a loopback listener for the source mock")
                 .map_err(operational)?;
             let origin = format!("http://{}", listener.local_addr()?);

@@ -9,6 +9,10 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+use executable::write_executable;
+
 const TEST_RELEASE: &str = "v9.8.7";
 const BUNDLE: &str = "registry-stack-v9.8.7-SHA256SUMS.sigstore.json";
 
@@ -131,11 +135,12 @@ fn an_installation_from_the_network_needs_the_bundle() {
     let fixture = InstallerFixture::new();
     // Serves the asset directory in the place of the release page.
     write_executable(
-        &fixture.tools.join("curl"),
-        &format!(
+        fixture.tools.join("curl"),
+        format!(
             "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = --output ] && out=$2; shift; done\n[ -f '{assets}'/\"${{1##*/}}\" ] || exit 22\ncp '{assets}'/\"${{1##*/}}\" \"$out\"\n",
-            assets = fixture.assets.display()
+            assets = fixture.assets.display(),
         ),
+        0o755,
     );
 
     let missing = fixture.network_command().output().unwrap();
@@ -160,11 +165,12 @@ fn a_release_whose_rstack_does_not_check_is_refused_before_any_download() {
     let fixture = InstallerFixture::new();
     let downloads = fixture.tools.join("downloads");
     write_executable(
-        &fixture.tools.join("curl"),
-        &format!(
+        fixture.tools.join("curl"),
+        format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 22\n",
             downloads.display()
         ),
+        0o755,
     );
 
     for release in ["v0.62.0", "v0.62.99", "v0.9.0"] {
@@ -261,16 +267,18 @@ impl InstallerFixture {
         fs::create_dir_all(&archive_root).unwrap();
 
         write_executable(
-            &tools.join("uname"),
+            tools.join("uname"),
             "#!/bin/sh\ncase \"$1\" in -s) printf 'Darwin\\n' ;; -m) printf 'arm64\\n' ;; *) exit 1 ;; esac\n",
+            0o755,
         );
         write_executable(
-            &tools.join("shasum"),
-            &format!(
+            tools.join("shasum"),
+            format!(
                 "#!/bin/sh\ncase \"$3\" in *release-manifest.json) printf '{}  %s\\n' \"$3\" ;; *rstack-{TEST_RELEASE}-macos-arm64.tar.gz) printf '{}  %s\\n' \"$3\" ;; *) exit 1 ;; esac\n",
                 "a".repeat(64),
                 "b".repeat(64),
             ),
+            0o755,
         );
 
         let launcher_name = format!("rstack-{TEST_RELEASE}-macos-arm64");
@@ -278,6 +286,7 @@ impl InstallerFixture {
         write_executable(
             &launcher,
             "#!/bin/sh\nif [ \"${1:-}\" = --version ]; then printf 'rstack 9.8.7\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"${RSTACK_TEST_ARGUMENTS:?}\"\n",
+            0o755,
         );
         let notices = archive_root.join("THIRD_PARTY_NOTICES");
         fs::write(&notices, "test notices\n").unwrap();
@@ -392,11 +401,4 @@ fn installer_path() -> PathBuf {
         return path.into();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh")
-}
-
-fn write_executable(path: &Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
 }

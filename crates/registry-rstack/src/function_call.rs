@@ -189,8 +189,10 @@ fn development_run_is_live() -> Result<bool, CliFailure> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(inspect(error)),
         };
-        match lock.try_lock() {
-            Ok(()) => {}
+        // A probe shares the lock with other probes, so that only a running
+        // worker looks like one.
+        match lock.try_lock_shared() {
+            Ok(()) => lock.unlock().map_err(inspect)?,
             Err(TryLockError::WouldBlock) => return Ok(true),
             Err(TryLockError::Error(error)) => return Err(inspect(error)),
         }

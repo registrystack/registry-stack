@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::executable::write_executable;
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub(super) fn breg_access(client: &str) -> Value {
@@ -34,12 +34,11 @@ pub(super) fn breg_access(client: &str) -> Value {
 
 pub(super) fn write_breg_tool(root: &Path, access: &Value) {
     let path = root.join("bregctl");
-    fs::write(
+    write_executable(
         &path,
         "#!/usr/bin/env bash\nset -euo pipefail\n[[ $# == 5 && $1 == --format && $2 == json && $3 == explain && $4 == access ]]\ncat \"${0%/*}/breg-report.json\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     fs::write(
         root.join("breg-report.json"),
         json!({

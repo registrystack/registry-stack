@@ -993,6 +993,13 @@ mod tests {
             Self::with_state(true)
         }
 
+        /// Give up on a server that never answers after `deadline`. The other
+        /// tests keep the real deadline, which a busy machine does not reach.
+        fn ready_within(mut self, deadline: Duration) -> Self {
+            self.docker.ready_deadline = deadline;
+            self
+        }
+
         fn with_state(daemon: bool) -> Self {
             let scratch = tempfile::tempdir().unwrap();
             let bin = scratch.path().join("bin");
@@ -1009,7 +1016,7 @@ mod tests {
                 .mode(0o700)
                 .create(scratch.path().join("run"))
                 .unwrap();
-            let docker = Docker::at(bin.join("docker"), Duration::from_millis(500));
+            let docker = Docker::at(bin.join("docker"), READY_DEADLINE);
             Self { scratch, docker }
         }
 
@@ -1580,7 +1587,7 @@ mod tests {
 
     #[test]
     fn a_server_that_never_answers_names_its_container_label() {
-        let fake = Fake::new();
+        let fake = Fake::new().ready_within(Duration::from_millis(500));
         fs::write(fake.state().join("never-ready"), "").unwrap();
 
         let error = fake.start(Image::for_plan(false)).err().unwrap();

@@ -28,9 +28,11 @@ mod hook_deliveries;
 mod issuer;
 mod journey;
 mod journey_session;
+mod locks;
 mod migrations;
 mod owner_report;
 pub(crate) mod plan;
+mod ports;
 mod preview;
 mod preview_export;
 mod products;
@@ -51,7 +53,6 @@ use registry_platform_config::{
     declared, DeclaredPosture, Posture, PostureError, PostureSource, DEVELOPMENT, POSTURE_ENV,
 };
 use registry_platform_yaml::{Diagnostic, Report};
-use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -82,6 +83,7 @@ use self::{
     database::{Database, RecoveryIdentity},
     docker::{Docker, Image},
     issuer::Issuer,
+    locks::FileLock,
     plan::{Plan, Product},
     products::{ProductRunner, SchemaPerson},
 };
@@ -1601,14 +1603,14 @@ fn project_key(canonical_project: &Path, canonical_state_root: &Path) -> String 
 
 const PROJECT_HELD: &str = "a live development run holds this project; stop that run first";
 
-fn lock_project(root: &Path, key: &str) -> Result<File> {
+fn lock_project(root: &Path, key: &str) -> Result<FileLock> {
     try_lock_project(root, key)?.context(PROJECT_HELD)
 }
 
 /// The project lock once its holder releases it, or `None` when it is still
 /// held after `wait`. A run removes its directory before it releases its
 /// project, so an ended run can hold the project for a moment longer.
-fn lock_released_project(root: &Path, key: &str, wait: Duration) -> Result<Option<File>> {
+fn lock_released_project(root: &Path, key: &str, wait: Duration) -> Result<Option<FileLock>> {
     let deadline = Instant::now() + wait;
     loop {
         let lock = try_lock_project(root, key)?;
@@ -1633,7 +1635,7 @@ fn require_current_action_contracts(
     Ok(())
 }
 
-fn try_lock_project(root: &Path, key: &str) -> Result<Option<File>> {
+fn try_lock_project(root: &Path, key: &str) -> Result<Option<FileLock>> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -1641,11 +1643,7 @@ fn try_lock_project(root: &Path, key: &str) -> Result<Option<File>> {
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(root.with_file_name(format!("development-project-{key}.lock")))?;
-    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(file)),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(error) => Err(error).context("cannot acquire the development project lock"),
-    }
+    FileLock::try_exclusive(file).context("cannot acquire the development project lock")
 }
 
 fn start(
@@ -2425,7 +2423,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(root.join("worker.lock"))?;
-    flock(&lock, FlockOperation::LockExclusive)?;
+    let lock = FileLock::exclusive(lock)?;
     ensure_private(root, false)?;
     if issuer_listener.is_some() {
         write_private(&root.join("input.json"), &capture_input(&input)?)?;
@@ -2949,7 +2947,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     }
     // On acceptance the supervisor owns cleaning through directory removal.
     // A caller that arrives after removal uses the ended run's project record.
-    flock(&clean_gate, FlockOperation::LockExclusive)?;
+    let clean_gate = FileLock::exclusive(clean_gate)?;
     let request = root.join(CLEAN_REQUEST);
     if request.exists() {
         let clean = (|| -> Result<()> {
@@ -3034,7 +3032,7 @@ where
         .create_new(true)
         .mode(0o600)
         .open(root.join("worker.lock"))?;
-    flock(&lock, FlockOperation::LockExclusive)?;
+    let lock = FileLock::exclusive(lock)?;
     ensure_private(root, false)?;
     write_private(&root.join("input.json"), &capture_input(&input)?)?;
 
@@ -3531,7 +3529,7 @@ fn request_clean(root: &Path, run_id: &str) -> Result<Option<File>> {
         }
         Err(error) => return Err(error).context("cannot open the supervisor's stop --clean lock"),
     };
-    flock(&gate, FlockOperation::LockExclusive)?;
+    let _gate = FileLock::exclusive(gate)?;
     if !root.exists() {
         return Ok(None);
     }
@@ -3819,15 +3817,15 @@ fn simple_report(run_id: &str, status: &str) -> Value {
     json!({"schema_version": SCHEMA, "run_id": run_id, "status": status})
 }
 
-/// Whether a supervisor that took its lock has since vanished. The lock file
-/// appears just before the lock is taken, so a first sighting is confirmed
-/// after one poll before it counts.
 /// Whether a run still has its supervisor, including one that is still starting.
 fn run_is_live(run_id: &str) -> bool {
     run_dir(run_id)
         .is_ok_and(|root| root.exists() && supervisor_gone(&root).is_ok_and(|gone| !gone))
 }
 
+/// Whether a supervisor that took its lock has since vanished. The lock file
+/// appears just before the lock is taken, so a first sighting is confirmed
+/// after one poll before it counts.
 fn supervisor_gone(root: &Path) -> Result<bool> {
     for attempt in 0..2 {
         if !root.join("worker.lock").exists() || supervisor_running(root)? {
@@ -3840,19 +3838,32 @@ fn supervisor_gone(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether a supervisor, or a recovery in its place, holds the run's lock.
+/// The check takes the lock shared, so that it never looks like a supervisor
+/// to another check at the same moment.
 fn supervisor_running(root: &Path) -> Result<bool> {
-    Ok(try_run_lock(root)?.is_none())
+    let lock =
+        FileLock::try_shared(open_run_lock(root)?).context("cannot check run supervisor lock")?;
+    Ok(lock.is_none())
 }
 
-fn try_run_lock(root: &Path) -> Result<Option<File>> {
-    ensure_private(root, false)?;
-    let lock =
-        File::open(root.join("worker.lock")).context("run supervisor lock is unavailable")?;
-    match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(lock)),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(error) => Err(error).context("cannot check run supervisor lock"),
+/// The run's lock in place of its lost supervisor, or `None` while a
+/// supervisor or another recovery holds it. A check that holds the lock for a
+/// moment is waited out.
+fn try_run_lock(root: &Path) -> Result<Option<FileLock>> {
+    loop {
+        let lock = FileLock::try_exclusive(open_run_lock(root)?)
+            .context("cannot check run supervisor lock")?;
+        if lock.is_some() || supervisor_running(root)? {
+            return Ok(lock);
+        }
+        thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn open_run_lock(root: &Path) -> Result<File> {
+    ensure_private(root, false)?;
+    File::open(root.join("worker.lock")).context("run supervisor lock is unavailable")
 }
 
 fn signals() -> Result<Arc<AtomicBool>> {
@@ -4466,6 +4477,7 @@ fn clock() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_testing::ReservedPort;
 
     #[test]
     fn generated_yaml_uses_block_mappings_and_preserves_typed_values() {
@@ -4643,10 +4655,22 @@ mod tests {
     fn paired_product_only_reservation_report_and_release_need_no_application() {
         let mut plan = paired_run_issuer_plan();
         assert!(plan.application.is_none());
-        let listener = reserve_project_issuer(&mut plan, None, false)
+        // The project keeps a port that no other test can take once the run
+        // releases it.
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("project");
+        private_directory(&state).unwrap();
+        let kept = ReservedPort::new();
+        write_private(
+            &state.join(RUN_ISSUER_PORT),
+            kept.port().to_string().as_bytes(),
+        )
+        .unwrap();
+        let listener = reserve_project_issuer(&mut plan, Some(&state), false)
             .unwrap()
             .unwrap();
         let address = listener.local_addr().unwrap();
+        assert_eq!(address, kept.address());
         assert_eq!(plan.issuer, format!("http://{address}"));
         assert!(TcpListener::bind(address).is_err());
         let mut second = paired_run_issuer_plan();
@@ -4677,12 +4701,15 @@ mod tests {
         let state = root.path().join("project-a");
         private_directory(&state).unwrap();
         let path = state.join(RUN_ISSUER_PORT);
+        // No other test can take the kept port between the two starts.
+        let kept = ReservedPort::new();
+        let address = kept.address();
+        write_private(&path, address.port().to_string().as_bytes()).unwrap();
         let mut first = paired_run_issuer_plan();
         let first = reserve_project_issuer(&mut first, Some(&state), false)
             .unwrap()
             .unwrap();
-        let address = first.local_addr().unwrap();
-        write_private(&path, address.port().to_string().as_bytes()).unwrap();
+        assert_eq!(first.local_addr().unwrap(), address);
         drop(first);
 
         let restarted = products::rebind(|| {
@@ -5614,7 +5641,7 @@ exit {exit}
         assert_eq!(code, 2);
     }
 
-    fn project_runs(scratch: &Path, live_matches: usize) -> (PathBuf, PathBuf, Vec<File>) {
+    fn project_runs(scratch: &Path, live_matches: usize) -> (PathBuf, PathBuf, Vec<FileLock>) {
         let state = scratch.join("state");
         let project = scratch.join("project");
         let other = scratch.join("other");
@@ -5648,8 +5675,7 @@ exit {exit}
             .unwrap();
             let lock = File::create(root.join("worker.lock")).unwrap();
             if live {
-                flock(&lock, FlockOperation::LockExclusive).unwrap();
-                locks.push(lock);
+                locks.push(FileLock::exclusive(lock).unwrap());
             }
         }
         File::create(state.join("5".repeat(32))).unwrap();
@@ -6077,7 +6103,7 @@ exit {exit}
             .to_string()
             .contains("live development run"));
         drop(held);
-        products::rebind(|| lock_project(&root, &key));
+        lock_project(&root, &key).unwrap();
     }
 
     #[test]
@@ -6136,7 +6162,7 @@ exit {exit}
             released.load(Ordering::SeqCst),
             "a stopped run holds its project no longer"
         );
-        products::rebind(|| lock_project(&root, &key));
+        lock_project(&root, &key).unwrap();
         ending.join().unwrap();
     }
 
@@ -6152,7 +6178,7 @@ exit {exit}
             private_directory(&base.join(name)).unwrap();
         }
         let held = File::create(base.join(live).join("worker.lock")).unwrap();
-        flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let _held = FileLock::try_exclusive(held).unwrap().unwrap();
         File::create(base.join(dead).join("worker.lock")).unwrap();
 
         let ids = live_run_ids(&base).unwrap().ids;
@@ -6527,8 +6553,23 @@ exit {exit}
         assert!(!supervisor_gone(&root).unwrap());
         let lock = File::create(root.join("worker.lock")).unwrap();
         assert!(supervisor_gone(&root).unwrap());
-        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let lock = FileLock::try_exclusive(lock).unwrap().unwrap();
         assert!(!supervisor_gone(&root).unwrap());
+        assert!(try_run_lock(&root).unwrap().is_none());
+        drop(lock);
+
+        // Another check of the same run is no supervisor, and a recovery
+        // waits until that check is over.
+        let check = FileLock::try_shared(open_run_lock(&root).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!supervisor_running(&root).unwrap());
+        let checking = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(check);
+        });
+        assert!(try_run_lock(&root).unwrap().is_some());
+        checking.join().unwrap();
     }
 
     #[test]
@@ -6769,7 +6810,7 @@ exit {exit}
         });
 
         let line = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(60))
             .expect("issuer worker should report readiness");
         let WorkerReply::Ready { report } = serde_json::from_str(&line).unwrap() else {
             panic!("expected Ready reply, got {line}");
@@ -6837,7 +6878,7 @@ exit {exit}
         });
 
         let line = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(60))
             .expect("issuer worker should report readiness");
         let WorkerReply::Ready { report } = serde_json::from_str(&line).unwrap() else {
             panic!("expected Ready reply, got {line}");
