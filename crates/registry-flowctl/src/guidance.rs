@@ -183,7 +183,32 @@ fn field_limits(field: &Value) -> String {
     if field["constant"] == true {
         limits.push("literal allowed".to_owned());
     }
+    for (key, label) in [
+        ("minimum", "minimum"),
+        ("maximum", "maximum"),
+        ("scale", "decimal places"),
+    ] {
+        if let Some(bound) = field[key].as_i64() {
+            limits.push(format!("{label} {bound}"));
+        }
+    }
+    if let Some(bound) = field["minimumLength"].as_u64() {
+        limits.push(format!("minimum {bound} characters"));
+    }
+    for (flag, label) in [
+        ("publish", "publishable"),
+        ("allowEmpty", "empty allowed"),
+        (
+            "nonblankWithoutControls",
+            "nonblank without control characters",
+        ),
+    ] {
+        if field[flag] == true {
+            limits.push(label.to_owned());
+        }
+    }
     for (name, unit) in [
+        ("maximumBytes", "bytes"),
         ("maximumLength", "characters"),
         ("maximumUtf8Bytes", "UTF-8 bytes"),
         ("maximumItems", "items"),
@@ -203,6 +228,96 @@ fn field_limits(field: &Value) -> String {
     } else {
         format!(" · {}", limits.join(" · "))
     }
+}
+
+// Render only the export's logical references. Sibling obligations with
+// the same group must refer to the same occurrence, not merely equal data.
+fn origin(out: &mut impl Write, input: &str, rule: &Value) -> io::Result<()> {
+    let name = |k: &str| rule[k].as_str().unwrap_or_default();
+    let producer = if rule["start"] == true {
+        "start".into()
+    } else if let Some(decision) = rule["decision"].as_str() {
+        decision.to_owned()
+    } else {
+        format!("{}.{}", name("provider"), name("operation"))
+    };
+    write!(
+        out,
+        "    {input} ← {producer}.{} · same occurrence · {}",
+        name("field"),
+        name("group")
+    )?;
+    if let Some(trigger) = rule.get("trigger") {
+        let start = trigger
+            .get("event")
+            .or_else(|| trigger.get("request"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        write!(
+            out,
+            " · {}.{start} version {}",
+            trigger["provider"].as_str().unwrap_or_default(),
+            trigger["version"].as_str().unwrap_or_default()
+        )?;
+    }
+    for key in ["basis", "code"] {
+        if let Some(value) = rule[key].as_str() {
+            write!(out, " · {key} {value}")?;
+        }
+    }
+    // A group of settings is one choice. Do not mix the fields of two choices.
+    for (n, tuple) in std::iter::once(&rule["settings"])
+        .chain(rule["alternativeSettings"].as_array().into_iter().flatten())
+        .enumerate()
+    {
+        let fields = tuple
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| v.as_str().map(|value| format!("{k}={value}")))
+            .collect::<Vec<_>>();
+        if !fields.is_empty() {
+            write!(
+                out,
+                "{}{}",
+                if n == 0 { " · " } else { " or " },
+                fields.join(", ")
+            )?;
+        }
+    }
+    writeln!(out)?;
+    for (port, source) in rule["inputs"].as_object().into_iter().flatten() {
+        origin(out, &format!("{input}.{port}"), source)?;
+    }
+    Ok(())
+}
+
+fn show_requirements(out: &mut impl Write, op: &Value) -> io::Result<()> {
+    for (input, source) in op["origins"].as_object().into_iter().flatten() {
+        origin(out, input, source)?;
+    }
+    if let Some(initiator) = op.get("initiator") {
+        origin(out, "Initiator", initiator)?;
+    }
+    for private in op["requires"].as_array().into_iter().flatten() {
+        origin(out, "Private prerequisite", private)?;
+    }
+    if op["enforcesExpiry"] == true {
+        let required = if op["deadlineRequired"] == true {
+            "required"
+        } else {
+            "optional"
+        };
+        write!(
+            out,
+            "  The owner must confirm expiry. A timer is {required}."
+        )?;
+        if let Some(permitted) = op.get("permittedDeadlineSeconds") {
+            write!(out, " Permitted seconds {permitted}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> {
@@ -322,7 +437,8 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                         recovery["method"].as_str().unwrap_or_default(),recovery["maximumAttempts"],
                         if recovery["maximumAttempts"]==1 {""} else {"s"},
                         recovery["retryDelaySeconds"],recovery["windowSeconds"])?;
-                } else if choice["trigger"].is_null() {
+                    show_requirements(out, op)?;
+                } else {
                     writeln!(out, "  {}", text("description"))?;
                 }
                 for (port, shape) in [
