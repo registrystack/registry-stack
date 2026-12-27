@@ -268,10 +268,16 @@ fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> 
     }
     if let (Some(process), Some(id)) = (at["process"].as_str(), at["id"].as_str()) {
         let step = &body["plan"]["processes"][process]["steps"][id];
-        if let Some(reference) = step["reference"]
-            .as_str()
-            .filter(|s| !s.is_empty() && !s.starts_with("local."))
-        {
+        if let Some(reference) = step["reference"].as_str().filter(|reference| {
+            let choices = &body["authoring"];
+            ["starts", "activities"].iter().any(|group| {
+                choices[*group]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c["provider"].is_string() && c["reference"] == *reference)
+            })
+        }) {
             writeln!(out,"  From the project directory, run flow inspect . --at {process} {id} --scaffold {reference}")?;
         }
     }
