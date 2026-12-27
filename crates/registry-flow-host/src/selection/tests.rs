@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Use a checked renewal graph and actual occurrences. No hand-picked
+//! receipt role or alternate evaluator can supply the owner arguments.
+use super::*;
+use registry_flow_core::{load, load_sources, Frame, Intent, Occurrence, Stimulus};
+use serde_json::json;
+use uuid::Uuid;
+
+fn project() -> (Plan, Value) {
+    let source = load("../../products/flow/examples/renewal").unwrap();
+    let mut files = source.sources().clone();
+    let example: Value = serde_json::from_slice(&files["examples/success.json"]).unwrap();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let yaml = String::from_utf8(files.remove("flow.yaml").unwrap()).unwrap();
+    files.insert(
+        "flow.yaml".into(),
+        yaml.replace("v1alpha1", "v1alpha2")
+            .replace("capabilityVersion: 2\n", "")
+            .into_bytes(),
+    );
+    for bytes in files
+        .iter_mut()
+        .filter(|(k, _)| k.starts_with("contracts/providers/"))
+        .map(|(_, b)| b)
+    {
+        let mut v: Value = serde_json::from_slice(bytes).unwrap();
+        v["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+        v.as_object_mut().unwrap().remove("capabilityVersion");
+        for variants in v["operations"].as_object_mut().unwrap().values_mut() {
+            for op in variants.as_array_mut().unwrap() {
+                if op["activity"] != "read-record" {
+                    op["recovery"]["settlement"] = json!("by-key")
+                }
+                if op["activity"] == "request-decision" {
+                    op["recovery"]["reconciliationIntervalSeconds"] = json!(30)
+                }
+            }
+        }
+        *bytes = serde_json::to_vec(&v).unwrap();
+    }
+    (load_sources(files).unwrap().plan, example)
+}
+
+fn request(plan: &Plan, run: Uuid, intent: &Intent, proofs: Value) -> Invocation {
+    let mut protected = json!({"process":"renewal","procedure":intent.process,
+        "occurrence":intent.occurrence,"step":intent.call.step,"roles":intent.roles,"steps":proofs});
+    if let Some(initiator) = &intent.call.initiator {
+        protected["initiator"] = json!(initiator);
+        protected["workId"] = json!(Uuid::new_v4());
+        protected["round"] = json!(1);
+    }
+    Invocation {
+        run,
+        step: intent.occurrence.key().unwrap(),
+        operation: intent.call.operation.clone(),
+        operation_key: intent
+            .occurrence
+            .effect(
+                "test",
+                "renewal",
+                &intent.call.operation,
+                "local",
+                "business",
+            )
+            .unwrap(),
+        destination: "local".into(),
+        audience: "owner".into(),
+        service_role: "licensing-worker".into(),
+        binding_revision: "original".into(),
+        call: plan.invocation(&intent.process, &intent.call).unwrap(),
+        protected,
+        deadline_seconds: None,
+    }
+}
+
+#[test]
+fn occurrence_selection_requires_the_frozen_filing_in_the_same_scope() {
+    let (plan, example) = project();
+    let run = Uuid::new_v4();
+    let admitted = plan
+        .begin(&run.to_string(), "renewal", &example["input"], 1)
+        .unwrap();
+    let first = plan.decide(&admitted, 2, Stimulus::Wake).unwrap();
+    let read = &first.intents[0];
+    let load = request(&plan, run, read, json!({}));
+    let selected =
+        select(&plan, &load).expect("a start-bound read requires no prior owner evidence");
+    assert_eq!(selected.step, "read");
+    let output = example["responses"]["read"].clone();
+    let next = plan
+        .decide(
+            &first.state,
+            3,
+            Stimulus::Verified {
+                key: load.step.clone(),
+                output: output.clone(),
+                receipt: "read-receipt".into(),
+            },
+        )
+        .unwrap();
+    let review = &next.intents[0];
+    let proofs = json!({(&load.step):{"output":output,"operation":load.operation,"operationKey":load.operation_key,"evidence":{"verified":true},
+        "occurrence":read.occurrence,"procedure":read.process}});
+    let original = request(&plan, run, review, proofs);
+    let canonical = json!(&original);
+    let selected = select(&plan, &original).unwrap();
+    assert_eq!(selected.step, "review");
+    assert_eq!(selected.protected["steps"]["read"]["output"], output);
+    assert_eq!(selected.protected["steps"].as_object().unwrap().len(), 1);
+    assert_eq!(selected.operation_key, original.operation_key);
+    assert_eq!(json!(&original), canonical);
+    let mut wrong = original.clone();
+    wrong.protected["roles"]["filing"] = json!([original.step]);
+    assert!(select(&plan, &wrong).is_err());
+    let mut sibling = original.clone();
+    let other = Occurrence {
+        run: run.to_string(),
+        scope: vec![Frame::Call {
+            site: "other".into(),
+            target: "renewal".into(),
+            digest: "other".into(),
+        }],
+        step: "read".into(),
+    };
+    let key = other.key().unwrap();
+    let mut receipt = sibling.protected["steps"][&load.step].clone();
+    receipt["occurrence"] = json!(other);
+    sibling.protected["steps"] = json!({(&key):receipt});
+    sibling.protected["roles"]["filing"] = json!([key]);
+    assert!(select(&plan, &sibling).is_err());
+    let mut changed = original.clone();
+    changed.protected["occurrence"]["run"] = json!(Uuid::new_v4());
+    assert!(select(&plan, &changed).is_err());
+    let mut forged = original;
+    forged.protected["procedure"] = json!("other");
+    assert!(select(&plan, &forged).is_err());
+}

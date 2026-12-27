@@ -106,3 +106,6 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
     steps.retain(|id, _| sources.contains_key(id.as_str()));
     Ok(selected)
 }
+
+#[cfg(test)]
+mod tests;
