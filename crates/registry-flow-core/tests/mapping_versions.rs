@@ -239,3 +239,46 @@ fn mapping_schema_is_versioned_independently_of_the_provider() {
         assert!(v2["$defs"]["Recovery"]["properties"].get(name).is_some());
     }
 }
+
+#[test]
+fn the_decision_export_pins_the_owners_roles_without_accepting_author_assertions() {
+    let v2 = upgraded(CASEWORK);
+    let mut report = explanation(CASEWORK);
+    let binding = |id: &str| json!({"id":id,"version":"1","digest":sha256_uri(id.as_bytes())});
+    let roles = json!({
+        "file":{"policy":binding("verify"),"cardinality":"one","outcomes":["clear"],
+                "procedure":"check_file","step":"ask","question":{"registrationNumber":"registrationNumber"}},
+        "sites":{"policy":binding("visit"),"cardinality":"each","relationship":"sites",
+                 "maximumItems":2,"procedure":"visit","step":"ask","outcomes":["clear"],
+                 "revisit":{"outcome":"revisit","maximumPasses":3}}
+    });
+    report["reviewPolicies"][0]["answerRoles"] = roles.clone();
+    let bytes = compile(&v2, &report).unwrap();
+    let mut contract: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        contract["operations"]["review"][0]["native"]["answerRoles"],
+        roles
+    );
+    assert!(
+        compile(&mapping(CASEWORK), &report).is_err(),
+        "v1 cannot silently drop a group requirement"
+    );
+    for (path, value) in [
+        ("/sites/cardinality", json!("one")),
+        ("/sites/maximumItems", json!(0)),
+        ("/sites/revisit/outcome", json!("clear")),
+        ("/sites/outcomes", json!(["clear", "clear"])),
+        ("/file/policy/digest", json!("latest")),
+        ("/sites/relationship", Value::Null),
+    ] {
+        let mut bad = report.clone();
+        *bad["reviewPolicies"][0]["answerRoles"]
+            .pointer_mut(path)
+            .unwrap() = value;
+        assert!(compile(&v2, &bad).is_err(), "{path}");
+    }
+    contract["operations"]["review"][0]["native"]["answerRoles"]["sites"]["cardinality"] =
+        json!("one");
+    let bytes = serde_json::to_vec(&contract).unwrap();
+    assert!(verify_provider(&bytes, "casework.licensing", &sha256_uri(&bytes)).is_err());
+}
