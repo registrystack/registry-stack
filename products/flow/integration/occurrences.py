@@ -76,7 +76,7 @@ def sources(root, *, conditional=False):
     return root / base
 
 
-def install(args, root, stack, *, conditional=False, prepare=None):
+def install(args, root, stack, *, conditional=False, prepare=None, loss=None):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     env.update(hosted.operator(recovery=True))
     owners = stack.enter_context(launch("renewal", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
@@ -93,6 +93,10 @@ def install(args, root, stack, *, conditional=False, prepare=None):
     assert build["digest"] == verified["digest"] == digest
 
     config, roles, hook = hosted.installation("renewal", owners, project, env, None)
+    if loss:
+        import register_loss
+        endpoint, *_ = stack.enter_context(register_loss.interrupt(owners, None, loss=loss))
+        config["providers"]["register"]["endpoint"] = endpoint
     if not conditional:
         # The review-only exercise never grants an action.
         del config["providers"]["register"]["operations"]["action"], env["WRITE_TOKEN"]

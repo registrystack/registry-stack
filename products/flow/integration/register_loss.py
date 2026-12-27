@@ -32,7 +32,7 @@ def _digest(data):
 
 
 @contextmanager
-def interrupt(service, order, *, observing=False, inspect_read=None):
+def interrupt(service, order, *, observing=False, inspect_read=None, loss=None):
     """No reply before first delivery, a lost second receipt and a restart after the transfer."""
     from services import loopback, owner_route
 
@@ -43,6 +43,9 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
     actions = ("/v1/actions/create_slot", "/v1/actions/relabel", "/v1/actions/move_unit")
     allowed = {*actions, *(path + "/target-conditions" for path in actions[1:])}
 
+    if loss:
+        actions = ("/v1/actions/renew_licence",)
+        allowed = {*actions, actions[0] + "/target-conditions"}
     if observing:
         allowed = set() if inspect_read else {"/v1/records/slots:get"}
 
@@ -61,7 +64,11 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
                 return
             raw = self.rfile.read(length)
             writing = self.command == "POST" and path.path in actions
-            if writing:
+            if writing and loss:
+                if loss.before(self.headers["Idempotency-Key"], raw):
+                    self.close_connection = True
+                    return
+            elif writing:
                 key = self.headers.get("Idempotency-Key")
                 assert key
                 payload = json.loads(raw)
@@ -98,7 +105,11 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
                     seen.append(inspect(path, json.loads(data), order))
                 else:
                     seen.append(("failure", [reply.status], None))
-            if writing:
+            if writing and loss:
+                if loss.after(raw, reply.status, data):
+                    self.close_connection = True
+                    return
+            elif writing:
                 if lookup and reply.status == 409 and json.loads(data)["code"] == "action.receipt-absent":
                     seen.append((step, key, "absent", _digest(raw_command), None))
                 else:
