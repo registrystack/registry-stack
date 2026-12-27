@@ -24,6 +24,7 @@ pub mod local;
 mod model;
 mod native;
 mod occurrence;
+pub mod owner_review;
 pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};
 mod package;
 mod requirements;
