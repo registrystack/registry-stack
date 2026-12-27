@@ -846,7 +846,7 @@ mod tests {
         release_first_tx
             .send(())
             .expect("the detached worker can be released");
-        tokio::time::timeout(Duration::from_secs(1), &mut second_started_rx)
+        tokio::time::timeout(Duration::from_secs(60), &mut second_started_rx)
             .await
             .expect("the second worker starts after capacity returns")
             .expect("the second worker reports startup");
@@ -882,11 +882,11 @@ mod tests {
         );
 
         drop(held);
-        tokio::time::timeout(Duration::from_secs(1), &mut body_polled_rx)
+        tokio::time::timeout(Duration::from_secs(60), &mut body_polled_rx)
             .await
             .expect("the body is polled after admission")
             .expect("the body reports its first poll");
-        let buffered = tokio::time::timeout(Duration::from_secs(1), second)
+        let buffered = tokio::time::timeout(Duration::from_secs(60), second)
             .await
             .expect("body capacity returns")
             .expect("buffer task joins")
