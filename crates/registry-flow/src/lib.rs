@@ -31,3 +31,11 @@ pub mod client;
 pub mod runtime;
 #[cfg(feature = "schema")]
 pub mod schema;
+
+#[cfg(all(test, feature = "postgres-test"))]
+extern crate self as registry_flow;
+#[cfg(all(test, feature = "postgres-test"))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+#[cfg(all(test, feature = "postgres-test"))]
+mod occurrence_tests;
