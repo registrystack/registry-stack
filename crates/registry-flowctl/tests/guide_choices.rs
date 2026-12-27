@@ -355,3 +355,104 @@ fn blank_project_supplies_copyable_event_and_edge_commands() {
         );
     }
 }
+
+#[test]
+fn an_event_preview_groups_the_manifest_bpmn_and_independent_example_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    connect(home);
+    let supplied = report(home, &["check", "draft"]);
+    let options = [
+        "inspect",
+        "draft",
+        "--at",
+        "request",
+        "start",
+        "--scaffold",
+        "register.application_submitted",
+    ];
+    let result = report(home, &options);
+    assert_eq!(result["digest"], supplied["digest"]);
+    let proposals = result["authoring"]["drafts"]
+        .as_array()
+        .expect("grouped drafts");
+    assert_eq!(proposals.len(), 1);
+    let event = &proposals[0];
+    assert_eq!(event["complete"], false);
+    assert!(event["diff"].is_null());
+    let text = run(home, &options);
+    for marker in [
+        "flow.yaml",
+        "processes/request.bpmn",
+        "examples/received.json",
+        "messageEventDefinition",
+        "register.application_submitted",
+        "callers",
+        "request.schema.json",
+        "recordId",
+        "revision",
+    ] {
+        assert!(
+            event.to_string().contains(marker),
+            "missing {marker} in event proposal"
+        );
+        assert!(text.contains(marker), "missing {marker} in event guidance");
+    }
+    assert_eq!(
+        report(home, &["check", "draft"])["digest"],
+        supplied["digest"]
+    );
+}
+
+#[test]
+fn a_review_replacement_retains_each_route_with_no_example_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    run(home, &["init", "desk", "--template", "permit"]);
+    let supplied = report(home, &["check", "desk"]);
+    let options = [
+        "inspect",
+        "desk",
+        "--at",
+        "permit_issue",
+        "review",
+        "--scaffold",
+        "offices.review",
+    ];
+    let result = report(home, &options);
+    let text = run(home, &options);
+    let proposals = result["authoring"]["drafts"]
+        .as_array()
+        .expect("grouped drafts");
+    let draft = proposals
+        .iter()
+        .find(|r| r.to_string().contains("street_event"))
+        .unwrap();
+    let rendered = draft.to_string();
+    for marker in [
+        "read.application",
+        "read.venue",
+        "read.day",
+        "fee.band",
+        "approved",
+        "rejected",
+        "superseded",
+        "withdrawn",
+        "receipt",
+        "publicReason",
+    ] {
+        assert!(
+            rendered.contains(marker),
+            "missing {marker} in review proposal"
+        );
+        assert!(text.contains(marker), "missing {marker} in review guidance");
+    }
+    for raw in ["fixture:clerk-8", "East Hall", "fixture:approval-1"] {
+        assert!(!rendered.contains(raw) && !text.contains(raw));
+    }
+    assert_eq!(result["digest"], supplied["digest"]);
+    assert_eq!(
+        report(home, &["check", "desk"])["digest"],
+        supplied["digest"]
+    );
+}
