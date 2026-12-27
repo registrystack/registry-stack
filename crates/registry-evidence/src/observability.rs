@@ -656,6 +656,7 @@ impl DependencyMetrics {
             metrics: self,
             started: Instant::now(),
             outcome: DependencyOutcome::Cancelled,
+            attempted: true,
         }
     }
     fn record(&self, outcome: DependencyOutcome, elapsed: Duration) {
@@ -701,15 +702,24 @@ pub(crate) struct DependencyObservation<'a> {
     metrics: &'a DependencyMetrics,
     started: Instant,
     outcome: DependencyOutcome,
+    attempted: bool,
 }
 impl DependencyObservation<'_> {
     pub(crate) fn complete(mut self, outcome: DependencyOutcome) {
         self.outcome = outcome;
     }
+
+    /// Record nothing: the work stopped before it asked the dependency
+    /// anything, so there was no attempt to count.
+    pub(crate) fn discard(mut self) {
+        self.attempted = false;
+    }
 }
 impl Drop for DependencyObservation<'_> {
     fn drop(&mut self) {
-        self.metrics.record(self.outcome, self.started.elapsed());
+        if self.attempted {
+            self.metrics.record(self.outcome, self.started.elapsed());
+        }
     }
 }
 
@@ -752,6 +762,7 @@ struct SourceSignals {
     shape_drift_total: AtomicU64,
     shape_drift_warning: Mutex<WarningWindow>,
     undeclared_not_found_warning: Mutex<WarningWindow>,
+    request_unsent_warning: Mutex<WarningWindow>,
 }
 
 /// One kind of WARN for one source, admitted at most once per interval.
@@ -854,6 +865,26 @@ impl SourceDiagnostics {
             unresolved_problem = reason.as_str(),
             suppressed,
             "source answered 404 with an undeclared shape"
+        );
+    }
+
+    fn request_unsent(&self, source_id: &str, now: Instant) {
+        let Some(signals) = self.sources.get(source_id) else {
+            return;
+        };
+        let admitted = signals
+            .request_unsent_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .admit(now);
+        let Some(suppressed) = admitted else {
+            return;
+        };
+        tracing::warn!(
+            target: SOURCE_LOG_TARGET,
+            source = source_id,
+            suppressed,
+            "no source request was sent: the pack route could not build one from this lookup"
         );
     }
 
@@ -964,6 +995,13 @@ impl SourceObserver {
     pub(crate) fn undeclared_not_found(&self, reason: UndeclaredNotFound) {
         self.diagnostics
             .undeclared_not_found(&self.source_id, reason, Instant::now());
+    }
+
+    /// Log, at most once per interval, that the route stopped before it asked
+    /// the source anything.
+    pub(crate) fn request_unsent(&self) {
+        self.diagnostics
+            .request_unsent(&self.source_id, Instant::now());
     }
 }
 

@@ -1369,6 +1369,9 @@ also publish bounded attempt counts and latency histograms:
 | `evidence_signer_request_duration_seconds` | `signer="active"`, `outcome` | Issuance latency, with histogram bucket, sum and count series |
 | `evidence_build_info` | `version`, `bundle`, `authority` | Gauge fixed at 1 for the captured package and authority revision. `authority="package"` means no separate authority document is active, so the package's own ceilings govern. |
 
+A lookup that stops because the pack route could not build a source request is
+not an attempt: neither source series counts it.
+
 Source IDs come only from the governed bundle. Outcomes are closed categories:
 `success`, `cancelled`, `credential`, `concurrency`, `timeout`, `transport`,
 `unauthorized`, `forbidden`, `rate-limited`, `server-error`, `protocol`,
@@ -1444,7 +1447,12 @@ category, Adapter pack revision, and provider-side telemetry to locate drift.
 Evidence does not publish response pointers or member names learned from an
 untrusted provider body.
 
-The projection and 404 records are rate-limited: each is written at most once
+A route that stops before it asks the source anything, such as one whose
+request path cannot carry the looked-up value, writes `no source request was
+sent: the pack route could not build one from this lookup`. It is not counted
+as drift or as a source request, and the source needs no check.
+
+The projection, 404 and unsent-request records are rate-limited: each is written at most once
 per 60 seconds per source, and `suppressed` counts the events of the same kind
 for that source that were not written since the previous record. A 404 that is
 exactly the declared `unresolvedProblem` is an ordinary outcome and writes
