@@ -2781,15 +2781,24 @@ pub(crate) mod tests {
     async fn the_request_entry_is_accepted_before_the_render_starts() {
         let lines = AuditLines::new(None);
         let service = service(&lines, 0);
-        let pending = tokio::time::timeout(
-            Duration::from_millis(500),
-            router(Arc::clone(&service)).oneshot(render_request(Some("effect-1234"))),
-        )
-        .await;
-        assert!(
-            pending.is_err(),
-            "with no render slot free the request must be waiting at the render step"
-        );
+        let mut pending =
+            Box::pin(router(Arc::clone(&service)).oneshot(render_request(Some("effect-1234"))));
+        // Drive the request until its entry is written, then a moment longer.
+        let accepted = async {
+            while lines.accepted().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        tokio::select! {
+            _ = &mut pending => panic!(
+                "with no render slot free the request must be waiting at the render step"
+            ),
+            answered = tokio::time::timeout(Duration::from_secs(60), accepted) => {
+                answered.expect("the request entry is written");
+            }
+        }
+        drop(pending);
         service.audit.wait_for_detached_entries();
         let accepted = lines.accepted();
         // The call dropped while it waited for a render slot, as a canceled

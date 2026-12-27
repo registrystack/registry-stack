@@ -849,8 +849,10 @@ mod tests {
         let mut repeated = wide[..unique_end].to_vec();
         repeated.extend_from_slice(b"/K0 2>>");
         assert!(dict_entries(&repeated, 0).is_err(), "the repeat is found");
+        // A loaded machine has taken seven seconds. Comparing each key with
+        // every other, 40 billion comparisons, takes minutes on an idle one.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(60),
             "two passes over {keys} keys took {:?}",
             started.elapsed()
         );

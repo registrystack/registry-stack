@@ -19,8 +19,15 @@ fn tempdir() -> PathBuf {
         .expect("physical tempdir path")
 }
 
+/// Run the CLI. A render that sets no deadline of its own gets one that a
+/// loaded machine cannot meet by being slow.
 fn run(args: &[&str]) -> Output {
-    render_bin().args(args).output().expect("spawn render")
+    let mut command = render_bin();
+    command.args(args);
+    if args.first() == Some(&"compile") && !args.contains(&"--timeout") {
+        command.args(["--timeout", "300"]);
+    }
+    command.output().expect("spawn render")
 }
 
 fn compile(bundle: &Path) -> Output {
@@ -1613,9 +1620,7 @@ use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{
-    answers_render_health, free_port, logged_health_request, move_to_fresh_port, server_output,
-};
+use common::{answers_render_health, reserved_port, server_output};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1652,9 +1657,9 @@ fn serve_deployment() -> (PathBuf, PathBuf, u16) {
         .retain(|key| key["kty"] == "EC");
     write_secret(&home.join("jwks.json"), &keys.to_string());
     std::fs::create_dir(home.join("audit")).unwrap();
-    let port = free_port();
+    let port = reserved_port();
     let runtime = format!(
-        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\nlimits:\n  renderTimeoutSeconds: 20\naudit:\n  path: {}\n  retentionDays: 90\n",
+        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\nlimits:\n  renderTimeoutSeconds: 300\naudit:\n  path: {}\n  retentionDays: 90\n",
         bundle.display(),
         home.display(),
         home.join("audit/render.jsonl").display()
@@ -1676,20 +1681,8 @@ impl Drop for Server {
     }
 }
 
-/// Start `serve` and wait until it answers `/health` itself. Another socket
-/// can take the port before the child binds it, so a refused bind retries on
-/// a fresh one.
+/// Start `serve` and wait until it answers `/health`.
 fn start_server(runtime_path: &Path) -> Server {
-    for _ in 0..4 {
-        if let Some(server) = try_start_server(runtime_path) {
-            return server;
-        }
-        move_to_fresh_port(runtime_path);
-    }
-    panic!("the server port was taken on every attempt");
-}
-
-fn try_start_server(runtime_path: &Path) -> Option<Server> {
     // Standard error goes to a file: an undrained pipe could fill and stall
     // the server.
     let stderr = tempfile::tempfile().expect("server stderr file");
@@ -1706,21 +1699,20 @@ fn try_start_server(runtime_path: &Path) -> Option<Server> {
         .and_then(|l| l.rsplit(':').next())
         .and_then(|p| p.trim().parse().ok())
         .expect("port from runtime");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().expect("server status") {
-            let output = server_output(&stderr);
-            if output.contains("Address already in use") {
-                return None;
-            }
-            panic!("server exited early with {status}:\n{output}");
+            panic!(
+                "server exited early with {status}:\n{}",
+                server_output(&stderr)
+            );
         }
-        if answers_render_health(("127.0.0.1", port)) && logged_health_request(&stderr) {
-            return Some(Server { child, port });
+        if answers_render_health(("127.0.0.1", port)) {
+            return Server { child, port };
         }
         if Instant::now() > deadline {
             let _ = child.kill();
-            panic!("server not healthy in 30s");
+            panic!("server not healthy in 60s");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1740,7 +1732,7 @@ fn request(
 ) -> Reply {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
+        .set_read_timeout(Some(Duration::from_secs(360)))
         .unwrap();
     let mut wire = format!("{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
     for (name, value) in headers {

@@ -331,10 +331,9 @@ async fn document_version_is_bound_to_the_requested_document_and_unsigned_versio
 
 #[tokio::test]
 async fn refused_connection_exposes_transport_kind_and_no_completed_exchange() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let client = RenderClient::new_without_peer_policy(RenderClientConfig::new(origin)).unwrap();
+    let closed = registry_platform_testing::RefusingPort::new();
+    let client =
+        RenderClient::new_without_peer_policy(RenderClientConfig::new(closed.origin())).unwrap();
     let error = client
         .render(
             &BearerToken::new("canary-render-token").unwrap(),

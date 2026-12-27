@@ -27,6 +27,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 from test_signed_delivery import (
     delivery,
     issue_certificate,
+    reserved_port,
     timestamp_authority,
     verify_delivery,
     write_fixture,
@@ -85,7 +86,8 @@ def bao_request(connection, method, path, *, token=None, data=None):
 
 
 def wait_for(probe, expected):
-    for _ in range(50):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
         try:
             status, result = probe()
         except (ConnectionRefusedError, FileNotFoundError):
@@ -110,9 +112,12 @@ class UnixHttpConnection(http.client.HTTPConnection):
 
 @contextmanager
 def transit_proxy(directory):
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
+    with reserved_port() as port, transit_proxy_on(port, directory) as unix_socket:
+        yield unix_socket
+
+
+@contextmanager
+def transit_proxy_on(port, directory):
     server = directory / "bao.hcl"
     server.write_text(f"""
 disable_mlock = true
