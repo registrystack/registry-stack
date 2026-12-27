@@ -43,6 +43,7 @@ mod retained_proof;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
+pub mod selected_binary;
 mod service_provision;
 mod session_run;
 mod shared_sign_in;
