@@ -958,31 +958,59 @@ fn status_refusal(error: &StatusError) -> crate::config::CredentialStatusStartup
     }
 }
 
+/// The first dependency an explicit deployment check found unavailable. It
+/// names the part and the source identifier, never an address, a secret
+/// reference or a provider answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnavailableDependency {
+    /// The key set of an access-token issuer.
+    TokenIssuerKeys,
+    /// The audit destination.
+    Audit,
+    /// The subject-binding secret.
+    SubjectBindingKey,
+    /// The signing key.
+    Signer,
+    /// The credential, or the token exchange, of one source connection.
+    SourceCredential(String),
+    /// The data extract of one source.
+    SourceExtract(String),
+    /// Any other part of one source's connection.
+    SourceConnection(String),
+}
+
 /// The readiness proof both readiness and the lock-free dependency check make
 /// beyond the audit sink: the subject-binding key, the signer, and every
 /// source's credentials.
-async fn dependencies_ready(
+async fn check_dependencies(
     bundle: &Bundle,
     subject_binding_secret: &ProtectedSecret,
     signer: &EvidenceSigner,
     sources: &BTreeMap<String, PackSourceExecutor>,
-) -> bool {
-    if validate_subject_binding_key(
+) -> Result<(), UnavailableDependency> {
+    validate_subject_binding_key(
         subject_binding_secret.expose_secret(),
         bundle.config.subject_binding.key_version.get(),
         &bundle.config.service.trust_domain,
     )
-    .is_err()
-        || !signer.ensure_ready().await
-    {
-        return false;
+    // new-code: allow(discarded-cause): the variant names the key, and the cause is about a secret
+    .map_err(|_| UnavailableDependency::SubjectBindingKey)?;
+    if !signer.ensure_ready().await {
+        return Err(UnavailableDependency::Signer);
     }
-    for source in sources.values() {
-        if source.credentials_ready().await.is_err() {
-            return false;
-        }
+    for (id, source) in sources {
+        source
+            .credentials_ready()
+            .await
+            .map_err(|error| match error {
+                PackSourceError::Credential => UnavailableDependency::SourceCredential(id.clone()),
+                PackSourceError::ExtractUnavailable | PackSourceError::ExtractStale => {
+                    UnavailableDependency::SourceExtract(id.clone())
+                }
+                _ => UnavailableDependency::SourceConnection(id.clone()),
+            })?;
     }
-    true
+    Ok(())
 }
 
 impl EvidenceRuntime {
@@ -1247,13 +1275,33 @@ impl EvidenceRuntime {
     pub async fn ready(&self) -> bool {
         self.authenticator.probe_key_source().await;
         self.audit.ready().await
-            && dependencies_ready(
+            && check_dependencies(
                 self.bundle(),
                 &self.subject_binding_secret,
                 &self.signer,
                 &self.sources,
             )
             .await
+            .is_ok()
+    }
+
+    /// Prove what [`Self::key_source_ready`] and [`Self::ready`] prove, and
+    /// name the first dependency that is unavailable. For the operator's own
+    /// deployment check only: the readiness route answers no cause.
+    pub async fn check_dependencies(&self) -> Result<(), UnavailableDependency> {
+        if !self.authenticator.key_source_ready().await {
+            return Err(UnavailableDependency::TokenIssuerKeys);
+        }
+        if !self.audit.ready().await {
+            return Err(UnavailableDependency::Audit);
+        }
+        check_dependencies(
+            self.bundle(),
+            &self.subject_binding_secret,
+            &self.signer,
+            &self.sources,
+        )
+        .await
     }
 
     /// Prove the runtime dependencies of a candidate staged beside the running
@@ -1263,11 +1311,11 @@ impl EvidenceRuntime {
     /// Everything [`Self::initialize_from`] followed by [`Self::key_source_ready`]
     /// and [`Self::ready`] proves is proved here, in the same order, except
     /// that the audit destination is checked by [`EvidenceAuditLog::preflight`]
-    /// rather than opened. `Ok(false)` names a dependency that is unavailable, as
-    /// readiness does. No listener is bound and no audit event is appended.
+    /// rather than opened. An inner error names the first unavailable dependency, as
+    /// [`Self::check_dependencies`] does. No listener is bound and no audit event is appended.
     pub async fn check_dependencies_without_audit_lock(
         deployment: DeploymentInputs,
-    ) -> Result<bool, RuntimeInitializationError> {
+    ) -> Result<Result<(), UnavailableDependency>, RuntimeInitializationError> {
         let startup = assemble(
             deployment,
             None,
@@ -1277,14 +1325,16 @@ impl EvidenceRuntime {
             },
         )
         .await?;
-        Ok(startup.authenticator.key_source_ready().await
-            && dependencies_ready(
-                startup.kernel.bundle(),
-                &startup.material.subject_binding_secret,
-                &startup.material.signer,
-                &startup.sources,
-            )
-            .await)
+        if !startup.authenticator.key_source_ready().await {
+            return Ok(Err(UnavailableDependency::TokenIssuerKeys));
+        }
+        Ok(check_dependencies(
+            startup.kernel.bundle(),
+            &startup.material.subject_binding_secret,
+            &startup.material.signer,
+            &startup.sources,
+        )
+        .await)
     }
 
     /// Fail-closed key-source check used only by an explicit deployment

@@ -40,6 +40,9 @@
   path is also right when the project is given by a relative path.
 - `evidencectl artifact inspect` refuses a relative `audit.path`, as the service
   does.
+- `evidence doctor` and `check --require-runtime-dependencies` name the part that
+  is unavailable: the token issuer's key set, the signer, or the source whose
+  credential, extract or connection is not usable, with the matching next step.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
