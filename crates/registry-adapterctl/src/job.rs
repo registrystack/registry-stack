@@ -734,7 +734,7 @@ mod tests {
         ] {
             let err = parse(extra).expect_err("invalid or retired flags must refuse");
             assert_eq!(err.kind(), kind);
-            assert_eq!(crate::report::usage_message(&err), message);
+            crate::tests::assert_usage(&err, extra, message);
         }
     }
 

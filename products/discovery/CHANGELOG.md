@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Usage errors of `discoveryctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
+
 ## 0.61.0
 
 - BREAKING: `listener.tlsTermination` is now required (adopting the shared

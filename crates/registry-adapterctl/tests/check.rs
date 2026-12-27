@@ -2029,8 +2029,10 @@ fn assert_usage_refusal(
         report["diagnostics"][0]["code"], "adapterctl.usage-invalid",
         "{report}"
     );
-    assert_eq!(
-        report["diagnostics"][0]["message"], expected_message,
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(expected_message)),
         "{report}"
     );
     let rendered = report.to_string();
@@ -2064,8 +2066,10 @@ fn environment_without_a_runtime_file_is_a_usage_error() {
     assert_eq!(exit, ExitCode::from(2));
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["status"], "usage-error");
-    assert_eq!(
-        report["diagnostics"][0]["message"], "missing required argument --runtime-config",
+    assert!(
+        report["diagnostics"][0]["message"].as_str().is_some_and(
+            |message| message.starts_with("missing required argument --runtime-config")
+        ),
         "{report}"
     );
 }

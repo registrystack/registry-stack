@@ -308,6 +308,9 @@
 - Fixed: a change that a hook proposes and that is outside what its principal may
   write is refused once with `hook.proposal.mutation-refused`. BReg delivered it
   again before.
+- A usage error of `bregctl` about a number out of range gives the accepted
+  range, for example `must be in 1..=1000`, without the number. An argument
+  after `--` is not named, because it is a value.
 
 ## 0.62.0
 

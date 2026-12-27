@@ -78,6 +78,11 @@
   Before, `check` printed the count and passed. To clear the refusal, shorten the
   text or raise `maximumSegments`. The service still loads such a package, and
   `package` and `preview` do not compare.
+- Usage errors of `messagingctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
 
 ## 0.61.0
 

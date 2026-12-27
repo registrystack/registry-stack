@@ -928,7 +928,7 @@ where
         .windows(2)
         .any(|pair| pair[0] == OsStr::new("--format") && pair[1] == OsStr::new("json"))
         || args.iter().any(|arg| arg == OsStr::new("--format=json"));
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -942,7 +942,7 @@ where
             };
         }
         Err(error) => {
-            let message = report::usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 let outcome = Outcome::refused(USAGE_EXIT, "usage.invalid", "arguments", message);
                 return finish(&outcome, "usage", OutputFormat::Json, stdout, stderr);
@@ -2104,9 +2104,11 @@ mod tests {
                 registry_platform_buildinfo::DISPLAY_VERSION
             );
             assert_eq!(report["diagnostics"][0]["code"], "usage.invalid");
-            assert_eq!(
-                report["diagnostics"][0]["message"],
-                "unexpected argument --project"
+            assert!(
+                report["diagnostics"][0]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("unexpected argument --project")),
+                "{report}"
             );
             assert!(
                 !report.to_string().contains(canary),

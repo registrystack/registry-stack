@@ -58,6 +58,11 @@
   Rust callers use `StartupInputs::without_sending`. The new gauge
   `documents_sending_held` is `1` for a process started this way, and a warning
   at the start names the work that waits. The audit journal does not record it.
+- Usage errors of `documentsctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
 
 ## 0.61.0
 
