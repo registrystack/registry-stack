@@ -126,6 +126,14 @@
 - `install` of the Stack Kubernetes operator reads the chart once, as `upgrade`
   does. A chart that somebody edits while the command runs no longer changes a
   later step of the same command.
+- `deploy/one_host_config.py` refuses `:443` and a port with a leading zero in
+  `--public-origin` and `--issuer-origin`, names the option and says what to
+  write. Before, Session refused them later and named its own file.
+- `deploy/one_host_config.py` refuses an empty entry in a one-line redirect
+  list, which it removed without a word, and names the line when an origin
+  member has no value or belongs to another deployment. It now accepts spaces at
+  the end of a line, and a comment after a list, a quoted value or a key whose
+  items follow.
 
 ## 0.62.0
 
