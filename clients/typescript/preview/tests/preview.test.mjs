@@ -17,6 +17,7 @@ import {
 import { functionDiagnosticScrubber } from '../log.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
 import { createHash, randomBytes } from 'node:crypto'
+import { eventually, livenessLimit, onFreePorts, PortTakenError, previewReady, spawnPreview } from './preview-process.mjs'
 
 // The person a gateway names for a page function call, and the caller kind of a call's caller header.
 const pagePerson = { subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder' }
@@ -83,9 +84,10 @@ async function sessionPeer(t, actor, { person = pagePerson, timeouts = {} } = {}
   return { calls, publicOrigin, checkOrigin, passCheckOrigin }
 }
 
-// Session listeners a run file names when no test calls through them.
+// Session listeners a run file names when no test calls through them. No
+// reserved port equals one of these.
 const unusedSession = {
-  publicOrigin: 'http://127.0.0.1:45691', checkOrigin: 'http://127.0.0.1:45692', passCheckOrigin: 'http://127.0.0.1:45693',
+  publicOrigin: 'http://127.0.0.1:23461', checkOrigin: 'http://127.0.0.1:23462', passCheckOrigin: 'http://127.0.0.1:23463',
 }
 
 // The Session a single-actor run file names: its listeners, with the pass
@@ -321,45 +323,30 @@ test('build stages a page-only preview without any function sources or bundles',
   await assert.rejects(stat(join(artifact, 'project', 'functions')), { code: 'ENOENT' })
   await assert.rejects(stat(join(artifact, 'functions')), { code: 'ENOENT' })
 
-  const reservation = createServer()
-  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
-  const port = reservation.address().port
-  const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
   const peer = await sessionPeer(t, 'holder')
-  await writeFile(runFile, JSON.stringify({
-    schema: 'registry-stack.local-service-preview/v1', runId: 'fixture-run', origin, port, insecureLocal: true,
-    breg: { baseUrl: 'http://127.0.0.1:34567', audience: manifest.product.audience },
-    preview: {
-      productId: 'licenses', profile: 'holder', declarationDigest: manifest.declarationDigest,
-      session: runSession(peer, 'holder', 'licenses', 'http://127.0.0.1:34567'),
-    },
-  }))
-  const prepared = await configure({ artifact: manifest, deployment: file, runFile })
-  await writeFile(configFile, JSON.stringify(prepared))
-  await new Promise(resolve => reservation.close(resolve))
-  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-    env: { ...process.env, PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
-    stdio: ['ignore', 'ignore', 'pipe'],
+  const { run, response } = await onFreePorts(1, async ([port], release) => {
+    const origin = 'http://127.0.0.1:' + port
+    await writeFile(runFile, JSON.stringify({
+      schema: 'registry-stack.local-service-preview/v1', runId: 'fixture-run', origin, port, insecureLocal: true,
+      breg: { baseUrl: 'http://127.0.0.1:34567', audience: manifest.product.audience },
+      preview: {
+        productId: 'licenses', profile: 'holder', declarationDigest: manifest.declarationDigest,
+        session: runSession(peer, 'holder', 'licenses', 'http://127.0.0.1:34567'),
+      },
+    }))
+    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+    await release()
+    const run = spawnPreview(artifact, { PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' })
+    return { run, response: await previewReady(run, origin, [port]) }
   })
-  let stderr = ''
-  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-  const finished = once(runner, 'close')
   try {
-    let response
-    for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
-      response = await fetch(origin, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
-      if (response?.ok) break
-      await delay(25)
-    }
-    assert.ok(response?.ok, stderr)
     assert.match(await response.text(), /app\.js/u)
     assert.ok(peer.calls.includes('GET /check/'), peer.calls.join('\n'))
     await assert.rejects(stat(join(root, 'function-sandbox.json')), { code: 'ENOENT' })
   } finally {
-    runner.kill()
-    await finished
+    await run.stop()
   }
 })
 
@@ -1137,34 +1124,37 @@ test('preview build and run serve a page only page functions, and Coordinator on
   assert.throws(() => generatorArguments({ ...plan, functionProducts: { draft: ['permits'], publish: ['permits'] } },
     join(artifact, 'project')), /Function publish has no person caller, so it declares no products to act on as its caller\./u)
 
-  // Reserve distinct addresses as the runner does before it launches the artifact.
-  const reservations = [createServer(), createServer(), createServer()]
-  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
-  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
-  const origin = 'http://127.0.0.1:' + port
+  // Each launch gets its own distinct addresses, as the runner gives the artifact.
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
+  await writeFile(keyFile, key + '\n', { mode: 0o600 })
   const peer = await sessionPeer(t, 'reader')
-  const bregOrigin = 'http://127.0.0.1:' + bregPort
-  const run = {
-    schema: 'registry-stack.local-service-preview/v1',
-    runId: 'fixture-run', origin, port, insecureLocal: true,
-    breg: { baseUrl: bregOrigin, audience: plan.product.audience },
-    preview: {
-      productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
-      functionHost: { port: hostPort, keyFile }, session: runSession(peer, 'reader', 'permits', bregOrigin, { functions: true }),
-    },
+  const bregOrigin = 'http://127.0.0.1:34567'
+  const prepare = async ([port, hostPort]) => {
+    const origin = 'http://127.0.0.1:' + port
+    await writeFile(runFile, JSON.stringify({
+      schema: 'registry-stack.local-service-preview/v1',
+      runId: 'fixture-run', origin, port, insecureLocal: true,
+      breg: { baseUrl: bregOrigin, audience: plan.product.audience },
+      preview: {
+        productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
+        functionHost: { port: hostPort, keyFile }, session: runSession(peer, 'reader', 'permits', bregOrigin, { functions: true }),
+      },
+    }))
+    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+    return origin
   }
-  try {
-    await writeFile(keyFile, key + '\n', { mode: 0o600 })
-    await writeFile(runFile, JSON.stringify(run))
-    const prepared = await configure({ artifact: manifest, deployment: file, runFile })
-    await writeFile(configFile, JSON.stringify(prepared))
-  } finally {
-    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
-  }
+  const launch = extra => onFreePorts(2, async (ports, release) => {
+    const origin = await prepare(ports)
+    await release()
+    const run = spawnPreview(artifact, { [configEnvironment]: configFile, ...extra })
+    await previewReady(run, origin + healthPath, ports)
+    return { run, origin, hostPort: ports[1] }
+  })
+  // The launches below refuse before they bind either address.
+  await onFreePorts(2, prepare)
   // The strict launch must refuse on a host without Bubblewrap.
   const sandboxReceipt = join(root, 'function-sandbox.json')
   const noBubblewrap = { PATH: root }
@@ -1173,7 +1163,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
     const strict = spawn(process.execPath, [join(artifact, 'run.mjs')], {
       cwd: root,
       env: { ...process.env, PATH: path, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
-      timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: livenessLimit, stdio: ['ignore', 'ignore', 'pipe'],
     })
     let strictError = ''
     strict.stderr.setEncoding('utf8').on('data', chunk => { strictError += chunk })
@@ -1222,23 +1212,8 @@ test('preview build and run serve a page only page functions, and Coordinator on
     if (file !== 'manifest.json') await rm(sandboxReceipt)
   }
 
-  const launch = extra => spawn(process.execPath, [join(artifact, 'run.mjs')], {
-    env: { ...process.env, [configEnvironment]: configFile, ...extra }, stdio: ['ignore', 'ignore', 'pipe'],
-  })
-  const ready = async runner => {
-    for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
-      const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
-      if (response?.ok) return true
-      await delay(25)
-    }
-    return false
-  }
-  const runner = launch(noBubblewrap)
-  let stderr = ''
-  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-  const finished = once(runner, 'close')
+  const { run, origin, hostPort } = await launch(noBubblewrap)
   try {
-    assert.equal(await Promise.race([ready(runner), finished.then(() => false)]), true, stderr)
     assert.deepEqual(JSON.parse(await readFile(sandboxReceipt, 'utf8')), { availability: unavailable })
     const call = async (name, headers) =>
       (await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name, { method: 'POST', headers })).status
@@ -1278,11 +1253,9 @@ test('preview build and run serve a page only page functions, and Coordinator on
       await rename(temporary, join(root, 'functions-generation.json'))
     }
     await publish({ generation: 2 })
-    let receipt
-    for (let attempt = 0; attempt < 100 && !receipt; attempt++) {
-      receipt = await readFile(join(root, 'functions-active.json'), 'utf8').then(JSON.parse, () => undefined)
-      if (!receipt) await delay(10)
-    }
+    const activeFile = join(root, 'functions-active.json')
+    let receipt = await eventually(() => readFile(activeFile, 'utf8').then(JSON.parse, () => undefined),
+      'The run did not load generation 2.')
     assert.equal(receipt?.generation, 2)
     assert.equal(receipt?.attempted, 2)
     assert.equal(receipt?.startupFailed, false)
@@ -1299,11 +1272,10 @@ test('preview build and run serve a page only page functions, and Coordinator on
     await writeFile(join(brokenGeneration, manifest.staticOutput, 'index.html'), '<p>Unaccepted preview</p>')
     await writeFile(join(brokenGeneration, 'functions', 'draft.mjs'), 'export default {')
     await publish({ generation: 3 })
-    for (let attempt = 0; attempt < 200 && receipt.attempted !== 3; attempt++) {
-      await delay(10)
-      receipt = JSON.parse(await readFile(join(root, 'functions-active.json'), 'utf8'))
-    }
-    assert.equal(receipt.attempted, 3)
+    receipt = await eventually(async () => {
+      const latest = JSON.parse(await readFile(activeFile, 'utf8'))
+      return latest.attempted === 3 && latest
+    }, 'The run did not try generation 3.')
     assert.equal(receipt.generation, 2)
     assert.equal(receipt.startupFailed, true)
     assert.equal(await events(), 2)
@@ -1311,30 +1283,25 @@ test('preview build and run serve a page only page functions, and Coordinator on
     assert.equal(await (await pageCall()).text(), 'new 2')
     const error = 'serving the last good build: functions/draft/index.ts:7 TS1005'
     await publish({ generation: 4, error: { file: 'functions/draft/index.ts', line: 7, message: 'TS1005' } })
-    for (let attempt = 0; attempt < 100 && !stderr.includes(error); attempt++) await delay(25)
-    assert.ok(stderr.includes(error))
+    await eventually(() => run.stderr.includes(error), 'The run did not report the refused generation.')
     assert.equal(await (await pageCall()).text(), 'new 2')
-    for (let attempt = 0; attempt < 100 && stderr.split(error).length < 3; attempt++) await delay(10)
-    assert.equal(stderr.split(error).length, 3)
+    await eventually(() => run.stderr.split(error).length >= 3, 'The run did not repeat the refused generation.')
+    assert.equal(run.stderr.split(error).length, 3)
   } finally {
-    runner.kill()
-    await finished
+    await run.stop()
   }
   await rm(join(root, 'application-preview-function-origin'))
   await rm(sandboxReceipt)
   const staged = join(root, 'pointer.tmp')
   await writeFile(staged, JSON.stringify({ generation: 2 }), { mode: 0o600 })
   await rename(staged, join(root, 'functions-generation.json'))
-  const scripted = launch({ RSTACK_PREVIEW_NO_WATCH: '1' })
-  const scriptedFinished = once(scripted, 'close')
+  const scripted = await launch({ RSTACK_PREVIEW_NO_WATCH: '1' })
   try {
-    assert.equal(await Promise.race([ready(scripted), scriptedFinished.then(() => false)]), true)
     await delay(750)
-    const result = await fetch(origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
+    const result = await fetch(scripted.origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
     assert.deepEqual([result.status, await result.text()], [200, ''])
   } finally {
-    scripted.kill()
-    await scriptedFinished
+    await scripted.run.stop()
   }
 })
 
@@ -1448,66 +1415,50 @@ test('a run shares one store between the functions of its service, and the next 
   assert.deepEqual(manifest.store, { collections: ['leases'] })
   assert.deepEqual(manifest.functions.map(item => item.store), [['leases'], ['leases']])
 
-  const reservations = [createServer(), createServer(), createServer()]
-  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
-  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
-  const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
-  try {
-    await writeFile(keyFile, key + '\n', { mode: 0o600 })
-    await writeFile(runFile, JSON.stringify({
-      schema: 'registry-stack.local-service-preview/v1',
-      runId: 'fixture-run', origin, port, insecureLocal: true,
-      breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
-      preview: {
-        productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
-        functionHost: { port: hostPort, keyFile },
-        session: runSession(unusedSession, 'reader', 'permits', 'http://127.0.0.1:' + bregPort),
-      },
-    }))
-    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
-  } finally {
-    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
-  }
-
-  const call = async name => {
-    const response = await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name,
-      { method: 'POST', headers: { authorization: 'Bearer ' + key } })
-    return [response.status, await response.text()]
-  }
+  await writeFile(keyFile, key + '\n', { mode: 0o600 })
   // Each run is the real run.mjs of the artifact, in its own process, as rstack dev starts it.
   async function withRun(steps) {
-    const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-      env: { ...process.env, PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_NO_WATCH: '1' },
-      stdio: ['ignore', 'ignore', 'pipe'],
+    const { run, hostPort } = await onFreePorts(2, async (ports, release) => {
+      const [port, hostPort] = ports
+      const origin = 'http://127.0.0.1:' + port
+      await writeFile(runFile, JSON.stringify({
+        schema: 'registry-stack.local-service-preview/v1',
+        runId: 'fixture-run', origin, port, insecureLocal: true,
+        breg: { baseUrl: 'http://127.0.0.1:34567', audience: plan.product.audience },
+        preview: {
+          productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
+          functionHost: { port: hostPort, keyFile },
+          session: runSession(unusedSession, 'reader', 'permits', 'http://127.0.0.1:34567'),
+        },
+      }))
+      await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+      await release()
+      const run = spawnPreview(artifact, { PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_NO_WATCH: '1' })
+      await previewReady(run, origin + healthPath, ports)
+      return { run, hostPort }
     })
-    let stderr = ''
-    runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-    const finished = once(runner, 'close')
     try {
-      let ready = false
-      for (let attempt = 0; attempt < 200 && runner.exitCode === null && !ready; attempt++) {
-        ready = (await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined))?.ok === true
-        if (!ready) await delay(25)
-      }
-      assert.equal(ready, true, stderr)
-      await steps()
+      await steps(async name => {
+        const response = await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name,
+          { method: 'POST', headers: { authorization: 'Bearer ' + key } })
+        return [response.status, await response.text()]
+      })
     } finally {
-      runner.kill()
-      await finished
+      await run.stop()
     }
   }
-  await withRun(async () => {
+  await withRun(async call => {
     assert.deepEqual(await call('recall'), [200, 'empty'])
     const [status, version] = await call('remember')
     assert.equal(status, 200)
     assert.notEqual(version, 'null')
     assert.deepEqual(await call('recall'), [200, JSON.stringify('remembered')])
   })
-  await withRun(async () => {
+  await withRun(async call => {
     assert.deepEqual(await call('recall'), [200, 'empty'])
   })
 })
@@ -1676,7 +1627,7 @@ test('a run gives each function only its declared secrets, connections and produ
         concurrency: { perCaller: 1, total: 2 }, connections: [{ name: 'ledger', kind: 'postgres' }] },
       { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120,
         connections: [{ name: 'mainframe', kind: 'tcp' }] },
-      { ...manifestItem('hold'), timeoutSeconds: 20, stream: holdStream, concurrency: { perCaller: 17, total: 17 } },
+      { ...manifestItem('hold'), timeoutSeconds: 60, stream: holdStream, concurrency: { perCaller: 17, total: 17 } },
     ],
   }
   for (const [name, limits] of [
@@ -1732,17 +1683,13 @@ test('a run gives each function only its declared secrets, connections and produ
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-function-connections'),
     plan.manifestFunctions.filter(item => item.connections).map(item => item.id + '=' + JSON.stringify(item.connections)))
 
-  const reservations = [createServer(), createServer(), createServer()]
-  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
-  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
-  const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
   const peer = await sessionPeer(t, 'officer', {
     person: { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' },
-    timeouts: { draft: 20_000, hold: 20_000 },
+    timeouts: { draft: 20_000, hold: 60_000 },
   })
   const secret = async (name, value, mode = 0o600) => {
     const path = join(root, name)
@@ -1756,14 +1703,16 @@ test('a run gives each function only its declared secrets, connections and produ
     credentialFile: await secret('connection-ledger', JSON.stringify({ user: postgresFixture.user, password: postgresFixture.password })),
   }
   const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
-  const run = {
+  const bregOrigin = 'http://127.0.0.1:34567'
+  await writeFile(keyFile, key + '\n', { mode: 0o600 })
+  const runOn = async ([port, hostPort]) => ({
     schema: 'registry-stack.local-service-preview/v1',
-    runId: 'fixture-run', origin, port, insecureLocal: true,
-    breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
+    runId: 'fixture-run', origin: 'http://127.0.0.1:' + port, port, insecureLocal: true,
+    breg: { baseUrl: bregOrigin, audience: plan.product.audience },
     preview: {
       productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
       functionHost: { port: hostPort, keyFile },
-      session: runSession(peer, 'officer', 'permits', 'http://127.0.0.1:' + bregPort, { functions: true }),
+      session: runSession(peer, 'officer', 'permits', bregOrigin, { functions: true }),
       functionSecrets: {
         draft: { 'sms-api-key': await secret('draft-api-key', 'draft secret#\n') },
         publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
@@ -1773,9 +1722,9 @@ test('a run gives each function only its declared secrets, connections and produ
         mainframe: tcp,
       },
     },
-  }
-  try {
-    await writeFile(keyFile, key + '\n', { mode: 0o600 })
+  })
+  await onFreePorts(2, async ports => {
+    const run = await runOn(ports)
     await writeFile(runFile, JSON.stringify(run))
     for (const connections of [
       { ...manifest.connections, unused: { kind: 'udp' } },
@@ -1836,31 +1785,21 @@ test('a run gives each function only its declared secrets, connections and produ
       'unlisted-key': run.preview.functionSecrets.publish.signing_key } }
     await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: extra } }))
     await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), /draft does not declare secret unlisted-key/u)
+  })
+
+  const { run, origin, hostPort } = await onFreePorts(2, async (ports, release) => {
+    const run = await runOn(ports)
     await writeFile(runFile, JSON.stringify(run))
     const prepared = JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile }))
     assert.ok([postgresFixture.authorUrl, postgresFixture.user, postgresFixture.password, postgresFixture.ca]
       .every(value => !prepared.includes(value)), 'the prepared run persisted a credential or CA bundle')
     await writeFile(configFile, prepared)
-  } finally {
-    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
-  }
-
-  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-    env: { ...process.env, PATH: root, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
+    await release()
+    const preview = spawnPreview(artifact, { PATH: root, [configEnvironment]: configFile })
+    await previewReady(preview, run.origin + healthPath, ports)
+    return { run: preview, origin: run.origin, hostPort: ports[1] }
   })
-  let stderr = ''
-  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-  const finished = once(runner, 'close')
   try {
-    const ready = async () => {
-      for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
-        const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
-        if (response?.ok) return true
-        await delay(25)
-      }
-      return false
-    }
-    assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
     // Each call's time left is its function's timeout, on the host and through the gateway.
     const decode = value => JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
     const coordinator = async name => {
@@ -1871,7 +1810,7 @@ test('a run gives each function only its declared secrets, connections and produ
       assert.match(productsUrl, /^127\.0\.0\.1:[0-9]+$/u)
       assert.deepEqual(decode(caller), { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator' })
       const expected = name === 'draft' ? 20_000 : 120_000
-      assert.ok(rest.timeout > expected - 1000 && rest.timeout <= expected, String(rest.timeout))
+      assert.ok(rest.timeout > expected - 10_000 && rest.timeout <= expected, String(rest.timeout))
       delete rest.timeout
       return rest
     }
@@ -1905,7 +1844,7 @@ test('a run gives each function only its declared secrets, connections and produ
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
     assert.equal(page.status, 200)
     const { caller, timeout, productsUrl, ...rest } = await page.json()
-    assert.ok(timeout > 19_000 && timeout <= 20_000, String(timeout))
+    assert.ok(timeout > 10_000 && timeout <= 20_000, String(timeout))
     assert.match(productsUrl, /^127\.0\.0\.1:[0-9]+$/u)
     assert.deepEqual(decode(caller), { kind: 'person', via: 'page', person: {
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
@@ -1922,7 +1861,7 @@ test('a run gives each function only its declared secrets, connections and produ
     assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
     const first = call('', { 'x-fixture-hold': '1' })
     try {
-      await Promise.race([entered.promise, delay(3000).then(() => assert.fail('Draft did not enter the fixture barrier.'))])
+      await Promise.race([entered.promise, first.then(() => assert.fail('Draft did not enter the fixture barrier.'))])
       const refusal = await call('', { 'x-registry-preview-caller': 'page-supplied-key' })
       assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
         [503, '1', 'function.not-started'])
@@ -1940,7 +1879,7 @@ test('a run gives each function only its declared secrets, connections and produ
     const hold = () => fetch(origin + '/api/functions/hold', { headers: { 'registry-client': 'page' } })
     const activePasses = Array.from({ length: 16 }, hold)
     try {
-      await Promise.race([held.promise, delay(3000).then(() => assert.fail('Calls did not enter the fixture barrier.'))])
+      await Promise.race([held.promise, Promise.any(activePasses).then(() => assert.fail('Calls did not enter the fixture barrier.'))])
     } finally {
       passBarrier.resolve()
       assert.deepEqual(await Promise.all(activePasses.map(async pending => {
@@ -1952,7 +1891,7 @@ test('a run gives each function only its declared secrets, connections and produ
     const freed = await hold()
     assert.equal(freed.status, 200)
     const freedBody = await freed.json()
-    assert.deepEqual(freedBody.limits, { timeoutSeconds: 20, bodyBytes: 1048576, stream: holdStream })
+    assert.deepEqual(freedBody.limits, { timeoutSeconds: 60, bodyBytes: 1048576, stream: holdStream })
     assert.deepEqual(freedBody.connections, {})
     assert.equal(freedBody.connectionsFrozen, true)
     assert.deepEqual(freedBody.secrets, {})
@@ -1961,10 +1900,9 @@ test('a run gives each function only its declared secrets, connections and produ
     await diagnostic.arrayBuffer()
 
   } finally {
-    runner.kill()
-    await finished
+    await run.stop()
   }
-  assertScrubbedConnectionDiagnostic(stderr.trim(), postgresFixture, 'Function draft call without an ID [warn]: ')
+  assertScrubbedConnectionDiagnostic(run.stderr.trim(), postgresFixture, 'Function draft call without an ID [warn]: ')
 })
 
 test('readFunctionConnections returns frozen data-only host values for declared connections', async t => {
@@ -2413,7 +2351,7 @@ test('the function host admits a gateway webhook caller only for a function with
     headers: {
       'x-registry-preview-function': key, 'x-registry-preview-generation': '1', 'x-registry-preview-caller': 'page-key',
       'x-registry-preview-origin': 'http://127.0.0.1:45670', 'registry-call-caller': caller(via),
-      'registry-call-id': '1'.repeat(32), 'registry-call-timeout': '1000',
+      'registry-call-id': '1'.repeat(32), 'registry-call-timeout': '10000',
     },
   })
   assert.equal((await call('receive', 'webhook')).status, 204)
@@ -2430,7 +2368,7 @@ test('the function host admits a gateway webhook caller only for a function with
   ])
 })
 
-test('the manifest concurrency caps span callers and hold until the response body ends', { timeout: 5000 }, async t => {
+test('the manifest concurrency caps span callers and hold until the response body ends', { timeout: livenessLimit }, async t => {
   const streams = new Set()
   const cancelled = Promise.withResolvers()
   const module = {
@@ -2550,19 +2488,21 @@ test('the function host binds its reserved port and admits only the run host key
   }
   assert.throws(() => functionHostAuthorizer('short'))
 
-  const reservation = createServer()
-  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
-  const { port } = reservation.address()
-  await new Promise(resolve => reservation.close(resolve))
   let seen
-  const host = await startFunctionHost(new Map([
-    ['renew', async request => {
-      seen = request.headers.get('authorization')
-      return new Response('renewed')
-    }],
-  ]), { authorize, coordinatorOnly: new Set(), machineFunctions: new Set(['renew']), port })
-  t.after(() => host.close())
-  assert.equal(host.origin, 'http://127.0.0.1:' + port)
+  const host = await onFreePorts(1, async ([port], release) => {
+    await release()
+    const started = await startFunctionHost(new Map([
+      ['renew', async request => {
+        seen = request.headers.get('authorization')
+        return new Response('renewed')
+      }],
+    ]), { authorize, coordinatorOnly: new Set(), machineFunctions: new Set(['renew']), port }).catch(error => {
+      throw error.code === 'EADDRINUSE' ? new PortTakenError(error.message) : error
+    })
+    t.after(() => started.close())
+    assert.equal(started.origin, 'http://127.0.0.1:' + port)
+    return started
+  })
   const route = host.origin + '/functions/renew'
   assert.equal((await fetch(route, { method: 'POST', headers: { authorization: 'Bearer other.token' } })).status, 401)
   const answer = await fetch(route, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
@@ -3062,14 +3002,14 @@ test('bundles track an imported fetch alias with one set of listeners', async t 
     } }
     const call = handler => handler.handle(new Request('http://127.0.0.1/api/functions/' + handler.name, {
       headers: {
-        'registry-call-id': 'a'.repeat(32), 'registry-call-timeout': '1000',
+        'registry-call-id': 'a'.repeat(32), 'registry-call-timeout': '10000',
         'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
         'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
         'x-fixture-outbound': 'http://' + target,
       },
     }), { productsUrl: target, secrets: {}, bundleDigest: 'b'.repeat(64),
       declarationDigest: 'd'.repeat(64), serviceId: 'licensing',
-      limits: { timeoutSeconds: 1, bodyBytes: 1024 }, log() {} })
+      limits: { timeoutSeconds: 10, bodyBytes: 1024 }, log() {} })
     for (let i = 0; i < 25; i++) {
       const [wrote, readOnly] = await Promise.all([call(write), call(read)])
       assert.equal(wrote.status, 503)

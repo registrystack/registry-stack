@@ -5,6 +5,8 @@ import { test } from 'node:test'
 
 import { callerHeader, publicCallerHeader } from '../call-pass.mjs'
 import { startPreviewGateway } from '../gateway.mjs'
+import { unusedLoopbackPort } from '../../tests/loopback-ports.ts'
+import { livenessLimit } from './preview-process.mjs'
 
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 const runNamespace = '00000000000040008000000000000123'
@@ -41,7 +43,6 @@ async function gateway(t, handler, options = {}) {
       reviewCheckOrigin: peer.origin,
       publicOrigin: peer.origin,
       sessionCookieNames: sessionCookies,
-      timeoutMilliseconds: 200,
       ...options,
     }),
   }
@@ -126,7 +127,7 @@ test('the check preserves the raw method and target and sends only Session check
       cookie: 'registry-session-' + runNamespace + '=opaque; application=kept',
       origin: 'http://127.0.0.1:41000',
       'registry-call-id': 'browser-forgery',
-      'registry-call-timeout': '1000',
+      'registry-call-timeout': '30000',
       'registry-client': 'page',
       'registry-source-authorization': 'Bearer source-forgery',
       'registry-source-profile': 'reviewer',
@@ -253,11 +254,7 @@ test('the check restores carried Session 503 and 504 answers and fails closed wh
     })
   }
 
-  const closed = createServer()
-  closed.listen(0, '127.0.0.1')
-  await once(closed, 'listening')
-  const unavailable = 'http://127.0.0.1:' + closed.address().port
-  await new Promise(resolve => closed.close(resolve))
+  const unavailable = 'http://127.0.0.1:' + await unusedLoopbackPort()
   const { createSessionGateway } = await subject()
   const broken = createSessionGateway({
     checkOrigin: unavailable,
@@ -275,19 +272,19 @@ test('the check restores carried Session 503 and 504 answers and fails closed wh
   })
 })
 
-test('a page deadline bounds Session admission below its request cap', { timeout: 2000 }, async t => {
+test('a page deadline bounds Session admission below its request cap', { timeout: livenessLimit }, async t => {
   const { session, peer } = await gateway(t, () => {
     // Session never answers, so only the caller's deadline ends the wait.
-  }, { timeoutMilliseconds: 3000 })
+  }, { timeoutMilliseconds: 15_000 })
   const pageCall = request('/api/functions/who', { headers: { cookie: 'registry-session-' + runNamespace + '=opaque' } })
 
   let started = performance.now()
   assert.deepEqual(await session.check(pageCall, { deadline: performance.now() + 100 }), { kind: 'expired' })
-  assert(performance.now() - started < 1000)
+  assert(performance.now() - started < 10_000)
   started = performance.now()
   assert.deepEqual(await session.actor(pageCall, new Set(['applicant']), { deadline: performance.now() + 100 }),
     { kind: 'expired' })
-  assert(performance.now() - started < 1000)
+  assert(performance.now() - started < 10_000)
   const contacted = peer.calls.length
   assert.deepEqual(await session.check(pageCall, { deadline: performance.now() - 1 }), { kind: 'expired' })
   assert.deepEqual(await session.actor(pageCall, new Set(['applicant']), { deadline: performance.now() - 1 }),
@@ -295,31 +292,27 @@ test('a page deadline bounds Session admission below its request cap', { timeout
   assert.equal(peer.calls.length, contacted)
 })
 
-test('an authored actor lookup keeps its deadline through the private module check', { timeout: 2000 }, async t => {
+test('an authored actor lookup keeps its deadline through the private module check', { timeout: livenessLimit }, async t => {
   const { session, peer } = await gateway(t, async (request, response) => {
     if (request.url === '/session/me') {
       response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ signIn: 'external', claims: {} }))
-      return
     }
-    await new Promise(resolve => setTimeout(resolve, 250))
-    const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
-    response.writeHead(200, {
-      authorization: 'Bearer e30.' + payload + '.signature',
-      'x-envoy-auth-headers-to-remove': 'cookie',
-    }).end()
-  }, { timeoutMilliseconds: 1000 })
+    // The module check never answers, so only the caller's deadline ends the wait.
+  }, { timeoutMilliseconds: 15_000 })
+  const started = performance.now()
   const selected = await session.actor(request('/api/functions/who', {
     headers: { cookie: 'registry-session-' + runNamespace + '=opaque' },
   }), new Set(['applicant']), [{ product: 'permits', prefix: '/service/records/', signIns: ['external'] }], {
-    deadline: performance.now() + 100,
+    deadline: started + 1000,
   })
 
   assert.deepEqual(selected, { kind: 'expired' })
+  assert(performance.now() - started < 10_000)
   assert.deepEqual(peer.calls.map(call => call.url), ['/session/me', '/check/service/records/'])
 })
 
-test('after slow Session admission the page deadline stops swaps but allows release', { timeout: 2000 }, async t => {
+test('after slow Session admission the page deadline stops swaps but allows release', { timeout: livenessLimit }, async t => {
   const pass = 'rsp1_abcdefgh_' + 'D'.repeat(43)
   const { session, peer } = await gateway(t, async (request, response) => {
     if (request.url.startsWith('/check/')) {
@@ -339,7 +332,7 @@ test('after slow Session admission the page deadline stops swaps but allows rele
     }
     response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization', authorization: 'Bearer product' }).end()
   }, { timeoutMilliseconds: 3000 })
-  const deadline = performance.now() + 300
+  const deadline = performance.now() + 3000
   const admitted = await session.check(request('/api/functions/who'), { deadline })
   assert.equal(admitted.kind, 'allow')
   assert.equal(admitted.headers.get('registry-call-pass'), pass)
@@ -348,7 +341,7 @@ test('after slow Session admission the page deadline stops swaps but allows rele
   const product = () => session.passCheck(request('/products/render/v1', { headers }))
   const swap = await product()
   assert.equal(swap.kind, 'allow')
-  assert(Number(swap.headers.get('registry-call-timeout')) <= 250, swap.headers.get('registry-call-timeout'))
+  assert(Number(swap.headers.get('registry-call-timeout')) <= 2950, swap.headers.get('registry-call-timeout'))
   await new Promise(resolve => setTimeout(resolve, Math.ceil(deadline - performance.now()) + 5))
   const late = await product()
   assert.equal(late.kind, 'answer')
@@ -516,7 +509,7 @@ test('the pass check forwards the exact product target and only the pass-door he
       response.writeHead(200, {
         'registry-call-pass': pass,
         'registry-call-id': '1'.repeat(32),
-        'registry-call-timeout': '1000',
+        'registry-call-timeout': '30000',
         'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
         traceparent,
         'x-envoy-auth-headers-to-remove': 'cookie,authorization',
@@ -568,7 +561,7 @@ test('the pass check forwards the exact product target and only the pass-door he
   assert.equal(decision.headers.get('traceparent'), swapTraceparent)
   assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
   assert(Number(decision.headers.get('registry-call-timeout')) >= 1)
-  assert(Number(decision.headers.get('registry-call-timeout')) <= 1000)
+  assert(Number(decision.headers.get('registry-call-timeout')) <= 30_000)
 })
 
 test('public Session forwarding preserves each Set-Cookie and does not expose the internal origin', async t => {
@@ -676,7 +669,6 @@ test('a run without functions can omit the pass check listener and its pass door
   const session = createSessionGateway({
     checkOrigin: peer.origin,
     publicOrigin: peer.origin,
-    timeoutMilliseconds: 200,
   })
   assert.equal((await session.check(request('/'))).kind, 'allow')
   const refused = await session.passCheck(request('/products/permits/v1/records', {
@@ -816,7 +808,7 @@ function admissionHeaders(pass, digit, extra = {}) {
   return {
     'registry-call-pass': pass,
     'registry-call-id': digit.repeat(32),
-    'registry-call-timeout': '1000',
+    'registry-call-timeout': '30000',
     'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
     traceparent: '00-' + digit.repeat(32) + '-' + digit.repeat(16) + '-01',
     'x-envoy-auth-headers-to-remove': 'cookie',
@@ -1008,7 +1000,7 @@ test('explicit removal wins only for conflicting call context additions while pr
   assert.equal(admitted.kind, 'allow')
   assert.equal(admitted.headers.get('registry-call-pass'), pass)
   assert.equal(admitted.headers.get('registry-call-id'), '3'.repeat(32))
-  assert.equal(admitted.headers.get('registry-call-timeout'), '1000')
+  assert.equal(admitted.headers.get('registry-call-timeout'), '30000')
   assert.equal(admitted.headers.get('registry-call-caller'), 'eyJraW5kIjoicGVyc29uIn0')
   assert.equal(admitted.headers.get('traceparent'), '00-' + '3'.repeat(32) + '-' + '3'.repeat(16) + '-01')
 

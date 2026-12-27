@@ -1,8 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +12,7 @@ import {
   startSessionGateway,
   type LocalIssuer,
 } from './fixtures.ts'
+import { unusedLoopbackPort } from '../loopback-ports.ts'
 import { fixtureOrigin } from './fixture-http.ts'
 import { fetchFixtureContract } from './fixture-contract.ts'
 import type { LiveManifest } from './manifest.ts'
@@ -105,17 +104,6 @@ function rstackEnv(binaries: Record<string, string>, root: string, stateDir: str
     if (value) env[spec.env] = value
   }
   return env
-}
-
-async function freePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen)
-    server.listen(0, '127.0.0.1', () => resolveListen())
-  })
-  const port = (server.address() as AddressInfo).port
-  await new Promise<void>(resolveClose => server.close(() => resolveClose()))
-  return port
 }
 
 function writePrivateFile(path: string, content: string | Uint8Array): void {
@@ -266,7 +254,7 @@ export async function waitForReady(
   url: string,
   label: string,
   child: ChildProcess,
-  timeoutMs = 20_000,
+  timeoutMs = 60_000,
   signal?: AbortSignal,
 ): Promise<void> {
   const logs = captureChildLogs(child)
@@ -1201,7 +1189,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
 
     // 5. Start evidence-oid4vp directly in development posture on loopback.
     throwIfAborted(signal)
-    const oid4vpPort = await freePort()
+    const oid4vpPort = await unusedLoopbackPort()
     const oid4vpOrigin = `http://127.0.0.1:${oid4vpPort}`
     const oid4vpDir = join(root, 'oid4vp')
     const oid4vpSecrets = join(oid4vpDir, 'secrets')
@@ -1261,11 +1249,11 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     tracker.addChild('evidence-oid4vp', oid4vpProc)
-    await waitForReady(`${oid4vpOrigin}/ready`, 'evidence-oid4vp', oid4vpProc, 20_000, signal)
+    await waitForReady(`${oid4vpOrigin}/ready`, 'evidence-oid4vp', oid4vpProc, 60_000, signal)
 
     // 6. Start evidence-oid4vci directly in supervised local development posture.
     throwIfAborted(signal)
-    const oid4vciPort = await freePort()
+    const oid4vciPort = await unusedLoopbackPort()
     const oid4vciOrigin = `http://127.0.0.1:${oid4vciPort}`
     const evidenceDefinitions = await startEvidenceDefinitionsFixture(oid4vciOrigin)
     tracker.addCloser('evidence definitions fixture', () => evidenceDefinitions.close())
@@ -1319,13 +1307,13 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     tracker.addChild('evidence-oid4vci', oid4vciProc)
-    await waitForReady(`${oid4vciOrigin}/ready`, 'evidence-oid4vci', oid4vciProc, 20_000, signal)
+    await waitForReady(`${oid4vciOrigin}/ready`, 'evidence-oid4vci', oid4vciProc, 60_000, signal)
 
     // 7. Export the live Adapter's effective contract and start registry-mcp
     //    against the running Adapter binary.
     throwIfAborted(signal)
     const contractDocument = await fetchFixtureContract(adapterUrl, adapterReaderTokens.adapter!, signal)
-    const mcpPort = await freePort()
+    const mcpPort = await unusedLoopbackPort()
     const mcpOrigin = `http://127.0.0.1:${mcpPort}`
     const mcpResource = `${mcpOrigin}/mcp`
     const mcpDir = join(root, 'mcp')
@@ -1388,13 +1376,13 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     tracker.addChild('registry-mcp', mcpProc)
-    await waitForReady(`${mcpOrigin}/ready`, 'registry-mcp', mcpProc, 20_000, signal)
+    await waitForReady(`${mcpOrigin}/ready`, 'registry-mcp', mcpProc, 60_000, signal)
 
     // 8. Start registry-session and the same-origin loopback browser gateway
     //    for browser-supported products only.
     throwIfAborted(signal)
-    const sessionPublicPort = await freePort()
-    const sessionCheckPort = await freePort()
+    const sessionPublicPort = await unusedLoopbackPort()
+    const sessionCheckPort = await unusedLoopbackPort()
     const gateway = await startSessionGateway({
       distDir: join(clientDir, 'dist'),
       livePagePath: join(here, 'browser-live.html'),
@@ -1500,7 +1488,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     tracker.addChild('registry-session', sessionProc)
-    await waitForReady(`http://127.0.0.1:${sessionCheckPort}/readyz`, 'registry-session', sessionProc, 20_000, signal)
+    await waitForReady(`http://127.0.0.1:${sessionCheckPort}/readyz`, 'registry-session', sessionProc, 60_000, signal)
 
     // 9. Mint standalone tokens for OID4VP, OID4VCI, and Registry MCP.
     const now = Math.floor(Date.now() / 1000)

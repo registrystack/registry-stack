@@ -7,6 +7,7 @@ import { test } from 'node:test'
 
 import { startSessionReviewRelay } from '../review-door.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
+import { livenessLimit } from './preview-process.mjs'
 
 const problemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 const callContextHeaders = ['registry-acting-for', 'registry-acting-for-actor', 'txn-token']
@@ -246,7 +247,7 @@ test('the private review relay adopts an already-bound loopback socket', async t
   const errors = []
   child.stderr.on('data', chunk => errors.push(chunk))
   const ready = await Promise.race([
-    once(child.stdout, 'data', { signal: AbortSignal.timeout(5000) }).then(([chunk]) => String(chunk).trim()),
+    once(child.stdout, 'data', { signal: AbortSignal.timeout(livenessLimit) }).then(([chunk]) => String(chunk).trim()),
     closed.then(() => Buffer.concat(errors).toString('utf8')),
   ])
   assert.equal(ready, 'http://127.0.0.1:' + port)

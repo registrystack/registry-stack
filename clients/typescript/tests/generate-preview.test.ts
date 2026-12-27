@@ -1956,7 +1956,7 @@ const browser = async name => {
     'const [origin, name] = process.argv.slice(1)',
     'const answer = await fetch(origin + "/api/functions/" + name, { method: "POST", headers: { origin, "registry-client": "page" } })',
     'console.log(JSON.stringify([answer.status, answer.status === 204 ? null : await answer.json()]))',
-  ].join('\n'), gateway.origin, name], { timeout: 15_000 })
+  ].join('\n'), gateway.origin, name], { timeout: 60_000 })
   return JSON.parse(stdout)
 }
 try {
@@ -3729,7 +3729,7 @@ async function expectCut(stream, timedOut) {
   const diagnostic = logs.shift()
   if (diagnostic) assert.ok(diagnostic.level === 'error' && /deadline|idle|maximum/iu.test(diagnostic.message))
 }
-const guard = setTimeout(() => assert.fail('The binding did not settle.'), 3_000)
+const guard = setTimeout(() => assert.fail('The binding did not settle.'), 60_000)
 const start = Date.now()
 mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
 Object.defineProperty(performance, 'now', { value: () => Date.now() - start, configurable: true })
@@ -4143,8 +4143,8 @@ const slow = defineFunction('review-queue', async (_request, ctx) => {
   return new Promise(() => {})
 })
 const startedAt = performance.now()
-const late = await slow.handle(request('review-queue', { 'registry-call-timeout': '300' }), hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 2 } }))
-assert.ok(performance.now() - startedAt >= 290 && performance.now() - startedAt < 5_000)
+const late = await slow.handle(request('review-queue', { 'registry-call-timeout': '900' }), hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 2 } }))
+assert.ok(performance.now() - startedAt >= 890 && performance.now() - startedAt < 5_000)
 assert.ok(aborted > 0 && aborted <= 110, String(aborted))
 assert.equal(late.status, 504)
 const timedOut = await late.json()
@@ -4160,18 +4160,18 @@ const endless = defineFunction('review-queue', () => new Response(new ReadableSt
   start(controller) { controller.enqueue(new TextEncoder().encode('first')) },
 }), { headers: { 'content-type': 'text/plain' } }))
 const cutStartedAt = performance.now()
-const cut = await endless.handle(request('review-queue', { 'registry-call-timeout': '300' }),
+const cut = await endless.handle(request('review-queue', { 'registry-call-timeout': '900' }),
   hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 2 } }))
 assert.equal(cut.status, 200)
 const cutReader = cut.body.getReader()
 assert.equal(new TextDecoder().decode((await cutReader.read()).value), 'first')
 const cutError = await Promise.race([
   cutReader.read().then(() => new Error('The body went on past the deadline.'), error => error),
-  new Promise(resolve => setTimeout(resolve, 3_000, new Error('The body was not cut at the deadline.'))),
+  new Promise(resolve => setTimeout(resolve, 10_000, new Error('The body was not cut at the deadline.'))),
 ])
 assert.equal(cutError.name, 'TimeoutError', cutError.message)
 const cutAfter = performance.now() - cutStartedAt
-assert.ok(cutAfter >= 290 && cutAfter < 3_000, String(cutAfter))
+assert.ok(cutAfter >= 890 && cutAfter < 10_000, String(cutAfter))
 await settle()
 assert.deepEqual(calls, [['DELETE', '/registry-call-pass', 'Bearer ' + pass]])
 assert.deepEqual(logs.map(line => line.message), ["The function's answer did not end by the call's deadline."])

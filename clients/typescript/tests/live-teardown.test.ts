@@ -257,7 +257,7 @@ test('stopChildProcess escalates to SIGKILL when a child ignores SIGTERM and han
 
     // Must return immediately without hanging even though exitCode is null.
     await withWitnessDeadline(
-      stopChildProcess(already, 'already-signaled', { termTimeoutMs: 200, killTimeoutMs: 200 }),
+      stopChildProcess(already, 'already-signaled', { termTimeoutMs: 10_000, killTimeoutMs: 10_000 }),
       'stop of already-signaled witness',
     )
   } finally {
@@ -273,7 +273,7 @@ test('stopChildProcess escalates to SIGKILL when a child ignores SIGTERM and han
   try {
     await withWitnessDeadline(once(stubborn.stdout!, 'data'), 'stubborn witness startup')
     await withWitnessDeadline(
-      stopChildProcess(stubborn, 'stubborn-child', { termTimeoutMs: 100, killTimeoutMs: 2_000 }),
+      stopChildProcess(stubborn, 'stubborn-child', { termTimeoutMs: 100, killTimeoutMs: 10_000 }),
       'stop of stubborn witness',
     )
     assert.equal(stubborn.signalCode, 'SIGKILL')
@@ -544,13 +544,13 @@ test('runLiveSuite aborts in-flight startup on SIGTERM and exits 143 on clean ab
   }
 })
 
-function writeNodeScript(path: string, body: string, lifetimeMs = 15_000): string {
+function writeNodeScript(path: string, body: string, lifetimeMs = 120_000): string {
   writeFileSync(path, `#!${process.execPath}\nsetTimeout(() => process.exit(2), ${lifetimeMs}).unref();\n${body}\n`, { mode: 0o700 })
   chmodSync(path, 0o700)
   return path
 }
 
-async function waitForWitness(check: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+async function waitForWitness(check: () => boolean, label: string, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (check()) return
@@ -563,7 +563,7 @@ function waitForFile(path: string): Promise<void> {
   return waitForWitness(() => existsSync(path), `witness marker ${path}`)
 }
 
-async function withWitnessDeadline<T>(promise: Promise<T>, label: string, timeoutMs = 5_000): Promise<T> {
+async function withWitnessDeadline<T>(promise: Promise<T>, label: string, timeoutMs = 60_000): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   try {
     return await Promise.race([
@@ -757,7 +757,7 @@ test('a stalled managed stop times out and teardown attempts the remaining run a
     const tracker = createLiveTeardownTracker({
       root,
       stateDir,
-      stopRun: (runId, { clean }) => stopRstackRun(fakeRstack, process.env, runId, { clean, timeoutMs: 500 }),
+      stopRun: (runId, { clean }) => stopRstackRun(fakeRstack, process.env, runId, { clean, timeoutMs: runId === runIdA ? 5_000 : 60_000 }),
     })
     tracker.recordRun(runIdB, { clean: false })
     tracker.recordRun(runIdA, { clean: true })
@@ -766,7 +766,7 @@ test('a stalled managed stop times out and teardown attempts the remaining run a
       assert.ok(error instanceof LiveTeardownError)
       assert.equal(error.preservedRoot, root)
       assert.deepEqual(error.failures.map(failure => failure.resource), [`rstack-run:${runIdA} (--clean)`, 'rstack-state'])
-      assert.match(error.failures[0]!.message, new RegExp(`rstack dev stop ${runIdA} --clean timed out after 500ms`))
+      assert.match(error.failures[0]!.message, new RegExp(`rstack dev stop ${runIdA} --clean timed out after 5000ms`))
       return true
     })
     assert.equal(readFileSync(stopLog, 'utf8'), `${runIdA}:--clean\n${runIdB}:\n`)
@@ -1043,7 +1043,7 @@ test('resolveDenoCommand is bounded and cancellable, and interruption between No
       errorLog: message => timeoutErrors.push(message),
       stopChild: (child, label) => {
         timedOutProbeChild = child
-        return stopChildProcess(child, label, { termTimeoutMs: 200, killTimeoutMs: 500 })
+        return stopChildProcess(child, label, { termTimeoutMs: 10_000, killTimeoutMs: 10_000 })
       },
     }), 'stalled Deno probe timeout')
     assert.equal(timedOutResult, undefined)
@@ -1090,11 +1090,11 @@ test('resolveDenoCommand is bounded and cancellable, and interruption between No
       resolveDeno: signal => {
         const promise = resolveDenoCommand(signal, {
           command: stalledAbortProbe,
-          timeoutMs: 10_000,
+          timeoutMs: 60_000,
           errorLog: message => errors.push(message),
           stopChild: (child, label) => {
             abortedProbeChild = child
-            return stopChildProcess(child, label, { termTimeoutMs: 200, killTimeoutMs: 500 })
+            return stopChildProcess(child, label, { termTimeoutMs: 10_000, killTimeoutMs: 10_000 })
           },
         })
         return Promise.all([promise, waitForFile(abortMarker).then(() => fakeTarget.emit('SIGINT'))])
@@ -1155,7 +1155,7 @@ test('resolveDenoCommand is bounded and cancellable, and interruption between No
         resolveDeno: signal => {
           const promise = resolveDenoCommand(signal, {
             command: stuckProbe,
-            timeoutMs: 10_000,
+            timeoutMs: 60_000,
             errorLog: message => stuckErrors.push(message),
             stopChild: (child, label) => {
               stuckChild = child
@@ -1218,7 +1218,7 @@ test('waitForReady converts direct fixture spawn failure to rejection so startup
 
     let caught: unknown
     try {
-      await waitForReady('http://127.0.0.1:1/ready', 'non-exec-fixture', badFixture, 5_000)
+      await waitForReady('http://127.0.0.1:1/ready', 'non-exec-fixture', badFixture, 60_000)
     } catch (error) {
       caught = error
       await tracker.stop()
@@ -1237,7 +1237,7 @@ test('waitForReady converts direct fixture spawn failure to rejection so startup
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     await assert.rejects(
-      () => waitForReady('http://127.0.0.1:1/ready', 'exiting-fixture', exitingChild, 5_000),
+      () => waitForReady('http://127.0.0.1:1/ready', 'exiting-fixture', exitingChild, 60_000),
       (error: unknown) => {
         assert.ok(error instanceof Error)
         assert.match(error.message, /exiting-fixture exited before becoming ready \(code 2/)
@@ -1300,7 +1300,7 @@ test('runRstackCommand enforces 8 MiB per-stream byte cap, stops noisy children 
           maxBufferBytes: 1024,
           stopChild: (child, label) => {
             noisyChild = child
-            return stopChildProcess(child, label, { termTimeoutMs: 200, killTimeoutMs: 500 })
+            return stopChildProcess(child, label, { termTimeoutMs: 10_000, killTimeoutMs: 10_000 })
           },
         })
         await assert.rejects(

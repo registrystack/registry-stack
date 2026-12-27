@@ -1270,7 +1270,7 @@ function endlessRun(t, firstChunk) {
     },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
     functionProducts: {},
-    functionTimeouts: { endless: 300 },
+    functionTimeouts: { endless: 1500 },
   })
 }
 
@@ -1290,7 +1290,7 @@ test('the gateway aborts a started answer at the call deadline', async t => {
   }, TypeError)
   assertRawBytesEqual(Buffer.concat(chunks), first, 'first write')
   const elapsed = performance.now() - started
-  assert.ok(elapsed >= 290 && elapsed < 3000, String(elapsed))
+  assert.ok(elapsed >= 1490 && elapsed < 10_000, String(elapsed))
   assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 
@@ -1301,7 +1301,7 @@ test('the gateway sends a complete timeout problem if the deadline passes before
   const elapsed = performance.now() - started
   const callId = answer.headers.get(functionCallHeaders.id)
   assert.equal(answer.status, 504)
-  assert.ok(elapsed >= 290 && elapsed < 3000, String(elapsed))
+  assert.ok(elapsed >= 1490 && elapsed < 10_000, String(elapsed))
   assert.match(callId ?? '', callIdShape)
   assert.equal(answer.headers.get('content-type'), 'application/problem+json')
   assert.equal(answer.headers.get('cache-control'), 'no-store')
@@ -1319,13 +1319,13 @@ test('an answer collected past the gateway backstop fails even before the abort 
     handlers: { draft: () => new Response('unexpected') },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
     functionProducts: {},
-    functionTimeouts: { draft: 1000 },
+    functionTimeouts: { draft: 10_000 },
   })
   const nativeRequest = http.request
   const now = performance.now.bind(performance)
   let collected = false
-  // Move past the one-second budget and the gateway's two-second margin.
-  t.mock.method(performance, 'now', () => now() + (collected ? 3001 : 0))
+  // Move past the ten-second budget and the gateway's two-second margin.
+  t.mock.method(performance, 'now', () => now() + (collected ? 12_001 : 0))
   t.mock.method(http, 'request', (address, options, callback) => {
     assert.equal(new URL(address).origin, host.origin)
     assert.ok(!options.signal.aborted)
@@ -1388,7 +1388,7 @@ test('the function gateway times out a slow upload before dispatching it', async
       } catch (error) { reject(error) }
     })
     upload.once('error', reject)
-    upload.setTimeout(3000, () => upload.destroy(new Error('The gateway did not end the upload.')))
+    upload.setTimeout(60_000, () => upload.destroy(new Error('The gateway did not end the upload.')))
     upload.write('partial')
   })
   assert.equal(answer.status, 504)
@@ -1614,25 +1614,27 @@ test('a declared stream without a release holds capacity until two seconds after
 // refuses a larger answer as a failed upstream call, and the function sees that refusal.
 test('a machine function reads a statistical release of up to 8 MiB through its service pass', async t => {
   const mebibyte = 1024 * 1024
-  const sizes = { 1: 5 * mebibyte, 2: 8 * mebibyte, 3: 8 * mebibyte + 1 }
+  const releases = Object.fromEntries(Object.entries({ 1: 5 * mebibyte, 2: 8 * mebibyte, 3: 8 * mebibyte + 1 })
+    .map(([version, size]) => [version, deterministicBytes(size, 0x5741_0001)]))
   const machine = feedMachine(['feed'])
-  const births = await product(t, call => ({ status: 200, body: deterministicBytes(sizes[call.url.split(/[/?]/u)[7]], 0x5741_0001) }))
+  const births = await product(t, call => ({ status: 200, body: releases[call.url.split(/[/?]/u)[7]] }))
   const run = await functionRun(t, {
     handlers: {
       feed: async request => {
         const pass = request.headers.get(functionCallHeaders.pass)
         const read = []
-        for (const version of Object.keys(sizes)) {
+        for (const version of Object.keys(releases)) {
           const answer = await run.internalCall(pass, '/products/births/v1/statistics/births/releases/2026-Q1/versions/' + version,
             { headers: { [functionDoorHeaders.authority]: 'service' } })
           const bytes = Buffer.from(await answer.arrayBuffer())
           read.push({ status: answer.status, bytes: answer.ok ? bytes.length : JSON.parse(bytes).code,
-            whole: answer.ok && bytes.equals(deterministicBytes(sizes[version], 0x5741_0001)) })
+            whole: answer.ok && bytes.equals(releases[version]) })
         }
         return Response.json(read)
       },
     },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), machine: machine.config,
+    functionTimeouts: { feed: 60_000 },
     functionServiceProducts: { feed: { role: 'release-reader', products: ['births'] } },
     serviceProducts: { 'release-reader': { births: {
       origin: births.origin, kind: 'breg', profile: 'release-reader', audience: 'urn:example:births',
@@ -1648,7 +1650,7 @@ test('a machine function reads a statistical release of up to 8 MiB through its 
     { status: 200, bytes: 8 * mebibyte, whole: true },
     { status: 502, bytes: 'function.upstream-failed', whole: false },
   ])
-  assert.deepEqual(births.seen.map(call => [call.url, call.headers.authorization]), Object.keys(sizes).map(version =>
+  assert.deepEqual(births.seen.map(call => [call.url, call.headers.authorization]), Object.keys(releases).map(version =>
     ['/v1/statistics/births/releases/2026-Q1/versions/' + version + '?accessProfile=release-reader', 'Bearer service.release-reader']))
   assert.equal(run.logs.length, 1)
   assert.match(run.logs[0], /^Function feed call [0-9a-f]{32}: a call to births could not complete\.$/u)

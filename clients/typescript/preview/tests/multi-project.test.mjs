@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -184,6 +184,14 @@ async function runWithCleanup(run, getRunId, body) {
   }
   if (hasPrimaryError) throw primaryError
   return result
+}
+
+// The watcher reads a source at any time, so a run in progress gets each edit
+// whole. A plain write empties the file first.
+async function replaceFile(path, contents) {
+  const staged = path + '.tmp'
+  await writeFile(staged, contents)
+  await rename(staged, path)
 }
 
 async function waitForStatus(run, runId, accept, timeoutMs = 60_000) {
@@ -408,19 +416,19 @@ test('rstack publishes successful function saves and keeps the last good bundle 
     const pollStatus = accept => waitForStatus(run, started.run_id, accept)
     assert.equal(started.functionReload.generation, 1)
     assert.equal(await call(), 'first')
-    await writeFile(source, implementation('second'))
+    await replaceFile(source, implementation('second'))
     const activated = await pollStatus(reload => reload?.generation > 1)
     assert.ok(activated.functionReload.lastReload > 0)
     assert.deepEqual(activated.products, started.products)
     assert.equal(await call(), 'second')
-    await writeFile(source, implementation('broken').replace('new Response("broken")', ')'))
+    await replaceFile(source, implementation('broken').replace('new Response("broken")', ')'))
     const failed = await pollStatus(reload => reload?.buildError)
     assert.equal(failed.functionReload.generation, activated.functionReload.generation)
     assert.equal(failed.functionReload.buildError.file, 'functions/register-business/index.ts')
     assert.equal(failed.functionReload.buildError.line, 3)
     assert.match(failed.functionReload.buildError.message, /^TS[0-9]+$/u)
     assert.equal(await call(), 'second')
-    await writeFile(declaration, initialDeclaration.replace('      page:\n        roles: [registrar]', '      page: {}'))
+    await replaceFile(declaration, initialDeclaration.replace('      page:\n        roles: [registrar]', '      page: {}'))
     const refused = await pollStatus(reload => reload?.restartNeeded)
     assert.match(refused.functionReload.restartNeeded, /service\.yaml changed \(function register-business changed\)/u)
     assert.ok(refused.functionReload.restartNeeded.includes('rstack dev stop ' + started.run_id))
@@ -436,7 +444,7 @@ test('rstack publishes successful function saves and keeps the last good bundle 
   try {
     assert.equal(scripted.functionReload.watching, false)
     const invoke = await signInRegistrar(t, scripted)
-    await writeFile(source, implementation('unpublished'))
+    await replaceFile(source, implementation('unpublished'))
     await delay(1200)
     const response = await invoke()
     assert.deepEqual([response.status(), await response.text()], [200, 'scripted'])

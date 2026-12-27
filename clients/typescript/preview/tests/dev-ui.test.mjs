@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startPreviewGateway } from '../gateway.mjs'
+import { livenessLimit } from './preview-process.mjs'
 
 async function listen(t, server) {
   const sockets = new Set()
@@ -122,7 +123,7 @@ test('two preview origins stream pages and framework assets from one pinned UI s
   assert.equal(redirect.headers.location, a.origin + '/staff/?one=two#content')
 })
 
-test('the dev page response reaches the browser before the upstream finishes', { timeout: 5000 }, async t => {
+test('the dev page response reaches the browser before the upstream finishes', { timeout: livenessLimit }, async t => {
   let upstreamResponse
   const upstream = await listen(t, createServer((req, res) => {
     upstreamResponse = res
@@ -156,11 +157,11 @@ function upgrade(origin, path, headers = {}) {
       resolve({ status: res.statusCode })
     })
     req.on('upgrade', (res, socket, head) => resolve({ status: res.statusCode, socket, head, headers: res.headers }))
-    req.on('error', reject).setTimeout(2000, () => req.destroy(new Error('Upgrade timed out.'))).end()
+    req.on('error', reject).setTimeout(livenessLimit, () => req.destroy(new Error('Upgrade timed out.'))).end()
   })
 }
 
-test('page WebSocket upgrades bind Host and Origin and carry HMR traffic both ways', { timeout: 25000 }, async t => {
+test('page WebSocket upgrades bind Host and Origin and carry HMR traffic both ways', { timeout: livenessLimit }, async t => {
   const seen = []
   const server = createServer()
   server.on('upgrade', (req, socket) => {

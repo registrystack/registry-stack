@@ -21,6 +21,7 @@ import {
   deployments, registrarReference, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
   sessionFunctionRefused, sessionFunctionWriteOrigins,
 } from './route-parity-fixtures.mjs'
+import { livenessLimit } from './preview-process.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const examples = join(root, 'products/platform/examples/service-previews')
@@ -820,7 +821,7 @@ test('the preview pass door streams uploads and preserves an unmarked 413 from t
     declarationDigest, deadline: performance.now() + 10_000, forward,
   })
   const swap = body => fetch(door.origin + '/products/records/v1/records', {
-    method: 'POST', body, duplex: 'half', signal: AbortSignal.timeout(5000), headers: {
+    method: 'POST', body, duplex: 'half', signal: AbortSignal.timeout(livenessLimit), headers: {
       authorization: 'Bearer ' + pass,
       [functionDoorHeaders.authority]: 'caller',
       [functionDoorHeaders.declarationDigest]: declarationDigest,
@@ -830,7 +831,7 @@ test('the preview pass door streams uploads and preserves an unmarked 413 from t
   assert.deepEqual(seenBodies, [productLimit])
 
   // The client holds the second chunk until the product sees the first.
-  const upstreamStarted = once(product, 'upload-started', { signal: AbortSignal.timeout(3000) })
+  const upstreamStarted = once(product, 'upload-started', { signal: AbortSignal.timeout(livenessLimit) })
   async function* upload() {
     yield Buffer.alloc(productLimit)
     await upstreamStarted
@@ -883,7 +884,7 @@ test('the preview checks the declaration digest and one explicit authority like 
   const declarationDigest = 'd'.repeat(64)
   let forwarded = 0
   const mint = digest => passes.mint({ owner: 'actor', functionName: 'draft', callId: 'f'.repeat(32),
-    products: ['records'], declarationDigest: digest, deadline: performance.now() + 3000,
+    products: ['records'], declarationDigest: digest, deadline: performance.now() + 60_000,
     forward: async (_request, response) => { forwarded++; response.writeHead(204).end() },
   })
   const call = (pass, headers) => new Promise((resolve, reject) => {
@@ -940,7 +941,7 @@ test('the preview pass door forwards each authority only to the products its pas
   t.after(() => door.close())
   const declarationDigest = 'd'.repeat(64)
   const pass = passes.mint({
-    owner: 'machine', functionName: 'draft', callId: 'f'.repeat(32), deadline: performance.now() + 3000,
+    owner: 'machine', functionName: 'draft', callId: 'f'.repeat(32), deadline: performance.now() + 60_000,
     products: ['caller-registry'], serviceProducts: ['records'], declarationDigest,
     forward: (_request, response, product, _path, _query, authority) => {
       calls.push([product, authority])

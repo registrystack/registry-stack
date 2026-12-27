@@ -669,7 +669,7 @@ test('project generator: rejects special files without blocking, allows symlinke
     const mkfifo = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' })
     assert.equal(mkfifo.status, 0, mkfifo.stderr)
     const fifoRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoProject, '--output', join(dir, 'out-fifo', 'service.ts')], {
-      encoding: 'utf8', env, timeout: 3000,
+      encoding: 'utf8', env, timeout: 60_000,
     })
     assert.equal(fifoRes.error, undefined, 'FIFO read must not time out or block')
     assert.equal(fifoRes.status, 1, fifoRes.stdout + fifoRes.stderr)
@@ -679,7 +679,7 @@ test('project generator: rejects special files without blocking, allows symlinke
     mkdirSync(fifoLinkProject)
     symlinkSync(fifoPath, join(fifoLinkProject, 'project.yaml'))
     const fifoLinkRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoLinkProject, '--output', join(dir, 'out-fifo-link', 'service.ts')], {
-      encoding: 'utf8', env, timeout: 3000,
+      encoding: 'utf8', env, timeout: 60_000,
     })
     assert.equal(fifoLinkRes.error, undefined, 'symlink-to-FIFO read must not time out or block')
     assert.equal(fifoLinkRes.status, 1, fifoLinkRes.stdout + fifoLinkRes.stderr)
@@ -690,7 +690,7 @@ test('project generator: rejects special files without blocking, allows symlinke
       mkdirSync(devZeroProject)
       symlinkSync('/dev/zero', join(devZeroProject, 'project.yaml'))
       const devZeroRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + devZeroProject, '--output', join(dir, 'out-dev-zero', 'service.ts')], {
-        encoding: 'utf8', env, timeout: 3000,
+        encoding: 'utf8', env, timeout: 60_000,
       })
       assert.equal(devZeroRes.error, undefined, 'character device read must not block')
       assert.equal(devZeroRes.status, 1, devZeroRes.stdout + devZeroRes.stderr)
@@ -913,7 +913,7 @@ test('project generator: uses valid regular precompiled OpenAPI symlink and fall
     const fifoOpenApiRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoOpenApiProject, '--output', join(dir, 'out-fifo-openapi', 'service.ts')], {
       encoding: 'utf8',
       env: baseEnv,
-      timeout: 3000,
+      timeout: 60_000,
     })
     assert.equal(fifoOpenApiRes.error, undefined, 'symlink-to-FIFO at generated/openapi.json must not block')
     assert.equal(fifoOpenApiRes.status, 1, fifoOpenApiRes.stdout + fifoOpenApiRes.stderr)

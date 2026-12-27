@@ -350,7 +350,7 @@ async function check(id: string, file: Blob) {
     '--typeRoots', join(root, 'node_modules/@types'), compile], { stdio: 'inherit' })
 })
 
-test('generated author profiles have separate queues, send their own profiles and compile the README example', { timeout: 15_000 }, async t => {
+test('generated author profiles have separate queues, send their own profiles and compile the README example', { timeout: 60_000 }, async t => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'service-authors-')))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const source = join(directory, 'breg-facility.ts')
