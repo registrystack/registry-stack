@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,12 @@ async function check({ process, decision }) {
   const model = run('check');
   const tested = run('test');
   assert.equal(model.digest, tested.digest);
+  const definition = 'sha256:' + createHash('sha256').update(process).digest('hex');
+  for (const report of [model, tested]) {
+    assert.deepEqual(report.plan.composition.definitions, { quote: definition });
+  }
+  // Compare executable semantics separately from the just-verified source pin.
+  delete tested.plan.composition.definitions;
   assert.equal(Object.keys(tested.examples).length, 2);
   assert.equal(tested.examples['examples/quote-ordinary.json'].output.band, 'higher');
   assert.equal(tested.examples['examples/quote-missing.json'].output.band, 'missing');
