@@ -5482,6 +5482,9 @@ fn explain_kept_hooks<T>(result: Result<T>) -> Result<T> {
     })
 }
 
+/// Ends in a space, because more advice follows it.
+const KEEP_DATA_HINT: &str = "The data is unchanged. Undo these changes and start again to keep using it. A development run cannot apply the reviewed migration that they need. To keep data across such a change, use a registry that you operate; the development data does not move there. Start with rstack breg migration draft: https://docs.registrystack.org/operate/breg-changes/. ";
+
 fn retained_breg_refusal(
     error: anyhow::Error,
     has_baseline: bool,
@@ -5505,9 +5508,17 @@ fn retained_breg_refusal(
                 )
             })
         });
+    let needs_reviewed_migration = error
+        .downcast_ref::<LoggedToolFailure>()
+        .is_some_and(|failure| failure.codes.contains("migration.review.required"));
     if has_baseline && retention_refusal {
+        let keep = if needs_reviewed_migration {
+            KEEP_DATA_HINT
+        } else {
+            ""
+        };
         error.context(format!(
-            "BReg refused changes to the retained package ({}). {CLEAN_START_HINT}",
+            "BReg refused changes to the retained package ({}). {keep}{CLEAN_START_HINT}",
             changes.join(", ")
         ))
     } else {
@@ -15740,6 +15751,10 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             let refusal = retained_breg_refusal(source, true, &["seven more".into()]);
             assert_eq!(refusal.to_string().contains("--clean"), expected);
             assert_eq!(refusal.to_string().contains(CLEAN_START_HINT), expected);
+            assert_eq!(
+                refusal.to_string().contains(KEEP_DATA_HINT),
+                code == "migration.review.required"
+            );
             assert!(format!("{refusal:#}").contains(code));
             assert!(crate::is_operational(&refusal));
             assert_eq!(
