@@ -52,6 +52,9 @@
                   "$ref": "#/$defs/ExternalId"
                 }
               },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
               "type": "object"
             },
             "kind": {
@@ -158,6 +161,9 @@
                 "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
                   "$ref": "#/$defs/ExternalId"
                 }
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
               },
               "type": "object"
             },
@@ -524,6 +530,9 @@
               "$ref": "#/$defs/LocalId"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
           "type": "object"
         },
         "approvalForm": {
@@ -550,6 +559,9 @@
               "$ref": "#/$defs/ExternalId"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
           "type": "object"
         },
         "fileVersions": {
@@ -559,6 +571,9 @@
             "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
               "$ref": "#/$defs/FileVersion"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
@@ -597,6 +612,9 @@
             "^[a-z][a-z0-9_-]{0,63}$": {
               "$ref": "#/$defs/HumanOutcome"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
@@ -637,6 +655,9 @@
               "$ref": "#/$defs/ExternalId"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
           "type": "object"
         },
         "shownFiles": {
@@ -646,6 +667,9 @@
             "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
               "$ref": "#/$defs/ShownFile"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
@@ -934,6 +958,9 @@
               "$ref": "#/$defs/RegisterEffect"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
           "type": "object"
         },
         "inputs": {
@@ -943,6 +970,9 @@
             "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
               "$ref": "#/$defs/ExternalId"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
@@ -956,6 +986,9 @@
             "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
               "$ref": "#/$defs/RegisterTarget"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         }
@@ -980,6 +1013,9 @@
             "^[a-z][a-z0-9_-]{0,63}$": {
               "$ref": "#/$defs/LocalId"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
@@ -1091,6 +1127,9 @@
               "$ref": "#/$defs/ExternalId"
             }
           },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
           "type": "object"
         },
         "identity": {
@@ -1190,6 +1229,9 @@
                   "$ref": "#/$defs/ExternalId"
                 }
               },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
               "type": "object"
             },
             "kind": {
@@ -1249,7 +1291,7 @@
         {
           "properties": {
             "read": {
-              "type": "object"
+              "$ref": "#/$defs/RegisterRead"
             }
           },
           "required": [
@@ -1259,7 +1301,7 @@
         {
           "properties": {
             "action": {
-              "type": "object"
+              "$ref": "#/$defs/RegisterAction"
             }
           },
           "required": [
@@ -1269,7 +1311,7 @@
         {
           "properties": {
             "collection": {
-              "type": "object"
+              "$ref": "#/$defs/RegisterCollection"
             }
           },
           "required": [
@@ -1279,7 +1321,7 @@
         {
           "properties": {
             "proposal": {
-              "type": "object"
+              "$ref": "#/$defs/RegisterProposal"
             }
           },
           "required": [
@@ -1546,6 +1588,9 @@
                   "$ref": "#/$defs/ExternalId"
                 }
               },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
               "type": "object"
             },
             "filing": {
@@ -1713,6 +1758,9 @@
             "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
               "$ref": "#/$defs/ExternalId"
             }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
@@ -1918,7 +1966,7 @@
         {
           "properties": {
             "register": {
-              "type": "object"
+              "$ref": "#/$defs/RegisterConfig"
             }
           },
           "required": [
@@ -1928,7 +1976,7 @@
         {
           "properties": {
             "human": {
-              "type": "object"
+              "$ref": "#/$defs/HumanConfig"
             }
           },
           "required": [
@@ -1938,7 +1986,7 @@
         {
           "properties": {
             "delivery": {
-              "type": "object"
+              "$ref": "#/$defs/DeliveryConfig"
             }
           },
           "required": [
@@ -1948,7 +1996,7 @@
         {
           "properties": {
             "notification": {
-              "type": "object"
+              "$ref": "#/$defs/Notification"
             }
           },
           "required": [
@@ -2008,6 +2056,9 @@
         "settings": {
           "additionalProperties": {
             "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         }

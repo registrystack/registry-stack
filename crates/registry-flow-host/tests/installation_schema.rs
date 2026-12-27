@@ -101,14 +101,14 @@ fn versioned_grants_require_variants_for_product_and_external_operations() {
     let doc = json!({
         "capabilityVersion":2, "secretProviders":{"environment":{}}, "hooks":{},
         "providers":{
-            "branches":{"provider":"breg.branches","contractRef":"secret:env/BRANCHES",
+            "branches":{"provider":"breg.branches","audience":"breg","contractRef":"secret:env/BRANCHES",
                 "expectedDigest":sha256_uri(register),"endpoint":"http://127.0.0.1:8809",
                 "operations":{"read":{"role":"reader","profile":"branches","tokenRef":"secret:env/READ",
                     "attemptTimeoutMilliseconds":12000,"variants":[{"settings":{"projection":"zone"},
                         "register":{"source":"branches","registryRevision":revision,"read":{
                             "recordType":"branch","route":"branches","dataset":"branches",
                             "recordId":"recordId","fields":{"zone":"district"}}}}]}}},
-            "directory":{"provider":"partner.hours","contractRef":"secret:env/HOURS",
+            "directory":{"provider":"partner.hours","audience":"partner","contractRef":"secret:env/HOURS",
                 "expectedDigest":sha256_uri(peer),"endpoint":"http://10.2.3.4",
                 "operations":{"hours":{"role":"reader","profile":"hours","attemptTimeoutMilliseconds":3000,
                     "variants":[{"settings":{"version":"1"},"external":{
