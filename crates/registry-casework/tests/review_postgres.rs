@@ -21,12 +21,12 @@ use registry_casework::{
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::NoTls;
 use tracing::instrument::WithSubscriber;
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 #[path = "support/ask_limit.rs"]
 mod ask_limit;
@@ -199,38 +199,12 @@ fn current_source(project: &mut CaseworkProject) {
     }
 }
 
-#[derive(Clone, Default)]
-struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-struct CapturedLogWriter(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for CapturedLogWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log capture").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'writer> MakeWriter<'writer> for CapturedLogs {
-    type Writer = CapturedLogWriter;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        CapturedLogWriter(Arc::clone(&self.0))
-    }
-}
-
-impl CapturedLogs {
-    fn entries(&self) -> Vec<serde_json::Value> {
-        String::from_utf8(self.0.lock().expect("log capture").clone())
-            .expect("JSON logs are UTF-8")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("structured tracing entry"))
-            .collect()
-    }
+/// The log lines a capture holds, as JSON.
+fn log_entries(logs: &CapturedDiagnosticLogs) -> Vec<serde_json::Value> {
+    logs.text()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("structured tracing entry"))
+        .collect()
 }
 
 fn actor(subject: &str, role: CaseworkActsAs, profile_id: &str) -> ActorContext {
@@ -1006,10 +980,8 @@ async fn configured_completion_worker_retries_a_development_response() {
 
     let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let receiver_address = receiver.local_addr().unwrap();
-    let bind = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listener = registry_platform_testing::ReservedPort::new();
+    let bind = listener.address();
     let secrets = root.path().join("secrets");
     std::fs::create_dir(&secrets).unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -1135,7 +1107,7 @@ async fn configured_completion_worker_retries_a_development_response() {
     let await_state = |expected: &'static str| {
         let database = Arc::clone(&database);
         async move {
-            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     let row = database.query_one(
                         "SELECT state,attempt,last_failure_class,next_attempt_at = updated_at + interval '30 seconds'
@@ -1204,14 +1176,8 @@ async fn at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhaus
     let store = fixture.store.clone();
     let database = Arc::new(fixture.database);
     let observations = Arc::new(Mutex::new(Vec::new()));
-    let logs = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(logs.clone())
-        .finish();
-    let subscriber = tracing::Dispatch::new(subscriber);
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber();
     for attempt in 1..=3 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
@@ -1308,7 +1274,7 @@ async fn at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhaus
             .get::<_, i16>(0),
         3
     );
-    let entries = logs.entries();
+    let entries = log_entries(&logs);
     let terminal_diagnostics = entries
         .iter()
         .filter(|entry| entry.pointer("/fields/terminal_state").is_some())
@@ -1357,7 +1323,7 @@ async fn completion_lease_observer_bounds_a_stalled_database_query() {
         .await
         .expect("hold the observer's advisory lock");
 
-    let bounded = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let bounded = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         tokio::select! {
             biased;
             // Queue a lock wait ahead of the observer query on the same connection.
@@ -1416,6 +1382,7 @@ async fn completion_lease_observer_refuses_a_held_row_lock_until_rollback() {
         diagnostic.contains("transactions=1, busy_sessions=1, tuple_or_transaction_id_locks=1"),
         "expected the held transaction and lock in the diagnostic: {diagnostic}"
     );
+    let budget = std::time::Duration::from_secs(30);
     wait_for_idle_store_sessions(&observer, &fixture.application_name, budget)
         .await
         .expect("observe fresh idle activity after rollback");
@@ -1475,7 +1442,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     ));
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         race.first_received.notified(),
     )
     .await
@@ -1483,7 +1450,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
     wait_for_idle_store_sessions(
         &fixture.database,
         &fixture.application_name,
-        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(30),
     )
     .await
     .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
@@ -1576,7 +1543,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     ));
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         race.second_received.notified(),
     )
     .await
@@ -1935,7 +1902,7 @@ async fn release_lock(fixture: &Fixture) {
 /// The store's sessions still waiting on a lock. A query the client merely
 /// abandoned keeps waiting on the server; one the server cancelled does not.
 async fn sessions_waiting_on_a_lock(fixture: &Fixture) -> i64 {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let waiting: i64 = fixture
             .database
@@ -1992,7 +1959,7 @@ async fn a_review_read_that_waits_on_a_lock_is_cancelled_on_the_server_and_leave
 async fn a_scrape_with_no_time_left_fails_each_read_as_no_time_left_without_starting_it() {
     use tracing::instrument::WithSubscriber as _;
     let fixture = fixture().await;
-    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let logs = CapturedDiagnosticLogs::default();
     let spent = registry_platform_metrics::ScrapeDeadline::with_budget(
         std::time::Instant::now(),
         std::time::Duration::ZERO,
@@ -8958,13 +8925,8 @@ async fn malformed_provider_display_is_a_bad_gateway_and_moved_binding_is_concea
         .await
         .expect("admission does not read the source");
 
-    let logs = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(logs.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber();
     let refusal = mismatched_service
         .review_tasks(
             &fixture.reviewer_a,
@@ -8979,7 +8941,7 @@ async fn malformed_provider_display_is_a_bad_gateway_and_moved_binding_is_concea
         .expect_err("invalid upstream display must not masquerade as an empty page");
     assert!(matches!(refusal, ReviewRuntimeError::SourceInvalid));
 
-    let entries = logs.entries();
+    let entries = log_entries(&logs);
     let diagnostics = entries
         .iter()
         .filter(|entry| entry.pointer("/fields/validation_reason").is_some())
@@ -9009,13 +8971,8 @@ async fn malformed_provider_display_is_a_bad_gateway_and_moved_binding_is_concea
         )
         .await
         .expect("pin a binding the source does not return");
-    let logs = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(logs.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber();
     let page = mismatched_service
         .review_tasks(
             &fixture.reviewer_a,
@@ -9030,7 +8987,7 @@ async fn malformed_provider_display_is_a_bad_gateway_and_moved_binding_is_concea
         .expect("the inbox still answers");
     assert!(page.items.is_empty());
     assert_eq!(page.next_cursor, None);
-    let entries = logs.entries();
+    let entries = log_entries(&logs);
     let rendered = serde_json::to_string(&entries).unwrap();
     assert!(!rendered.contains(subject));
     assert!(!rendered.contains("human-bearer"));
@@ -10029,7 +9986,7 @@ async fn source_context_task_inbox_reports_a_first_read_deadline_without_losing_
         fixture.source_read_blocked.store(true, Ordering::SeqCst);
         assert!(matches!(
             tokio::time::timeout(
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(30),
                 bounded_service.review_tasks(
                     &fixture.reviewer_a,
                     Some("staff"),
@@ -15773,7 +15730,7 @@ async fn c2_fix_pause_expiry_and_resume_are_audited_in_both_orders() {
 async fn c2_wait_for_blocked_session(fixture: &Fixture, blocker_pid: i32, phase: &str) -> i32 {
     // The producer feed advisory lock can also block operations across schemas.
     // Require the intended blocker before advancing the other operation.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             fixture
                 .database

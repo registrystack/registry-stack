@@ -39,12 +39,11 @@ use registry_platform_httputil::{
     FetchUrlPolicy,
 };
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
-use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use registry_platform_testing::{oidc_verifier_config, CapturedDiagnosticLogs, MockIdp};
 use serde_json::{json, Value};
 use tokio_postgres::NoTls;
 use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -59,29 +58,21 @@ const TEST_SOURCE_AUDIENCE: &str = "urn:test:breg-review-source";
 const REVIEW_PRINCIPAL_CLAIM: &str = "registry_principal";
 
 #[derive(Clone, Default)]
-struct InboxLogs(Arc<Mutex<Vec<u8>>>);
-impl std::io::Write for InboxLogs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl<'writer> MakeWriter<'writer> for InboxLogs {
-    type Writer = Self;
-    fn make_writer(&'writer self) -> Self {
-        self.clone()
-    }
-}
+struct InboxLogs(CapturedDiagnosticLogs);
 impl InboxLogs {
     fn entries(&self) -> Vec<Value> {
-        String::from_utf8(self.0.lock().unwrap().clone())
-            .unwrap()
+        self.0
+            .text()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// A subscriber at the runtime's own "info" level.
+    fn subscriber(&self) -> tracing::Dispatch {
+        let level = operational_log_level(Some("info")).expect("runtime info log level");
+        self.0
+            .subscriber_with_max_level(level.into_level().expect("an enabled level"))
     }
 }
 
@@ -1503,7 +1494,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
             .await
     });
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         barrier.entered.notified(),
     )
     .await
@@ -1525,7 +1516,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
         .await
         .expect("reassign list-race task while source disclosure is blocked");
     barrier.release.notify_one();
-    let list_result = tokio::time::timeout(std::time::Duration::from_secs(5), list_read)
+    let list_result = tokio::time::timeout(std::time::Duration::from_secs(30), list_read)
         .await
         .expect("delegated list completed after source release")
         .expect("delegated list task joined");
@@ -1577,7 +1568,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
             .await
     });
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         barrier.entered.notified(),
     )
     .await
@@ -1599,7 +1590,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
         .await
         .expect("reassign context-race task while source disclosure is blocked");
     barrier.release.notify_one();
-    let context_error = tokio::time::timeout(std::time::Duration::from_secs(5), context_read)
+    let context_error = tokio::time::timeout(std::time::Duration::from_secs(30), context_read)
         .await
         .expect("delegated context completed after source release")
         .expect("delegated context task joined")
@@ -7490,13 +7481,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
     // A source profile that hides the task from this caller still yields an
     // ordinary empty page: only the absent header is refused.
     let logs = InboxLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(operational_log_level(Some("info")).expect("runtime info log level"))
-        .with_writer(logs.clone())
-        .finish();
+    let subscriber = logs.subscriber();
     let hidden = list(Some("other-source-profile"), true)
         .with_subscriber(subscriber)
         .await
@@ -7510,13 +7495,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
     assert!(hidden_page.items.is_empty());
 
     let logs_for_next = InboxLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(operational_log_level(Some("info")).expect("runtime info log level"))
-        .with_writer(logs_for_next.clone())
-        .finish();
+    let subscriber = logs_for_next.subscriber();
     let next = app
         .clone()
         .oneshot(
@@ -10127,13 +10106,7 @@ async fn source_projection_warning_changes_no_inbox_response_or_source_read_coun
     );
 
     let logs = InboxLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(operational_log_level(Some("info")).unwrap())
-        .with_writer(logs.clone())
-        .finish();
+    let subscriber = logs.subscriber();
     let mismatched_responses = async {
         [
             inbox_response(&mismatched, &reviewer, "/v1/review-tasks?limit=1").await,

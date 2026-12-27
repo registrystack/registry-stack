@@ -1707,9 +1707,29 @@ async fn an_apply_waiting_for_a_runtime_directory_lock_holds_no_migration_lock()
         )
         .await
         .expect("take the directory lock a runtime transaction takes first");
+    let holder_pid: i32 = directory
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the holder's backend")
+        .get(0);
     let observer = connect(&base_url()).await;
     let observe = async {
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !observer
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM pg_locks
+                      WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid)))",
+                    &[&holder_pid],
+                )
+                .await
+                .expect("read the waiting sessions")
+                .get::<_, bool>(0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the apply waits for the directory lock");
         // Only relation locks: a row-lock wait also holds a tuple lock in
         // AccessExclusiveLock mode, and that is the wait itself.
         let strong: i64 = observer
@@ -2360,11 +2380,9 @@ async fn serve_refuses_an_unapplied_database_before_listening_or_writing() {
     std::fs::write(&audit_key, [7_u8; 32]).expect("audit key");
     std::fs::set_permissions(&audit_key, std::fs::Permissions::from_mode(0o600))
         .expect("audit key mode");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve a port")
-        .local_addr()
-        .expect("reserved address")
-        .port();
+    // Reserved, so only this start could listen on it.
+    let reserved = registry_platform_testing::ReservedPort::new();
+    let port = reserved.port();
     let runtime = root.path().join("runtime.yaml");
     std::fs::write(
         &runtime,

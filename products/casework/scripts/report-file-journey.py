@@ -233,10 +233,19 @@ def programs() -> dict[str, Path]:
     return found
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def reserved_port() -> tuple[socket.socket, int]:
+    """A loopback port and the socket that keeps it for a program that listens later.
+
+    On Linux that program may listen beside the bound socket, because its
+    listener sets SO_REUSEADDR too. Elsewhere only the number is kept.
+    """
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    held.bind(("127.0.0.1", 0))
+    port = held.getsockname()[1]
+    if sys.platform != "linux":
+        held.close()
+    return held, port
 
 
 def replaced(text: str, changes: dict[str, str]) -> str:
@@ -331,7 +340,9 @@ class Journey:
         Outside.key, Outside.issuer = self.key, self.issuer
         threading.Thread(target=self.outside.serve_forever, daemon=True).start()
         jwks = json.dumps({"keys": [self.key.public]})
-        ports = {"casework": free_port(), "documents": free_port(), "metrics": free_port()}
+        # Kept until the script ends, so the ports stay theirs across restarts.
+        self.reserved = {name: reserved_port() for name in ("casework", "documents", "metrics")}
+        ports = {name: port for name, (_, port) in self.reserved.items()}
         self.casework_origin = f"http://127.0.0.1:{ports['casework']}"
         self.documents_origin = f"http://127.0.0.1:{ports['documents']}"
         self.metrics = f"http://127.0.0.1:{ports['metrics']}/metrics"

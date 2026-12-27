@@ -15,6 +15,7 @@ repository_root=$(cd -- "$script_dir/../../.." && pwd)
 temporary_root=""
 container=""
 server_pid=""
+port_holder=""
 [[ "$#" == 0 ]] || { printf '%s\n' 'usage: test-backup-restore.sh' >&2; exit 2; }
 
 checkpoint() { printf 'casework backup and restore: %s\n' "$1" >&2; }
@@ -25,6 +26,7 @@ require_command() {
 cleanup() {
   local status=$?
   stop_server
+  [[ -z "$port_holder" ]] || kill "$port_holder" 2>/dev/null || true
   if [[ "${CASEWORK_RESTORE_KEEP_TEMP:-0}" == 1 ]]; then
     printf 'preserved synthetic session: %s (PostgreSQL container %s)\n' "$temporary_root" "$container" >&2
     return "$status"
@@ -92,10 +94,33 @@ casework_project="$temporary_root/casework"
 work="$temporary_root/work"
 secrets="$temporary_root/secrets"
 mkdir -m 700 "$work" "$secrets" "$temporary_root/audit"
-free_port() {
-  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+# Keep a loopback port for a process that listens on it later. A bound socket
+# that never listens refuses callers and keeps every other program off the
+# port. On Linux the listeners used here set SO_REUSEADDR and may share it.
+hold_port() {
+  python3 - "$1" "$$" <<'PY' &
+import os, socket, sys, time
+output, owner = sys.argv[1], int(sys.argv[2])
+held = socket.socket()
+held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+held.bind(("127.0.0.1", 0))
+port = held.getsockname()[1]
+if sys.platform != "linux":
+    held.close()
+with open(output + ".new", "w", encoding="ascii") as file:
+    file.write(f"{port}\n")
+os.rename(output + ".new", output)
+while os.getppid() == owner:
+    time.sleep(1)
+PY
+  port_holder=$!
+  until [[ -s "$1" ]]; do
+    kill -0 "$port_holder" 2>/dev/null || fail 'no loopback port could be kept'
+    sleep 0.1
+  done
 }
-casework_port=$(free_port)
+hold_port "$work/casework-port"
+casework_port=$(<"$work/casework-port")
 casework_origin="http://127.0.0.1:$casework_port"
 audit_file="$temporary_root/audit/audit.ndjson"
 issuer=https://identity.backup-restore.example.test

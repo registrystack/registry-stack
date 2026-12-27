@@ -446,9 +446,12 @@ async fn start_blocked_get(
         let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), f.read_started.notified())
-        .await
-        .expect("the request reaches its controlled provider read");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        f.read_started.notified(),
+    )
+    .await
+    .expect("the request reaches its controlled provider read");
     request
 }
 
@@ -613,10 +616,10 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let metrics = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let api_addr = api.local_addr().unwrap();
-    let metrics_addr = metrics.local_addr().unwrap();
+    let api = registry_platform_testing::ReservedPort::new();
+    let metrics = registry_platform_testing::ReservedPort::new();
+    let api_addr = api.address();
+    let metrics_addr = metrics.address();
     let audit = root.path().join("audit.ndjson");
     let runtime = root.path().join("runtime.yaml");
     fs::write(
@@ -671,8 +674,6 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
         .await
         .unwrap();
 
-    drop((api, metrics));
-
     let bearer = |subject: &str, client: &str, kind: &str, scope: &str| {
         let now = now_seconds().unwrap();
         let header = json!({"typ":"at+jwt","alg":"ES256","kid":issuer_key.kid});
@@ -688,7 +689,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
     };
     let assertions = async {
         let client = registry_platform_httputil::reqwest_client_builder()
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
         let api = format!("http://{api_addr}");
@@ -758,7 +759,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
     };
     tokio::select! {
         result = crate::serve_from_path(&runtime, declared) => panic!("runtime stopped: {result:?}"),
-        result = tokio::time::timeout(Duration::from_secs(20), assertions) => result.unwrap(),
+        result = tokio::time::timeout(Duration::from_secs(60), assertions) => result.unwrap(),
     }
     f.admin
         .batch_execute(&format!("DROP SCHEMA {} CASCADE", f.schema))

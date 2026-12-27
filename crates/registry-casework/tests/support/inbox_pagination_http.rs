@@ -88,10 +88,7 @@ async fn the_next_task_route_reads_no_case_after_the_one_it_shows() {
         ("/v1/review-tasks?limit=1", true),
     ] {
         let logs = InboxLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_writer(logs.clone())
-            .finish();
+        let subscriber = logs.subscriber();
         let response = app
             .clone()
             .oneshot(

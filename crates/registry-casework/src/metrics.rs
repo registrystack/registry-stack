@@ -538,7 +538,7 @@ mod tests {
     async fn two_unreachable_samples_share_one_deadline() {
         let failures = SampleFailures::default();
         let started = std::time::Instant::now();
-        let budget = std::time::Duration::from_millis(500);
+        let budget = std::time::Duration::from_secs(2);
         let deadline = ScrapeDeadline::with_budget(started, budget);
         let review = failures
             .sample(
@@ -547,6 +547,7 @@ mod tests {
                 std::future::pending::<Result<[i64; 4], String>>(),
             )
             .await;
+        let second = std::time::Instant::now();
         let completions = failures
             .sample(
                 SampleKind::CompletionBacklog,
@@ -556,9 +557,9 @@ mod tests {
             .await;
         assert_eq!((review, completions), (None, None));
         assert!(
-            started.elapsed() < budget * 2 - std::time::Duration::from_millis(100),
+            second.elapsed() < budget,
             "the second sample must not get a fresh timeout: {:?}",
-            started.elapsed()
+            second.elapsed()
         );
         assert_eq!(failures.count(SampleKind::Review), 1);
         assert_eq!(failures.count(SampleKind::CompletionBacklog), 1);

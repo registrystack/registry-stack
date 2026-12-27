@@ -7,12 +7,36 @@ mod cli;
 
 use registry_platform_config::{sha256_uri, write_sum_file, PackageLimits};
 use serde_json::{json, Value};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 const PROVIDER: &str = "facility-proposal-context";
 const ACTION: &str = "correct-address";
 const SCHEMA: &str = "schemas/correct-address.schema.json";
 const DESCRIPTION: &str = "context-providers/facility-proposal-context.json";
+
+/// Write an executable script through a child process. A concurrent test's
+/// fork then never inherits a descriptor that is open for writing on it, which
+/// would refuse its start with "Text file busy".
+fn write_executable(path: &Path, script: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -69,7 +93,10 @@ impl Fixture {
         let verified =
             write_sum_file(&package, None, &PackageLimits::default(), "bregctl package").unwrap();
         let digest = verified.digest().to_owned();
-        fs::write(&helper, format!(r#"#!/usr/bin/env bash
+        write_executable(
+            &helper,
+            &format!(
+                r#"#!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
     --version) printf '%s\n' 'bregctl {}' ;;
@@ -77,8 +104,11 @@ case "$*" in
     "--format json explain access --package "*) cat "$0.json" ;;
     *) exit 2 ;;
 esac
-"#,registry_platform_buildinfo::DISPLAY_VERSION, digest)).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+                registry_platform_buildinfo::DISPLAY_VERSION,
+                digest
+            ),
+        );
         Self {
             _temp: temp,
             project,

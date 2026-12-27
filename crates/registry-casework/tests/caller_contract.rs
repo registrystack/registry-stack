@@ -710,12 +710,10 @@ async fn an_unlisted_client_answers_403_over_http() {
 async fn an_unavailable_key_source_answers_503_with_retry_after() {
     let main = Issuer::main();
     let deployment = Deployment::new(&[&main]);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
-    let closed_port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let closed_port = registry_platform_testing::RefusingPort::new();
     let keys = Arc::new(
         registry_platform_oidc::JwksFetcher::new_with_fetch_url_policy(
-            format!("http://127.0.0.1:{closed_port}/.well-known/jwks.json"),
+            format!("{}/.well-known/jwks.json", closed_port.origin()),
             registry_platform_oidc::JwksFetcherConfig::defaults(),
             registry_platform_httputil::FetchUrlPolicy::https_or_loopback(),
         ),

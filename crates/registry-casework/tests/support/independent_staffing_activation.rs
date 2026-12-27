@@ -98,7 +98,8 @@ async fn caseload_refuses_active_absence_and_rechecks_scheduled_absence_at_apply
 
     // Publish the scheduled absence before preview. Its start passes without
     // changing Directory revision, so the apply check must use the current time.
-    let starts = Utc::now() + TimeDelta::seconds(2);
+    // The preview has these ten seconds to be made.
+    let starts = Utc::now() + TimeDelta::seconds(10);
     f.db.execute(
         "UPDATE casework_absences SET starts_at=$2 WHERE absence_id=$1",
         &[&id, &starts],

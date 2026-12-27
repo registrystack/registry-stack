@@ -64,24 +64,6 @@ use tokio::net::TcpListener;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-#[derive(Clone, Default)]
-struct ReviewLogs(Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for ReviewLogs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ReviewLogs {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
 const BREG_AUDIENCE: &str = "urn:casework:facility-breg";
 const CASEWORK_AUDIENCE: &str = "urn:casework:facility-review";
 const SOURCE: &str = "facility-registry";
@@ -1718,12 +1700,8 @@ async fn native_proposal_journey(producer_id: &'static str) {
             HttpBearerToken::new(producer.clone()).unwrap(),
         ))
         .is_ok());
-    let logs = ReviewLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(logs.clone())
-        .finish();
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber_with_max_level(tracing::Level::WARN);
     assert!(
         registry_breg::review_store::run_review_authority_once_for_test(
             &fixture.pool,
@@ -1742,7 +1720,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             "an explicit configured producer mismatch must be distinct from uncertain delivery"
         );
         assert_eq!(row.get::<_, String>(0), "failed");
-        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let output = logs.text();
         let event: Value = output
             .lines()
             .filter(|line| line.contains("producer-identity-mismatch"))

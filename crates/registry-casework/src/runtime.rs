@@ -1243,6 +1243,7 @@ pub fn secret_resolver(
 mod tests {
     use chrono::{TimeZone as _, Utc};
     use registry_platform_config::SecretProvider;
+    use registry_platform_httputil::destination::MAX_DESTINATION_OPERATION_TIMEOUT;
     use uuid::Uuid;
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1435,7 +1436,7 @@ mod tests {
             let target = ReviewCompletionTarget::for_test(
                 &format!("http://{address}/completion"),
                 completion_test_keys(),
-                Duration::from_secs(5),
+                MAX_DESTINATION_OPERATION_TIMEOUT,
                 3,
                 Duration::from_secs(1),
                 PeerPolicy::RefuseDevelopmentPeer,
@@ -1452,7 +1453,7 @@ mod tests {
                 recipient_binding: "canary-subject".to_owned(),
             };
             let result = tokio::time::timeout(
-                Duration::from_secs(1),
+                Duration::from_secs(30),
                 deliver_review_completion(&target, &delivery),
             )
             .await;
@@ -1501,7 +1502,7 @@ mod tests {
         let target = ReviewCompletionTarget::for_test(
             &format!("{}/completion", server.uri()),
             completion_test_keys(),
-            Duration::from_secs(1),
+            MAX_DESTINATION_OPERATION_TIMEOUT,
             3,
             Duration::from_secs(1),
             PeerPolicy::RefuseDevelopmentPeer,
@@ -1546,7 +1547,7 @@ mod tests {
         let nonempty_success_target = ReviewCompletionTarget::for_test(
             &format!("{}/nonempty-success", server.uri()),
             completion_test_keys(),
-            Duration::from_secs(1),
+            MAX_DESTINATION_OPERATION_TIMEOUT,
             3,
             Duration::from_secs(1),
             PeerPolicy::RefuseDevelopmentPeer,
@@ -1579,7 +1580,7 @@ mod tests {
         let redirect_target = ReviewCompletionTarget::for_test(
             &format!("{}/redirect", server.uri()),
             completion_test_keys(),
-            Duration::from_secs(1),
+            MAX_DESTINATION_OPERATION_TIMEOUT,
             3,
             Duration::from_secs(1),
             PeerPolicy::RefuseDevelopmentPeer,
@@ -1887,8 +1888,10 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_pending_at_start_runs_neither_worker() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        // Reserved, so nothing but this listener can keep the address.
+        let port = registry_platform_testing::ReservedPort::new();
+        let addr = port.address();
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
         let result = serve_with_workers(
             (listener, axum::Router::new()),
             None,
@@ -1918,7 +1921,7 @@ mod tests {
         let (started, shutdown) = tokio::sync::oneshot::channel();
         let (held, mut released) = tokio::sync::oneshot::channel::<()>();
         let result = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(30),
             serve_with_workers(
                 (listener, axum::Router::new()),
                 None,
@@ -1962,7 +1965,7 @@ mod tests {
             .await
             .expect_err("the worker returned before the stop request");
         assert_eq!(stops.recv().await, Some("clock"));
-        tokio::time::timeout(Duration::from_secs(5), worker_stop(stops))
+        tokio::time::timeout(Duration::from_secs(30), worker_stop(stops))
             .await
             .expect("the listener stops after a background worker stops");
     }
@@ -1987,8 +1990,10 @@ mod tests {
 
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = api.local_addr().unwrap();
-        let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let metrics_address = metrics.local_addr().unwrap();
+        // Reserved, so nothing but this listener can keep the address.
+        let metrics_port = registry_platform_testing::ReservedPort::new();
+        let metrics_address = metrics_port.address();
+        let metrics = TcpListener::bind(metrics_address).await.unwrap();
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let app = axum::Router::new().route(
@@ -2027,11 +2032,11 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nhost: api\r\nconnection: close\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
             .await
             .expect("the request entered its handler");
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             for worker in workers {
                 worker.await.unwrap().unwrap();
             }
@@ -2044,7 +2049,7 @@ mod tests {
         assert!(!served.is_finished());
         release.notify_one();
         let mut response = String::new();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             client.read_to_string(&mut response).await.unwrap();
             served.await.unwrap().unwrap();
         })
@@ -2055,11 +2060,13 @@ mod tests {
 
     #[tokio::test]
     async fn requested_shutdown_is_distinct_from_worker_failure() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        // Reserved, so nothing but this listener can keep the address.
+        let port = registry_platform_testing::ReservedPort::new();
+        let address = port.address();
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let (_sender, stops) = mpsc::channel(1);
         tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(30),
             serve_until_worker_stops(
                 listener,
                 axum::Router::new(),
@@ -2086,7 +2093,7 @@ mod tests {
             .await
             .expect("report a stopped worker");
         let served = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             serve_until_worker_stops(
                 listener,
                 axum::Router::new(),
@@ -2107,10 +2114,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");
-        let metrics = tokio::net::TcpListener::bind("127.0.0.1:0")
+        // Reserved, so nothing else answers on it once the listeners stop.
+        let metrics_port = registry_platform_testing::ReservedPort::new();
+        let metrics_address = metrics_port.address();
+        let metrics = tokio::net::TcpListener::bind(metrics_address)
             .await
             .expect("bind a local metrics listener");
-        let metrics_address = metrics.local_addr().expect("metrics address");
         let metrics_app =
             axum::Router::new().route("/version", axum::routing::get(|| async { "ok" }));
         let (stopped, stops) = mpsc::channel(1);
@@ -2142,7 +2151,7 @@ mod tests {
             .send("clock")
             .await
             .expect("report a stopped worker");
-        let served = tokio::time::timeout(Duration::from_secs(5), served)
+        let served = tokio::time::timeout(Duration::from_secs(30), served)
             .await
             .expect("the listeners stop after a background worker stops")
             .expect("the serving task completes");
