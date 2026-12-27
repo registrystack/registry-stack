@@ -305,3 +305,89 @@ fn an_empty_project_has_the_same_concrete_example_guidance_in_both_commands() {
         assert!(guide.contains(key), "{key} missing in {guide}");
     }
 }
+
+#[test]
+fn the_owner_sees_disclosure_changes_even_if_the_procedure_did_not_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    // These are the applicant's promises, independent of the installed export.
+    let promises = json!({
+        "read":{"operation":"register.read","recipient":"events","purpose":"permit-review",
+            "settings":{"projection":"permit_review"},"fields":["recordId","revision"],"verifiedInitiator":false},
+        "review":{"operation":"offices.review","recipient":"permits-office","purpose":"street-event",
+            "settings":{"policy":"street_event"},"fields":["band","day","subject","venue"],"verifiedInitiator":true},
+        "issue":{"operation":"register.action","recipient":"events","purpose":"permit-issuance",
+            "settings":{"action":"issue_permit"},"fields":["application","approval","band"],"verifiedInitiator":false}
+    });
+    for name in ["proposed", "local"] {
+        report(home, &["init", name, "--template", "permit"], 0);
+        let path = home.join(name).join("examples/approved.json");
+        let mut example: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        example["expect"]["disclosures"] = promises.clone();
+        fs::write(path, serde_json::to_vec_pretty(&example).unwrap()).unwrap();
+    }
+    let before = report(home, &["review", "local"], 0);
+    let against = ["review", "proposed", "--against", "local"];
+    let graph = home.join("proposed/processes/issue.bpmn");
+    let original = fs::read_to_string(&graph).unwrap();
+    fs::write(
+        &graph,
+        original.replace("Review application", "Consider application"),
+    )
+    .unwrap();
+    let renamed = report(home, &against, 0);
+    fs::write(&graph, original).unwrap();
+    let path = home.join("proposed/contracts/providers/casework.municipal.json");
+    let original = fs::read_to_string(&path).unwrap();
+    for (from, to) in [
+        ("permits-office", "neighbour-office"),
+        ("street-event", "archive-review"),
+    ] {
+        fs::write(&path, original.replace(from, to)).unwrap();
+        let changed = report(home, &against, 1);
+        assert!(changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.to_string().contains("approved.json")));
+        let review = &changed["review"];
+        assert_ne!(review["digest"], before["review"]["digest"]);
+        assert_eq!(review["baselineDigest"], before["review"]["digest"]);
+        assert_eq!(
+            review["baselineNote"],
+            "Local baseline, approval unverified."
+        );
+        let widened = review["widenings"]
+            .as_array()
+            .expect("owner disclosure comparison");
+        assert!(widened.iter().any(|row| row.to_string().contains(to)));
+        let r = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .env_clear()
+            .current_dir(home)
+            .args(against)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        let out = String::from_utf8(r.stdout).unwrap();
+        for marker in [
+            from,
+            to,
+            "venue",
+            "approved",
+            "rejected",
+            "read.application",
+            "Local baseline, approval unverified.",
+        ] {
+            assert!(out.contains(marker), "missing {marker}");
+        }
+        for raw in [
+            "fixture:clerk-8",
+            "East Hall",
+            "fixture:approval-1",
+            "fixture:permit-1",
+        ] {
+            assert!(!changed.to_string().contains(raw) && !out.contains(raw));
+        }
+    }
+    assert_eq!(renamed["review"]["widenings"], json!([]));
+}
