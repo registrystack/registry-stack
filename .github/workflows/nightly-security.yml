@@ -67,6 +67,59 @@ jobs:
                       sys.exit(1)
           PY
 
+  # cargo-deny covers Cargo.lock on each pull request. These lockfiles have no
+  # such check, and an advisory can appear with no change here.
+  dependency-advisories:
+    name: npm and Python dependency advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.11.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      - name: Audit every tracked npm lockfile
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*package-lock.json')"
+          failed=0
+          while IFS= read -r lock; do
+            echo "== ${lock}"
+            if ! npm audit --package-lock-only --audit-level=moderate --prefix "$(dirname "${lock}")"; then
+              echo "::error file=${lock}::Move the named packages to a fixed version, with an entry in \"overrides\" if a parent holds one back."
+              failed=1
+            fi
+          done <<<"${locks:?no npm lockfile found}"
+          exit "${failed}"
+
+      - name: Audit every tracked uv lockfile
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*uv.lock')"
+          failed=0
+          while IFS= read -r lock; do
+            echo "== ${lock}"
+            if ! uv audit --frozen --preview-features audit --project "$(dirname "${lock}")"; then
+              echo "::error file=${lock}::Move the named packages to a fixed version with uv lock --upgrade-package."
+              failed=1
+            fi
+          done <<<"${locks:?no uv lockfile found}"
+          exit "${failed}"
+
   platform-fuzz:
     name: Platform fuzz smoke
     runs-on: ubuntu-24.04
