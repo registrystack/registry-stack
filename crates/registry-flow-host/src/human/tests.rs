@@ -411,3 +411,43 @@ fn independent_work_uses_the_frozen_id_and_allows_neither_a_legacy_nor_a_sibling
     proof["round"] = json!(2);
     assert!(submit(&proof).is_err());
 }
+
+#[test]
+fn retained_receipts_pin_the_owner_work_but_not_its_later_retention_timestamp() {
+    let c = configuration();
+    let (values, mut proof) = filing();
+    proof["workId"] = json!(Uuid::new_v4());
+    proof["round"] = json!(1);
+    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"sample"});
+    for seconds in [None, Some(3600)] {
+        let work = c
+            .body("sample", "owner-key", seconds, &values, &proof, "source")
+            .unwrap();
+        let receipt = acceptance(&c, &work);
+        let mut settled = receipt.clone();
+        settled.available_until = Some(receipt.recovery_deadline);
+        assert_eq!(work.stable_receipt(&receipt), work.stable_receipt(&settled));
+        assert!(settled.available_until.is_some());
+        let mut prior = json!({"operationKey":"owner-key","procedure":"test_water",
+            "round":1,"workId":proof["workId"],"occurrence":proof["occurrence"],
+            "evidence":{"request":work}});
+        Body::prior(&prior).unwrap().check(&c, &receipt).unwrap();
+        for (field, forged) in [
+            ("workId", json!(Uuid::new_v4())),
+            ("round", json!(2)),
+            ("operationKey", json!("different")),
+            ("procedure", json!("sibling")),
+            ("occurrence", json!({"step":"sibling"})),
+        ] {
+            let mut changed = prior.clone();
+            changed[field] = forged;
+            assert!(Body::prior(&changed).is_err(), "{field}");
+        }
+        let direct = body("sample", seconds);
+        assert_eq!(direct.stable_receipt(&settled), settled);
+        prior["evidence"]["request"] = json!(direct);
+        assert!(Body::prior(&prior).is_err());
+        let legacy = json!({"evidence":{"request":direct}});
+        assert!(Body::prior(&legacy).is_ok());
+    }
+}
