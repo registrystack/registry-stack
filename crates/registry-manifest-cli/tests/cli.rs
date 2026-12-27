@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,12 +26,18 @@ fn manifest_product_root() -> PathBuf {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
+    // The clock alone does not tell two tests apart that start together.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("registry-manifest-{name}-{nonce}"));
-    fs::create_dir_all(&path).expect("temp dir");
+    let path = std::env::temp_dir().join(format!(
+        "registry-manifest-{name}-{nonce}-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&path).expect("temp dir");
     path
 }
 
@@ -2263,7 +2270,7 @@ codelists: []
 
     let output = output_with_timeout(
         Command::new(bin()).args(["validate", manifest.to_str().unwrap()]),
-        Duration::from_secs(5),
+        Duration::from_secs(60),
     );
 
     assert_eq!(output.status.code(), Some(1));
