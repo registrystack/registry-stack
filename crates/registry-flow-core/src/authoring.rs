@@ -513,7 +513,13 @@ fn eligible(
         Kind::Split => vec!["condition"],
         _ => vec![],
     };
+    // The checker only borrows a step. Reuse one private copy for all
+    // substitutions at this site, and check unchanged mappings in place.
+    let mut edited = None;
     for name in inputs {
+        let original = step.inputs.get(name);
+        let current = original.and_then(Mapping::source);
+        let required = op.and_then(|o| o.inputs.get(name));
         for key in state.keys() {
             if *budget == 0 {
                 return (choices, false);
@@ -524,22 +530,26 @@ fn eligible(
             };
             let matches = match step.kind {
                 Kind::User | Kind::Service | Kind::Call => {
-                    if op.is_some_and(|o| !o.inputs[name].accepts_type(from)) {
+                    if required.is_some_and(|input| !input.accepts_type(from)) {
                         continue;
                     }
-                    let mut trial = step.clone();
-                    trial.inputs.insert(name.into(), Mapping::From(key.clone()));
-                    if step.kind == Kind::Call {
-                        plan.call_outputs(&trial, state).is_ok()
+                    let trial = if current == Some(key.as_str()) {
+                        step
                     } else {
-                        plan.check_call(p, &trial, state).is_ok()
+                        let trial = edited.get_or_insert_with(|| step.clone());
+                        trial.inputs.insert(name.into(), Mapping::From(key.clone()));
+                        trial
+                    };
+                    if step.kind == Kind::Call {
+                        plan.call_outputs(trial, state).is_ok()
+                    } else {
+                        plan.check_call(p, trial, state).is_ok()
                     }
                 }
                 Kind::Decide => {
                     from.basis != crate::Basis::Proposed
                         && plan.decisions[&step.reference].inputs.get(name) == Some(&from.kind)
-                        && step.inputs[name]
-                            .source()
+                        && current
                             .and_then(|k| available(state, k))
                             .is_some_and(|f| f.accepts_type(from))
                 }
@@ -549,6 +559,15 @@ fn eligible(
             };
             if matches {
                 choices.entry(name.into()).or_default().push(key.clone());
+            }
+        }
+        // The next input must see every other mapping exactly as authored,
+        // including an absent optional input or a literal.
+        if let Some(trial) = &mut edited {
+            if let Some(value) = original {
+                trial.inputs.insert(name.into(), value.clone());
+            } else {
+                trial.inputs.remove(name);
             }
         }
     }
