@@ -3311,7 +3311,9 @@ impl PostgresStore {
         }
         // Legacy proof selection and predecessor rules have no work ID.
         // Do not admit an initial opaque request through either contract.
-        if work_id.is_some() && !supports_review_work(&snapshot) {
+        if !snapshot.answer_roles.is_empty()
+            || (work_id.is_some() && !supports_review_work(&snapshot))
+        {
             return Err(ReviewRuntimeError::Invalid);
         }
         if let Some(office) = snapshot.office_controls() {

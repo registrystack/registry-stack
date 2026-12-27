@@ -345,6 +345,8 @@ struct ReviewPolicyWire {
     correctable: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     required_answers: BTreeMap<String, registry_casework_core::RequiredReviewAnswer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    answer_roles: BTreeMap<String, registry_casework_core::ReviewAnswerRole>,
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,

@@ -279,6 +279,7 @@ fn project(version: &str) -> CaseworkProject {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
             required_answers: Default::default(),
+            answer_roles: Default::default(),
             id: "registry-correction".to_owned(),
             label: None,
             version: version.to_owned(),

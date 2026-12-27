@@ -1463,6 +1463,7 @@ impl CaseworkProject {
             let at = keyed("reviewPolicies", &policy.id);
             findings.extend_under(&at, policy.findings());
             policy.check_required_answers(self, &at, findings);
+            policy.check_answer_roles(self, &at, findings);
             policy.check_office_grants(self, &at, findings);
             for (clock_index, clock_id) in policy.clocks.iter().enumerate() {
                 if !self.clocks.iter().any(|clock| clock.id() == clock_id) {
