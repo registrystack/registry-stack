@@ -373,14 +373,16 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     use std::sync::Arc;
     use zeroize::Zeroizing;
     let journal = AuditWriter::open(
-        AuditDestination::File(FileDestination::new(&root.join("versions.log")).unwrap()),
+        AuditDestination::File(FileDestination::new(root.join("versions.log")).unwrap()),
         Posture::Development,
     )
     .await
     .unwrap();
-    let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
-        .unwrap()
-        .key_hasher();
+    let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(
+        fs::read(root.join("audit")).unwrap(),
+    ))
+    .unwrap()
+    .key_hasher();
     let old = runtime(root).plan;
     let writer = runtime(root).api(db.clone(), vec![]).await.unwrap();
     let queued = writer
@@ -392,6 +394,24 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     drop(writer);
     let path = root.join("runtime.yaml");
     let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Build an actual v2 package. Both starts perform the same local
+    // calculation, and only the old start must use the previous projection.
+    let source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
+    let mut files = source.sources().clone();
+    for (name, bytes) in &mut files {
+        if name == "flow.yaml" || name.starts_with("examples/") {
+            let text = std::str::from_utf8(bytes).unwrap();
+            *bytes = text
+                .replace("v1alpha1", "v1alpha2")
+                .replace(r#"version: "1""#, r#"version: "2""#)
+                .replace(r#""responses": {}"#, r#""events": []"#)
+                .into_bytes();
+        }
+    }
+    let project = registry_flow_core::load_sources(files).unwrap();
+    let path_v2 = root.join("package-v2");
+    let digest = project.build(&path_v2).unwrap();
+    doc["package"] = json!({"root":path_v2,"expectedDigest":digest});
     doc["sweepSeconds"] = json!(3);
     fs::write(&path, doc.to_string()).unwrap();
     let candidate = runtime(root).with_activation_priors(vec![old.clone()]);
@@ -405,7 +425,11 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         Flow::open(
             db.clone(),
             "quote-demo",
-            Arc::new(Versioned(plan.clone(), version)),
+            if version == INTERPRETER_VERSION_V2 {
+                plan.clone()
+            } else {
+                Arc::new(Versioned(plan.clone(), version))
+            },
             vec![old.clone()],
             Arc::new(Standalone),
             journal.clone(),
