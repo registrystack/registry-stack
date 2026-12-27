@@ -895,7 +895,7 @@ mod tests {
         application_name: &str,
         query_pattern: &str,
     ) -> i64 {
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(20), async {
             let mut poll = tokio::time::interval_at(Instant::now(), Duration::from_millis(10));
             loop {
                 poll.tick().await;
@@ -942,15 +942,15 @@ mod tests {
         let slow_read = tokio::spawn(async move {
             slow_source
                 .read(read(
-                    "SELECT pg_backend_pid()::bigint AS backend_pid FROM pg_sleep(0.2) ORDER BY backend_pid"
+                    "SELECT pg_backend_pid()::bigint AS backend_pid FROM pg_sleep(2) ORDER BY backend_pid"
                         .to_owned(),
-                    2_000,
+                    10_000,
                 ))
                 .await
         });
 
         let first_backend_pid =
-            active_backend_pid(observer, application_name, "%pg_sleep(0.2)%").await;
+            active_backend_pid(observer, application_name, "%pg_sleep(2)%").await;
 
         slow_read.abort();
         assert!(
@@ -960,7 +960,7 @@ mod tests {
                 .is_cancelled(),
             "dropping the in-flight read cancels its task"
         );
-        timeout(Duration::from_secs(5), barrier.before_send.notified())
+        timeout(Duration::from_secs(20), barrier.before_send.notified())
             .await
             .expect("the cancellation request reaches its test barrier");
 
@@ -975,19 +975,19 @@ mod tests {
                          current_setting('transaction_read_only') AS transaction_read_only, \
                          current_setting('statement_timeout') AS statement_timeout, \
                          (SELECT count(*)::bigint FROM {reused_schema}.source_marker) AS marker_rows \
-                         FROM pg_sleep(1) ORDER BY backend_pid"
+                         FROM pg_sleep(3) ORDER BY backend_pid"
                     ),
-                    1_234,
+                    9_876,
                 ))
                 .await
         });
         let second_backend_pid =
-            active_backend_pid(observer, application_name, "%pg_sleep(1)%").await;
+            active_backend_pid(observer, application_name, "%pg_sleep(3)%").await;
         barrier.release_send.notify_one();
-        timeout(Duration::from_secs(5), barrier.after_send.notified())
+        timeout(Duration::from_secs(20), barrier.after_send.notified())
             .await
             .expect("the delayed cancellation request is sent");
-        let reused = timeout(Duration::from_secs(5), reused_read)
+        let reused = timeout(Duration::from_secs(20), reused_read)
             .await
             .expect("the same pool becomes reusable after cancellation")
             .expect("the reused source read task joins")
@@ -1015,7 +1015,7 @@ mod tests {
                 ),
                 (
                     "statement_timeout".to_owned(),
-                    SourceScalar::Text("1234ms".to_owned()),
+                    SourceScalar::Text("9876ms".to_owned()),
                 ),
                 ("marker_rows".to_owned(), SourceScalar::Integer(0)),
             ]

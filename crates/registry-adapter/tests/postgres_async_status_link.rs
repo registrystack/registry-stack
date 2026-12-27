@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use served_harness::upstream::{Response, ScriptedResponse, UpstreamDouble};
 use served_harness::{Served, STDERR_WAIT};
@@ -321,7 +322,8 @@ async fn a_status_link_mode_returns_and_replays_202_without_repeating_the_effect
     // Both exchanges answered 202 from custody, so each response entry says
     // `accepted`; an unanswered request would read `unfinished`.
     let mut outcomes = Vec::new();
-    for _ in 0..50 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
         outcomes = served
             .audit_entries()
             .iter()
@@ -331,7 +333,7 @@ async fn a_status_link_mode_returns_and_replays_202_without_repeating_the_effect
         if outcomes.len() >= 2 {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(outcomes, ["accepted", "accepted"]);
 }
@@ -1408,7 +1410,7 @@ async fn an_acceptance_custody_fault_commits_neither_202_nor_false_acceptance() 
         202,
         &json!({"operationId": "source-22"}).to_string(),
     )]);
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let directory = tempfile::tempdir().expect("an asynchronous project directory");
     async_project(directory.path());
     let served = Arc::new(Served::start_with_project(&upstream.url(""), directory.path()).await);
@@ -1425,19 +1427,13 @@ async fn an_acceptance_custody_fault_commits_neither_202_nor_false_acceptance() 
             )
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the mutation never reached the source"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(1);
     served
         .execute_sql(
             "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
         )
         .await;
+    held.release();
     let first = first.await.expect("the first caller completes");
     assert_eq!(
         first.status,
@@ -1512,7 +1508,7 @@ async fn bounded_wait_commits_and_replays_a_proven_terminal_response_without_rep
         ),
     ]);
     let directory = tempfile::tempdir().expect("a bounded-wait project directory");
-    bounded_wait_project(directory.path(), 1_000, 10, 2);
+    bounded_wait_project(directory.path(), 30_000, 10, 2);
     let served = Served::start_with_project(&upstream.url(""), directory.path()).await;
     let token = served.token("records.write");
     let request = request_body();
@@ -1558,7 +1554,7 @@ async fn bounded_wait_returns_the_committed_202_after_its_poll_count_is_spent() 
         Response::json(200, &json!({"state": "pending"}).to_string()),
     ]);
     let directory = tempfile::tempdir().expect("a bounded-wait project directory");
-    bounded_wait_project(directory.path(), 1_000, 10, 2);
+    bounded_wait_project(directory.path(), 30_000, 10, 2);
     let served = Served::start_with_project(&upstream.url(""), directory.path()).await;
     let token = served.token("records.write");
     let request = request_body();
@@ -1599,9 +1595,11 @@ async fn bounded_wait_cancels_a_slow_poll_at_its_deadline_and_returns_the_commit
         Response::json(202, &json!({"operationId": "source-wait-3"}).to_string()),
         Response::json(200, &json!({"state": "pending"}).to_string()),
     ]);
-    upstream.delay_answers(Duration::from_millis(500));
+    // The source answers the mutation and never the poll. The wait is long
+    // enough for a loaded machine to commit the acceptance and send the poll.
+    let _held = upstream.hold_answers_after(1);
     let directory = tempfile::tempdir().expect("a bounded-wait project directory");
-    bounded_wait_project(directory.path(), 200, 10, 2);
+    bounded_wait_project(directory.path(), 3_000, 10, 2);
     let served = Served::start_with_project(&upstream.url(""), directory.path()).await;
     let token = served.token("records.write");
 
@@ -1809,13 +1807,9 @@ async fn a_failed_status_poll_counts_as_an_upstream_failure() {
     ]);
     let directory = tempfile::tempdir().expect("an asynchronous project directory");
     async_project(directory.path());
-    let metrics_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind a probe port")
-        .local_addr()
-        .expect("the probe port")
-        .port();
+    let metrics = ReservedPort::new();
     let served =
-        Served::start_with_metrics(&upstream.url(""), directory.path(), metrics_port).await;
+        Served::start_with_metrics(&upstream.url(""), directory.path(), metrics.port()).await;
     let token = served.token("records.write");
     let accepted = post(&served, &token, "async-create-metrics", &request_body());
     assert_eq!(accepted.status, 202);
@@ -1829,8 +1823,7 @@ async fn a_failed_status_poll_counts_as_an_upstream_failure() {
         pending.2
     );
 
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", metrics_port)).expect("connect the metrics port");
+    let mut stream = TcpStream::connect(metrics.address()).expect("connect the metrics port");
     stream
         .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .expect("write the scrape");

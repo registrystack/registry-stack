@@ -7,7 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { authorization, command, exchange, hash, loopback, portalCheckout, privateFile, ready, relay, secret, sleep, sourceSnapshot, start, unusedPort } from './payment-native-support.mjs';
+import { authorization, command, exchange, hash, loopback, portalCheckout, privateFile, ready, relay, reservedPort, secret, sleep, sourceSnapshot, start } from './payment-native-support.mjs';
 
 const argumentNames = ['fixture', 'bin-dir', 'simulator-bin', 'admin-url-file', 'ca-file', 'state-dir', 'build-record'];
 const options = parseArgs({ options: Object.fromEntries(argumentNames.map((name) => [name, { type: 'string' }])) }).values;
@@ -282,7 +282,7 @@ async function independentStores(originalConfiguration) {
   await privateFile(configPath, originalConfiguration);
   for (const kind of ['independent_a', 'independent_b']) {
     const db = await database(kind); evidence.databases.push(db.name);
-    const port = await unusedPort(); const origin = `http://127.0.0.1:${port}`;
+    const port = reservedPort(); const origin = `http://127.0.0.1:${port}`;
     const runtime = JSON.parse(await readFile(runtimePath, 'utf8'));
     runtime.id = `${kind.replaceAll('_', '-')}-${suffix}`;
     runtime.listener.bind = `127.0.0.1:${port}`;
@@ -324,7 +324,7 @@ async function independentStores(originalConfiguration) {
 try {
   issuer = await authorization(secrets);
   paymentToken = issuer.token('direct-service', 'urn:registry:payment-adapter', 'payments:collect', 'direct-service');
-  simulatorPort = await unusedPort(); adapterPort = await unusedPort(); coordinatorPort = await unusedPort();
+  simulatorPort = reservedPort(); adapterPort = reservedPort(); coordinatorPort = reservedPort();
   adapterOrigin = `http://127.0.0.1:${adapterPort}`; coordinatorOrigin = `http://127.0.0.1:${coordinatorPort}`;
   collectionPath = `${adapterOrigin}/v1/payments/licence-fees/collections`;
   evidence.transport = { postgres: 'TLS with trusted CA', services: 'synthetic numeric-loopback HTTP' };

@@ -336,7 +336,7 @@ mod tests {
             tokio::task::yield_now().await;
         }
         body.abort();
-        let soon = tokio::time::Instant::now() + Duration::from_millis(500);
+        let soon = tokio::time::Instant::now() + Duration::from_secs(10);
         let admitted = governor.acquire(1, soon, false).await.is_ok();
         assert!(admitted, "an aborted body must give its slot back");
     }

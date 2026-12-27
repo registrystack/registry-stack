@@ -1581,10 +1581,15 @@ mod tests {
         partial
             .write_all(b"GET /metrics HTTP/1.1\r\nHost: loopback\r\nX-Stalled: ")
             .expect("an incomplete request head");
-        // Let the accept loop take the stalled connection before shutdown.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // An answer to a later connection shows that the accept loop took the
+        // stalled one before shutdown.
+        registry_platform_httputil::reqwest_client()
+            .get(format!("http://{address}/metrics"))
+            .send()
+            .await
+            .expect("the accept loop continues past the stalled client");
         stop.send(()).expect("signal shutdown");
-        let served = tokio::time::timeout(Duration::from_secs(1), task)
+        let served = tokio::time::timeout(Duration::from_secs(20), task)
             .await
             .expect("the shutdown bound completes")
             .expect("the metrics server task joins");

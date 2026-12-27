@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use registry_adapter::engine::effective_contract::{PIN_HEADER, WELL_KNOWN_PATH};
 use registry_adapter_core::{
@@ -621,7 +621,7 @@ async fn put_post_send_uncertainty_stays_spent_after_a_custody_failure() {
         200,
         &accepted["command"]["record"].to_string(),
     )]);
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let project = project();
     let served =
         std::sync::Arc::new(Served::start_with_project(&upstream.url(""), project.path()).await);
@@ -648,19 +648,13 @@ async fn put_post_send_uncertainty_stays_spent_after_a_custody_failure() {
             )
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the update never reached the source"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(1);
     served
         .execute_sql(
             "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
         )
         .await;
+    held.release();
     let first = first.await.expect("first caller completes");
     assert_eq!(
         first.status,

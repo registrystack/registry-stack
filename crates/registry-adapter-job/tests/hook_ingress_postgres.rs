@@ -457,13 +457,18 @@ fn configure_hook(fixture: &JobFixture, initial_delay_milliseconds: u64, burst: 
 async fn wait_for_listener(child: &mut ManagedChild) -> SocketAddr {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Some(status) = child.try_wait() {
-                panic!("adapter-job exited before hook ingress bound: {status}");
+            if child.try_wait().is_some() {
+                let output = child.output();
+                panic!(
+                    "adapter-job exited before hook ingress bound: {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
             if let Ok(address) = child.hook_address.try_recv() {
                 assert!(address.ip().is_loopback());
                 assert_ne!(address.port(), 0);
-                assert!(TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok());
+                assert!(TcpStream::connect_timeout(&address, Duration::from_secs(10)).is_ok());
                 return address;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -474,7 +479,7 @@ async fn wait_for_listener(child: &mut ManagedChild) -> SocketAddr {
 }
 
 async fn wait_for_ready(client: &reqwest::Client, url: &str) -> reqwest::Response {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let response = client.get(url).send().await.expect("read job readiness");
             if response.status() == 200 {
@@ -734,7 +739,7 @@ async fn a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown
     let mut child = ManagedChild::spawn(&database, &fixture, &receiver.url);
     let address = wait_for_listener(&mut child).await;
     let client = registry_platform_httputil::reqwest_client_builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
     let url = format!("http://{address}/ready");
@@ -760,7 +765,7 @@ async fn a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown
         .get(0);
     let observer = connect(&database).await;
     let observe_wait = async {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 if let Some(row) = observer
                     .query_opt(
@@ -780,7 +785,8 @@ async fn a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown
     };
     let started = tokio::time::Instant::now();
     let (response, probe_pid) = tokio::join!(client.get(&url).send(), observe_wait);
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // The readiness budget, not the 30-second client timeout, ended the read.
+    assert!(started.elapsed() < Duration::from_secs(20));
     assert_job_probe(response.unwrap(), 503, r#"{"status":"not-ready"}"#, None).await;
     let clean = observer
         .query_one(
@@ -1096,15 +1102,6 @@ async fn lost_hook_is_reconciled_by_the_real_cli_interval() {
     );
 }
 
-/// Reserves a loopback port the job's metrics listener is then configured on.
-fn free_loopback_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve a loopback port")
-        .local_addr()
-        .expect("the reserved address")
-        .port()
-}
-
 async fn scrape(port: u16) -> String {
     registry_platform_httputil::reqwest_client()
         .get(format!("http://127.0.0.1:{port}/metrics"))
@@ -1121,7 +1118,8 @@ async fn the_loop_serves_item_state_pass_age_and_hook_refusal_metrics() {
     let fixture =
         JobFixture::start(PAGE_SCRIPT, vec![(200, reply_page_end())], Edits::Ordered).await;
     configure_hook(&fixture, 250, 1);
-    let port = free_loopback_port();
+    let metrics_port = registry_platform_testing::ReservedPort::new();
+    let port = metrics_port.port();
     let mut runtime: Value =
         serde_json::from_slice(&std::fs::read(&fixture.runtime).expect("read the runtime"))
             .expect("the runtime is JSON");

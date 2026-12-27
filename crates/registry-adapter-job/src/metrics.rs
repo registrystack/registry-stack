@@ -574,7 +574,7 @@ mod tests {
         barrier.bytes().await.expect("the barrier response drains");
 
         shutdown.send(()).expect("signal metrics-server shutdown");
-        let result = tokio::time::timeout(Duration::from_secs(1), task)
+        let result = tokio::time::timeout(Duration::from_secs(20), task)
             .await
             .expect("the shutdown bound completes")
             .expect("the metrics server task joins");
@@ -606,7 +606,7 @@ mod tests {
     #[tokio::test]
     async fn an_expired_sample_is_read_again_and_a_failure_is_reused() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let cache = SampleCache::new(Duration::from_millis(30));
+        let cache = SampleCache::new(Duration::from_secs(1));
         let queries = AtomicUsize::new(0);
         let failing = || async {
             queries.fetch_add(1, Ordering::SeqCst);
@@ -615,7 +615,7 @@ mod tests {
         assert!(cache.get(failing).await.is_err());
         assert!(cache.get(failing).await.is_err());
         assert_eq!(queries.load(Ordering::SeqCst), 1, "a failure is reused");
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
         assert_eq!(cache.get(|| async { Ok(items()) }).await, Ok(items()));
         assert_eq!(cache.get(failing).await, Ok(items()));
         assert_eq!(queries.load(Ordering::SeqCst), 1);

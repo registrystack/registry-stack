@@ -19,9 +19,10 @@ mod served_harness;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{capture, copy_govstack_project, fixture, Served, STDERR_WAIT};
@@ -38,14 +39,6 @@ const GOLDEN: &str = concat!(
 /// A second access profile for the copied project: a caller holding
 /// `records.write` is admitted to retrieve and to nothing else.
 const WRITER_PROFILE: &str = "  - id: records-writer\n    scopes: [records.write]\n    operations: [retrieve]\n    recordTypes: [people]\n";
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind a probe port")
-        .local_addr()
-        .expect("the probe port")
-        .port()
-}
 
 fn scrape(port: u16) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect the metrics port");
@@ -146,7 +139,8 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
     }
     text.push_str(WRITER_PROFILE);
     std::fs::write(&project, text).expect("write the project");
-    let metrics_port = free_port();
+    let metrics = ReservedPort::new();
+    let metrics_port = metrics.port();
     let served =
         Served::start_with_metrics(&upstream.url(""), directory.path(), metrics_port).await;
 
@@ -346,9 +340,14 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
         "membership is a BReg-only check"
     );
 
-    let stderr = served.wait_for_stderr("\"request refused\"", STDERR_WAIT);
+    // The adapter's log reaches this process a little after its answers.
+    let deadline = Instant::now() + STDERR_WAIT;
+    while refused_lines(&served.stderr_text()).len() < cases.len() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Leave time for a line too many to show itself.
     std::thread::sleep(Duration::from_millis(300));
-    let stderr = served.stderr_text().max(stderr);
+    let stderr = served.stderr_text();
     let mut logged = refused_lines(&stderr);
     logged.sort();
     let mut wanted: Vec<String> = cases.iter().map(|case| case.check.to_owned()).collect();

@@ -370,17 +370,16 @@ async fn token_acquisition_obeys_the_route_deadline_before_any_data_send() {
         200,
         r#"{"access_token":"late","token_type":"Bearer","expires_in":600}"#,
     )]);
-    // The margins carry the invariant, not the absolute numbers: the
-    // token answer sits four deadlines out, so the deadline expires
-    // while the token request is in flight under the parallel matrix's
-    // own scheduling jitter, and the acquisition is still charged.
-    double.delay_answers(Duration::from_millis(1_000));
+    // The token answer never comes, so only the deadline can end the
+    // acquisition. The deadline leaves a loaded machine time to send the
+    // token request, and the acquisition is still charged.
+    let _held = double.hold_answers();
     let outcome = run(
         &double,
         EndpointAuthentication::Oauth2ClientCredentials {},
         Some(oauth(&double)),
         1,
-        Duration::from_millis(250),
+        Duration::from_secs(2),
     )
     .await;
     assert_eq!(

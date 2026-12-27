@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -115,7 +116,7 @@ def tunnel(stunnel, root, port, settings):
     ):
         try:
             # Check the process's bind log without opening a probe connection.
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 20
             while "bound to" not in log.read_text():
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(log.read_text())
@@ -130,10 +131,20 @@ def tunnel(stunnel, root, port, settings):
                 process.wait()
 
 
-def free_port():
-    with socket.socket() as listener:
-        listener.bind((LOOPBACK, 0))
-        return listener.getsockname()[1]
+@contextlib.contextmanager
+def reserved_port():
+    """Keep a port for a tunnel that listens on it by number.
+
+    The socket never listens. On Linux the tunnel may still listen because
+    both sides set SO_REUSEADDR. Other systems refuse that second bind.
+    """
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reservation.bind((LOOPBACK, 0))
+        port = reservation.getsockname()[1]
+        if sys.platform != "linux":
+            reservation.close()
+        yield port
 
 
 def verify(adapterctl, project, base_url):
@@ -187,14 +198,16 @@ def run(adapterctl, adapter, stunnel, root, source):
     make_certificates(root)
     project = root / "project"
     shutil.copytree(FIXTURE, project)
-    server_port = free_port()
     server = (
         f"connect = {LOOPBACK}:{source.server_port}\n"
         f"cert = {root / 'server.pem'}\nkey = {root / 'server.key'}\n"
     )
-    with tunnel(stunnel, root, server_port, server):
+    with (
+        reserved_port() as server_port,
+        reserved_port() as client_port,
+        tunnel(stunnel, root, server_port, server),
+    ):
         for peer, expected_exit in [(PEER, 0), ("wrong.example.invalid", 3)]:
-            client_port = free_port()
             client = (
                 f"client = yes\nconnect = {LOOPBACK}:{server_port}\n"
                 f"CAfile = {root / 'ca.pem'}\nverifyChain = yes\n"

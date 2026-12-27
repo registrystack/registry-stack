@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestActorKind, TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 
 pub const AUDIENCE: &str = "urn:adapter:casework-native";
@@ -152,6 +152,7 @@ pub struct Casework {
     _process: Process,
     _owned: OwnedSchema,
     _root: FixtureRoot,
+    _port: ReservedPort,
 }
 
 impl Casework {
@@ -270,12 +271,9 @@ impl Casework {
         ] {
             private_file(&root.path().join(name), bytes);
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("reserve a Casework address");
-        let address = listener.local_addr().expect("the Casework address");
-        drop(listener);
-        let origin = format!("http://{address}");
+        let port = ReservedPort::new();
+        let address = port.address();
+        let origin = port.origin();
         let runtime = root.path().join("runtime.yaml");
         document(
             &runtime,
@@ -400,6 +398,7 @@ impl Casework {
             _process: process,
             _owned: OwnedSchema { database, schema },
             _root: root,
+            _port: port,
         }
     }
 

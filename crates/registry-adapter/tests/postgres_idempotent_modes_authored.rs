@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use served_harness::upstream::{Response, UpstreamDouble};
@@ -185,7 +185,7 @@ async fn authored_nondefault_modes_retry_replay_refuse_and_reserve_atomically() 
         "a changed request cannot reach the source"
     );
 
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let concurrent = {
         let served = Arc::clone(&served);
         let token = token.clone();
@@ -194,15 +194,9 @@ async fn authored_nondefault_modes_retry_replay_refuse_and_reserve_atomically() 
             post(&served, &token, "nondefault-concurrent", &request)
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 3 {
-        assert!(
-            Instant::now() < deadline,
-            "the first concurrent request never reached its safe preflight"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(4);
     let duplicate = post(&served, &token, "nondefault-concurrent", &request);
+    held.release();
     let concurrent = concurrent.await.expect("first concurrent caller completes");
 
     assert_eq!(

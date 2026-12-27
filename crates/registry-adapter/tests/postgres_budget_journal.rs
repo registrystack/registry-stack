@@ -83,7 +83,7 @@ async fn an_attempt_deadline_has_one_bounded_problem_and_complete_terminal_journ
     // An attempt that ends before its connection is up is
     // `upstream.connection`, not `upstream.timeout`. The deadline leaves time
     // to connect, and the source holds every answer far past it.
-    upstream.delay_answers(Duration::from_secs(30));
+    let _held = upstream.hold_answers();
     let canary = format!(r#"{{"canary":"{SOURCE_CANARY}"}}"#);
     upstream.respond_with(vec![
         Response::json(200, &canary),

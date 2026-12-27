@@ -3833,8 +3833,9 @@ mod tests {
         // without inheriting the earlier caller's Budget result.
         let (sender, receiver) = tokio::sync::watch::channel(None);
         let draining = Arc::clone(&initialization);
+        let (drained, draining_ends) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            draining_ends.await.expect("the test ends the drain");
             *draining.state.lock().await = SqliteSourceInitializationState::Idle;
             sender.send_replace(Some(SqliteSourceInitializationSignal::RetryAfterDrain));
         });
@@ -3855,12 +3856,13 @@ mod tests {
             &*initialization.state.lock().await,
             SqliteSourceInitializationState::Running { .. }
         ));
+        drained.send(()).expect("the drain is waiting");
 
         let prepared = initialization
             .prepare(
                 plans,
                 captured,
-                tokio::time::Instant::now() + Duration::from_secs(1),
+                tokio::time::Instant::now() + Duration::from_secs(30),
             )
             .await
             .expect("the later caller retries after the earlier worker drains");
@@ -3907,7 +3909,7 @@ mod tests {
             .prepare(
                 plans,
                 captured,
-                tokio::time::Instant::now() + Duration::from_secs(1),
+                tokio::time::Instant::now() + Duration::from_secs(30),
             )
             .await
             .expect("T retries after both earlier cohorts drain");
