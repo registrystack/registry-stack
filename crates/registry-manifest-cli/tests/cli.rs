@@ -3192,3 +3192,95 @@ fn validate_profiles_warns_on_an_unlisted_file_and_deny_warnings_refuses_it() {
         "This fixture is intentionally retained beside the reviewed profile."
     );
 }
+
+/// Each broken dataset link names its field and its own repair in both
+/// outputs. The original example passes, and its rendered DCAT links the
+/// service to the dataset.
+#[test]
+fn validate_explains_how_to_repair_each_broken_dataset_link() {
+    let example = workspace_root().join("products/adapter/examples/openspp-consultation");
+    let original: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(example.join("manifest.json")).unwrap()).unwrap();
+    let root = temp_dir("dataset-links");
+    let manifest = root.join("manifest.json");
+    let validate = |format: &str| {
+        Command::new(env!("CARGO_BIN_EXE_registry-manifest"))
+            .args(["validate", manifest.to_str().unwrap(), "--format", format])
+            .output()
+            .unwrap()
+    };
+    for (links, code, path, repair) in [
+        (
+            None,
+            "manifest.metadata.missing-member",
+            "/dataServices/0/servesDatasets",
+            "list in servesDatasets the id of at least one entry in datasets",
+        ),
+        (
+            Some(serde_json::json!([])),
+            "manifest.metadata.missing-member",
+            "/dataServices/0/servesDatasets",
+            "list in servesDatasets the id of at least one entry in datasets",
+        ),
+        (
+            Some(serde_json::json!(["individuals", "individuals"])),
+            "manifest.metadata.duplicate-value",
+            "/dataServices/0/servesDatasets/1",
+            "keep one entry for each dataset",
+        ),
+        (
+            Some(serde_json::json!(["rejected-canary"])),
+            "manifest.metadata.unknown-reference",
+            "/dataServices/0/servesDatasets/0",
+            "use the id of an entry in datasets, or add that dataset",
+        ),
+    ] {
+        let mut broken = original.clone();
+        let service = broken["dataServices"][0].as_object_mut().unwrap();
+        service.remove("servesDatasets");
+        if let Some(links) = links {
+            service.insert("servesDatasets".to_owned(), links);
+        }
+        fs::write(&manifest, serde_json::to_vec_pretty(&broken).unwrap()).unwrap();
+        for format in ["human", "json"] {
+            let output = validate(format);
+            assert!(!output.status.success(), "{code}");
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for expected in [code, path, repair] {
+                assert!(text.contains(expected), "{expected}: {text}");
+            }
+            assert!(!text.contains("rejected-canary"), "{text}");
+        }
+    }
+    fs::write(&manifest, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
+    assert!(validate("human").status.success());
+
+    let rendered = Command::new(env!("CARGO_BIN_EXE_registry-manifest"))
+        .args([
+            "render",
+            manifest.to_str().unwrap(),
+            "--artifact-format",
+            "dcat",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let catalog: serde_json::Value = serde_json::from_slice(&rendered.stdout).unwrap();
+    let service = &catalog["dcat:service"][0];
+    assert_eq!(
+        service["@id"],
+        "https://social.example.org/services/openspp"
+    );
+    assert_eq!(
+        service["dcat:servesDataset"],
+        serde_json::json!([{"@id": "https://social.example.org/datasets/individuals"}])
+    );
+}

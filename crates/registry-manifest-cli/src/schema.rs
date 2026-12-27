@@ -117,8 +117,11 @@ fn render(derived: Value, id: &str, title: &str) -> Result<String, serde_json::E
     Ok(rendered)
 }
 
-/// State in the schema what `read_metadata` enforces beyond the types: the
-/// one schema version it reads.
+/// State in the schema what `read_metadata` and the compiler enforce beyond
+/// the types: the one schema version it reads, and that each data service
+/// names the datasets it serves. That each name is a declared dataset is left
+/// to the compiler. The type keeps its default so the compiler, not the
+/// reader, reports a missing list with its repair.
 fn install_metadata_constraints(schema: &mut Value) {
     install_envelope(schema, METADATA_API_VERSION, METADATA_KIND);
     if let Some(member) = schema
@@ -129,6 +132,16 @@ fn install_metadata_constraints(schema: &mut Value) {
             "const".to_owned(),
             Value::String(METADATA_API_VERSION.to_owned()),
         );
+    }
+    let service = &mut schema["$defs"]["DataServiceManifest"];
+    if let Some(member) = service["properties"]["servesDatasets"].as_object_mut() {
+        member.remove("default");
+        member.insert("minItems".to_owned(), json!(1));
+        member.insert("uniqueItems".to_owned(), json!(true));
+    }
+    if let Some(required) = service["required"].as_array_mut() {
+        required.push(json!("servesDatasets"));
+        required.sort_by_key(Value::to_string);
     }
 }
 
@@ -338,6 +351,48 @@ mod tests {
             let text = serde_json::to_string(&refused).unwrap();
             assert!(read_metadata("metadata.yaml", text.as_bytes()).is_err());
             assert!(!validator.is_valid(&refused));
+        }
+    }
+
+    #[test]
+    fn dataset_links_are_judged_alike_by_schema_and_compiler() {
+        let validator = validator(METADATA_SCHEMA_FILE);
+        let base = json!({
+            "apiVersion": METADATA_API_VERSION, "kind": METADATA_KIND,
+            "catalog": {
+                "id": "demo",
+                "baseUrl": "https://metadata.example.test",
+                "title": "Demo",
+                "publisher": {"name": "Publisher"}
+            },
+            "datasets": [
+                {"id": "schools", "title": "Schools"},
+                {"id": "pupils", "title": "Pupils"}
+            ]
+        });
+        let judged = |document: &Value| {
+            let text = serde_json::to_string(document).unwrap();
+            (
+                validator.is_valid(document),
+                read_metadata("metadata.yaml", text.as_bytes()).is_ok(),
+            )
+        };
+        assert_eq!(judged(&base), (true, true), "no data service");
+        for (links, schema, compiler) in [
+            (Some(json!(["schools"])), true, true),
+            (Some(json!(["schools", "pupils"])), true, true),
+            (None, false, false),
+            (Some(json!([])), false, false),
+            (Some(json!(["schools", "schools"])), false, false),
+            // A schema cannot follow a reference; the compiler does.
+            (Some(json!(["teachers"])), true, false),
+        ] {
+            let mut document = base.clone();
+            document["dataServices"] = json!([{"id": "check", "title": "Check"}]);
+            if let Some(links) = &links {
+                document["dataServices"][0]["servesDatasets"] = links.clone();
+            }
+            assert_eq!(judged(&document), (schema, compiler), "{links:?}");
         }
     }
 

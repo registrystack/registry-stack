@@ -4598,7 +4598,7 @@ fn validate_service_catalog_dataset_refs(
             errors.push(ValidationError::new(
                 ValidationCondition::MissingMember,
                 format!("dataServices[{index}].servesDatasets"),
-                "data service servesDatasets must contain at least one dataset",
+                "the data service names no dataset it serves; list in servesDatasets the id of at least one entry in datasets",
             ));
         }
         let mut served_dataset_ids = BTreeSet::new();
@@ -4612,14 +4612,14 @@ fn validate_service_catalog_dataset_refs(
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
                     format!("dataServices[{index}].servesDatasets[{dataset_index}]"),
-                    "data service servesDatasets must reference a known dataset",
+                    "servesDatasets names a dataset this manifest does not declare; use the id of an entry in datasets, or add that dataset",
                 ));
             }
             if !served_dataset_ids.insert(dataset_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::DuplicateValue,
                     format!("dataServices[{index}].servesDatasets[{dataset_index}]"),
-                    "data service servesDatasets must not contain duplicates",
+                    "servesDatasets names the same dataset more than once; keep one entry for each dataset",
                 ));
             }
         }

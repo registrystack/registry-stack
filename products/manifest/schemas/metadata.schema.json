@@ -209,11 +209,12 @@
           "type": "string"
         },
         "servesDatasets": {
-          "default": [],
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "title": {
           "$ref": "#/$defs/LocalizedText"
@@ -221,6 +222,7 @@
       },
       "required": [
         "id",
+        "servesDatasets",
         "title"
       ],
       "type": "object"
