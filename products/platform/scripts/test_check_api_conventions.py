@@ -87,6 +87,7 @@ def _clean_doc() -> dict:
                     ],
                     "responses": {
                         "400": {
+                            "description": "The idempotency key is malformed.",
                             "content": {
                                 "application/problem+json": {
                                     "examples": {
@@ -129,7 +130,7 @@ class CheckApiConventionsTests(unittest.TestCase):
                 "nextCursor": {"type": "string"},
             }
             doc["paths"]["/v1/things"]["post"]["parameters"][0]["schema"]["maxLength"] = 128
-            doc["paths"]["/v1/things"]["post"]["responses"]["400"] = {}
+            doc["paths"]["/v1/things"]["post"]["responses"]["400"] = {"description": "Success"}
             _write_spec(root, "products/demo/generated/demo.openapi.json", doc)
             allowlist = _write_allowlist(root, [])
             errors, unrecorded, stale = lint.evaluate(root, allowlist)
@@ -138,8 +139,30 @@ class CheckApiConventionsTests(unittest.TestCase):
             rules = {item.split(" ", 1)[0] for item in unrecorded}
             self.assertEqual(
                 rules,
-                {"API-PROB-1", "API-DESC-1", "API-IDEM-1", "API-PAGE-1", "API-INT-1", "API-FILE-1"},
+                {"API-PROB-1", "API-DESC-1", "API-IDEM-1", "API-PAGE-1", "API-INT-1", "API-FILE-1", "API-RESP-1"},
             )
+
+    def test_only_a_plain_success_may_be_described_as_success(self) -> None:
+        cases = {
+            "Success": True, "successful response.": True, "OK": True, "The operation succeeded.": True, "": True,
+            "The result is pending.": False, "Successor not found.": False,
+        }
+        for description, refused in cases.items():
+            for status in ("200", "202", "404", "410", "default"):
+                with self.subTest(description=description, status=status), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    doc = _clean_doc()
+                    # One response is written inline and one is shared by reference.
+                    doc["components"]["responses"] = {"Shared": {"description": description}}
+                    responses = doc["paths"]["/v1/things"]["get"]["responses"]
+                    responses[status] = {"description": description}
+                    doc["paths"]["/v1/others"] = {"get": {"responses": {
+                        status: {"$ref": "#/components/responses/Shared"},
+                    }}}
+                    spec = _write_spec(root, "products/demo/generated/demo.openapi.json", doc)
+                    found = [location for rule, _, location in lint.check_spec(root, spec) if rule == "API-RESP-1"]
+                    expected = [f"GET /v1/{name} response:{status}" for name in ("others", "things")]
+                    self.assertEqual(found, expected if refused and status != "200" else [])
 
     def test_stale_allowlist_entry_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

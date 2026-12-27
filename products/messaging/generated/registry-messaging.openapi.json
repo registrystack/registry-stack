@@ -751,7 +751,7 @@
                 }
               }
             },
-            "description": "The operation succeeded."
+            "description": "The request was accepted. Its work continues after this answer."
           },
           "400": {
             "content": {

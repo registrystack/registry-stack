@@ -130,11 +130,15 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
     for operation in OPERATIONS {
         let path = published_path(operation.path);
         let mut responses = Map::new();
+        let success = match operation.success_status {
+            202 => "The request was accepted. Its work continues after this answer.",
+            _ => "The operation succeeded.",
+        };
         responses.insert(
             operation.success_status.to_string(),
             match operation.response_body {
                 Some(schema) => json!({
-                    "description": "The operation succeeded.",
+                    "description": success,
                     "content": {"application/json": {"schema": {
                         "$ref": format!("#/components/schemas/{schema}")
                     }}}

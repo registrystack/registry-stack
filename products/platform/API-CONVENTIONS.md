@@ -17,6 +17,9 @@ entries both fail).
   `,` and `;`), and documents `idempotency.key-invalid` in its `400` response.
 - **API-PAGE-1 (Paginated list member):** Any `2xx` JSON response carrying
   `nextCursor` or `pageInfo` exposes its page items under the `items` member.
+- **API-RESP-1 (Response description):** Every response other than `200`, `201`,
+  and `204` says what that status means for the operation. Its `description` is
+  not empty and not a success text such as `Success` or `OK`.
 - **API-INT-1 (64-bit integer format):** Integer properties named
   `observedRevision`, `predecessorRevision`, `revision`, `byteSize`, or `length`
   declare `format: int64` or `format: uint64`.
