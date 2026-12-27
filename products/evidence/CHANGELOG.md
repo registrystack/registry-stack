@@ -54,6 +54,8 @@
   keys.
 - The Evidence OID4VCI refusal of a zero listener port says which port to bind
   when a TLS proxy serves the published origin.
+- `evidencectl` help offers `--format junit` only for `test` and `fixtures run`, the
+  commands that accept it.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
