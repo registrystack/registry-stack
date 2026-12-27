@@ -12,7 +12,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
-import { replaceFile } from './service-preview-session-probes.mjs'
+import { freePort, replaceFile } from './service-preview-session-probes.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
 import {
@@ -1516,10 +1516,7 @@ async function withDevUiPreview(project, dev, drive, application = report => rep
 
 async function devUiPreview(project, browser, dev) {
   const ui = join(project, 'web')
-  const reservation = createServer().listen(0, '127.0.0.1')
-  await once(reservation, 'listening')
-  const port = reservation.address().port
-  await new Promise(resolve => reservation.close(resolve))
+  const port = await freePort()
   await replaceIn(join(project, 'service.yaml'), '  output: dist\n',
     `  output: dist\n  dev:\n    command: [node, dev-server.mjs, "${port}"]\n    url: http://127.0.0.1:${port}/staff/\n`)
   await replaceIn(join(project, 'dev.yaml'), 'journeyFile:', `  second-registrar:
@@ -2018,10 +2015,7 @@ async function main() {
     assert.ok((await stat(viteBin)).isFile(), 'The live mixed-kind browser test requires vite beside playwright-core.')
     const liveProject = join(scratch, basename(project) + '-live-vite')
     await cp(project, liveProject, { recursive: true, verbatimSymlinks: true })
-    const reservation = createServer().listen(0, '127.0.0.1')
-    await once(reservation, 'listening')
-    const vitePort = reservation.address().port
-    await new Promise(resolve => reservation.close(resolve))
+    const vitePort = await freePort()
     const service = join(liveProject, 'service.yaml')
     const sessionFile = join(liveProject, 'session.yaml')
     const planFile = join(liveProject, 'dev.yaml')

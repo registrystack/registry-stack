@@ -746,6 +746,27 @@ export function signInTempPrefix(platform, parent) {
   return Buffer.byteLength(socket) + 1 <= (platform === 'darwin' ? 104 : 108) ? prefix : '/tmp/rs-sign-in-'
 }
 
+// Fixed product text that names a cause. The rest of a report can hold paths and names.
+const failureCauses = [
+  'exited before readiness', 'did not become ready', 'address already in use', 'PostgreSQL provisioning failed',
+  'lost its supervisor', 'a live development run holds this project', 'could not be recovered',
+]
+
+// Name a failed rstack command by its exit, error class and known cause.
+export function devFailure(action, error, seconds) {
+  let report
+  try {
+    report = JSON.parse(error.stdout)?.error
+  } catch {
+    // A command that ended early has no report.
+  }
+  const ended = typeof error.code === 'number' ? `exit ${error.code}`
+    : [error.code, error.signal].find(value => /^[A-Z][A-Z0-9_]*$/u.test(value ?? '')) ?? 'unknown end'
+  const kind = ['domain', 'usage', 'operational'].find(name => name === report?.class)
+  const causes = failureCauses.filter(cause => typeof report?.message === 'string' && report.message.includes(cause))
+  return `rstack dev ${action} failed after ${seconds} s (${[ended, kind, ...causes].filter(Boolean).join('; ')}).`
+}
+
 export async function sharedSignInPreview(rstack, tarball, browser) {
   const challenges = new Set()
   async function signIn(report, kind, identity) {
@@ -769,6 +790,7 @@ export async function sharedSignInPreview(rstack, tarball, browser) {
   const dev = async (sharing, action, ...args) => {
     // Keep subprocess output out of failures, including invalid JSON.
     let result
+    const started = performance.now()
     try {
       result = await execute(rstack, ['--install-root', installRoot, 'dev', action, ...args, '--format', 'json'], {
         env: sharing ? { ...env, RSTACK_DEV_SHARED_SIGN_IN: sharing } : env,
@@ -776,7 +798,8 @@ export async function sharedSignInPreview(rstack, tarball, browser) {
       })
     } catch (error) {
       // A failed startup journey can leave a ready supervisor to stop.
-      if (action !== 'start' || error.code !== 1) throw new Error(`rstack dev ${action} failed.`)
+      if (action !== 'start' || error.code !== 1)
+        throw new Error(devFailure(action, error, Math.round((performance.now() - started) / 1000)))
       result = error
     }
     try {

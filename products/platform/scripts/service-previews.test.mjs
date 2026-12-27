@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { stageCurrentSourcePreview } from './service-preview-current-source.mjs'
-import { signInTempPrefix, stageSignInHosts } from './service-preview-shared-sign-in.mjs'
-import { replaceFile } from './service-preview-session-probes.mjs'
+import { devFailure, signInTempPrefix, stageSignInHosts } from './service-preview-shared-sign-in.mjs'
+import { freePort, replaceFile } from './service-preview-session-probes.mjs'
 import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
 
 test('the four source groups partition the default preview run exactly once', () => {
@@ -192,6 +192,21 @@ test('a failed dev start reports the tail of each output stream', async () => {
     assert.doesNotMatch(error.message, /discarded/u)
     return true
   })
+})
+
+test('a failed sign-in preview command names its end, class and known cause, never its output', () => {
+  const report = message => JSON.stringify({ error: { class: 'operational', message } })
+  assert.equal(devFailure('start', { code: 3, stdout: report('/tmp/canary: casework did not become ready; canary') }, 61),
+    'rstack dev start failed after 61 s (exit 3; operational; did not become ready).')
+  assert.equal(devFailure('start', { code: null, killed: true, signal: 'SIGTERM', stdout: 'canary' }, 240),
+    'rstack dev start failed after 240 s (SIGTERM).')
+  assert.equal(devFailure('stop', { code: 'ENOENT', stdout: '' }, 0), 'rstack dev stop failed after 0 s (ENOENT).')
+  assert.doesNotMatch(devFailure('stop', { code: 1, stdout: report('canary') }, 1), /canary/u)
+})
+
+test('a preview port comes from below the range the system gives to other sockets', async () => {
+  const ports = await Promise.all(Array.from({ length: 50 }, freePort))
+  assert.ok(ports.every(port => port >= 20_000 && port < 32_000))
 })
 
 test('the eSignet preview DocumentsProject fixture matches the current project schema', async t => {
