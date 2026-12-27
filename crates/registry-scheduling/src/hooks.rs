@@ -717,7 +717,10 @@ impl DeliverySeams for SchedulingDeliverySeams {
             .store
             .hook_delivery_client()
             .await
-            .map_err(|_| DeliveryError::Unavailable)?;
+            .map_err(|error| {
+                tracing::error!(error = %error, "the hook delivery worker could not reach the database");
+                DeliveryError::Unavailable
+            })?;
         Ok(PooledClient::boxed(client))
     }
 
@@ -807,10 +810,10 @@ impl DeliverySeams for SchedulingDeliverySeams {
             &record,
         )
         .map_err(|_| DeliveryError::Unavailable)?;
-        self.audit
-            .append(entry)
-            .await
-            .map_err(|_| DeliveryError::Unavailable)
+        self.audit.append(entry).await.map_err(|error| {
+            tracing::error!(error = %error, "the hook delivery audit entry could not be written");
+            DeliveryError::Unavailable
+        })
     }
 
     fn operational_event(&self, event: DeliveryOperationalEvent) {
@@ -1049,6 +1052,102 @@ mod tests {
                 destination_id: "receiver".to_owned(),
             },
         }
+    }
+
+    /// Seams over a database nothing listens for and an audit destination that
+    /// refuses every line.
+    fn unavailable_seams(directory: &std::path::Path) -> SchedulingDeliverySeams {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct FullDisk;
+        impl std::io::Write for FullDisk {
+            fn write(&mut self, _line: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.join("database-url");
+        std::fs::write(&path, "postgresql://canary:canary@127.0.0.1:1/canary").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let secrets = SecretResolver::new([SecretProvider::File], directory).unwrap();
+        let reference = "secret:file/database-url".to_owned();
+        let database = crate::config::DatabaseConfig {
+            runtime_url_ref: reference.clone(),
+            migration_url_ref: reference,
+            ca_bundle_ref: None,
+            transport: Some(
+                registry_platform_config::Gated::everywhere(
+                    registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+                )
+                .unwrap(),
+            ),
+        };
+        let posture = registry_platform_config::Posture::Production;
+        SchedulingDeliverySeams {
+            store: PostgresStore::connect_runtime(&database, &secrets, None).unwrap(),
+            audit: SchedulingAudit::new(registry_platform_audit::AuditWriter::from_line_sink(
+                Box::new(FullDisk),
+                posture,
+            )),
+            destinations: Arc::new(
+                activate_destinations(
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                    &secrets,
+                    registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+                )
+                .unwrap(),
+            ),
+            identity: HookRuntimeIdentity {
+                posture,
+                database_id: "database".to_owned(),
+                package_digest: "digest".to_owned(),
+                scheduling_id: "scheduling".to_owned(),
+                policy_revision: 1,
+                policy_digest: "digest".to_owned(),
+            },
+        }
+    }
+
+    /// The worker turns both faults into one unavailable answer, so the log is
+    /// where an operator learns which of the two stopped the deliveries.
+    #[tokio::test]
+    async fn an_unavailable_delivery_logs_whether_the_database_or_the_audit_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let seams = unavailable_seams(directory.path());
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let guard = tracing::dispatcher::set_default(&captured.subscriber());
+
+        assert!(seams.connection().await.is_err());
+        let database = captured.text();
+        assert!(
+            database.contains("could not reach the database"),
+            "{database}"
+        );
+        assert!(!database.contains("audit entry"), "{database}");
+
+        let record = DeliveryAuditRecord {
+            event_id: Uuid::new_v4(),
+            compiled_delivery_id: "delivery",
+            package_revision: "revision",
+            generation: 1,
+            attempt: 1,
+            phase: registry_platform_hooks::delivery::DeliveryAuditPhase::Attempt,
+            outcome: registry_platform_hooks::delivery::DeliveryAuditOutcome::AttemptStarted,
+            disposition: registry_platform_hooks::delivery::DeliveryAuditDisposition::Leased,
+        };
+        assert!(seams.record_audit(record).await.is_err());
+        drop(guard);
+        let logged = captured.text();
+        assert!(
+            logged.contains("audit entry could not be written"),
+            "{logged}"
+        );
+        assert!(!logged.contains("canary"), "{logged}");
     }
 
     fn assert_capability_refused(mut declaration: HookDeclaration, capability: HookCapability) {

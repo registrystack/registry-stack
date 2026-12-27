@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `messaging_http_requests_total` counts only successful answers as `2xx`.
+  Before, it also counted a `1xx` or `3xx` answer there. Messaging has no route
+  that sends one, so existing counts do not change.
 - Fixed: when another process holds the audit file, or the file cannot be opened, the
   refusal says what to do and no longer prints the configured path.
 - Refusals of the `audit` block of the runtime file use the same text as the other products:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `scheduling` logs why the hook delivery worker cannot go on: the database
+  cannot be reached, or the audit entry cannot be written. Before, the log only
+  said that the delivery failed.
 - Refusals of the `audit` block of the runtime file use the same text as the other products:
   the rule, and what to write instead.
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
