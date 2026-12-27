@@ -686,6 +686,18 @@ impl EvidenceClient {
         })
     }
 
+    /// Refuse an operation that needs this client's own token or trusted keys
+    /// on a client made from a profile. That client holds neither, only a
+    /// placeholder that must never leave the process.
+    fn refuse_profile_client(&self) -> Result<(), EvidenceClientError> {
+        if self.progressive.is_some() {
+            return Err(EvidenceClientError::configuration(
+                "this client was made from a profile: use request(), or build the client with its token and trusted keys",
+            ));
+        }
+        Ok(())
+    }
+
     fn progressive_state(&self) -> Result<&ProgressiveClientState, EvidenceClientError> {
         self.progressive.as_deref().ok_or_else(|| {
             EvidenceClientError::configuration("this operation requires a client profile")
@@ -1061,11 +1073,13 @@ impl EvidenceClient {
     /// Close the expectations for one request and generate its nonce.
     ///
     /// No I/O happens here. The returned request is good for exactly one
-    /// exchange.
+    /// exchange. A client made from a profile refuses this: its token and
+    /// trusted keys exist only inside [`EvidenceClient::request`].
     pub fn prepare(
         &self,
         spec: EvidenceRequestSpec,
     ) -> Result<PreparedEvidenceRequest, EvidenceClientError> {
+        self.refuse_profile_client()?;
         PreparedEvidenceRequest::new_with_revoked_key_ids(spec, self.config.revoked_key_ids.clone())
     }
 
@@ -1078,6 +1092,7 @@ impl EvidenceClient {
         &self,
         spec: EvidenceRequestBatchSpec,
     ) -> Result<PreparedEvidenceRequestBatch, EvidenceClientError> {
+        self.refuse_profile_client()?;
         PreparedEvidenceRequestBatch::new_with_revoked_key_ids(
             spec,
             self.config.revoked_key_ids.clone(),
@@ -1091,11 +1106,12 @@ impl EvidenceClient {
     /// exchange, exactly as [`EvidenceClient::prepare`] is. What it does not
     /// close is a verification policy: see [`PreparedHolderBoundRequest`] for
     /// why a holder-bound credential is not verified by the party that requests
-    /// it.
+    /// it. A client made from a profile refuses this.
     pub fn prepare_holder_bound(
         &self,
         spec: HolderBoundRequestSpec,
     ) -> Result<PreparedHolderBoundRequest, EvidenceClientError> {
+        self.refuse_profile_client()?;
         PreparedHolderBoundRequest::new(spec)
     }
 
@@ -1180,6 +1196,7 @@ impl EvidenceClient {
         &self,
         prepared: &PreparedEvidenceRequest,
     ) -> Result<RawEvidenceResponse, EvidenceClientError> {
+        self.refuse_profile_client()?;
         prepared.claim_single_send()?;
         self.post_evidence(prepared.response_format(), prepared.request_json()?)
             .await
@@ -1196,6 +1213,7 @@ impl EvidenceClient {
         &self,
         prepared: &PreparedHolderBoundRequest,
     ) -> Result<RawEvidenceResponse, EvidenceClientError> {
+        self.refuse_profile_client()?;
         prepared.claim_single_send()?;
         self.post_evidence(prepared.response_format(), prepared.request_json()?)
             .await
@@ -1214,6 +1232,7 @@ impl EvidenceClient {
         &self,
         prepared: &PreparedHolderBoundRequest,
     ) -> Result<SdJwtVcBatchResponse, EvidenceClientError> {
+        self.refuse_profile_client()?;
         if prepared.response_format() != EvidenceResponseFormat::SdJwtVcBatch {
             return Err(EvidenceClientError::configuration(
                 "this prepared request did not ask for a batch response format",
@@ -1274,6 +1293,7 @@ impl EvidenceClient {
         &self,
         prepared: &PreparedEvidenceRequestBatch,
     ) -> Result<RawEvidenceRequestBatchResponse, EvidenceClientError> {
+        self.refuse_profile_client()?;
         prepared.claim_single_send()?;
         let url = self.endpoint(EVIDENCE_BATCH_PATH)?;
         let request = self
@@ -1564,6 +1584,7 @@ impl EvidenceClient {
     ) -> Result<reqwest::Response, EvidenceClientError> {
         let mut request = match credential {
             Credential::Required => {
+                self.refuse_profile_client()?;
                 let token = self.config.token_provider.bearer_token().await?;
                 request.header(AUTHORIZATION, token.authorization_header_value())
             }
@@ -4842,6 +4863,61 @@ mod tests {
             crate::PeerPolicy::RefuseDevelopmentPeer,
         )
         .expect("the progressive client builds")
+    }
+
+    /// The placeholder a profile client holds in place of a token never goes
+    /// out: every operation that would carry it refuses before any request.
+    #[tokio::test]
+    async fn a_profile_client_refuses_the_operations_that_need_its_own_token() {
+        let server = MockServer::start().await;
+        let client = key_holding_progressive_client(&server);
+        let prepared = || {
+            PreparedEvidenceRequest::new_with_revoked_key_ids(
+                spec(SubjectExpectations::AcceptFirstUse),
+                Vec::new(),
+            )
+            .expect("the request prepares elsewhere")
+        };
+        // One prepared request serves every refused send: a refusal comes
+        // before the single-send claim, or the second one would name that.
+        let holder_bound =
+            PreparedHolderBoundRequest::new(holder_bound_spec(EvidenceResponseFormat::SdJwtVc))
+                .expect("the holder-bound request prepares elsewhere");
+        let batch =
+            PreparedEvidenceRequestBatch::new_with_revoked_key_ids(request_batch_spec(2), vec![])
+                .expect("the batch prepares elsewhere");
+        let failures = [
+            client
+                .prepare(spec(SubjectExpectations::AcceptFirstUse))
+                .err(),
+            client.prepare_batch(request_batch_spec(2)).err(),
+            client
+                .prepare_holder_bound(holder_bound_spec(EvidenceResponseFormat::SdJwtVc))
+                .err(),
+            client.send(&prepared()).await.err(),
+            client.send_holder_bound(&holder_bound).await.err(),
+            client.send_holder_bound(&holder_bound).await.err(),
+            client.send_holder_bound_batch(&holder_bound).await.err(),
+            client.send_batch(&batch).await.err(),
+            client.send_batch(&batch).await.err(),
+            client.request_and_verify(&prepared()).await.err(),
+            client.discover().await.err(),
+        ];
+        for failure in failures {
+            assert!(
+                matches!(
+                    failure,
+                    Some(EvidenceClientError::Configuration { reason })
+                        if reason.contains("made from a profile: use request()")
+                ),
+                "{failure:?}"
+            );
+        }
+        assert!(server
+            .received_requests()
+            .await
+            .expect("the server records requests")
+            .is_empty());
     }
 
     #[tokio::test]

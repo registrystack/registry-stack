@@ -47,6 +47,11 @@
   not as `unmatched`.
 - `evidencectl check` refuses a definition whose `representations` its
   `subjectBinding` does not offer, at its own file and line, without a target.
+- An Evidence client made from a profile refuses `prepare`, `send`,
+  `request_and_verify`, `discover` and their batch and holder-bound forms with a
+  configuration error before it sends anything. It sent placeholder text as the access token, and the 401 looked like
+  a wrong key. Use `request`, or build the client with its token and trusted
+  keys.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
