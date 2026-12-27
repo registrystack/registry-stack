@@ -7,6 +7,8 @@ use std::fmt;
 
 mod closure;
 pub use closure::*;
+mod group;
+pub use group::*;
 mod work;
 pub use work::*;
 mod timed;

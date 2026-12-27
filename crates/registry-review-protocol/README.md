@@ -33,6 +33,17 @@ optionally `expiresAfterSeconds`. Keep the actual case in `request.subject`.
 The admission and result both carry the digest of the complete submission
 computed by `work_submission_digest`. Preserve the key for recovery.
 
+A policy advertising `Registry-Review-Group` with value
+`registry.review.group.v1` uses `ReviewGroupSnapshot` in the same work
+submission's protected submitted context. The decision policy pin identifies
+the permitted roles. A single answer carries its role and, for a relationship,
+its item key and revision. A fresh visit names its exact predecessor. It has a
+fresh work ID and starts at round one. A decision includes every role and its
+final proofs in canonical member order. Use `ReviewGroupSnapshot::read` to
+check the shape of the snapshot. Only the display belongs in ordinary task
+views. Casework still verifies eligibility, membership, separation and
+successor authority. BReg must recheck membership when committing a write.
+
 An authenticated single-policy response advertises close by creation key
 with `Registry-Review-Close: registry.review.close.v1`. The producer posts a
 `ReviewCloseRequest` with `producer`, `source` and the original `policy` selector
