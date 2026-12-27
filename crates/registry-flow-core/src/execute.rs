@@ -14,6 +14,9 @@ use std::collections::BTreeSet;
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Progress {
+    // Ephemeral report detail, excluded from receipts, checkpoints and replay.
+    #[serde(skip)]
+    pub(crate) exercised: std::collections::BTreeSet<crate::simulation::Alternative>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Call>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +136,7 @@ impl Plan {
         let p = self.processes.get(process).ok_or_else(|| invalid(""))?;
         validate(&p.input, input, &p.start)?;
         let mut result = Progress {
+            exercised: Default::default(),
             next: None,
             end: None,
             output: json!({}),
@@ -243,6 +247,7 @@ impl Plan {
                     Kind::End => {
                         result.output = json!(project(step, &observed, None)?);
                         result.end = Some(step.id.clone());
+                        result.cover(p, step, None, &observed);
                         break;
                     }
                 };
@@ -254,6 +259,7 @@ impl Plan {
             let edge = selected
                 .or_else(|| step.outgoing.first())
                 .ok_or_else(|| invalid(current))?;
+            result.cover(p, step, Some(edge), &observed);
             current = &p.routes[edge].target;
         }
         if responses.len() != used || result.next.is_none() && result.end.is_none() {

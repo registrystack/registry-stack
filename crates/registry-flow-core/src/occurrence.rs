@@ -387,6 +387,8 @@ impl Execution {
         if self.completed.contains_key(&key) {
             return Err(invalid(&scope.at));
         }
+        self.progress
+            .cover(p, &p.steps[&scope.at], edge.as_deref(), &scope.values);
         if let Some(name) = &edge {
             scope.at = p
                 .routes

@@ -31,6 +31,7 @@ pub use requirements::Requirements;
 mod review;
 #[cfg(feature = "schema")]
 pub mod schema;
+pub mod simulation;
 mod summary;
 pub mod target;
 pub use summary::{OwnerSummary, ProcessSummary};
