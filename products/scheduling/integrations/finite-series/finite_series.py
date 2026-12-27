@@ -508,10 +508,14 @@ class SeriesJournal:
             target = by_id.get(str(target_occurrence_id)) if target_occurrence_id else None
             if scope in {"one", "this-and-future"} and target is None:
                 raise ValidationError("scope requires a series occurrence target")
+            excluded_ids = {str(row["occurrence_id"]) for row in rows if row["excluded"]}
+            if excluded_ids & {str(target_occurrence_id), *changes}:
+                raise ValidationError("an excluded occurrence has no appointment to edit")
             future = [
                 row
                 for row in rows
-                if datetime.fromisoformat(str(row["actual_start"]).replace("Z", "+00:00"))
+                if not row["excluded"]
+                and datetime.fromisoformat(str(row["actual_start"]).replace("Z", "+00:00"))
                 >= now.astimezone(UTC)
             ]
             if scope == "one":

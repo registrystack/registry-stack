@@ -344,7 +344,7 @@ Scheduling as the sole capacity authority:
   reschedules/cancels only under their original key, and reports per-occurrence outcomes
   (`succeeded`, `refused`, `excluded`, `unresolved`, `pending`) rather than a single boolean.
   `prepare_edit` (`one`, `this-and-future`, or `all`, fenced by `expected_revision`) refuses edits
-  to past or unresolved occurrences.
+  to past, excluded or unresolved occurrences. The two wider scopes leave excluded occurrences out.
 
 {/* Evidence: products/scheduling/integrations/finite-series/finite_series.py;
     products/scheduling/integrations/finite-series/test_finite_series.py. */}
