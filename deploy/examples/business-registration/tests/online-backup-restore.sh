@@ -38,7 +38,8 @@ load="$evidence/load"
 install -d -m 0700 "$evidence" "$load" "$outside" "$outside/releases/current"
 export -n REFERENCE_COMPACT_IMAGE REFERENCE_APP_PORT REFERENCE_ISSUER_PORT REGISTRY_FUNCTIONS_BUNDLE \
   REGISTRY_FUNCTIONS_BUNDLE_SHA256
-for path in "$REFERENCE_ARTIFACTS"/*; do
+# The ten executables of the page. Other files beside them stay out of the backup.
+for path in "$REFERENCE_ARTIFACTS"/{rstack,registry-session,breg,bregctl,casework,caseworkctl,coordinator,coordinatorctl,messaging,messagingctl}; do
   if [[ -f "$path" && -x "$path" ]]; then cp -p -- "$path" "$outside/releases/current/"; fi
 done
 ln -s releases/current "$outside/artifacts"
@@ -181,6 +182,11 @@ done
 "${compose[@]}" restart compact
 await 90 'The products do not serve after the restart.' ready
 
+# The writes begin here, so that the journal has rotated once when the backup starts.
+step 'write without a pause'
+cp "$recipe/tests/online-backup-load.mjs" "$load/load.mjs"
+"${compose[@]}" run --detach --name "$original-load" --no-deps --entrypoint node --volume "$load:/run/load" intake /run/load/load.mjs >/dev/null
+
 step 'leave four runs waiting for their review and two notices waiting in the queue'
 for run in waiting decided dropped ended queued held; do start_run "$run"; done
 for run in waiting decided dropped ended; do await 60 'The run did not reach its review.' at_step "$run" await-review; done
@@ -237,9 +243,7 @@ for at in pg_basebackup pg_verifybackup; do
   command sudo -n rm -r -- "${BACKUPS:?}/${left[0]}"
 done
 
-step 'write without a pause'
-cp "$recipe/tests/online-backup-load.mjs" "$load/load.mjs"
-"${compose[@]}" run --detach --name "$original-load" --no-deps --entrypoint node --volume "$load:/run/load" intake /run/load/load.mjs >/dev/null
+step 'read the state before the backup'
 await 60 'The BReg journal did not rotate before the backup.' more_sealed_than 0
 
 before_ledger=$(ledger)
@@ -479,7 +483,16 @@ reviewer return
 approve decided
 approve dropped
 [[ "$(result_of decided)" == 'pending|0|'* ]] || refuse 'The result of a decision does not wait.'
+# Longer than any interval at which a product looks for work or tries again. The
+# longest is the 30 seconds of the Casework results.
 hold_seconds=45
+# watched FROM LEAST: wait until hold_seconds have passed since FROM, a value of
+# SECONDS, and at least LEAST seconds from now.
+watched() {
+  local left=$(($1 + hold_seconds - SECONDS))
+  if ((left < $2)); then left=$2; fi
+  sleep "$left"
+}
 sleep "$hold_seconds"
 [[ "$(result_of decided)" == 'pending|0|'* ]] || refuse 'Casework tried to send a result during the hold.'
 [[ "$(coordinator_steps)" == "$steps_at_backup" ]] || refuse 'Coordinator worked on a case during the hold.'
@@ -497,7 +510,9 @@ result_seconds=$((SECONDS - from))
 "${compose[@]}" logs --no-log-prefix compact | grep -F 'The restore hold stands in the database.' >/dev/null || refuse 'Coordinator does not warn about its hold.'
 [[ "$(coordinator_answers /ready)" == 503 ]] || refuse 'Coordinator is ready while its hold stands.'
 must_fail 'Intake could not start the run (HTTP 409).' "$evidence/refused-case.log" start_run refused
-sleep "$hold_seconds"
+# Stage 2 is watched as a whole. Coordinator looks for due work every 100 ms, so
+# the least time covers what the result and the refused case could start.
+watched "$from" 15
 [[ "$(coordinator_steps)" == "$steps_at_backup" ]] || refuse 'Coordinator worked on a case while its hold stood.'
 
 step 'release Coordinator as a person'
@@ -557,8 +572,7 @@ notice_seconds=$((SECONDS - from))
 await 90 'The products do not serve in stage 3.' ready
 [[ -z "$(held_products)" ]] || refuse 'A product is still held in stage 3.'
 [[ -n "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway is closed in stage 3.'
-sleep "$hold_seconds"
-[[ "$(recipients)" == '["decided@example.invalid","held@example.invalid"]' ]] || refuse 'Stage 3 did not send each waiting notice once.'
+sent=$SECONDS
 printf 'Online backup drill, serve again: %s seconds of commands from the empty folders to stage 1.\n' "$((page_ms / 1000))" >&2
 printf 'Online backup drill, holds: nothing left in %s seconds. After the hold the result came in %s and the notices in %s seconds.\n' \
   "$hold_seconds" "$result_seconds" "$notice_seconds" >&2
@@ -597,6 +611,11 @@ done
 if ! { at_step delivered notice-accepted && at_step queued notice-accepted && at_step held notice-accepted && at_step decided notice-accepted && at_step waiting await-review; }; then
   refuse 'A run is not where it was at the backup.'
 fi
+
+step 'look for a second notice'
+# The steps since stage 3 ask for no notice, so they are part of the time watched.
+watched "$sent" 0
+[[ "$(recipients)" == '["decided@example.invalid","held@example.invalid"]' ]] || refuse 'Stage 3 did not send each waiting notice once.'
 
 step 'finish the waiting run on the restored instance'
 approve waiting

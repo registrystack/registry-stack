@@ -30,8 +30,16 @@ export CARGO_PROFILE_TEST_DEBUG=0
 # Compose through independently built Casework and Coordinator executables,
 # never runtime dev-dependencies. Preserve caller CARGO_TARGET_DIR and
 # CARGO_BUILD_BUILD_DIR, and never clean shared build directories.
-cargo build --locked -p registry-casework -p registry-caseworkctl \
-	--bin casework --bin caseworkctl
+if [[ "${1:-}" == --disposition ]]; then
+	# One command, so Casework compiles beside the Base Registry Engine.
+	cargo build --locked -p registry-casework -p registry-caseworkctl \
+		-p registry-breg -p registry-bregctl \
+		--features registry-breg/runtime,registry-breg/postgres-test \
+		--bin casework --bin caseworkctl --bin breg --bin bregctl
+else
+	cargo build --locked -p registry-casework -p registry-caseworkctl \
+		--bin casework --bin caseworkctl
+fi
 cargo build --locked -p registry-coordinator --features postgres-test \
 	--bin coordinator --bin coordinatorctl
 
@@ -55,9 +63,6 @@ if [[ "${1:-}" == --reminder ]]; then
 fi
 
 if [[ "${1:-}" == --disposition ]]; then
-	cargo build --locked -p registry-breg -p registry-bregctl \
-		--features registry-breg/runtime,registry-breg/postgres-test \
-		--bin breg --bin bregctl
 	export COORDINATOR_BREG_BIN="$coordinator_test_target/debug/breg"
 	export COORDINATOR_BREGCTL_BIN="$coordinator_test_target/debug/bregctl"
 	cargo test --locked -p registry-coordinator --features postgres-test \

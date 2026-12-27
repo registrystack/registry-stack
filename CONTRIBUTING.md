@@ -113,15 +113,17 @@ number of passing tests beside a filtered command.
 
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the
-procedure drafts, and the package tests run the rest. A second part of that
-job runs the office journeys against a built Casework and Messaging, a third
-runs the register journeys against a built Base Registry Engine, and a fourth
-runs the recovery scripts, which need PostgreSQL programs of the server's
-version. The Base Registry Engine schema lane leaves most server targets to the
-package tests whenever CI selects them, and the package tests leave the library
-to that lane, which runs every library test with the schema feature on. Name
-every feature that gates an integration test in the `required-features` of its
-target, so jobs without the feature skip it instead of linking an empty program.
+procedure drafts, and the package tests run the rest. Other parts of that job
+run the office journeys against a built Casework and Messaging, the reviewed
+register journeys and the action and event journeys against a built Base
+Registry Engine, and the recovery scripts, which need PostgreSQL programs of
+the server's version. The Casework PostgreSQL job leaves the schema checks to
+the Casework package tests whenever CI selects them. The Base Registry Engine
+schema lane leaves most server targets to the package tests whenever CI selects
+them, and the package tests leave the library to that lane, which runs every
+library test with the schema feature on. Name every feature that gates an
+integration test in the `required-features` of its target, so jobs without the
+feature skip it instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one
@@ -139,6 +141,12 @@ The required Rust workspace check and the CI result summary aggregate the same
 raw Rust job results in parallel. Both accept successful and path-skipped jobs
 and fail for failed or cancelled jobs, so the final summary does not need to
 wait for the intermediate aggregate runner.
+
+A program that several jobs run is built once and passed on as an artifact:
+the CI-profile binaries, the executables of the shared images, which build
+alone so that no other package enables a feature for them, and the journey
+binaries. A producer holds only what its consumers wait for, and `CI result`
+needs every producer.
 
 Reporter-only jobs that read dependency results and run one bounded Bash or
 Python step use `ubuntu-slim`. Jobs needing actions, services, installs,

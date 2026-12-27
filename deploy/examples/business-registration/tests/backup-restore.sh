@@ -62,10 +62,11 @@ before_links=$(linked_inputs)
 
 # The outside inputs as a host keeps them: REFERENCE_ARTIFACTS links to a
 # release directory, beside the Compose environment file. The restored instance
-# serves the executables the restore puts back at this path.
+# serves the executables the restore puts back at this path. The recipe has ten,
+# so other files beside them stay out of the archive.
 outside="$scratch/outside"
 install -d -m 0700 "$outside/releases/current"
-for path in "$REFERENCE_ARTIFACTS"/*; do
+for path in "$REFERENCE_ARTIFACTS"/{rstack,registry-session,breg,bregctl,casework,caseworkctl,coordinator,coordinatorctl,messaging,messagingctl}; do
   if [[ -f "$path" && -x "$path" ]]; then cp -p -- "$path" "$outside/releases/current/"; fi
 done
 ln -s releases/current "$outside/artifacts"

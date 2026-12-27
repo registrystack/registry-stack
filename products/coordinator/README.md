@@ -317,6 +317,8 @@ COORDINATOR_SCHEDULING_TEST_DATABASE_URL=<owned-loopback-scheduling-database-url
   products/coordinator/scripts/test-postgres.sh
 ```
 
+`--runtime` or `--rest` runs one half of the suite. CI runs the two halves at the same time.
+
 To test officer answers and decisions with Casework, set `COORDINATOR_TEST_DATABASE_URL`
 and `COORDINATOR_CASEWORK_TEST_DATABASE_URL` to two distinct disposable PostgreSQL 17+
 databases on loopback. Both test users need permission to create schemas.

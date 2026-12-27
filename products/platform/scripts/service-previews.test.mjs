@@ -12,9 +12,9 @@ import { devFailure, signInTempPrefix, stageSignInHosts } from './service-previe
 import { freePort, replaceFile } from './service-preview-session-probes.mjs'
 import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
 
-test('the four source groups partition the default preview run exactly once', () => {
+test('the five source groups partition the default preview run exactly once', () => {
   const complete = previewPlan()
-  const grouped = ['ui', 'review', 'examples', 'failures'].flatMap(group => {
+  const grouped = ['ui', 'review', 'sign-in', 'examples', 'failures'].flatMap(group => {
     const plan = previewPlan('--group=' + group)
     assert.ok(plan.length > 0, group)
     return plan
@@ -25,7 +25,8 @@ test('the four source groups partition the default preview run exactly once', ()
     'built-ui', 'current-source', 'current-source-esignet', 'dev-ui', 'esignet',
     'examples', 'failed-start', 'function-free', 'rebuild', 'shared-sign-in',
   ])
-  assert.ok(previewPlan('--group=review').includes('shared-sign-in'))
+  assert.deepEqual(previewPlan('--group=review'), ['current-source', 'current-source-esignet'])
+  assert.deepEqual(previewPlan('--group=sign-in'), ['esignet', 'shared-sign-in'])
   assert.deepEqual(previewPlan('--group=examples'), ['examples', 'rebuild'])
   assert.ok(!complete.includes('public-functions'))
   assert.deepEqual(previewPlan('--public-functions'), ['public-functions'])

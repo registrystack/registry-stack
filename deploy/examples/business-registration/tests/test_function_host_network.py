@@ -309,7 +309,7 @@ class ServiceRuntimeImage(unittest.TestCase):
         [workflow] = parse_yaml([REPO / ".github/workflows/ci.yml"])
         steps = workflow["jobs"]["reference-host-smoke"]["steps"]
         [proof] = [step for step in steps if "REFERENCE_SERVICE_RUNTIME_IMAGE" in step.get("run", "")]
-        self.assertEqual(proof["if"], "matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'")
+        self.assertEqual(proof["if"], "matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'")
         self.assertEqual(proof["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
         [upload] = [step for step in steps if "service-runtime-receipt" in step.get("with", {}).get("name", "")]
         self.assertEqual(upload["if"], proof["if"])
@@ -321,10 +321,12 @@ class ServiceRuntimeImage(unittest.TestCase):
         # Exercise the actual staging commands without a Docker daemon or a live deployment.
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            binary = root / "ci-binaries/registry-service-runtime"
-            binary.parent.mkdir()
+            programs = root / "ci-binaries"
+            binary = root / "ci-image-binaries/registry-service-runtime"
+            for directory in (programs, binary.parent):
+                directory.mkdir()
             binary.write_bytes(b"shared executable")
-            (binary.parent / "breg").write_bytes(b"unrelated executable")
+            (binary.parent / "registry-compact").write_bytes(b"unrelated executable")
             prelude = r'''#!/usr/bin/env bash
 set -euo pipefail
 docker() {
@@ -344,7 +346,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
                                              TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="coordinator"))
+                                             REFERENCE_PROFILE="coordinator-image"))
             self.assertEqual(result.returncode, 0, result.stderr)
             args = (root / "build").read_text().splitlines()
             self.assertIn("--load", args)
@@ -359,7 +361,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             self.assertEqual((context / "dist/image-bin/registry-service-runtime").read_bytes(), binary.read_bytes())
             invocation = (root / "proof").read_text().splitlines()
             self.assertEqual(invocation[:4], [IMAGE_ID, str(RECIPE / "tests/run-reference.sh"), "coordinator",
-                                              str(binary.parent)])
+                                              str(programs)])
             self.assertEqual(invocation[-1], str(root / "reference-host-service-runtime-receipt.json"))
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
@@ -367,7 +369,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
                                              REFERENCE_PROFILE="workflow-image"))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "proof").read_text().splitlines(), [
-                IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(binary.parent),
+                IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(programs),
                 str(REPO / "clients/typescript/node_modules/yaml/dist/index.js"), invocation[-1],
             ])
 
@@ -437,6 +439,16 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = select("1", IMAGE_ID)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_runner_refuses_an_unknown_or_unavailable_recovery_part(self):
+        runner = RECIPE / "tests/run-reviewed-notice.sh"
+        for part, image in (("", IMAGE_ID), ("both", IMAGE_ID), ("none", IMAGE_ID), ("online", ""), ("stopped", "")):
+            with self.subTest(part=part, image=image):
+                environment = {name: value for name, value in os.environ.items() if not name.startswith("REFERENCE_")}
+                environment |= {"REFERENCE_RECOVERY": part} | ({"REFERENCE_COMPACT_IMAGE": image} if image else {})
+                result = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Set REFERENCE_RECOVERY to stopped or online", result.stderr)
+
     def test_workflow_checks_all_four_runtime_images_before_the_journey_and_after_restore(self):
         self.assert_image_checks("REFERENCE_SERVICE_RUNTIME_IMAGE", NOTICE_PRODUCTS, "service_runtime")
 
@@ -447,9 +459,12 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
         runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text()
         start = runner.index("check_runtime_images() {")
         restored = runner.index("check_runtime_images\n", runner.index("backup-restore.sh"))
-        tail = runner[start:runner.index("phase 'drive the journey'")] + runner[restored:]
+        checks = runner[start:runner.index("phase 'drive the journey'")]
+        tail = checks + runner[restored:]
+        parts = checks + runner[runner.index('if [[ "$recovery" != online ]]'):]
         prelude = r'''set -euo pipefail
 started=0
+recovery=${recovery:-both}
 proof="$scratch/proof"
 breg_digest=b coordinator_digest=c journey_seconds=3
 recipe="$scratch/recipe" project=proof REFERENCE_CONFIG=config REFERENCE_APP_PORT=1 REFERENCE_ISSUER_PORT=2
@@ -469,6 +484,21 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
             (root / "recipe/tests").mkdir(parents=True)
             (root / "recipe/tests/online-backup-restore.sh").write_text(
                 'touch "$3/drill"\nprintf "Online backup and restore drill passed.\\n"\n')
+            # Each mark is one of the two parts of the recovery proof.
+            (root / "recipe/tests/backup-restore.sh").write_text('touch "$3/stopped"\n')
+            marks = {"stopped": root / "stopped", "online": root / "drill"}
+            linux_compact = key == "compact" and sys.platform == "linux"
+            for recovery, expected in (("both", {"stopped", "online"} if linux_compact else {"stopped"}),
+                                       *((("stopped", {"stopped"}), ("online", {"online"})) if linux_compact else ())):
+                for mark in marks.values():
+                    mark.unlink(missing_ok=True)
+                result = subprocess.run([BASH, "-c", prelude + parts], capture_output=True, text=True,
+                                        env=dict(os.environ, scratch=scratch, wrong="", runtime_id=IMAGE_ID,
+                                                 recovery=recovery, **{variable: IMAGE_ID}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({part for part, mark in marks.items() if mark.exists()}, expected)
+            for path in (*marks.values(), root / "proof"):
+                path.unlink(missing_ok=True)
             for wrong in (*containers, ""):
                 (root / "inspected").write_text("")
                 result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,

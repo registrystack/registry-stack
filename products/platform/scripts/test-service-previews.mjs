@@ -1943,7 +1943,8 @@ if (fs.existsSync('add-unserved')) {
 // volumes, reuse the exported reference host and rebuild the same project.
 const sourceGroups = {
   ui: ['built-ui', 'dev-ui'],
-  review: ['current-source', 'current-source-esignet', 'esignet', 'shared-sign-in'],
+  review: ['current-source', 'current-source-esignet'],
+  'sign-in': ['esignet', 'shared-sign-in'],
   examples: ['examples', 'rebuild'],
   failures: ['function-free', 'failed-start'],
 }
