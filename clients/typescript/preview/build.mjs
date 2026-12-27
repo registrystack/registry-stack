@@ -57,11 +57,13 @@ export function generatorArguments(plan, staged) {
   const { id, member, profile } = plan.product
   const project = plan.sourceProject ?? plan.product.project
   const kinds = productKinds(plan)
+  const caseworkOnly = kinds.get(id) === 'casework'
   const declared = functionProducts(plan)
   const service = functionServiceProducts(plan)
   const publicFunctions = new Set(plan.preview.publicFunctions ?? [])
   const used = new Set([...Object.values(declared).flat(), ...Object.values(service).flatMap(entry => entry.products)]
     .map(product => kinds.get(product)))
+  if (caseworkOnly) used.add('casework')
   const products = [...used].filter(kind => kind !== 'breg' && kind !== 'adapter').sort()
   // A function only a webhook calls is generated as a non-person function,
   // like one only machines call. The policy, not the generator, decides who
@@ -78,8 +80,7 @@ export function generatorArguments(plan, staged) {
     ? name : name + '=' + declared[name].map(product => product + ':' + kinds.get(product)).join(',')
   return [
     join(clientPackage, 'registry-generate.js'),
-    '--register', member + '=' + project,
-    '--route-prefix', member + '=/registry/' + id,
+    ...(caseworkOnly ? [] : ['--register', member + '=' + project, '--route-prefix', member + '=/registry/' + id]),
     ...(plan.registers ?? []).flatMap(register => ['--register', register.member + '=' + (plan.sourceProjects?.[register.id] ?? register.project),
       '--route-prefix', register.member + '=/registry/' + register.id]),
     ...(used.has('adapter') ? ['--register', 'adapter=' + plan.adapterProject, '--route-prefix', 'adapter=/registry/adapter'] : []),
@@ -106,7 +107,7 @@ export function generationError(stderr) {
   if (/cannot start Proposals/u.test(diagnostic)) {
     return new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')
   }
-  return new Error(diagnostic || 'Preview client generation failed. Check the native project and install matching BReg tools.')
+  return new Error(diagnostic || 'Preview client generation failed. Check the project and install matching product tools.')
 }
 
 async function runGenerator(plan, staged) {
@@ -257,7 +258,7 @@ async function stagePreview(plan, directory, buildPage, generation) {
   }
 }
 
-// The bundle manifest. It leaves out the BReg project's absolute path and
+// The bundle manifest. It leaves out the primary project's absolute path and
 // replaces workspace migration directories with packaged bundle paths, so the
 // bytes do not depend on where the project was built. Each built function is
 // the item the plan lists for it: its module, secrets and limits.

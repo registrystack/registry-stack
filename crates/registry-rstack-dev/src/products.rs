@@ -1030,7 +1030,12 @@ impl<'a> ProductRunner<'a> {
     }
 
     pub(super) fn capture_preview_project(&mut self) -> Result<()> {
-        if let Some(preview) = &self.input.preview {
+        if let Some(preview) = self
+            .input
+            .preview
+            .as_ref()
+            .filter(|preview| preview.plan.product.kind() == Product::Breg)
+        {
             let captured =
                 super::preview::capture_native_project(&preview.plan.product.project, self.root)?;
             self.input
@@ -2281,10 +2286,12 @@ impl<'a> ProductRunner<'a> {
         );
         let source = self.root.join(format!("{name}-plan.json"));
         let mut build = serde_json::to_value(plan)?;
-        build["sourceProject"] = json!(self
-            .preview_project
-            .as_ref()
-            .context("missing captured BReg source")?);
+        if plan.product.kind() == Product::Breg {
+            build["sourceProject"] = json!(self
+                .preview_project
+                .as_ref()
+                .context("missing captured BReg source")?);
+        }
         if !self.preview_projects.is_empty() {
             build["sourceProjects"] = json!(self.preview_projects);
         }
@@ -2320,7 +2327,10 @@ impl<'a> ProductRunner<'a> {
             &self.input.project,
             &preview.helper,
             &[verb.as_ref(), source.as_os_str(), directory.as_os_str()],
-            Some(&self.input.binaries[&Product::Breg].tool),
+            self.input
+                .binaries
+                .get(&Product::Breg)
+                .map(|binary| binary.tool.as_path()),
         )?;
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut child = command
@@ -2447,7 +2457,7 @@ impl<'a> ProductRunner<'a> {
                 bounded_version(node, Some(&prepare))? == super::preview::VERSION,
                 "The built preview helper version does not match this Stack version."
             );
-            let primary = self.input.plan.product(Product::Breg);
+            let primary = self.input.plan.product(build.product.kind());
             let mut run_preview = json!({
                 "productId": build.product.id,
                 "profile": build.product.profile,
@@ -2535,7 +2545,7 @@ impl<'a> ProductRunner<'a> {
                     "port": address.port(),
                     "runId": self.input.run_id,
                     "insecureLocal": true,
-                    "breg": {
+                    (primary.product.name()): {
                         "baseUrl": urls[primary.key()],
                         "audience": primary.audience,
                     },
@@ -2669,7 +2679,7 @@ impl<'a> ProductRunner<'a> {
             .preview
             .as_ref()
             .context("missing preview")?;
-        let primary = self.input.plan.product(Product::Breg);
+        let primary = self.input.plan.product(build.product.kind());
         let actors: Vec<_> = preview.browser_actors(&self.input.plan).collect();
         ensure!(
             !actors.is_empty(),
@@ -2786,7 +2796,7 @@ impl<'a> ProductRunner<'a> {
             pass: pass.as_ref().map(|listener| listener.address),
             webhook: webhook.as_ref().map(|listener| listener.address),
             store: self.session_store.context("missing Session store")?,
-            person_audience: &primary.audience,
+            person_audience: build.product.person_audience(),
             modules: &modules,
             scopes: &scopes,
             functions: functions.as_ref(),
@@ -8857,7 +8867,7 @@ mod tests {
             pass: Some("127.0.0.1:41004".parse().unwrap()),
             webhook: None,
             store: DatabaseTransport::LoopbackPlaintext,
-            person_audience: "urn:person",
+            person_audience: Some("urn:person"),
             modules: &modules,
             scopes: &[],
             functions: Some(&functions),

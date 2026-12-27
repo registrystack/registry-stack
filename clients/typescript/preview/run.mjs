@@ -5,7 +5,7 @@ import { memoryStore } from '../dist/functions/store.js'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, basePreviewGeneration, checkRuntimeConfig, configEnvironment, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
-  machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
+  machineFunctions, primaryKind, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import {
   collectStaticFiles, createSessionPassForwarder, previewPolicy, sessionProductAliases, startPreviewGateway,
@@ -85,7 +85,7 @@ async function run() {
   const sessionConfig = config.preview.session
   const session = createSessionGateway(sessionConfig)
   const productKinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
-  productKinds.set(artifact.product.id, 'breg')
+  productKinds.set(artifact.product.id, primaryKind(artifact))
   const sessionProducts = Object.fromEntries(Object.entries(sessionConfig.products)
     .map(([id, product]) => [id, { origin: product.origin, kind: productKinds.get(id) }]))
   const serviceTargets = Object.fromEntries(Object.entries(sessionConfig.serviceProducts ?? {})
@@ -242,7 +242,7 @@ async function run() {
       runId: config.runId,
       port: config.port,
       productId: artifact.product.id,
-      breg: config.breg.baseUrl,
+      breg: config.breg?.baseUrl,
       sessionProducts,
       sessionRoutes: sessionConfig.moduleRoutes,
       sessionPages: sessionConfig.pages,

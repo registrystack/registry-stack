@@ -523,10 +523,35 @@ struct ManifestConcurrency {
 #[derive(Deserialize, Serialize)]
 pub(super) struct PreviewProduct {
     pub id: LocalId,
-    member: String,
+    #[serde(flatten)]
+    client: PreviewClient,
     pub project: PathBuf,
     audience: String,
     pub profile: Option<String>,
+}
+
+/// Preserve the register member in existing plans. A standalone product
+/// uses its installed client and has no register to compile.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PreviewClient {
+    Member(String),
+    Kind(Product),
+}
+
+impl PreviewProduct {
+    pub(super) fn kind(&self) -> Product {
+        match self.client {
+            PreviewClient::Member(_) => Product::Breg,
+            PreviewClient::Kind(kind) => kind,
+        }
+    }
+
+    // Casework always has its own module audience. It cannot also serve
+    // as Session's shared person audience.
+    pub(super) fn person_audience(&self) -> Option<&str> {
+        (self.kind() == Product::Breg).then_some(self.audience.as_str())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -691,7 +716,7 @@ impl BuildPlan {
             .filter_map(|function| self.function_products.get(&function.id))
             .flatten()
             .collect();
-        std::iter::once((&self.product.id, plan.product(Product::Breg)))
+        std::iter::once((&self.product.id, plan.product(self.product.kind())))
             .chain(self.route_products.iter().filter_map(|route| {
                 let entry = route.entry_in(plan)?;
                 let reference = route.function_reference.as_ref().unwrap_or(&route.id);
@@ -908,7 +933,7 @@ impl BuildPlan {
         native: &'a plan::Plan,
     ) -> Option<(&LocalId, &'a plan::ProductPlan)> {
         if reference == &self.product.id {
-            Some((&self.product.id, native.product(Product::Breg)))
+            Some((&self.product.id, native.product(self.product.kind())))
         } else {
             let route = self.route_product_for_reference(reference)?;
             Some((&route.id, route.entry_in(native)?))
@@ -1342,8 +1367,8 @@ impl Preview {
         let refusal = || {
             plan::refuse(
             "/preview",
-            "A browser preview requires one named BReg in service.yaml, a UI, and issuer run.",
-            "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and use the run issuer.",
+            "A browser preview requires a BReg project or Casework alone in service.yaml, a UI, and issuer run.",
+            "Declare the products and UI in service.yaml. Set their audiences and issuer run in dev.yaml. Use preview.actors for Casework.",
         )
         };
         let multi = self.actors.is_some();
@@ -1419,11 +1444,33 @@ impl Preview {
             )
             .map_err(Into::into);
         }
+        let casework_only =
+            matches!(native.products.as_slice(), [entry] if entry.product == Product::Casework);
+        if casework_only
+            && (native.bindings.casework_context_provider.is_some()
+                || service.session.is_some()
+                || self
+                    .actors
+                    .iter()
+                    .flat_map(|actors| actors.values())
+                    .any(ActorRoutes::reaches_casework)
+                || !served.service_products.is_empty()
+                || !served.public.is_empty()
+                || !served.machine.is_empty()
+                || !served.webhook_schemes.is_empty())
+        {
+            return plan::refuse(
+                "/preview",
+                "A standalone Casework preview supports the run's sign-in and signed-in page functions only.",
+                "Leave each actor's product routes empty and call Casework through asCaller.",
+            ).map_err(Into::into);
+        }
         if authored_issuer != "run"
-            || native
-                .products
-                .iter()
-                .all(|entry| entry.product != Product::Breg)
+            || (!casework_only
+                && native
+                    .products
+                    .iter()
+                    .all(|entry| entry.product != Product::Breg))
             || (named_breg && !multi)
             || native
                 .products
@@ -1498,7 +1545,12 @@ impl Preview {
                 .page
                 .iter()
                 .any(|id| served.service_products.contains_key(id));
-        let primary_product = native.product(Product::Breg);
+        let primary_kind = if casework_only {
+            Product::Casework
+        } else {
+            Product::Breg
+        };
+        let primary_product = native.product(primary_kind);
         let profile = match (&self.actor, &self.actors) {
             (Some(actor), None) => {
                 let Some(person) = native.people.get(actor.as_str()) else {
@@ -1577,7 +1629,7 @@ impl Preview {
         let primary = service
             .products
             .iter()
-            .find(|product| product.product == "breg")
+            .find(|product| product.product == primary_kind.name())
             .context("missing preview product")?;
         let mut registers = Vec::new();
         let mut route_products = Vec::new();
@@ -1749,12 +1801,18 @@ impl Preview {
             webhook_schemes: served.webhook_schemes,
             product: PreviewProduct {
                 id: primary.id.clone(),
-                member: primary
-                    .member
-                    .clone()
-                    .context("missing preview client member")?,
+                client: if casework_only {
+                    PreviewClient::Kind(Product::Casework)
+                } else {
+                    PreviewClient::Member(
+                        primary
+                            .member
+                            .clone()
+                            .context("missing preview client member")?,
+                    )
+                },
                 project: primary.project.clone(),
-                audience: native.product(Product::Breg).audience.clone(),
+                audience: primary_product.audience.clone(),
                 profile,
             },
             declaration_digest,
@@ -2489,6 +2547,146 @@ functions:
             .as_ref()
             .unwrap()
             .build_plan(root.path(), &plan, &people_roles())
+    }
+
+    fn casework_only_project(root: &Path) -> (plan::Plan, BTreeMap<String, BTreeSet<String>>) {
+        for file in [
+            "manifest.yaml",
+            "casework.yaml",
+            "web/src/page.ts",
+            "functions/inbox/index.ts",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}\n").unwrap();
+        }
+        fs::create_dir_all(root.join("web/public")).unwrap();
+        fs::write(
+            root.join("service.yaml"),
+            "\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: reviews}
+products: {casework: {path: .}}
+ui: {project: web, output: dist}
+roles:
+  staff: {actorKind: human, accessProfiles: {casework: [staff]}}
+functions:
+  inbox:
+    asCaller: [casework]
+    callers: {page: {roles: [staff]}}
+",
+        )
+        .unwrap();
+        let roles = BTreeMap::from([("staff".to_owned(), BTreeSet::from(["staff".to_owned()]))]);
+        let plan: plan::Plan = serde_json::from_value(json!({
+            "issuer": "run",
+            "products": [{"product": "casework", "project": ".", "audience": "urn:review"}],
+            "people": {"staff": {"subject": "staff", "client": "workbench",
+                "grants": {"casework": {"profile": "staff", "scopes": ["casework:staff"]}}}},
+            "journeyFile": "dev-journeys.yaml",
+            "preview": {"page": "/", "actors": {"staff": {}}}
+        }))
+        .unwrap();
+        (plan, roles)
+    }
+
+    #[test]
+    fn casework_only_preview_binds_the_declared_page_function_without_register_routes() {
+        let root = tempfile::tempdir().unwrap();
+        let (plan, roles) = casework_only_project(root.path());
+        let preview = plan.preview.as_ref().unwrap();
+        let build = preview.build_plan(root.path(), &plan, &roles).unwrap();
+        let serialized = serde_json::to_value(&build).unwrap();
+        assert_eq!(serialized["product"]["kind"], "casework");
+        assert!(serialized["product"].get("member").is_none());
+        assert!(serialized.get("registers").is_none());
+        assert_eq!(
+            serialized["preview"]["functionActors"]["inbox"],
+            json!(["staff"])
+        );
+        assert!(!preview.allows_casework("staff", "GET", "/v1/review-tasks"));
+        let captured: BuildPlan = serde_json::from_value(serialized).unwrap();
+        assert!(captured.product.person_audience().is_none());
+        let modules = captured.session_modules(&plan).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].product, "casework");
+        assert_eq!(modules[0].audience, "urn:review");
+        let functions = captured
+            .session_functions(&plan, &SessionServiceKeyRefs::new())
+            .unwrap()
+            .unwrap();
+        let functions = serde_json::to_value(functions).unwrap();
+        assert_eq!(
+            functions["entries"]["inbox"]["asCaller"],
+            json!([{"product": "casework", "module": "casework"}])
+        );
+        assert!(functions["entries"]["inbox"].get("asService").is_none());
+
+        for invalid in [
+            json!({"page": "/", "actor": "staff", "breg": {}}),
+            json!({"page": "/", "actors": {"staff": {"breg": {"get": ["/v1/registry"]}}}}),
+            json!({"page": "/", "actors": {"staff": {"casework": {"get": ["/v1/review-tasks"]}}}}),
+            json!({"page": "/", "actors": {"unknown": {}}}),
+        ] {
+            let invalid: Preview = serde_json::from_value(invalid).unwrap();
+            assert!(invalid.build_plan(root.path(), &plan, &roles).is_err());
+        }
+        assert!(preview
+            .build_plan_for_issuer(root.path(), &plan, &roles, "https://issuer.invalid")
+            .is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a built Registry Session executable in RSTACK_SESSION_BIN"]
+    fn casework_only_preview_passes_the_registry_session_checker() {
+        use super::super::session_run::{PreviewCallContext, SessionRuntime};
+        let root = tempfile::tempdir().unwrap();
+        let run = root.path().canonicalize().unwrap();
+        let (plan, roles) = casework_only_project(&run);
+        let build = plan
+            .preview
+            .as_ref()
+            .unwrap()
+            .build_plan(&run, &plan, &roles)
+            .unwrap();
+        let functions = build
+            .session_functions(&plan, &SessionServiceKeyRefs::new())
+            .unwrap()
+            .unwrap();
+        let document = SessionRuntime {
+            run_id: "00000000000040008000000000000123",
+            call_context: &PreviewCallContext::prepare(&run, "http://127.0.0.1:41000").unwrap(),
+            issuer: "http://127.0.0.1:41001",
+            public: "127.0.0.1:41002".parse().unwrap(),
+            check: "127.0.0.1:41003".parse().unwrap(),
+            pass: Some("127.0.0.1:41004".parse().unwrap()),
+            webhook: None,
+            store: registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+            person_audience: build.product.person_audience(),
+            modules: &build.session_modules(&plan).unwrap(),
+            scopes: &plan.people["staff"].grants[&Product::Casework].scopes,
+            functions: Some(&functions),
+            review: None,
+            function_gateway: None,
+        }
+        .document(&run);
+        assert!(document.get("personAudience").is_none());
+        let path = run.join("session.json");
+        write_private(&path, &serde_json::to_vec(&document).unwrap()).unwrap();
+        let checker = std::env::var_os("RSTACK_SESSION_BIN").expect("set RSTACK_SESSION_BIN");
+        let output = std::process::Command::new(checker)
+            .args(["--posture", "development", "--runtime-config"])
+            .arg(path)
+            .args(["check", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Registry Session refused the preview: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Rewrite the service with `products` added to its inventory and
@@ -4053,6 +4251,12 @@ functions:
     fn an_actors_preview_reaches_casework_and_the_coordinator_as_route_products() {
         let build = build(actors()).unwrap();
         assert_eq!(build.product.id.as_str(), "permits");
+        let product = serde_json::to_value(&build.product).unwrap();
+        assert!(product["member"].is_string());
+        assert!(product.get("kind").is_none());
+        let restored: PreviewProduct = serde_json::from_value(product).unwrap();
+        assert_eq!(restored.kind(), Product::Breg);
+        assert_eq!(restored.person_audience(), Some("urn:permits"));
         // Each actor carries its own BReg grant, and the build takes the
         // first actor's as the generated client's profile.
         assert_eq!(build.product.profile.as_deref(), Some("permit-applicant"));

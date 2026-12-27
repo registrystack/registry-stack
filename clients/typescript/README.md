@@ -104,6 +104,25 @@ An `rstack dev` actors preview uses its run-private review door for live source 
 `registry.casework.call` stays as it was. A server client has no `reviews` member.
 See [tasks/README.md](tasks/README.md).
 
+### Preview Casework on its own
+
+For a service whose only product is Casework, use the run's Registry Session
+sign-in and signed-in page functions. Keep the existing Casework project,
+audience, roles and people. In `service.yaml`, declare the UI and a page
+function with `asCaller: [casework]` and the existing staff role under
+`callers.page.roles`. In `dev.yaml`, set `issuer: run` and name an existing
+person in `preview.actors`. For a person named `staff`, use
+`preview: {page: /, actors: {staff: {}}}`. The empty mapping gives the
+page no direct product routes.
+
+Call the declared function through `functions.attempt` from
+`generated/routes.js`. The handler uses `ctx.asCaller.casework`.
+`rstack dev check .` checks the plan and `rstack dev export-preview .
+--output ../preview-bundle` builds it with the matching client package.
+Both commands run offline. To sign in, use `rstack dev start .` and the
+printed preview URL. Keep any producer's issuer requirements in mind when
+choosing a project. A run issuer leaves fixed producer trust unchanged.
+
 ### Evidence OpenID4VP
 
 Use the applicant credential to start a presentation session and read its

@@ -1336,7 +1336,9 @@ impl AuthoredDigests {
         &self,
         preview: &super::preview::BuildPlan,
     ) -> Result<()> {
-        self.verify_preview_native(&preview.product.project)?;
+        if preview.product.kind() == Product::Breg {
+            self.verify_preview_native(&preview.product.project)?;
+        }
         for register in &preview.registers {
             let expected = self
                 .preview_projects
@@ -2060,7 +2062,7 @@ fn preview_plan(
         let refusal = SemanticRefusal::new(
             "/products",
             "A browser preview takes its products from the sibling service.yaml.",
-            "Declare the one BReg project under products in service.yaml and keep only audiences in dev.yaml.",
+            "Declare the project under products in service.yaml and keep only audiences in dev.yaml.",
         );
         return Err(refusal_report(decoded, &refusal).into());
     }

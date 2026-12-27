@@ -141,7 +141,7 @@ pub(super) struct SessionRuntime<'a> {
     pub webhook: Option<SocketAddr>,
     /// How Session reaches the run's database, where it keeps its sessions.
     pub store: DatabaseTransport,
-    pub person_audience: &'a str,
+    pub person_audience: Option<&'a str>,
     pub modules: &'a [SessionModule<'a>],
     pub scopes: &'a [String],
     pub functions: Option<&'a SessionFunctionsBlock>,
@@ -210,7 +210,6 @@ impl SessionRuntime<'_> {
                 "revocation": format!("{issuer}/revoke"),
                 "jwks": format!("{issuer}/jwks"),
             },
-            "personAudience": self.person_audience,
             "modules": modules,
             "pages": [{"prefix": "/", "signIn": SIGN_IN}],
             "signIns": {
@@ -236,6 +235,9 @@ impl SessionRuntime<'_> {
                 "retentionDays": 90,
             },
         });
+        if let Some(audience) = self.person_audience {
+            document["personAudience"] = json!(audience);
+        }
         if let Some(functions) = self.functions {
             document["functions"] = json!(functions);
             // The loopback gateway checks the actor before asking Session to
@@ -328,7 +330,7 @@ mod tests {
             pass: None,
             webhook: None,
             store: DatabaseTransport::LoopbackPlaintext,
-            person_audience: "urn:registry",
+            person_audience: Some("urn:registry"),
             modules: &modules,
             scopes: &[],
             functions: None,
@@ -441,7 +443,7 @@ mod tests {
             pass: None,
             webhook: None,
             store: DatabaseTransport::LoopbackPlaintext,
-            person_audience: "urn:example:person",
+            person_audience: Some("urn:example:person"),
             modules: &[],
             scopes: &[],
             functions: Some(&functions),
@@ -479,7 +481,7 @@ mod tests {
             pass: None,
             webhook: None,
             store: DatabaseTransport::LoopbackPlaintext,
-            person_audience: "urn:example:person",
+            person_audience: Some("urn:example:person"),
             modules: &[],
             scopes: &[],
             functions: None,

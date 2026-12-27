@@ -18,6 +18,7 @@ import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeade
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
   + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-public-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
+  + '\n   or: registry-generate --preview --products casework [--preview-function id[=casework:casework] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -189,12 +190,13 @@ function generateProject(): void {
   if (values['session-routes'] !== undefined || values['session-route'] !== undefined) {
     throw new Error('Checked Session route generation is unavailable. Use --register with --route-prefix member=/prefix and the public path in the Session runtime configuration.')
   }
-  if (!values.register?.length || !values.output?.endsWith('.ts') || values.output.endsWith('.d.ts')) {
+  const caseworkOnly = values.preview && !values.register?.length && values.products === 'casework'
+  if ((!values.register?.length && !caseworkOnly) || !values.output?.endsWith('.ts') || values.output.endsWith('.d.ts')) {
     throw new Error(usage)
   }
 
   const requested = new Map<string, { project: string; source: ProjectSource; authors: string[]; routePrefix?: string }>()
-  for (const value of values.register) {
+  for (const value of values.register ?? []) {
     const [member, project] = assignment(value)
     checkRegisterMember(member)
     if (requested.has(member)) throw new Error('Duplicate register member ' + member)
@@ -229,14 +231,18 @@ function generateProject(): void {
     + functionSecrets.length + functionConnections.length + functionStore.length > 0) {
     throw new Error('Preview function options require --preview.')
   }
-  const [previewMember, previewRegister] = [...requested][0]!
+  if (caseworkOnly && (machineOnlyFunctions.length || publicFunctions.length || serviceFunctions.length)) {
+    throw new Error('A standalone Casework preview supports only signed-in page functions.')
+  }
+  const [primary] = requested
   const routedRegisters = Object.fromEntries([...requested].flatMap(([member, register]) => {
     const reference = /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(register.routePrefix ?? '')?.[1]
     return reference === undefined ? [] : [[reference, { member, kind: register.source.kind }]]
   }))
-  const previewProduct = values.preview && previewRegister.source.kind === 'breg' && Object.keys(routedRegisters).length === requested.size
+  const previewProduct = values.preview && (caseworkOnly
+    || (primary?.[1].source.kind === 'breg' && Object.keys(routedRegisters).length === requested.size))
   if (values.preview && (!previewProduct || basename(output) !== 'service.ts')) {
-    throw new Error('Preview generation requires a primary BReg register, a distinct /registry/<id> prefix per register and a service.ts output.')
+    throw new Error('Preview generation requires service.ts and either Casework alone or a primary BReg register with a distinct /registry/<id> prefix per register.')
   }
   const parseProducts = (id: string, declared: string | undefined) => {
     const products: Record<string, string> = Object.create(null)
@@ -371,7 +377,10 @@ function generateProject(): void {
         : { register, authorProfiles: previewProduct && !hasProposalOperations(code) ? [] : authors }
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
-    const service = generateService({ registers: previewProduct ? { [previewMember]: registers[previewMember]! } : registers, products: previewProduct ? [] : products }, {
+    const service = generateService({
+      registers: previewProduct && primary ? { [primary[0]]: registers[primary[0]]! } : registers,
+      products: previewProduct && primary ? [] : products,
+    }, {
       registers: settings,
       entry: previewProduct ? 'preview-page' : undefined,
     })

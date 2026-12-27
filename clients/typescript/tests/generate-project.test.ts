@@ -11,6 +11,39 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
 
+test('a Casework-only preview generates a page and typed caller binding without a register compiler', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-casework-preview-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const installed = join(dir, 'node_modules', name)
+  mkdirSync(dirname(installed), { recursive: true })
+  symlinkSync(root, installed, 'dir')
+  const output = join(dir, 'service.ts')
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, '--output', output, ...args], {
+    encoding: 'utf8', env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'absent') },
+  })
+  const preview = ['--preview', '--products', 'casework']
+  const result = run(...preview, '--preview-function', 'inbox=casework:casework')
+  assert.equal(result.status, 0, result.stderr)
+  const page = readFileSync(output, 'utf8')
+  const server = readFileSync(join(dir, 'server.ts'), 'utf8')
+  assert.doesNotMatch(page, /Register0|createRegistryServerClient|\/api\/functions\//u)
+  assert.match(page, /export \{ functions, functionPaths \} from '\.\/routes\.js'/u)
+  assert.match(server, /casework: new CaseworkClient/u)
+  assert.doesNotMatch(server, /import .* as Register0|serverBregMembers/u)
+  assert.match(readFileSync(join(dir, 'routes.ts'), 'utf8'), /\/api\/functions\/inbox/u)
+  for (const args of [
+    ['--products', 'casework'], ['--preview'], ['--preview', '--products', 'casework,documents'],
+    [...preview, '--route-prefix', 'records=/registry/records'],
+    [...preview, '--preview-function', 'inbox=records:breg'],
+    [...preview, '--preview-machine-function', 'inbox'],
+    [...preview, '--preview-public-function', 'inbox'],
+    [...preview, '--preview-service-function', 'inbox=casework:casework'],
+  ]) {
+    assert.equal(run(...args).status, 1, args.join(' '))
+    assert.equal(readFileSync(output, 'utf8'), page)
+  }
+})
+
 for (const scenario of ['renamed writable registry', 'two registers', 'missing bregctl', 'failed compile', 'invalid route prefix', 'inside package', 'duplicate', 'incompatible package', 'compatible patch',
   'old Node', 'missing package', 'invalid author profile', 'blocked register', 'different compiler patch', 'older compiler minor', 'newer compiler minor', 'browser import map'] as const) {
   test('project generator: ' + scenario, t => {
