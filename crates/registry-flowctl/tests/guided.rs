@@ -431,3 +431,34 @@ fn text_inspect_preserves_provenance_groups_private_evidence_and_trigger_identit
         assert!(!shown.contains("fixture:"));
     }
 }
+
+#[test]
+fn an_unreadable_baseline_preserves_the_proposal_findings_and_never_approves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    report(home, &["init", "desk", "--template", "permit"], 0);
+    let bpmn = home.join("desk/processes/issue.bpmn");
+    let original = fs::read_to_string(&bpmn).unwrap();
+    fs::write(
+        &bpmn,
+        original.replace("review.receipt", "read.application"),
+    )
+    .unwrap();
+    for cmd in ["review", "summary"] {
+        let rejected = report(home, &[cmd, "desk", "--against", "unavailable"], 3);
+        assert!(rejected.get(cmd).is_none());
+        assert_eq!(rejected["projectStatus"], "invalid");
+        let diagnostics = rejected["diagnostics"].as_array().unwrap();
+        assert!(diagnostics
+            .iter()
+            .any(|d| d["code"] == "flow.mapping.origin"));
+        assert!(diagnostics
+            .iter()
+            .any(|d| d["code"] == "flow.io.read"
+                && d["message"].as_str().unwrap().contains("baseline")));
+    }
+    fs::write(bpmn, original).unwrap();
+    let report = report(home, &["review", "desk", "--against", "unavailable"], 3);
+    assert_eq!(report["projectStatus"], "valid");
+    assert!(report.get("review").is_none());
+}
