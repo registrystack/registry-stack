@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  enquirer:
+    actorKind: service
+    accessProfiles: {flow: [intake]}
+  hours-reader:
+    actorKind: service
+    accessProfiles: {partner: [hours]}

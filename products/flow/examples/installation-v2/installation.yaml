@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
+kind: FlowInstallation
+capabilityVersion: 2
+secretProviders:
+  environment: {}
+providers:
+  directory:
+    provider: partner.hours
+    contractRef: secret:env/HOURS_EXPORT
+    expectedDigest: sha256:e090c32bb6198123a7417414d3fb34481447550aadd51b57524c00dec08074a0
+    endpoint: http://172.29.183.3:18451
+    audience: partner
+    operations:
+      hours:
+        role: hours-reader
+        profile: hours
+        attemptTimeoutMilliseconds: 3000
+        variants:
+          - settings: {version: "1"}
+            external:
+              allowedPrivateCidrs: [172.29.183.3/32]
+              maximumResponseBytes: 4096
+hooks: {}

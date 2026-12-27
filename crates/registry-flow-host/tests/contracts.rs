@@ -96,3 +96,29 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
     }
     assert!(doc["$defs"]["RegisterConfig"]["properties"]["read"]["description"].is_string());
 }
+
+#[test]
+fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
+    let v1: serde_json::Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    let v2 = registry_flow_host::installation::schema_v2().unwrap();
+    let checked = std::fs::read(
+        "../../products/flow/generated/installation/installation.v1alpha2.schema.json",
+    )
+    .unwrap();
+    assert!(v2 == checked, "refresh the extended installation schema");
+    let doc: serde_json::Value = serde_json::from_slice(&v2).unwrap();
+    assert!(v1["$defs"]["Variant"]["properties"]
+        .get("external")
+        .is_none());
+    assert_eq!(
+        doc["properties"]["apiVersion"]["const"],
+        "id.registrystack.org/formats/flow/installation/v1alpha2"
+    );
+    assert_eq!(
+        doc["$defs"]["Variant"]["oneOf"].as_array().unwrap().len(),
+        5
+    );
+    assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
+    assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());
+}
