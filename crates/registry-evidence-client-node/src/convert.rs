@@ -1868,8 +1868,7 @@ mod tests {
         })
     }
 
-    /// A fresh ES256 signing key, in the shape `evidencectl access client add
-    /// --generate-local-key` writes.
+    /// A fresh P-256 signing key, as the private JWK an application holds.
     fn generated_es256_client_key_json(key_id: &str) -> Value {
         let key = p256::ecdsa::SigningKey::generate();
         let point = key.verifying_key().to_sec1_point(false);

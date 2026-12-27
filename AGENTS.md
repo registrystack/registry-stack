@@ -184,7 +184,7 @@ them. Numbered releases ship the `registry-compact` binary and image for Linux
 amd64 from v0.61.0, as `COMPACT_FIRST_RELEASE` and
 `COMPACT_IMAGE_FIRST_RELEASE` set, and `rstack install compact` adds the
 binary. Adopter tooling may drive
-the other product's public CLI (`caseworkctl source add` drives the `bregctl`
+the other product's public CLI (`caseworkctl provider add` drives the `bregctl`
 of the same version on `PATH`), never a crate dependency. No product inherits
 another product's authorization, and no product writes to another product's
 database. Each product's own guide states the full boundary; the paragraphs

@@ -1104,8 +1104,8 @@ appears here or in the list after the table.
 | `Registry-Casework-Profile` | `accessProfile` | Casework, v0.49.0 |
 | `Registry-Review-Profile` | `accessProfile` | Casework, v0.49.0 |
 | `humanIdentity` | `actorKind` | Casework, v0.49.0 |
-| `bregctl dev` | `rstack dev` | Platform, v0.49.0 |
-| `messagingctl dev` | `rstack dev` | Platform, v0.49.0 |
+| `bregctl dev` | `rstack dev` | Platform, v0.49.0 <!-- cli-reference: allow renamed --> |
+| `messagingctl dev` | `rstack dev` | Platform, v0.49.0 <!-- cli-reference: allow renamed --> |
 | `preview.functions` | `functions.<id>.callers` in `service.yaml` | Platform, v0.53.0 |
 | `preview.coordinatorFunctions` | `coordinator: {}` under `functions.<id>.callers` in `service.yaml` | Platform, v0.53.0 |
 | `database.testOnlyPlaintext` | `database.transport` | Platform, v0.56.0 |

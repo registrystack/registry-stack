@@ -1106,10 +1106,8 @@ async fn a_credential_inside_the_refresh_margin_is_replaced() {
 /// An ES256 client key authenticates against the test token endpoint and carries a
 /// request all the way to a verified assertion.
 ///
-/// This is the key an adopter actually holds: `evidencectl access client add
-/// --generate-local-key` writes a P-256/ES256 JWK, and the published tutorial
-/// feeds that file straight into this provider. The client therefore has to sign
-/// with what the key states rather than one fixed algorithm. The pinned stock
+/// An adopter may hold a P-256 key, so the client has to sign with what the key
+/// states rather than one fixed algorithm. The pinned stock
 /// issuer acceptance below repeats that algorithm negotiation with the installed
 /// server.
 #[tokio::test]
@@ -3292,8 +3290,7 @@ fn generate_key(key_id: &str) -> PrivateJwk {
     PrivateJwk::parse(&private_client_jwk(key_id)).expect("the generated key parses")
 }
 
-/// A fresh ES256 private JWK for a client, in the shape `evidencectl access
-/// client add --generate-local-key` writes.
+/// A fresh ES256 private JWK for a client.
 fn generate_es256_key(key_id: &str) -> PrivateJwk {
     let signing_key = SigningKey::generate();
     let point = signing_key.verifying_key().to_sec1_point(false);
