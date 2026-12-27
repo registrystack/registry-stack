@@ -147,7 +147,20 @@ async fn read_failure_route_requires_exact_budget_and_transient_unavailability()
         let status = flow.status(&who, run).await.unwrap();
         assert!(status.outcome.is_none());
         if !reason.is_empty() {
-            assert!(matches!(next, Turn::Blocked));
+            // The run remains held and the only remaining wake is its absolute
+            // deadline. Turn::Blocked would lose that durable wake.
+            assert_eq!(status.state, "blocked");
+            let deadline_only: bool = ledger
+                .query_one(
+                    "SELECT r.due_at = x.deadline AND e.next_check IS NULL FROM flow_runs r
+                 JOIN flow_execution x USING(run_id) JOIN flow_effects e USING(run_id)
+                 WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert!(deadline_only && matches!(next, Turn::Wait(_)));
             assert_eq!(status.reason.as_deref(), Some(reason));
             continue;
         }

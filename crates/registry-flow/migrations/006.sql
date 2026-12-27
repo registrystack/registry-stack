@@ -17,7 +17,7 @@ ALTER TABLE flow_effects
     ADD COLUMN next_check timestamptz,
     ADD COLUMN reason text,
     ADD COLUMN disposition text CHECK (disposition IN
-        ('suppressed','abandoned','prevented','closed','committed','unverified')),
+        ('suppressed','abandoned','prevented','closed','committed','not-checked','unverified')),
     ADD COLUMN first_handed_at timestamptz;
 CREATE UNIQUE INDEX flow_occurrence_effect ON flow_effects
     (run_id, (coalesce(occurrence_id, 'legacy/' || step)));

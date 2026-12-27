@@ -527,25 +527,17 @@ impl Flow {
         {
             return block(tx, ticket, "binding-invalid").await;
         }
+        let operation = request.selected(plan).ok_or(Error::Incompatible)?;
+        let after_budget = operation
+            .http
+            .as_ref()
+            .and_then(|http| http.after_budget.as_ref())
+            .map(|s| s.as_str());
         let reconciliation = if matches!(binding.kind, Kind::Review | Kind::Answer) {
-            // A waiting task is already accepted. Its next poll is a separate
-            // owner obligation with a reviewed interval, not a send retry.
-            let compiled = plan.execution().ok_or(Error::Incompatible)?;
-            let procedure = request.protected["procedure"]
-                .as_str()
-                .ok_or(Error::Incompatible)?;
-            let local = request.protected["step"]
-                .as_str()
-                .ok_or(Error::Incompatible)?;
-            let step = compiled
-                .processes
-                .get(procedure)
-                .and_then(|p| p.steps.get(local))
-                .filter(|s| s.reference == request.operation && request.call["step"] == s.id)
-                .ok_or(Error::Incompatible)?;
-            let seconds = compiled
-                .operation(step)
-                .and_then(|o| o.recovery.reconciliation_interval_seconds)
+            // An accepted task's next poll is independent of send retries.
+            let seconds = operation
+                .recovery
+                .reconciliation_interval_seconds
                 .ok_or(Error::Incompatible)?;
             i64::from(seconds.get())
         } else {
@@ -694,7 +686,7 @@ impl Flow {
             storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(ticket, attempt, observation, reconciliation)
+        self.record_v2(ticket, attempt, observation, reconciliation, after_budget)
             .await
     }
 
@@ -704,6 +696,7 @@ impl Flow {
         a: Attempt,
         observation: Observation,
         reconciliation: i64,
+        after_budget: Option<&str>,
     ) -> Result<Turn> {
         let run = ticket.run;
         let key = &a.request.step;
@@ -816,7 +809,8 @@ impl Flow {
                     .deadline_seconds
                     .and_then(chrono::Duration::try_seconds)
                     .and_then(|d| value.created_at.checked_add_signed(d));
-                if !value.binding.is_object()
+                if a.binding.kind == Kind::Read
+                    || !value.binding.is_object()
                     || value.available_until <= now
                     || value.due_at != expected
                     || expected.is_some_and(|t| t >= value.available_until)
@@ -838,6 +832,7 @@ impl Flow {
             } => {
                 if !evidence.is_object()
                     || !output.is_object()
+                    || after_budget.is_some_and(|s| output["status"] == s)
                     || human
                         && (acceptance.as_ref().is_none_or(|accepted| {
                             completed_at.is_none_or(|t| {
@@ -919,10 +914,25 @@ impl Flow {
                         && a.attempts < a.binding.maximum_attempts
                         && now < cutoff;
                     if !retry && a.binding.kind == Kind::Read && !stopping {
-                        return hold(tx, ticket, key, "attempt-budget").await;
+                        // Only the checked operation can designate a synthetic route.
+                        // A missing receipt, a denial or a malformed response never does.
+                        let Some(status) = after_budget.filter(|_| {
+                            !absent
+                                && a.mode == Mode::Dispatch
+                                && a.attempts == a.binding.maximum_attempts
+                        }) else {
+                            return hold(tx, ticket, key, "attempt-budget").await;
+                        };
+                        terminal = Some((
+                            "confirmed",
+                            "not-checked",
+                            json!({"possibleDisclosure":true, "attempts":a.attempts}),
+                            json!({"status":status}),
+                        ));
+                    } else {
+                        phase = if retry { "retryable" } else { "unknown" };
+                        reason = Some("unknown");
                     }
-                    phase = if retry { "retryable" } else { "unknown" };
-                    reason = Some("unknown");
                 }
             }
             Observation::Pending if acceptance.is_some() => {}
@@ -947,7 +957,11 @@ impl Flow {
             audit(
                 &tx,
                 run,
-                "owner-confirmed",
+                if disposition == "not-checked" {
+                    "read-exhausted"
+                } else {
+                    "owner-confirmed"
+                },
                 "worker",
                 json!({"key":key,"disposition":disposition,
                 "evidence":self.pseudonym("receipt",&digest(&evidence)?)?}),

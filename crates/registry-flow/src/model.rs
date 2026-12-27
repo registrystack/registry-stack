@@ -362,6 +362,7 @@ pub enum OccurrenceDisposition {
     Prevented,
     Closed,
     Committed,
+    NotChecked,
     Unverified,
 }
 

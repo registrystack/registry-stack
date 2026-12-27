@@ -186,7 +186,8 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
     for e in client
         .query(
             "SELECT e.*,p.binding_revision,
-                p.bindings -> (e.request ->> 'operation') ->> 'kind' AS bound_kind
+                p.bindings -> (e.request ->> 'operation') ->> 'kind' AS bound_kind,
+                p.bindings -> (e.request ->> 'operation') ->> 'maximumAttempts' AS maximum_attempts
              FROM flow_effects e
         JOIN flow_runs r USING(run_id) JOIN flow_packages p USING(activation_id) WHERE e.run_id=$1",
             &[&run],
@@ -271,10 +272,40 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
         let disposition: Option<&str> = e.get("disposition");
         let acceptance: Option<Value> = e.get("acceptance");
         let output: Option<Value> = e.get("output");
+        let exhausted = disposition == Some("not-checked");
+        if exhausted {
+            let attempts: i16 = e.get("attempts");
+            let evidence = e.get::<_, Option<Value>>("evidence").ok_or_else(fail)?;
+            if phase != "confirmed"
+                || e.get::<_, &str>("kind") != "read"
+                || acceptance.is_some()
+                || attempts < 1
+                || e.get::<_, Option<&str>>("maximum_attempts")
+                    .and_then(|s| s.parse::<i16>().ok())
+                    != Some(attempts)
+                || evidence != json!({"possibleDisclosure":true,"attempts":attempts})
+                || output.as_ref().is_none_or(|v| {
+                    v.as_object().is_none_or(|o| o.len() != 1) || !v["status"].is_string()
+                })
+            {
+                return Err(fail());
+            }
+        }
+        if let Some(plan) = plan {
+            let op = request.selected(plan).ok_or_else(fail)?;
+            let routed = op
+                .http
+                .as_ref()
+                .and_then(|r| r.after_budget.as_ref())
+                .is_some_and(|s| output.as_ref().is_some_and(|v| v["status"] == s.as_str()));
+            if exhausted != routed {
+                return Err(fail());
+            }
+        }
         if (phase == "accepted" && acceptance.is_none())
             || (matches!(phase, "confirmed" | "closed") != disposition.is_some())
             || (phase == "confirmed"
-                && (disposition != Some("committed")
+                && (!exhausted && disposition != Some("committed")
                     || output.as_ref().is_none_or(|v| !v.is_object())))
         {
             return Err(fail());

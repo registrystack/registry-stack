@@ -28,6 +28,22 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    /// Resolve the selected operation under the original, pinned procedure.
+    pub(crate) fn selected<'a>(
+        &self,
+        plan: &'a dyn crate::Plan,
+    ) -> Option<&'a registry_flow_core::Operation> {
+        let compiled = plan.execution()?;
+        let process = compiled
+            .processes
+            .get(self.protected["procedure"].as_str()?)?;
+        let step = process.steps.get(self.protected["step"].as_str()?)?;
+        if step.reference != self.operation || self.call["step"] != step.id {
+            return None;
+        }
+        compiled.operation(step)
+    }
+
     // Both worker dispatch and late lookup derive these from the checked route.
     // Keep them out of the stored request and its digest.
     pub(crate) fn for_owner(mut self, trigger: &str, repeated: Option<Value>) -> Self {
