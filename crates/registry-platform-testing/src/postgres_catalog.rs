@@ -65,7 +65,13 @@ const CATALOG_QUERIES: &[&str] = &[
         'storage', attribute.attstorage::text,
         'compression', attribute.attcompression::text,
         'statisticsTarget', attribute.attstattarget,
-        'options', to_jsonb(attribute.attoptions),
+        -- PostgreSQL assigns pg_attver from a local WAL position, so it differs
+        -- between two schemas that the same statements created.
+        'options', (
+            SELECT jsonb_agg(opt ORDER BY ord)
+            FROM pg_catalog.unnest(attribute.attoptions) WITH ORDINALITY AS options(opt, ord)
+            WHERE opt !~ '^pg_attver=[0-9]+$'
+        ),
         'acl', attribute.attacl::text
     )
     FROM configured
