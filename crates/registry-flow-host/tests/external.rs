@@ -2,10 +2,10 @@
 //! Set FLOW_TEST_EXTERNAL_IP to this disposable machine's non-loopback private
 //! interface. Only its own ephemeral listener is contacted, under an exact CIDR.
 use registry_flow::{Binding, Invocation, Kind, Observation, Package};
+use registry_flow_core::Occurrence;
 use registry_flow_core::{external::HttpRead, Fields};
 use registry_flow_host::external::{FixedRead, ReadInstallation};
 use registry_platform_config::sha256_uri;
-use registry_platform_dispatch::idempotency_key;
 use registry_platform_posture::Posture;
 use registry_platform_yaml::{LocalId, Url};
 use serde_json::json;
@@ -52,28 +52,31 @@ fn fixture(origin: &str) -> (Package, ReadInstallation, Invocation) {
         maximum_response_bytes: 128,
     };
     let run = Uuid::new_v4();
+    let occurrence = Occurrence {
+        run: run.to_string(),
+        step: install.step.clone(),
+        scope: vec![],
+    };
     let request = Invocation {
         run,
         step: install.step.clone(),
         operation: install.operation.clone(),
-        operation_key: idempotency_key(
-            b"flow-operation-v1",
-            &[
-                b"city",
-                b"supply",
-                run.to_string().as_bytes(),
-                b"check",
-                b"source.availability",
-                b"outside",
-            ],
-        ),
+        operation_key: occurrence
+            .effect(
+                &package.institution,
+                &package.project,
+                &install.operation,
+                &binding.destination,
+                "business",
+            )
+            .unwrap(),
         destination: binding.destination,
         audience: binding.audience,
         service_role: binding.role,
         binding_revision: package.binding_revision().unwrap(),
         call: json!({"step":"check","operation":"source.availability","version":"2",
             "values":{"district":"North / 南","period":5}}),
-        protected: json!({"process":"search","unrelated":"must-stay-local"}),
+        protected: json!({"process":"search","procedure":"search","occurrence":occurrence,"unrelated":"must-stay-local"}),
         deadline_seconds: None,
     };
     (package, install, request)
@@ -491,4 +494,50 @@ async fn a_stalled_read_retains_uncertainty_and_has_no_second_attempt() {
         .await
         .is_err());
     println!("Stalled response yielded Unknown after one request.");
+}
+
+#[test]
+fn the_operator_can_install_an_explicit_read_without_a_token() {
+    use registry_flow_host::installation::Installation;
+    let bytes = include_bytes!(
+        "../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"
+    );
+    let digest = sha256_uri(bytes);
+    let doc = json!({"capabilityVersion":2,"secretProviders":{"environment":{}},
+        "providers":{"directory":{"provider":"partner.hours","contractRef":"secret:env/HOURS_EXPORT",
+        "expectedDigest":digest,"audience":"partner","endpoint":"http://10.2.3.4",
+        "operations":{"hours":{"role":"hours-reader","profile":"hours","attemptTimeoutMilliseconds":3000,
+            "variants":[{"settings":{"version":"1"},"external":{"allowedPrivateCidrs":["10.2.3.4/32"],"maximumResponseBytes":4096}}]}}}},
+        "hooks":{}});
+    let binding = |d: serde_json::Value| {
+        let config: Installation =
+            serde_json::from_value(d).map_err(|_| registry_flow::Error::Invalid)?;
+        config.binding("directory.hours", bytes)
+    };
+    let offered = binding(doc.clone()).unwrap();
+    assert!(
+        offered.kind == Kind::Read && offered.maximum_attempts == 2 && !offered.business_uniqueness
+    );
+    for changed in [
+        "credential",
+        "handler",
+        "profile",
+        "second",
+        "version",
+        "limit",
+    ] {
+        let mut d = doc.clone();
+        let g = &mut d["providers"]["directory"]["operations"]["hours"];
+        match changed {
+            "credential" => g["tokenRef"] = json!("secret:env/PRODUCT_BEARER"),
+            "handler" => {
+                g["variants"][0].as_object_mut().unwrap().remove("external");
+            }
+            "profile" => d["capabilityVersion"] = json!(1),
+            "second" => g["variants"][0]["notification"] = json!({}),
+            "version" => g["variants"][0]["settings"]["version"] = json!("other"),
+            _ => g["variants"][0]["external"]["maximumResponseBytes"] = json!(0),
+        }
+        assert!(binding(d).is_err(), "{changed}");
+    }
 }
