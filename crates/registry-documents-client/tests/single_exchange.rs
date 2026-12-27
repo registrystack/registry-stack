@@ -10,7 +10,6 @@ mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use registry_documents_client::{
@@ -77,7 +76,7 @@ async fn a_timed_out_reservation_is_not_resent() {
         Answer::json(StatusCode::CREATED, reservation_json().to_string()),
     ])
     .await;
-    let error = client(config(&url).with_attempt_timeout(Duration::from_millis(500)))
+    let error = client(config(&url).with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT))
         .reserve_document(&token(), IDEMPOTENCY_KEY, &reservation_request())
         .await
         .expect_err("the reservation timed out");
@@ -310,7 +309,7 @@ async fn an_unreadable_4xx_answer_is_unknown_but_never_resent() {
         (Unfinished::Close, TransportKind::Exchange),
     ] {
         let (url, requests, server) = serve_unfinished_conflict(ending).await;
-        let error = client(config(&url).with_attempt_timeout(Duration::from_millis(500)))
+        let error = client(config(&url).with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT))
             .reserve_document(&token(), IDEMPOTENCY_KEY, &reservation_request())
             .await
             .expect_err("the refusal body never arrives");

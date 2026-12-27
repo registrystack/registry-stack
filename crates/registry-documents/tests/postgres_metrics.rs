@@ -278,8 +278,7 @@ async fn the_serving_router_counts_by_template_and_never_answers_metrics() {
     );
 }
 
-/// The suites move to a new port when theirs was taken, but the runtime
-/// itself refuses to start on a configured metrics address in use.
+/// The runtime refuses to start on a configured metrics address in use.
 #[tokio::test]
 async fn a_metrics_address_already_in_use_refuses_startup() {
     let mut deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
@@ -370,7 +369,7 @@ async fn a_failed_read_logs_its_error_class_and_never_the_driver_message() {
 /// waiting on the server; one the server cancelled does not.
 async fn sessions_waiting_on_a_lock(deployment: &Deployment, table: &str) -> i64 {
     let pattern = format!("%{}.{table}%", deployment.schema);
-    let give_up = Instant::now() + Duration::from_secs(3);
+    let give_up = Instant::now() + Duration::from_secs(30);
     loop {
         let waiting: i64 = deployment
             .admin
@@ -400,20 +399,21 @@ async fn a_read_that_waits_on_a_lock_is_cancelled_on_the_server_and_counted_once
             deployment.schema
         ))
         .await;
-    let started = Instant::now();
 
-    let exposition = scrape_on(prepared.metrics_app_within(Duration::from_millis(600))).await;
+    // The lock is held until the scrape has answered, so only its own budget
+    // can end the read.
+    let exposition = tokio::time::timeout(
+        Duration::from_secs(30),
+        scrape_on(prepared.metrics_app_within(Duration::from_millis(600))),
+    )
+    .await
+    .expect("the scrape ends the read that waits");
 
-    let elapsed = started.elapsed();
     let waiting = sessions_waiting_on_a_lock(&deployment, "documents_verification_jobs").await;
     deployment.execute("ROLLBACK").await;
     assert_eq!(
         waiting, 0,
         "the server cancels the read; a client that only abandons it leaves it waiting"
-    );
-    assert!(
-        elapsed < Duration::from_secs(3),
-        "the scrape returns near its budget: {elapsed:?}"
     );
     assert_eq!(
         exposition

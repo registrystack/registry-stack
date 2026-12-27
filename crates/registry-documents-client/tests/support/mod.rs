@@ -26,6 +26,10 @@ pub const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203
 pub const PREFIX: &str = "/store";
 pub const TOKEN: &str = "fixture-access-token";
 pub const IDEMPOTENCY_KEY: &str = "reserve-2026-10-22-0001";
+/// The attempt timeout of a client whose request is never answered. The
+/// request has to reach the stand-in before the timeout ends it, so it leaves
+/// a loaded machine time to connect and send.
+pub const STALLED_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DOCUMENT_ID: &str = "6f1c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d";
 pub const VERSION_ID: &str = "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 pub const UPLOAD_ID: &str = "8b3c4d5e-6f7a-4b2c-9d3e-4f5a6b7c8d9e";

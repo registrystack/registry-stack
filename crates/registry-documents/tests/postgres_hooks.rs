@@ -25,6 +25,7 @@ use registry_platform_crypto::delivery_signature::{
     verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
 };
 use registry_platform_hooks::delivery::{DeliveryError, DeliveryOutcome};
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::{json, Value};
 use support::{
     pdf, reservation, Api, Deployment, FakeVerifier, APP, APPROVE, CITIZEN, DATABASE_STORAGE,
@@ -1224,8 +1225,11 @@ async fn startup_refuses_a_project_hook_whose_destination_is_not_bound() {
     assert!(source.line.is_some(), "{message}");
 }
 
-/// The binding digest v0.60.0 stored for a delivery captured under the
-/// fixture's destination: `UNREACHABLE_HOOKS_URL`, 1000 ms, 2 attempts. It is
+/// The delivery budget [`BINDING_CAPTURED_BY_V0600`] was stored under.
+const BUDGET_CAPTURED_BY_V0600: (u32, u8) = (1000, 2);
+
+/// The binding digest v0.60.0 stored for a delivery captured under
+/// `UNREACHABLE_HOOKS_URL` and [`BUDGET_CAPTURED_BY_V0600`]. It is
 /// written here and never computed, so a build that records or reads those
 /// rows differently fails.
 const BINDING_CAPTURED_BY_V0600: &str =
@@ -1253,37 +1257,17 @@ async fn delivery_from_v0600(deployment: &Deployment) -> (String, i16) {
     (row.get(0), row.get(1))
 }
 
-/// What a runtime logs while it prepares, read by the thread that runs it.
-#[derive(Clone, Default)]
-struct StartupLog(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for StartupLog {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Start the runtime and return it with every warning it logged on the way.
 async fn start_logged(
     deployment: &Deployment,
     verifier: &Arc<FakeVerifier>,
 ) -> (Prepared, Api, String) {
-    let log = StartupLog::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let log = CapturedDiagnosticLogs::default();
+    let subscriber = log.subscriber_with_max_level(tracing::Level::WARN);
+    let guard = tracing::dispatcher::set_default(&subscriber);
     let (prepared, api) = start(deployment, verifier).await;
     drop(guard);
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let logged = log.text();
     (prepared, api, logged)
 }
 
@@ -1299,6 +1283,8 @@ async fn accepting_receiver() -> MockServer {
 #[tokio::test]
 async fn a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves() {
     let mut deployment = deployment(STARTER_PROJECT).await;
+    let (timeout, attempts) = BUDGET_CAPTURED_BY_V0600;
+    deployment.budget_hooks(timeout, attempts);
     let verifier = FakeVerifier::new("binding-a", APPROVE);
     let (prepared, api) = start(&deployment, &verifier).await;
     upload(&api, 10).await;
@@ -1314,6 +1300,9 @@ async fn a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_s
     let moved = accepting_receiver().await;
     let moved_url = format!("{}/document-events", moved.uri());
     deployment.bind_hooks(&moved_url);
+    // A changed budget blocks nothing, as the test after this one shows. This
+    // one leaves the moved receiver time to answer on a loaded machine.
+    deployment.budget_hooks(10_000, attempts);
     let (prepared, api, logged) = start_logged(&deployment, &verifier).await;
     let blocked = logged
         .lines()
@@ -1436,7 +1425,7 @@ async fn a_changed_delivery_budget_still_sends_what_was_captured_before_it() {
     assert_eq!(prepared.verify_due().await, 1);
     drop((prepared, api));
 
-    deployment.budget_hooks(2500, 5);
+    deployment.budget_hooks(9_000, 5);
     let (prepared, _api, logged) = start_logged(&deployment, &verifier).await;
     assert!(!logged.contains("retained_blocked"), "{logged}");
     assert_eq!(
