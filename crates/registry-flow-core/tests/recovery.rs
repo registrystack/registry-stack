@@ -129,6 +129,32 @@ fn callable_start_proofs_cannot_be_forged_by_same_typed_fields_or_an_unrelated_t
         let problem = load_sources(project).unwrap_err();
         assert_eq!(problem[0].file, root);
         assert_eq!(problem[0].field, "assess.finding");
+        let d = &problem[0];
+        assert_eq!(d.code, "flow.mapping.origin");
+        for expected in [
+            "accept/assess",
+            "classify",
+            "start.finding",
+            "desk.incoming",
+            "submit",
+        ] {
+            assert!(
+                d.message.contains(expected),
+                "{expected} missing in {}",
+                d.message
+            );
+        }
+        let m = d
+            .mapping
+            .as_deref()
+            .expect("callable input and required origin");
+        assert_eq!(
+            (&m.process[..], &m.step[..], &m.input[..]),
+            ("accept", "assess", "finding")
+        );
+        assert!(m.expected.origin.as_ref().unwrap().start);
+        assert!(m.eligible_inputs.is_empty() && !m.complete);
+        assert!(d.source.as_ref().unwrap().line.is_some());
     }
 }
 
