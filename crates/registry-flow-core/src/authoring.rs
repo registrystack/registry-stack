@@ -50,6 +50,7 @@ pub struct MappingAdvice {
 #[serde(rename_all = "camelCase")]
 pub struct Point {
     pub process: String,
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
     pub file: String,
     pub edge: bool,
@@ -74,6 +75,10 @@ pub struct Choice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::Digest>")
+    )]
     pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,

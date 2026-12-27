@@ -303,8 +303,9 @@ fn document<T: JsonSchema>(
     }
     if version == V2 && matches!(name, "mapping" | "provider" | "report") {
         let http = &mut v["$defs"]["HttpRead"]["properties"];
-        http["responses"]["propertyNames"] = json!({"pattern":"^(2[0-9]{2}|404|410|default)$"});
-        http["headers"]["propertyNames"] = json!({"enum":["Accept"]});
+        http["responses"]["propertyNames"] =
+            json!({"$ref":"#/$defs/ExternalId","pattern":"^(2[0-9]{2}|404|410|default)$"});
+        http["headers"]["propertyNames"] = json!({"$ref":"#/$defs/ExternalId","enum":["Accept"]});
         let operation = &mut v["$defs"]["Operation"];
         operation["if"] = json!({"properties":{"activity":{"const":"call-external"}}});
         operation["then"] = json!({"required":["http","settings"], "properties":{"settings":{"required":["version"]}}});
