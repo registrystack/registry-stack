@@ -459,6 +459,16 @@ time. An in-flight command may still commit. Retry only when permitted, under
 the original key and with the exact prepared bytes. Preserve the attempt for
 reconciliation after a denial, expiry or unknown outcome.
 
+To prevent a late first write after cancellation, check
+`supports_action_settlement()` on the registry response metadata. For an
+immediate Action without attachments, call
+`settle_action_receipt(&binding, &prepared, &inputs, &key)` under the original
+caller and profile. It makes one request with the original prepared command.
+`BRegActionSettlement::Committed(receipt)` returns the existing result.
+`BRegActionSettlement::Prevented` permanently closes that key without applying
+the Action. If the reply is lost, repeat only the identical settlement. An error
+establishes neither outcome. Never invoke the Action as a fallback.
+
 These APIs do not authenticate saved evidence or bind a token provider to a
 principal. The application must protect its state and bind attempts to its exact
 inputs, selected client/profile, governed package, and database generation.

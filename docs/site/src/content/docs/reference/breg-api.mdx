@@ -358,6 +358,41 @@ If an older server refuses the wrapper, do not fall back to sending the unwrappe
     crates/registry-breg/tests/postgres_immediate_actions.rs, receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure();
     crates/registry-breg/tests/postgres_field_rules.rs, receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds(). */}
 
+### Prevent a late first write
+
+After cancellation, a delayed invocation could still arrive. `lookupReceipt` and
+`observeReceipt` leave the key open if they find no receipt. Even
+`409 action.receipt-absent` from `observeReceipt` describes only the instant of the check.
+
+To settle the attempt, check that `GET /v1/registry` returns the response header
+`Registry-Action-Settlement: by-key-v1` and that the immediate Action advertises
+`immediateBinding.receiptLookup: true`. This requires an Action without attachments.
+Keep the original caller, profile, `Idempotency-Key`, inputs and preconditions.
+Send the same POST with the entire original command inside a single `settleReceipt`
+member, for example `{"settleReceipt":{"input":{"code":"A1"}}}`.
+
+**Settlement permanently spends the key.** BReg serialises settlement with Invoke
+under that caller's key. There are two successful replies.
+
+- The original Action receipt means the write committed. BReg checks current
+  permissions before releasing it. Settlement leaves every committed effect in place.
+- `{"settlement":"prevented"}` means BReg closed the key before a write committed.
+  It creates no Action application. A later Invoke under that key returns
+  `409 idempotency.key-reused` while the reply is retained. Expiry leaves the key spent.
+
+If the reply is lost, repeat only the same settlement. An unsupported server,
+refusal, conflicting request, expired receipt or unreadable response leaves the
+outcome unresolved. Keep the protected attempt for reconciliation. Never send
+the unwrapped command or switch keys to recover it.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs registry_metadata();
+    crates/registry-breg/src/model.rs supports_receipt_lookup();
+    crates/registry-breg/src/artifacts.rs immediate_binding();
+    crates/registry-breg/src/api/actions.rs parse_body();
+    crates/registry-breg/src/mutation/action.rs load_action_answer(), recover_action_receipt(), authorize_stored_action_results();
+    crates/registry-breg/tests/postgres_immediate_actions.rs settle_by_key_serializes_with_invocation_without_creating_an_application();
+    crates/registry-breg-client/src/actions.rs settle_action_receipt(). */}
+
 ## Registry metadata
 
 `GET /v1/registry?accessProfile=<profile>` returns `metadataVersion: "2"` filtered to the caller and profile.
@@ -371,6 +406,14 @@ Discovery grants no authority: discard cached metadata, ETags, and cursors when 
 ### Actions in metadata
 
 Each Action descriptor fixes `mode` (`immediate` or `proposal`), compiled input JSON Schemas, `requiredConditionKeys`, `attachments` summaries (slot metadata only, never bytes or links), `subject` (`input` and optional `field`), `writableInputs`, and visible `resultEffects`.
+For a fixed immediate Action, select a profile that can see every result effect to
+obtain `immediateBinding`. Its `approvalDigest` binds the approval guard, including
+the role set and any relationship IDs and limits, without disclosing the policy
+or private fields. Adding `answerGroups` changes the digest. Omitting it preserves
+the previous binding.
+
+{/* Evidence: crates/registry-breg/src/artifacts.rs immediate_binding(), action_metadata_entry(). */}
+
 An optional `continuesFrom` lists earlier register revisions, newest first, each with the `registryRevision` and the `revision` the Action had there. A call prepared under one of them, with that Action revision and the selected profile, means the same under the current register. A client that finds its saved revisions in neither place should hold the call.
 Proposal Actions also carry `execution.review` (`none` or `required`) and `execution.application` (`manual` or `automatic`), and `proposals.actions` lists every visible Proposal grant per `(actionId, accessProfile, party)` with `operations`, `readableInputs`, and `writableInputs` (profiles are never unioned).
 Treat absent or unknown `review`/`application` strings as unknown rather than guessing defaults.

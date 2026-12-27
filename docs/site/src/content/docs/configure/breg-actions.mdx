@@ -130,6 +130,46 @@ A Record type can forbid direct patches and immediate Action patches alike:
     crates/registry-breg/src/immediate_actions.rs; crates/registry-breg/src/plan.rs;
     crates/registry-breg/src/artifacts.rs. */}
 
+### Require an answer for every related Record
+
+Suppose an application needs one document check and an inspection of every venue.
+Use a conditional immediate patch with `commitGuards.approval`. Reuse the
+configured [Review v1 authority](#review-authorities-declared-twice) and pin
+the decision policy's ID, version and digest in the guard's `policy`.
+Then set two members of that guard.
+
+- Set `requiredAnswers` to `[documents, inspections]`. Include every role once.
+- Set `answerGroups.inspections.relationship` to `venues`, the ID of a `readPaths` entry
+  on the application Record type. Set `answerGroups.inspections.maximumItems` to `2`
+  if you accept one or two venues. The allowed limit is 1 to 100. BReg refuses an
+  empty relationship or a larger set. It never takes just the first two.
+
+Each role outside `answerGroups` needs exactly one answer. Use local IDs for roles
+and paths, starting with a lower-case letter and containing up to 64 lower-case
+letters, digits, hyphens or underscores. Omit `answerGroups` entirely to keep the
+existing single-answer format. An empty map is invalid.
+
+Reuse the Record read path through the association to the member. Each profile
+with `invoke` needs `get` on the application with `rowBoundaries: unrestricted`
+and the path under that grant's `readPaths`. Limit `readableFields` to the fields
+the caller needs. Membership or consent restrictions on the application and rules
+that can conceal an application, association or member are incompatible with this
+check. The Action cannot write the association or member types.
+
+Check that the [approved submission](../../security/breg/#actions-proposals-reviews-and-files)
+fits the restricted string input named by `submission`. Its `maximumLength` can
+be at most 65,536 characters. The complete work submission must fit 96 KiB of
+canonical JSON, including at most 64 KiB for the submitted snapshot. A large
+display can reduce the number of answers that fit.
+
+{/* Evidence: crates/registry-breg/src/contract.rs ApprovalGuardSource, ApprovalAnswerGroupSource, answer_groups();
+    crates/registry-breg/src/immediate_actions/approval.rs conditional_patch(), subject(), validate_answer_groups();
+    crates/registry-breg/tests/immediate_action_compiler.rs grouped_application(), grouped_approval_pins_a_bounded_authorized_relationship();
+    crates/registry-review-protocol/src/group.rs ReviewGroupSnapshot, ReviewRoleAnswers;
+    crates/registry-breg/src/data.rs validate_text_field_value();
+    crates/registry-review-protocol/src/work.rs ReviewWorkSubmission;
+    crates/registry-review-protocol/src/lib.rs ReviewProgressCode, MAXIMUM_CANONICAL_CREATE_BYTES, MAXIMUM_CONTEXT_BYTES. */}
+
 ## Proposals
 
 A `mode: proposal` Action opens an editable `draft` [Proposal](../../reference/glossary/#proposal).

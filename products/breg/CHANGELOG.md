@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- Fixed: the Node.js client refuses a statistics release version or limit, a
-  record revision, a Proposal submission version and a Proposal message limit
-  that is not a whole number in range, as `invalid-request` before any request.
-  Before, it truncated a fraction and wrapped a large limit or submission
-  version, so `2 ** 32 + 2` read submission 2.
+- An immediate Action can require one final answer for every member of an
+  approved relationship. List all roles in `commitGuards.approval.requiredAnswers`
+  and bind repeated roles to existing read paths under `answerGroups`.
+  Changing the relationship or its limit changes the approval binding.
+  BReg rechecks member IDs and revisions at commit. Omit `answerGroups`
+  to keep the previous approval format and binding.
+- For immediate Actions without attachments, `settleReceipt` recovers the
+  original receipt or permanently prevents a first write under the caller's
+  key. Check for `Registry-Action-Settlement: by-key-v1` on registry metadata
+  before relying on it. Existing receipt lookups leave unspent keys open.
+
 - A review submission can now use an RFC 3339 offset such as `+00:00` for
   `firstSubmittedAt`. The instant must match the original filing, to at
   most nanosecond precision. The signed review digest stays unchanged.
