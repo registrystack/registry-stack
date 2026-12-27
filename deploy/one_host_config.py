@@ -36,6 +36,8 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 ORIGIN = re.compile(rf"https://(?P<host>{LABEL}(?:\.{LABEL})*)(?::(?P<port>[0-9]{{1,5}}))?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
 KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
+# A one-line flow list or quoted scalar with a comment after it.
+COMMENTED = re.compile(r"""(\[[^\[\]{}]*\]|"[^"\\]*"|'[^']*')[ \t]+#.*""")
 # The container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
@@ -72,6 +74,11 @@ def bare_origin(value, flag):
     if not origin or not valid_authority(origin["host"], origin["port"]):
         raise ConfigError(f"{flag} must be a lower-case https origin with a valid host, an optional port from 1 "
                           "to 65535 and no path, for example https://apply.example.org.")
+    # Session refuses these ports later, but names its own file instead of this input.
+    if origin["port"] and origin["port"].startswith("0"):
+        raise ConfigError(f"{flag} is {value}. Write its port without a leading zero.")
+    if origin["port"] == "443":
+        raise ConfigError(f"{flag} is {value}. Remove :443, because https uses it by default.")
     return value
 
 
@@ -121,6 +128,9 @@ def plain(raw):
     An unquoted value holding a mapping separator before any inline comment
     would be read as a mapping.
     """
+    commented = COMMENTED.fullmatch(raw)
+    if commented:
+        raw = commented[1]
     if raw[:1] in ("&", "*", "!", "|", ">", "{", "%", "@", "`"):
         return False
     if raw.startswith("["):
@@ -137,9 +147,10 @@ def walk(lines):
 
     A list item's path is its list's, and only such an item is a bare item: a
     key after a dash starts a mapping item and is a member. Comments and blank
-    lines are skipped, so nothing in a comment counts as configuration. A line
-    that is not plain block YAML yields None as its value, under the path it
-    falls in.
+    lines are skipped, and a comment in place of a value leaves it empty, so
+    nothing in a comment counts as configuration. A value ends before any spaces
+    and tabs that close its line. A line that is not plain block YAML yields None
+    as its value, under the path it falls in.
     """
     stack = []
     scalar = None
@@ -160,7 +171,8 @@ def walk(lines):
             # The item starts after all the spaces and tabs that follow its dash.
             dash = indent
             item = body[1:].lstrip(" \t")
-            body, indent = item, indent + len(body) - len(item)
+            indent += len(body) - len(item)
+            body = item.rstrip(" \t")
             # A comment after the dash leaves the item empty.
             if body.startswith("#"):
                 body = ""
@@ -180,12 +192,23 @@ def walk(lines):
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = tuple(name for _, name in stack) + (key[1],)
-        raw = key[2] or ""
+        raw = (key[2] or "").rstrip(" \t")
+        if raw.startswith("#"):
+            raw = ""
         yield index, path, raw if plain(raw) else None, False
         if raw:
             scalar = (indent, path)
         else:
             stack.append((indent, key[1]))
+
+
+def replace_value(line, raw, value):
+    """Put value where a line holds raw, keeping what surrounds it."""
+    if raw:
+        end = len(line.rstrip(" \t"))
+        return line[:end - len(raw)] + value + line[end:]
+    # An empty member keeps the space after its colon.
+    return line.split(":", 1)[0] + ": " + value
 
 
 def matches(path, pattern):
@@ -223,6 +246,17 @@ def rewrite_members(text, rules, name):
     owned = set()
     for pattern, old, new, prefix, is_list in rules:
         shape = "a flat list of at least one URI." if is_list else "one value, not a list."
+        for position, (index, path, raw, item) in enumerate(events):
+            if raw != "" or not matches(path, pattern):
+                continue
+            if item:
+                raise ConfigError(f"{name}: line {index + 1}, " + (
+                    f"write a URI after the dash of this {'.'.join(path)} item." if is_list
+                    else f"write {'.'.join(path)} as {shape}"))
+            following = events[position + 1] if position + 1 < len(events) else None
+            # What a member holds on later lines comes next: its items, or what the checks below refuse.
+            if following is None or following[1][:len(path)] != path or (following[1] == path and not following[3]):
+                raise ConfigError(f"{name}: line {index + 1}, {'.'.join(path)} has no value. Write it as {shape}")
         for index, path, _, _ in events:
             # A member holds its value or its items, never a mapping or list below them.
             if len(path) > len(pattern) and matches(path[:len(pattern)], pattern):
@@ -236,10 +270,6 @@ def rewrite_members(text, rules, name):
                                       f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
         for index, path, raw, item in events:
-            if item and raw == "" and matches(path, pattern):
-                raise ConfigError(f"{name}: line {index + 1}, " + (
-                    f"write a URI after the dash of this {'.'.join(path)} item." if is_list
-                    else f"write {'.'.join(path)} as {shape}"))
             # A block list's own line holds no value: its items follow.
             if not raw or not matches(path, pattern):
                 continue
@@ -250,15 +280,18 @@ def rewrite_members(text, rules, name):
             if (flow or item) if not is_list else \
                     not (flow or item) or (flow and (item or not any(e.strip() for e in raw[1:-1].split(",")))):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as {shape}")
+            # YAML allows one comma after the last entry.
+            if flow and any(not e.strip() for e in re.sub(r",[ \t]*$", "", raw[1:-1]).split(",")):
+                raise ConfigError(f"{name}: line {index + 1}, remove the empty entry from {'.'.join(path)}.")
 
-            def rewrite(value, path=path, old=old, new=new, prefix=prefix):
+            def rewrite(value, index=index, path=path, old=old, new=new, prefix=prefix):
                 if value != old and not (prefix and value.startswith(old + "/")):
-                    raise ConfigError(f"{name}: {'.'.join(path)} is {value}, not {old}, the origin "
+                    raise ConfigError(f"{name}: line {index + 1}, {'.'.join(path)} is {value}, not {old}, the origin "
                                       "session.yaml names, so it belongs to another deployment.")
                 return value if new is None else new + value[len(old):]
 
             written = rewrite_value(raw, rewrite)
-            lines[index] = lines[index][:len(lines[index]) - len(raw)] + written
+            lines[index] = replace_value(lines[index], raw, written)
             owned.add(index)
         if not seen:
             raise ConfigError(f"{name} has no {'.'.join(pattern)} naming {old}, the origin session.yaml names.")
@@ -307,9 +340,7 @@ def set_members(text, values, name):
             if path in found or raw is None:
                 raise ConfigError(f"{name} must set {'.'.join(path)} once, as a one-line block member.")
             found.add(path)
-            # An empty member keeps the space after its colon.
-            kept = lines[index][:len(lines[index]) - len(raw)] if raw else lines[index].rstrip() + " "
-            lines[index] = kept + values[path]
+            lines[index] = replace_value(lines[index], raw, values[path])
     missing = [".".join(path) for path in values if path not in found]
     if missing:
         raise ConfigError(f"{name} must set {', '.join(missing)} as nested block members.")
