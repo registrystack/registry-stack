@@ -45,6 +45,8 @@
   credential, extract or connection is not usable, with the matching next step.
 - Metrics count the four credential status operator routes under their own names,
   not as `unmatched`.
+- `evidencectl check` refuses a definition whose `representations` its
+  `subjectBinding` does not offer, at its own file and line, without a target.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
