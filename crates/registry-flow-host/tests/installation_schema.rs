@@ -43,12 +43,31 @@ fn component_maps_preserve_the_readers_identifier_types() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|b| b["properties"]["kind"]["const"] == kind)
+            .find(|b| b["properties"]["type"]["const"] == kind)
             .unwrap();
         assert_eq!(
             branch["properties"][field]["propertyNames"]["$ref"], "#/$defs/ExternalId",
             "{owner}.{kind}.{field}"
         );
+    }
+}
+
+#[test]
+fn nested_selectors_require_only_type_as_their_discriminator() {
+    let doc = profile();
+    for owner in [
+        "DeliveryConfig",
+        "RegisterCollectionRequest",
+        "RegisterProposalRequest",
+    ] {
+        for choice in doc["$defs"][owner]["oneOf"].as_array().unwrap() {
+            assert!(choice["properties"]["type"]["const"].is_string());
+            assert!(choice["properties"].get("kind").is_none());
+            assert_eq!(choice["additionalProperties"], false);
+            let required = choice["required"].as_array().unwrap();
+            assert!(required.iter().any(|key| key == "type"));
+            assert!(required.iter().all(|key| key != "kind"));
+        }
     }
 }
 

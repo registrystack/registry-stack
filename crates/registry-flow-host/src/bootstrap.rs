@@ -150,11 +150,7 @@ impl Site {
         path: &Path,
         posture: DeclaredPosture,
     ) -> std::result::Result<Self, crate::installation::target::ExportError> {
-        let load = |envelope| {
-            cfg::RuntimeConfigLoader::new(envelope, posture)
-                .require_trusted_ownership()
-                .load::<Installation>(path)
-        };
+        let load = |envelope| crate::installation::selectors::load(path, envelope, posture);
         let (envelope, loaded) = match load(ENVELOPE) {
             Ok(document) => (ENVELOPE, document),
             Err(error)
@@ -545,9 +541,7 @@ impl Site {
             .split_once('.')
             .ok_or(Error::Incompatible)?;
         let provider = self.provider(alias)?;
-        let current = cfg::RuntimeConfigLoader::new(self.envelope, self.posture)
-            .require_trusted_ownership()
-            .load::<Installation>(&self.path)
+        let current = crate::installation::selectors::load(&self.path, self.envelope, self.posture)
             .map_err(|error| {
                 if error
                     .diagnostics()

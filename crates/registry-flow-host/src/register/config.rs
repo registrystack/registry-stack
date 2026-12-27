@@ -228,9 +228,11 @@ pub(crate) struct Collection {
     pub maximum_pages: BoundedU32<1, 100>,
     pub maximum_items: BoundedU32<1, 10000>,
     pub maximum_bytes: BoundedU32<1, 8388608>,
+    #[serde(deserialize_with = "crate::installation::selectors::required")]
     pub request: CollectionRequest,
 }
 
+crate::installation::selectors::versioned! {
 #[derive(Clone, Deserialize)]
 #[cfg_attr(
     feature = "schema",
@@ -262,8 +264,8 @@ pub(crate) enum CollectionRequest {
         from: ExternalId,
     },
 }
+}
 
-registry_platform_yaml::tagged_union!(CollectionRequest);
 
 /// The target read is a separately authorized, revision-pinned check of
 /// trusted system fields. A proposed identifier alone conveys no identity.
@@ -301,9 +303,11 @@ pub(crate) struct Proposal {
     pub maximum_bytes: BoundedU32<1, 8388608>,
     pub identity: ExternalId,
     pub submission: ExternalId,
+    #[serde(deserialize_with = "crate::installation::selectors::required")]
     pub request: ProposalRequest,
 }
 
+crate::installation::selectors::versioned! {
 #[derive(Clone, Deserialize)]
 #[cfg_attr(
     feature = "schema",
@@ -346,5 +350,4 @@ pub(crate) enum ProposalRequest {
         maximum_items: BoundedU32<1, 10000>,
     },
 }
-
-registry_platform_yaml::tagged_union!(ProposalRequest);
+}

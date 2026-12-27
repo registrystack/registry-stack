@@ -18,6 +18,8 @@ pub(crate) struct Variant {
     pub settings: Settings,
     pub register: Option<crate::register::Config>,
     pub human: Option<crate::human::Config>,
+    #[serde(default, deserialize_with = "crate::installation::selectors::optional")]
+    #[cfg_attr(feature = "schema", schemars(!default))]
     pub delivery: Option<crate::delivery::Config>,
     pub notification: Option<Notification>,
     #[cfg_attr(feature = "schema", schemars(skip))]

@@ -81,6 +81,7 @@ impl Config {
     }
 }
 
+crate::installation::selectors::versioned! {
 #[derive(Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "DeliveryConfig", !remote, tag = "type"))]
@@ -115,6 +116,7 @@ pub enum Config {
         data: Projection,
         access: Option<Access>,
     },
+}
 }
 
 registry_platform_yaml::tagged_union!(Config);

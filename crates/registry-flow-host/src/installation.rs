@@ -2,7 +2,11 @@
 //! Operator-owned provider exports, credentials and delivery routes. Only the
 //! digest, logical destination and operation policy enter the execution plan.
 
+pub(crate) mod selectors;
 pub mod target;
+
+#[cfg(test)]
+mod selector_tests;
 
 use registry_flow::{Binding, Error, Kind, Result};
 use registry_flow_core::{Activity, FlowProvider, Protection};
@@ -613,6 +617,17 @@ fn component_schemas(defs: &mut serde_json::Value) {
     ] {
         for choice in defs[owner]["oneOf"].as_array_mut().unwrap() {
             type_maps(choice);
+            let tag = choice["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("kind")
+                .unwrap();
+            choice["properties"]["type"] = tag;
+            for key in choice["required"].as_array_mut().unwrap() {
+                if key == "kind" {
+                    *key = json!("type");
+                }
+            }
         }
     }
     // Settings name the provider's exported members, including camelCase keys.
