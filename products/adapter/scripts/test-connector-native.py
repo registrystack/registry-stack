@@ -175,7 +175,7 @@ def run(env_file, suite_name="connector"):
             # Always replace inherited paths. Every product process in the
             # proof must be the exact artifact from this joint source build.
             environment[variable] = str(artifacts[name])
-        result = subprocess.run(suite["test"], cwd=REPO, env=environment)
+        result = subprocess.run(suite["test"], cwd=REPO, env=environment, check=False)
         return result.returncode
 
 

@@ -7,7 +7,7 @@ class QuickstartError(RuntimeError): pass
 
 def load_report(path: Path):
     try: report=json.loads(path.read_text(encoding='utf-8'))
-    except (OSError,ValueError) as e: raise QuickstartError(f'rstack dev wrote no JSON report: {e}')
+    except (OSError,ValueError) as e: raise QuickstartError(f'rstack dev wrote no JSON report: {e}') from e
     if not isinstance(report,dict): raise QuickstartError('rstack dev report must be a JSON object')
     return report
 
@@ -109,4 +109,4 @@ def main():
     else: spatial_smoke(a.root,a.seed)
 if __name__ == '__main__':
     try: main()
-    except (QuickstartError,OSError,KeyError,json.JSONDecodeError) as e: print(f'quickstart: {e}',file=sys.stderr); raise SystemExit(1)
+    except (QuickstartError,OSError,KeyError,json.JSONDecodeError) as e: print(f'quickstart: {e}',file=sys.stderr); raise SystemExit(1) from None

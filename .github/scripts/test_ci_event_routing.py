@@ -694,7 +694,7 @@ class EventRoutingTest(RoutingRepository):
                 result = subprocess.run(["bash", "-c", script], cwd=self.repo,
                     env={**os.environ, "PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}",
                          "ARG_LOG": str(log), "ARCHIVE_COMPARISON_REQUIRED": required,
-                         "ARCHIVE_LOCK_BASE_REF": base}, capture_output=True, text=True)
+                         "ARCHIVE_LOCK_BASE_REF": base}, capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode == 0, success)
                 self.assertEqual(log.read_text().splitlines() if log.exists() else [], args)
 

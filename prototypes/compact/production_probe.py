@@ -327,6 +327,7 @@ def stage(work, binaries, issuer, address, source, rate_limits=None):
             env={**os.environ, "EVIDENCE_BIN": str(binaries / "evidence")},
             timeout=60,
             capture_output=True,
+            check=False,
         )
         if result.returncode:
             codes = re.findall(rb"error\[([a-z0-9.-]+)\]", result.stderr)

@@ -72,7 +72,7 @@ def prepare_directory(path, uid, gid):
         if not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (
             uid, gid, 0o700,
         ):
-            raise ValueError(f"Existing path {path} needs review. Expected {uid}:{gid} and mode 0700.")
+            raise ValueError(f"Existing path {path} needs review. Expected {uid}:{gid} and mode 0700.") from None
     else:
         os.chown(path, uid, gid)
 

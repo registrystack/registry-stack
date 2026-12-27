@@ -445,7 +445,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 continue
             before, after = original[name].splitlines(), copied[name].splitlines()
             self.assertEqual(len(before), len(after))
-            for old, new in zip(before, after):
+            for old, new in zip(before, after, strict=True):
                 if old != new:
                     self.assertRegex(old.strip(), rb"^(completedAt: |workflowElapsedSeconds: 1209600$)")
         self.assertEqual(original, {path.relative_to(source): path.read_bytes()
@@ -1150,7 +1150,7 @@ class OwnedCleanupTests(unittest.TestCase):
             self.assertEqual(native.docker_binding(receipts),
                              {"program": str(launcher), "host": host, "engine": "engine-a"})
             result = subprocess.run([journey.bin / "docker", "version"], env=environment,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=5, check=False)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "synthetic Docker\n", ""))
 
     def test_delegated_docker_refuses_changed_engine_before_exec(self):
@@ -1334,7 +1334,7 @@ class OwnedCleanupTests(unittest.TestCase):
                 def invoke(command, *, env, **kwargs):
                     nested = command[-3:] == ["dev", "issuer", "issuer-project"]
                     if command[0] == str(wrapper) or nested:
-                        self.assertEqual(kwargs, {"capture_output": True, "timeout": 240})
+                        self.assertEqual(kwargs, {"capture_output": True, "timeout": 240, "check": False})
                         self.assertEqual(env.get(native.IMAGE_TOOL_LAUNCH), None if nested else suffix)
                         tool = "rstack" if nested else "messagingctl"
                         self.assertEqual(native.read_launches(journey.root, journey.invocation)["tool"], tool)
@@ -1895,7 +1895,7 @@ class SessionImageTests(unittest.TestCase):
         environment = {**os.environ, "DOCKER_HOST": f"unix://{root / 'engine.sock'}",
                        "PATH": str(root / "launchers") + os.pathsep + os.environ["PATH"]}
         return subprocess.run([sys.executable, str(self.SESSION), command, "--session-dir", str(root / "session"),
-                               *options], env=environment, capture_output=True, text=True, timeout=60)
+                               *options], env=environment, capture_output=True, text=True, timeout=60, check=False)
 
     def start(self, root):
         # The directory of tools is empty, so a start that passes the images

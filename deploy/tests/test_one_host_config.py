@@ -79,7 +79,7 @@ class GeneratorTest(unittest.TestCase):
             "--source", str(COMPOSE_SESSION), "--listen", "127.0.0.1:8443", *UPSTREAMS,
             *extra, mode, str(target),
         ]
-        return subprocess.run(command, capture_output=True, text=True, env=env or self.env)
+        return subprocess.run(command, capture_output=True, text=True, env=env or self.env, check=False)
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -172,7 +172,7 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         written = (self.scratch / "out" / "session.yaml").read_text().splitlines()
         source = COMPOSE_SESSION.read_text().splitlines()
-        changed = [(a, b) for a, b in zip(source, written) if a != b]
+        changed = [(a, b) for a, b in zip(source, written, strict=True) if a != b]
         self.assertEqual(len(source), len(written))
         self.assertEqual(changed[0], ("publicOrigin: https://127.0.0.1:8443",
                                       "publicOrigin: https://apply.example.org"))
@@ -192,7 +192,7 @@ class GeneratorTest(unittest.TestCase):
         before = source.read_text().splitlines()
         after = (self.scratch / "out" / name).read_text().splitlines()
         self.assertEqual(len(before), len(after), name)
-        return [(a, b) for a, b in zip(before, after) if a != b]
+        return [(a, b) for a, b in zip(before, after, strict=True) if a != b]
 
     def test_breg_runtime_and_identity_take_the_chart_origins(self):
         result = self.generate(*COMPANIONS, "--public-origin", "https://apply.example.org",
@@ -818,9 +818,9 @@ class RealSessionTest(unittest.TestCase):
                     "--source", str(source), f"--chart-{name}-door", "--listen", "127.0.0.1:8443", *upstreams,
                     "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key",
                 ]
-                result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
+                result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+                result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_page_only_source_generates_a_verified_gateway(self):
@@ -847,7 +847,7 @@ signIns:
                 "--upstream", "account-pages=127.0.0.1:8201",
             ]
             for mode in ("--output", "--check"):
-                result = subprocess.run([*command, mode, str(root / "out")], capture_output=True, text=True)
+                result = subprocess.run([*command, mode, str(root / "out")], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_compose_source_generates_a_verified_gateway(self):
@@ -858,15 +858,16 @@ signIns:
                 "--source", str(COMPOSE_SESSION), "--listen", "127.0.0.1:8443", *UPSTREAMS,
                 "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key",
             ]
-            result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
+            result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+            result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             named = subprocess.run(
                 [sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
                  "--source", str(COMPOSE_SESSION), "--public-origin", "https://apply.example.org",
                  "--listen", "127.0.0.1:8443", *UPSTREAMS, "--output", str(out) + "-named"],
                 capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(named.returncode, 0, named.stderr)
 

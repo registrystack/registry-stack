@@ -871,7 +871,8 @@ class ArchiveMemberTest(unittest.TestCase):
 class CommandLineTest(unittest.TestCase):
     def test_command_line_requires_its_arguments(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(SCRIPT)], capture_output=True, text=True
+            [sys.executable, str(SCRIPT)], capture_output=True, text=True,
+            check=False,
         )
         self.assertEqual(2, result.returncode)
         self.assertIn("--rootfs-tar", result.stderr)
@@ -894,6 +895,7 @@ class CommandLineTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
         self.assertEqual(1, result.returncode)
         self.assertIn("image exposure report failed", result.stderr)

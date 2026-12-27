@@ -1,0 +1,34 @@
+# The lint rules for every tracked Python file. Run them with
+# `python3 .github/scripts/lint_scripts.py`.
+# Each rule finds a likely error, not a style choice, so look at the code before you silence one.
+target-version = "py311"
+
+[lint]
+select = [
+  "E722",   # bare except
+  "E9",     # syntax and read errors
+  "F",      # undefined or unused names, and misused format strings
+  "B",      # likely bugs
+  "DTZ003", # utcnow() returns a time without a zone
+  "DTZ004", # utcfromtimestamp() returns a time without a zone
+  "DTZ005", # now() without a zone reads the zone of the host
+  "DTZ006", # fromtimestamp() without a zone reads the zone of the host
+  "DTZ011", # date.today() reads the zone of the host
+  "DTZ012", # date.fromtimestamp() reads the zone of the host
+  "PLE",    # certain errors
+  "PLW",    # likely errors
+  "RET502", # bare return in a function that returns a value
+  "RET503", # a path that ends without the value that the other paths return. ruff does not know
+            # that self.fail() raises: end the path with `raise AssertionError(...)`.
+  "S110",   # exception swallowed by pass
+  "S112",   # exception swallowed by continue
+]
+ignore = [
+  "B007",    # reports a loop variable that only a closure uses
+  "B009",    # style
+  "B023",    # reports each closure that a test calls inside its own loop
+  "PLW0108", # style
+  "PLW0603", # a module cache is a valid use of global
+  "PLW1641", # a class with __eq__ and no __hash__ is unhashable, which is safe
+  "PLW2901", # style
+]

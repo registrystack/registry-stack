@@ -32,7 +32,7 @@ def main() -> None:
     runtime = yaml.safe_load(args.runtime.read_text())
 
     def cli(label: str, *command: str) -> dict:
-        result = subprocess.run([str(args.bregctl), "--format", "json", *command], capture_output=True, text=True)
+        result = subprocess.run([str(args.bregctl), "--format", "json", *command], capture_output=True, text=True, check=False)
         (output / f"{label}.json").write_text(result.stdout)
         if result.returncode:
             raise SystemExit(f"farmer lifecycle failed at {label}; inspect the owner-only report")

@@ -267,19 +267,19 @@ class FixtureRepo:
         )
         write(
             root / "Cargo.toml",
-            f'''[workspace]
+            '''[workspace]
 members = ["crates/registry-core", "crates/registry-evidence"]
 
 [workspace.package]
 version = "1.1.0"
 
 [workspace.dependencies]
-registry-core = {{ path = "crates/registry-core", version = "1.1.0" }}
+registry-core = { path = "crates/registry-core", version = "1.1.0" }
 ''',
         )
         write(
             root / "Cargo.lock",
-            f'''version = 4
+            '''version = 4
 
 [[package]]
 name = "registry-core"

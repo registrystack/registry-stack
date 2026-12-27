@@ -10,7 +10,8 @@ import subprocess
 
 def docker(*args, timeout=90):
     result = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=timeout
+        ["docker", *args], capture_output=True, text=True, timeout=timeout,
+        check=False,
     )
     if result.returncode:
         raise RuntimeError(f"docker {args[0]} failed (exit {result.returncode})")

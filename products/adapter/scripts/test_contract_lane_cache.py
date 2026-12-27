@@ -31,6 +31,7 @@ class ContractLaneCacheTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-c", shim, "bash", str(HELPER.with_name("check-contracts.sh"))],
                 env=env, capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, expected_status, result.stderr)
             if expected_status:
@@ -99,7 +100,7 @@ class ContractLaneCacheTests(unittest.TestCase):
                 env["ADAPTER_CONTRACTS_CLEAN_BETWEEN_LANES"] = enabled
             if target is not None:
                 env["CARGO_TARGET_DIR"] = target
-            result = subprocess.run(["bash", "-c", 'cargo() { "$CARGO_SHIM" "$@"; }; source "$1"; clear_completed_adapter_lane', "bash", str(HELPER)], env=env, capture_output=True, text=True)
+            result = subprocess.run(["bash", "-c", 'cargo() { "$CARGO_SHIM" "$@"; }; source "$1"; clear_completed_adapter_lane', "bash", str(HELPER)], env=env, capture_output=True, text=True, check=False)
             return result, log.read_text().splitlines() if log.exists() else []
 
     def test_local_default_never_cleans_a_shared_developer_target(self):
@@ -148,6 +149,7 @@ class ContractLaneCacheTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-c", shim, "bash", str(HELPER.with_name("check-contracts.sh"))],
                 env=env, capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 19, result.stderr)
             args = result.stdout.splitlines()

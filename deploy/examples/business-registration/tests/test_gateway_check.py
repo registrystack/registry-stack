@@ -58,6 +58,7 @@ if outcome == "accepted":
              str(self.root), str(self.input), str(self.output), *route],
             capture_output=True, text=True,
             env=dict(os.environ, EXPORT_OUTCOME=outcome, EXPECTED_ROUTE=route[0] if route else "businesses"),
+            check=False,
         )
 
     def test_installs_exact_bytes_checked_by_strict_export(self):

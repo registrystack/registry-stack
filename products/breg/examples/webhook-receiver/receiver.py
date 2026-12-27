@@ -143,7 +143,7 @@ class WebhookInbox:
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
-                raise ReceiverError("the webhook inbox must be an owner-only regular file")
+                raise ReceiverError("the webhook inbox must be an owner-only regular file") from None
         else:
             os.close(descriptor)
         connection = sqlite3.connect(path)

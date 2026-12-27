@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: Gap: no job builds the contextual-exchange example and starts its issuer container.
 """Run the real pinned-container institutional exchange proof.
 
 The Rust driver uses a new private state directory and a uniquely owned container.

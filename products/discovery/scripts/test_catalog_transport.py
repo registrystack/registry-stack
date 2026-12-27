@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: Gap: the Discovery job builds discoveryctl and does not pass it to this script.
 # SPDX-License-Identifier: Apache-2.0
 """Check Discovery catalog transport using a verified discoveryctl executable.
 
@@ -96,6 +97,7 @@ def run_package(binary, directory, url, posture, *, proxy=None):
     result = subprocess.run(
         [binary, "package", project, "--output", output, "--posture", posture],
         capture_output=True, text=True, timeout=30, env=env,
+        check=False,
     )
     return result, output
 
@@ -155,6 +157,7 @@ def spelling_cases(binary, directory):
         result = subprocess.run(
             [binary, "check", project, "--posture", "development", "--format", "json"],
             capture_output=True, text=True, timeout=10,
+            check=False,
         )
         assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
         diagnostics = json.loads(result.stdout)["diagnostics"]

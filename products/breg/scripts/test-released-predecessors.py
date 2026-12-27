@@ -34,7 +34,7 @@ ROLE_PASSWORD = "synthetic-loopback-only"
 
 
 def run(*args, data=None):
-    result = subprocess.run(args, input=data, capture_output=True, timeout=90)
+    result = subprocess.run(args, input=data, capture_output=True, timeout=90, check=False)
     if result.returncode:
         raise AssertionError(f"{Path(args[0]).name} {args[1]} exited {result.returncode}")
     return result.stdout
@@ -50,6 +50,7 @@ def ctl(binary, command, *args, refusal=None):
         [binary, *command.split(), "--format", "json", "--posture", "development", *args],
         capture_output=True,
         timeout=90,
+        check=False,
     )
     document = json.loads(result.stdout)
     codes = [item["code"] for item in document.get("diagnostics", [])]

@@ -28,7 +28,7 @@ class ReviewedSourceOverlay(unittest.TestCase):
                 env.pop(name, None)
         files = [arg for path in FILES for arg in ("-f", str(RECIPE / path))]
         rendered = subprocess.run([DOCKER, "compose", "--env-file", "/dev/null", *files, "config", "--format", "json"],
-                                  env=env, capture_output=True, text=True)
+                                  env=env, capture_output=True, text=True, check=False)
         if rendered.returncode:
             raise AssertionError(rendered.stderr)
         return json.loads(rendered.stdout)["services"]

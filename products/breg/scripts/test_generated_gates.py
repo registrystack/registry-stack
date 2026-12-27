@@ -74,6 +74,7 @@ class GeneratedGateTests(unittest.TestCase):
                     result = subprocess.run(
                         ["bash", str(script), *arguments],
                         cwd=root, env=env, capture_output=True, text=True, timeout=10,
+                        check=False,
                     )
                     self.assertEqual(73, result.returncode, result.stdout + result.stderr)
                     observed = json.loads(probe.read_text(encoding="utf-8"))
@@ -331,6 +332,7 @@ class GeneratedGateTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=20,
+                check=False,
             )
             recorded = (
                 json.loads(redocly_probe.read_text(encoding="utf-8"))
@@ -763,6 +765,7 @@ class GeneratedGateTests(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     timeout=5,
+                    check=False,
                 )
 
         dev_marker = 'python3 - "$temporary_root/dev.json" <<\'PY\'\n'

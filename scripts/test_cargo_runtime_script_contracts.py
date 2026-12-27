@@ -271,7 +271,7 @@ sys.exit(37)
                     env["CASEWORKCTL_BIN"] = str(self.candidate)
                 else:
                     del env["CASEWORKCTL_BIN"]
-                run = subprocess.run(["bash", str(drill)], env=env, capture_output=True, text=True)
+                run = subprocess.run(["bash", str(drill)], env=env, capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, 1, run.stderr)
                 self.assertIn(f"candidate binary is not executable: {env['CASEWORK_BIN']}", run.stderr)
                 expected = [] if supplied and system == "Linux" else ["build"]
@@ -326,6 +326,7 @@ sys.exit(37)
                 for build, package in zip(
                     (commands[0], commands[2]),
                     ("registry-caseworkctl", "registry-bregctl"),
+                    strict=True,
                 ):
                     self.assertIn("--locked", build)
                     self.assertIn("--offline", build)

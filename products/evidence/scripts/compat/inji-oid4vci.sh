@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-repository_root=$(CDPATH= cd -- "$script_directory/../../../.." && pwd)
+script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repository_root=$(CDPATH='' cd -- "$script_directory/../../../.." && pwd)
 profile="$repository_root/products/evidence/fixtures/interoperability/inji-oid4vci/profile.json"
 receipt="$repository_root/products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json"
 

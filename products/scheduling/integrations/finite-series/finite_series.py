@@ -47,6 +47,9 @@ class Limits:
     max_aggregate_allocation_lines: int = 256
 
 
+DEFAULT_LIMITS = Limits()
+
+
 class SchedulingClient(Protocol):
     def create_appointment(
         self, token: str, idempotency_key: str, request: dict[str, object]
@@ -121,7 +124,7 @@ def _resolve_local(local: datetime, zone: ZoneInfo, ambiguity: str) -> datetime:
 
 
 def expand_weekly(
-    definition: Mapping[str, object], limits: Limits = Limits()
+    definition: Mapping[str, object], limits: Limits = DEFAULT_LIMITS
 ) -> list[dict[str, object]]:
     """Expand one bounded weekly civil-time rule into explicit UTC instants."""
 
@@ -332,7 +335,7 @@ class SeriesJournal:
         admission_template: Mapping[str, object],
         *,
         owner: str,
-        limits: Limits = Limits(),
+        limits: Limits = DEFAULT_LIMITS,
     ) -> dict[str, object]:
         if not owner or len(owner) > 128:
             raise ValidationError("owner credential profile is invalid")

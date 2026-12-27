@@ -336,7 +336,7 @@ def holding_page(response, expected):
     rows = records(response)
     expect([row["fields"]["share-count"] for row in rows] == expected,
            "native holding filter or ordering differed from the independent oracle")
-    for row, count in zip(rows, expected):
+    for row, count in zip(rows, expected, strict=True):
         expect(row["fields"]["share-class"] == holding_class(count) and row.get("label") is None,
                "native holding class or company label differed from the fixture")
         expect(isinstance(row.get("rowId"), str) and row["rowId"], "a holding row lacked its stable identity")

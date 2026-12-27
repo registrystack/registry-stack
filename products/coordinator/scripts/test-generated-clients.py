@@ -111,7 +111,7 @@ def prepare_runtime(environment: dict[str, str], directory: Path) -> None:
                "-p", "registry-coordinator-client-py", "--lib", "--features",
                "registry-coordinator-client-py/extension-module", "--message-format=json-render-diagnostics"]
     with messages.open("w") as output:
-        result = subprocess.run(command, cwd=REPO, env=environment, stdout=output)
+        result = subprocess.run(command, cwd=REPO, env=environment, stdout=output, check=False)
     lines = messages.read_text().splitlines()
     if result.returncode:
         sys.stderr.write(helper.rendered_diagnostics(lines))

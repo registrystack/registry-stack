@@ -142,7 +142,7 @@ def check_refusal(result, product, code):
 
 def start_refused(command, prepared, product, code):
     check_refusal(
-        subprocess.run(command, capture_output=True, text=True, timeout=40),
+        subprocess.run(command, capture_output=True, text=True, timeout=40, check=False),
         product,
         code,
     )
@@ -324,6 +324,7 @@ def serve(layout, work, binaries, config, address, issuer, source):
                 capture_output=True,
                 text=True,
                 timeout=40,
+                check=False,
             )
             if report.returncode:
                 raise RuntimeError(report.stderr)

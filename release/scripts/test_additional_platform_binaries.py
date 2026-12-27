@@ -63,6 +63,7 @@ output.chmod(0o755)
             env=environment,
             text=True,
             capture_output=True,
+            check=False,
         )
         return result, output
 

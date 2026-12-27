@@ -31,7 +31,8 @@ def write(path, data):
 
 def tool(program, *args):
     result = subprocess.run(
-        [program, "--format", "json", *args], capture_output=True, timeout=120
+        [program, "--format", "json", *args], capture_output=True, timeout=120,
+        check=False,
     )
     if result.returncode:
         # Only the closed code is safe to display.

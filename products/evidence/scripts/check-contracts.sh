@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 committed_root="$repository_root/products/evidence/generated"
 temporary_root=$(mktemp -d)
 trap 'rm -rf "$temporary_root"' EXIT HUP INT TERM

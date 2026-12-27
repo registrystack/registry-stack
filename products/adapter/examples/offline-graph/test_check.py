@@ -156,6 +156,7 @@ class OfflineGraphTest(unittest.TestCase):
                     ROOT / "source.json",
                 ],
                 capture_output=True,
+                check=False,
             )
             self.assertEqual(result.returncode, status)
             self.assertEqual(result.stderr, b"")

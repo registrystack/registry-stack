@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tomllib
 import unittest
+from itertools import pairwise
 from pathlib import Path
 
 
@@ -145,11 +146,11 @@ class AssembleClientPackagesTest(unittest.TestCase):
         platform_directory = Path("/work/node-root/npm/darwin-arm64")
         self.assertIn(
             ("--library-directory", str(platform_directory)),
-            tuple(zip(bundle.argv, bundle.argv[1:])),
+            tuple(pairwise(bundle.argv)),
         )
         self.assertIn(
             ("--library-root", str(ROOT / "target")),
-            tuple(zip(bundle.argv, bundle.argv[1:])),
+            tuple(pairwise(bundle.argv)),
         )
         consumers = [
             Path(bundle.argv[index + 1])
@@ -288,7 +289,7 @@ class AssembleClientPackagesTest(unittest.TestCase):
                 ci = self.candidate_plan(*args, python_profile="ci")
                 self.assertEqual(len(release), len(ci))
                 products = []
-                for release_step, ci_step in zip(release, ci):
+                for release_step, ci_step in zip(release, ci, strict=True):
                     if release_step.argv[:2] == ("maturin", "build"):
                         self.assertEqual(
                             ci_step.argv,
@@ -352,7 +353,8 @@ class AssembleClientPackagesTest(unittest.TestCase):
         self.assertEqual(result.stdout.count("--profile ci"), len(self.module.PRODUCTS))
         self.assertNotIn("--profile release", result.stdout)
         invalid = subprocess.run(
-            [*command, "--python-profile", "dev"], capture_output=True, text=True
+            [*command, "--python-profile", "dev"], capture_output=True, text=True,
+            check=False,
         )
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("invalid choice", invalid.stderr)
@@ -381,9 +383,9 @@ class AssembleClientPackagesTest(unittest.TestCase):
             if step.argv[0].endswith("build-linux-python-client")
         ]
         self.assertEqual(len(builds), len(self.module.PRODUCTS))
-        for product, step in zip(self.module.PRODUCTS, builds):
+        for product, step in zip(self.module.PRODUCTS, builds, strict=True):
             self.assertEqual(step.cwd, ROOT)
-            self.assertIn(("--client", product), tuple(zip(step.argv, step.argv[1:])))
+            self.assertIn(("--client", product), tuple(pairwise(step.argv)))
             self.assertIn("x86_64-unknown-linux-gnu", step.argv)
             self.assertIn("manylinux_2_17", step.argv)
             self.assertIn("/maturin/python", step.argv)

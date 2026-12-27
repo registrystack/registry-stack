@@ -1,8 +1,7 @@
 #!/bin/sh
 set -eu
 
-# shellcheck disable=SC1007  # the space after CDPATH= is the POSIX empty-assignment idiom the sibling products use
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 prepare_schedulingctl_runtime=0
 if [ -z "${SCHEDULINGCTL_BIN:-}" ]; then
   schedulingctl_bin="${CARGO_TARGET_DIR:-$repo_root/target}/debug/schedulingctl"

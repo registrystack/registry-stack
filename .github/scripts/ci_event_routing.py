@@ -119,6 +119,7 @@ def commit_ref(repo: Path, ref: str) -> str:
     result = subprocess.run(
         ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
         cwd=repo, capture_output=True, text=True,
+        check=False,
     )
     return result.stdout.strip() if result.returncode == 0 else ""
 
@@ -126,6 +127,7 @@ def commit_ref(repo: Path, ref: str) -> str:
 def file_at(repo: Path, commit: str, path: str) -> str | None:
     result = subprocess.run(
         ["git", "show", f"{commit}:{path}"], cwd=repo, capture_output=True, text=True,
+        check=False,
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -230,6 +232,7 @@ def select_event(
         merge = subprocess.run(
             ["git", "--no-optional-locks", "rev-list", "--parents", "-n", "1", "HEAD"],
             cwd=repo, capture_output=True, text=True,
+            check=False,
         )
         if merge.returncode != 0 or merge.stdout.split() != [head_sha, base, topic]:
             return EventSelection(

@@ -283,7 +283,7 @@ class ReleasedArchiveTests(unittest.TestCase):
                 self.assertEqual(wrapper.read_text(), f'#!/bin/sh\nexec {shlex.quote(str(binary))} "$@"\n')
                 for argument in ("first launch", "restart"):
                     result = subprocess.run([wrapper, argument], env=journey.env,
-                                            capture_output=True, timeout=10)
+                                            capture_output=True, timeout=10, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, b"")
                     self.assertEqual(result.stdout, f"{name}\n{argument}\nsigned library for {name}\n".encode())

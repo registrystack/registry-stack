@@ -36,7 +36,8 @@ class AdditionalInstallersTest(unittest.TestCase):
 
     def _package(self, output: Path) -> None:
         result = subprocess.run(
-            self._command("--package", output), capture_output=True, text=True
+            self._command("--package", output), capture_output=True, text=True,
+            check=False,
         )
         self.assertEqual(0, result.returncode, result.stderr)
 
@@ -120,7 +121,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 "--tag",
                 "v0.44.0",
             ]
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(0, result.returncode, result.stderr)
             for name in release_roster.additional_installers((0, 44, 0)):
                 pinned = output / f"{name}-v0.44.0-install.sh"
@@ -130,7 +131,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 if name == "discovery":
                     self.assertIn('release_namespace="stack"', pinned.read_text())
                     self.assertIn('numbered_platforms="all-native"', pinned.read_text())
-            refused = subprocess.run(command, capture_output=True, text=True)
+            refused = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertNotEqual(0, refused.returncode)
             self.assertIn("refusing to overwrite", refused.stderr)
 
@@ -150,6 +151,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 env=self._linux_environment(root),
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
             self.assertEqual(0, result.returncode, result.stderr)
@@ -178,6 +180,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                     ],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(0, result.returncode, result.stderr)
             self.assertFalse(any(path.name.startswith("adapter") for path in before.iterdir()))
@@ -260,6 +263,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 ),
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(0, result.returncode, result.stderr)
             names = {path.name for path in output.iterdir()}
@@ -284,6 +288,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 env=self._linux_environment(root),
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
             self.assertNotEqual(0, result.returncode)
@@ -314,6 +319,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                 env=self._linux_environment(root),
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
             self.assertNotEqual(0, result.returncode)

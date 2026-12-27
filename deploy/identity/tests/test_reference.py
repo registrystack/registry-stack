@@ -462,6 +462,7 @@ class PreparerScripts(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     APP_KIT_ENVIRONMENT = ["APP_KIT_CLIENT_SECRET", "QUALIFICATION_OFFICER_PASSWORD"]

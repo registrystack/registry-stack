@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 exec "$script_directory/wallet-verifier-harness.sh" \
   mosip/vc-verifier \
   https://github.com/mosip/vc-verifier.git \

@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import unittest
+from itertools import pairwise
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -203,7 +204,7 @@ class BangkokSpacingTest(unittest.TestCase):
             demo.parse_instant(demo.BANGKOK_HOLD_START),
             demo.parse_instant(demo.BANGKOK_REPLAY_START),
         ]
-        for earlier, later in zip(sorted(starts), sorted(starts)[1:]):
+        for earlier, later in pairwise(sorted(starts)):
             # The offering buffers five minutes each side of a 30-minute
             # booking, so two committed bookings need more than a slot's
             # width between their starts to leave the station free.
@@ -216,7 +217,7 @@ class FoldDayExpectationsTest(unittest.TestCase):
     def test_the_pinned_grid_is_thirty_minutes_from_the_moved_anchor(self):
         starts = [demo.parse_instant(value) for value in demo.FOLD_SERVED_SLOTS]
         self.assertEqual(starts[0], demo.parse_instant(demo.FOLD_FIRST_SLOT))
-        for earlier, later in zip(starts, starts[1:]):
+        for earlier, later in pairwise(starts):
             self.assertEqual((later - earlier).total_seconds(), 1800)
         # The wall-clock match the scenario refuses is not on the grid.
         refused = demo.parse_instant(demo.FOLD_UNSERVED_START)

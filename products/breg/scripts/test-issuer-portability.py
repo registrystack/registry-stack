@@ -64,7 +64,7 @@ def write(path: Path, value: object, *, container_readable: bool = False) -> Non
 def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
     # Keep subprocess output private: an issuer may include sensitive details
     # in an error. Failures expose only the step's executable and status.
-    result = subprocess.run(args, capture_output=True, **kwargs)
+    result = subprocess.run(args, capture_output=True, **kwargs, check=False)
     if result.returncode:
         raise RuntimeError(f"{Path(args[0]).name} step failed (exit {result.returncode})")
     return result
@@ -314,10 +314,10 @@ def journey(root: Path, rstack: str, bregctl: str, breg: str, docker: str,
                            cwd=ROOT / "crates/registry-breg", env=environment, check=True)
     finally:
         subprocess.run([docker, "rm", "--force", name], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL)
+                       stderr=subprocess.DEVNULL, check=False)
         if run_id:
             subprocess.run([rstack, "--format", "json", "dev", "stop", run_id], env=environment,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

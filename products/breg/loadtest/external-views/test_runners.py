@@ -228,12 +228,12 @@ class CandidateFixtureTests(unittest.TestCase):
             output = root / "output"
             output.mkdir()
             for invalid in (valid[2], valid[3] + "&host=example.test"):
-                for name, url in zip(URL_FILES, [*valid[:3], invalid]):
+                for name, url in zip(URL_FILES, [*valid[:3], invalid], strict=True):
                     (root / name).write_text(url, encoding="ascii")
                 with self.assertRaises(JourneyError):
                     database_urls(root, output)
                 self.assertEqual(list(output.iterdir()), [])
-            for name, url in zip(URL_FILES, valid):
+            for name, url in zip(URL_FILES, valid, strict=True):
                 (root / name).write_text(url, encoding="ascii")
             self.assertEqual(database_urls(root, output), {"migration": "migrator", "runtime": "server"})
             self.assertEqual({path.name for path in output.iterdir()}, set(URL_FILES))

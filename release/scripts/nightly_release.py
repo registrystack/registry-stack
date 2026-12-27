@@ -228,7 +228,8 @@ def optional_api(path: str) -> dict | None:
     # Only an explicit 404 means absence. Authentication and service failures
     # must never look like permission to create or replace public state.
     result = subprocess.run(
-        ["gh", "api", "--include", path], text=True, capture_output=True
+        ["gh", "api", "--include", path], text=True, capture_output=True,
+        check=False,
     )
     if result.returncode:
         if re.search(r"^HTTP/\S+ 404\b", result.stdout, re.MULTILINE):
@@ -932,7 +933,8 @@ def publish(directory: Path, layouts: Path) -> None:
             )
         destination = f"ghcr.io/registrystack/{name}:{tag}"
         result = subprocess.run(
-            ["crane", "digest", destination], text=True, capture_output=True
+            ["crane", "digest", destination], text=True, capture_output=True,
+            check=False,
         )
         if result.returncode and not (
             "MANIFEST_UNKNOWN" in result.stderr or "NAME_UNKNOWN" in result.stderr

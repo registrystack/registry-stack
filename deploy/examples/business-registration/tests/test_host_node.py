@@ -54,7 +54,7 @@ class ReferenceHost(unittest.TestCase):
                 [NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
                 [NPM, "run", script],
             ):
-                result = subprocess.run(command, cwd=work, capture_output=True, text=True, env=env)
+                result = subprocess.run(command, cwd=work, capture_output=True, text=True, env=env, check=False)
                 self.assertEqual(
                     result.returncode, 0, f"{' '.join(command[1:])} failed:\n{result.stdout}\n{result.stderr}"
                 )
@@ -75,6 +75,7 @@ class RequiredRun(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "unittest", "test_host_node.ReferenceHost"],
             cwd=Path(__file__).parent, env=env, capture_output=True, text=True,
+            check=False,
         )
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("Node.js and npm are needed to test the reference host, and REFERENCE_CLIENT_PACKAGE is set",

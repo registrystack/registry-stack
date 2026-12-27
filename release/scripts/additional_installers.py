@@ -156,6 +156,7 @@ def smoke_numbered_installers(
                 env=environment,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if installed.returncode != 0:
                 raise SystemExit(
@@ -169,6 +170,7 @@ def smoke_numbered_installers(
                     env={},
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 if result.returncode != 0:
                     raise SystemExit(

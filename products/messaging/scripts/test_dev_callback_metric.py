@@ -51,6 +51,7 @@ class CallbackMetricWait(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
 
     def test_waits_when_delivered_precedes_the_applied_counter(self):

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// manual-test: Gap: no job runs this sign-in journey beside the service previews.
 
 // Run with RSTACK_BREG_BIN, RSTACK_BREGCTL_BIN and RSTACK_SESSION_BIN
 // pointing at source builds, Docker and the matching packed TypeScript client.

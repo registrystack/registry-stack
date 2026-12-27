@@ -153,6 +153,7 @@ def inspect(bins, service, files):
         capture_output=True,
         env=child_env(),
         timeout=45,
+        check=False,
     )
     if result.returncode:
         # A refusal is the text the product's own server would print, which can

@@ -256,7 +256,7 @@ def cleanup_coordinator(journey):
     result = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1"],
         input=f"DROP SCHEMA IF EXISTS {namespace} CASCADE; DROP ROLE IF EXISTS {role};\n".encode(),
         env=native.database_environment(os.environ["COORDINATOR_TEST_DATABASE_URL"], journey.env),
-        capture_output=True, timeout=15)
+        capture_output=True, timeout=15, check=False)
     native.private(journey.root / "coordinator-cleanup.log", result.stdout + result.stderr)
     assert result.returncode == 0, "owned Coordinator cleanup failed; inspect private cleanup log"
 

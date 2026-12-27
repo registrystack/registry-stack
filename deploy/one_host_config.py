@@ -189,7 +189,7 @@ def walk(lines):
 
 
 def matches(path, pattern):
-    return len(path) == len(pattern) and all(want in ("*", got) for got, want in zip(path, pattern))
+    return len(path) == len(pattern) and all(want in ("*", got) for got, want in zip(path, pattern, strict=True))
 
 
 def unquote(text):
@@ -348,7 +348,7 @@ def outputs(args):
 
 def run_session(session_bin, runtime, *arguments):
     command = [session_bin, "--runtime-config", str(runtime), *arguments]
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
         raise ConfigError(f"registry-session {' '.join(arguments[:2])} refused the generated configuration.")

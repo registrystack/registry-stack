@@ -2087,7 +2087,7 @@ def main() -> None:
     parser.add_argument("report", type=Path)
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     parser.add_argument("--subject", default="image")
-    parser.add_argument("--today", default=dt.date.today().isoformat())
+    parser.add_argument("--today", default=dt.datetime.now(dt.timezone.utc).date().isoformat())
     parser.add_argument(
         "--syft-report",
         type=Path,

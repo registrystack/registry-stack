@@ -399,7 +399,7 @@ def runtime_config(
     trusted_root_ca: Path | None,
 ) -> str:
     trust = (
-        f"  caBundleRef: secret:file/db-root-ca\n"
+        "  caBundleRef: secret:file/db-root-ca\n"
         if trusted_root_ca is not None
         else ""
     )

@@ -182,6 +182,7 @@ def casework_fixture(
                 [binaries / "caseworkctl", action, "--posture", posture, *args],
                 capture_output=True,
                 timeout=60,
+                check=False,
             )
             if result.returncode:
                 raise RuntimeError(

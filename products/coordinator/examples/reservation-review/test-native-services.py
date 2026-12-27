@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: Gap: no job builds BReg, Casework, Scheduling, Messaging and Coordinator for this example.
 """Native BReg, Casework, Scheduling, Messaging and Coordinator proof.
 
 The agreement outcome is a deterministic fixture. Product state, review,

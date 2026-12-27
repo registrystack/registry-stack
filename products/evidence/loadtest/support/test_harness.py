@@ -197,7 +197,7 @@ class EvidenceHarnessTests(unittest.TestCase):
         }.items():
             command.extend(["-e", f"{name}={value}"])
         command.append(str(LOADTEST / f"profiles/{profile}.js"))
-        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         safety = artifacts / "safety.json"
         evidence.assert_safe(

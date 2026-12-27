@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from collections import defaultdict
+from itertools import pairwise
 from pathlib import Path
 
 
@@ -35,7 +36,7 @@ def shortest_paths(
 
 def render(path: list[str], dev_edges: set[tuple[str, str]]) -> str:
     rendered = path[0]
-    for source, target in zip(path, path[1:]):
+    for source, target in pairwise(path):
         arrow = " -dev-> " if (source, target) in dev_edges else " -> "
         rendered += arrow + target
     return rendered
