@@ -10,7 +10,8 @@
         "render-document",
         "store-document",
         "grant-document-access",
-        "send-message"
+        "send-message",
+        "call-external"
       ],
       "type": "string"
     },
@@ -1515,6 +1516,9 @@
         },
         "exclusiveKey": {
           "type": "string"
+        },
+        "http": {
+          "$ref": "#/$defs/HttpRead"
         },
         "initiator": {
           "$ref": "#/$defs/Origin"

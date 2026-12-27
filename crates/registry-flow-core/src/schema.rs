@@ -256,10 +256,12 @@ fn document<T: JsonSchema>(
         v["$defs"]["Operation"]["properties"]["http"] =
             json!(generator.subschema_for::<crate::external::HttpRead>());
     }
-    v["$defs"]
-        .as_object_mut()
-        .unwrap()
-        .extend(generator.take_definitions(false));
+    // Authoring embeds the provider types too. Their generated defaults
+    // must not replace the version-specific members already added above.
+    let definitions = v["$defs"].as_object_mut().unwrap();
+    for (key, definition) in generator.take_definitions(false) {
+        definitions.entry(key).or_insert(definition);
+    }
     normalize(&mut v, "", version);
     if name == "report" {
         v["properties"]["status"] = json!({"type":"string","enum":["complete","domain-refusal","usage-error","operational-failure"]});
