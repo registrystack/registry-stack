@@ -108,6 +108,88 @@ fn original_caller_contact_and_effect_are_part_of_the_binding() {
     assert_ne!(office.digest(&sub).unwrap(), office.digest(&other).unwrap());
 }
 
+fn certificate_acceptance(
+    office: &Office,
+    submission: &registry_review_protocol::ReviewCreateRequest,
+) -> ReviewAcceptance {
+    let now = chrono::Utc::now();
+    ReviewAcceptance {
+        accepted: registry_review_protocol::ReviewRequestAccepted {
+            request_id: Uuid::new_v4(),
+            policy: office.policy.clone(),
+            submission_digest: office.digest(submission).unwrap(),
+            subject: submission.subject.clone(),
+        },
+        created_at: now,
+        due_at: None,
+        recovery_deadline: now + TimeDelta::days(1),
+        available_until: None,
+    }
+}
+
+#[tokio::test]
+async fn lost_certificate_creation_reads_the_original_untimed_acceptance() {
+    use registry_platform_httputil::PeerPolicy;
+    use std::io::{BufRead, BufReader, Write};
+
+    let r = request();
+    let office = office();
+    let submission = office
+        .submission(&r, &Admission::read(&r).unwrap(), &r.operation_key)
+        .unwrap();
+    let receipt = certificate_acceptance(&office, &submission);
+    let response = serde_json::to_string(&receipt).unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(&peer).lines().map(|line| line.unwrap());
+        assert_eq!(
+            lines.next().unwrap(),
+            "GET /v1/review-submissions/acceptance?accessProfile=certificate-worker HTTP/1.1"
+        );
+        let mut key = None;
+        let mut digest = None;
+        for line in lines.take_while(|line| !line.is_empty()) {
+            let (name, value) = line.split_once(':').unwrap();
+            match name.to_ascii_lowercase().as_str() {
+                "idempotency-key" => key = Some(value.trim().to_owned()),
+                "registry-review-submission-digest" => digest = Some(value.trim().to_owned()),
+                "content-length" => assert_eq!(value.trim(), "0"),
+                "transfer-encoding" => panic!("lookup must not carry a body"),
+                _ => {}
+            }
+        }
+        write!(
+            peer,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+            Traceparent: 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\r\n\
+            Registry-Review-Producer: flow\r\nContent-Length: {}\r\n\r\n{response}",
+            response.len()
+        )
+        .unwrap();
+        (key, digest)
+    });
+    let client = CaseworkClient::new(CaseworkClientConfig::new(
+        endpoint.parse().unwrap(),
+        PeerPolicy::AcceptDevelopmentPeer,
+    ))
+    .unwrap();
+    let token = BearerToken::new("fixture").unwrap();
+    let original = office
+        .lookup(&client, &token, &r.operation_key, &submission)
+        .await
+        .unwrap()
+        .unwrap();
+    let (key, digest) = server.join().unwrap();
+    assert_eq!(key, Some(r.operation_key));
+    assert_eq!(
+        digest.as_deref(),
+        Some(receipt.accepted.submission_digest.as_str())
+    );
+    assert!(receipt == original);
+}
+
 #[test]
 fn terminal_decision_is_bound_to_the_exact_untimed_receipt() {
     let r = request();
@@ -115,20 +197,9 @@ fn terminal_decision_is_bound_to_the_exact_untimed_receipt() {
     let submission = office
         .submission(&r, &Admission::read(&r).unwrap(), &r.operation_key)
         .unwrap();
-    let digest = office.digest(&submission).unwrap();
-    let now = chrono::Utc::now();
-    let receipt = ReviewAcceptance {
-        accepted: registry_review_protocol::ReviewRequestAccepted {
-            request_id: Uuid::new_v4(),
-            policy: office.policy.clone(),
-            submission_digest: digest.clone(),
-            subject: submission.subject.clone(),
-        },
-        created_at: now,
-        due_at: None,
-        recovery_deadline: now + TimeDelta::days(1),
-        available_until: None,
-    };
+    let receipt = certificate_acceptance(&office, &submission);
+    let now = receipt.created_at;
+    let digest = receipt.accepted.submission_digest.clone();
     let mut result = ReviewResult {
         request_id: receipt.accepted.request_id,
         result_id: Uuid::new_v4(),
@@ -315,20 +386,9 @@ async fn refusal_is_the_only_allowed_message_and_cannot_enable_rendering() {
         .office
         .submission(&r, &Admission::read(&r).unwrap(), &r.operation_key)
         .unwrap();
-    let now = chrono::Utc::now();
-    let request_id = Uuid::new_v4();
-    let receipt = ReviewAcceptance {
-        accepted: registry_review_protocol::ReviewRequestAccepted {
-            request_id,
-            policy: owner.office.policy.clone(),
-            submission_digest: owner.office.digest(&sub).unwrap(),
-            subject: sub.subject,
-        },
-        created_at: now,
-        due_at: None,
-        recovery_deadline: now + TimeDelta::days(1),
-        available_until: None,
-    };
+    let receipt = certificate_acceptance(&owner.office, &sub);
+    let now = receipt.created_at;
+    let request_id = receipt.accepted.request_id;
     let accepted = Acceptance {
         binding: json!({"trace":trace,"receipt":receipt}),
         created_at: now,
