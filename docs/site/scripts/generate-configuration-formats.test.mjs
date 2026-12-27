@@ -131,17 +131,20 @@ test('lists experimental Registry Flow files for operators and authors without g
     ['flow/provider', 'authored', 'experimental'],
     ['flow/provider@v1alpha2', 'authored', 'experimental'],
     ['flow/mapping', 'authored', 'experimental'],
+    ['flow/mapping@v1alpha2', 'authored', 'experimental'],
     ['flow/example', 'authored', 'experimental'],
     ['flow/example@v1alpha2', 'authored', 'experimental'],
   ]);
-  for (const name of ['project', 'provider', 'example']) {
+  for (const name of ['project', 'provider', 'mapping', 'example']) {
     const first = flow.formats.find(({ id }) => id === `flow/${name}`);
     const next = flow.formats.find(({ id }) => id === `flow/${name}@v1alpha2`);
     assert.equal(first.apiVersion, `id.registrystack.org/formats/flow/${name}/v1alpha1`);
     assert.equal(next.apiVersion, `id.registrystack.org/formats/flow/${name}/v1alpha2`);
     assert.equal(next.kind, first.kind);
     assert.deepEqual(next.files, first.files);
-    assert.equal(next.check, 'flow check <project>');
+    assert.equal(next.check, name === 'mapping'
+      ? 'flow export <file> --owner-report <report> --output <output>'
+      : 'flow check <project>');
     for (const profile of [first, next]) {
       const schema = JSON.parse(await readFile(new URL(profile.schemaPath, repoRoot), 'utf8'));
       assert.equal(profile.schemaId, schema.$id);

@@ -3125,6 +3125,33 @@ formats:
     syntax: json
     audience: authored
     stability: experimental
+    additionalVersions:
+      - current:
+          apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
+          kind: FlowMapping
+          checkedBy:
+            file: crates/registry-flow-core/src/native.rs
+            symbol: MAPPING_V2_FORMAT
+        target:
+          apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
+          kind: FlowMapping
+        schema:
+          path: products/flow/generated/authoring/mapping.v1alpha2.schema.json
+          id: https://id.registrystack.org/schemas/flow/mapping/mapping.v1alpha2.schema.json
+          origin: generated
+          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+          driftCheck: crates/registry-flow-core/tests/schema.rs
+        reader:
+          crate: registry-flow-core
+          file: crates/registry-flow-core/src/export.rs
+          function: read_mapping
+          type: FlowMapping
+        example: products/flow/mappings/renewal/casework.v1alpha2.json
+        conformance:
+          requiredText: /provider
+          optionalText: none
+          integer: /operations/review/0/contract/recovery/reconciliationIntervalSeconds
+          boolean: none
     current:
       apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha1
       kind: FlowMapping
@@ -3142,8 +3169,8 @@ formats:
       driftCheck: crates/registry-flow-core/tests/schema.rs
     reader:
       crate: registry-flow-core
-      file: crates/registry-flow-core/src/native.rs
-      function: decode
+      file: crates/registry-flow-core/src/export.rs
+      function: read_mapping
       type: FlowMapping
     check: flow export {file} --owner-report {report} --output {output}
     example: products/flow/mappings/enquiry/casework.json
