@@ -89,6 +89,36 @@ pub fn snapshot(
     project(site, roles, revision, &exports)
 }
 
+// approved_providers remains authoritative. On a denial identify the
+// affected operator key without including the denied profile or role.
+fn denied_field(site: &Installation, roles: &ServiceRoles) -> String {
+    for (alias, provider) in &site.providers {
+        let product = provider
+            .provider
+            .split_once('.')
+            .map(|p| p.0)
+            .unwrap_or_default();
+        for (name, grant) in &provider.operations {
+            let path = format!("/providers/{alias}/operations/{name}");
+            let Ok(assignment) = assign_roles(roles, &[grant.role.to_string()]) else {
+                return format!("{path}/role");
+            };
+            if assignment.actor_kind != ActorKind::Service {
+                return format!("{path}/role");
+            }
+            if !assignment
+                .profiles
+                .get(product)
+                .or_else(|| assignment.profiles.get(alias.as_str()))
+                .is_some_and(|profiles| profiles.contains(grant.profile.as_str()))
+            {
+                return format!("{path}/profile");
+            }
+        }
+    }
+    "/providers".into()
+}
+
 fn project(
     site: &Installation,
     roles: &ServiceRoles,
@@ -97,11 +127,11 @@ fn project(
 ) -> Export<Target> {
     site.approved_providers(roles).map_err(|error| {
         let path = if error == Error::Denied {
-            "/providers/operations/profile"
+            denied_field(site, roles)
         } else {
-            "/providers"
+            "/providers".into()
         };
-        failure(error, path)
+        failure(error, &path)
     })?;
     if site.work_limits.is_some() && site.capability_version.is_none() {
         return Err(failure(Error::Incompatible, "/workLimits"));

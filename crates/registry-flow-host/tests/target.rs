@@ -373,7 +373,10 @@ fn export_refusals_identify_the_operator_setting_without_disclosing_its_value() 
     f.site["providers"]["register"]["operations"]["read"]["profile"] = json!("forbidden");
     let err = f.export().unwrap_err();
     assert_eq!(err.error, Error::Denied);
-    assert!(err.diagnostic.path.ends_with("/profile"));
+    assert_eq!(
+        err.diagnostic.path,
+        "/providers/register/operations/read/profile"
+    );
     assert!(!format!("{err:?}").contains("forbidden"));
     let mut f = renewal();
     f.site["providers"]["register"]["expectedDigest"] = json!(sha256_uri(b"stale"));
@@ -412,4 +415,46 @@ fn output_is_new_complete_private_and_never_replaced() {
         assert_eq!(fs::read(&path).unwrap(), initial);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+// The package is valid for offline simulation, but this reviewed handler
+// cannot choose a single receipt when two reads precede the write.
+#[test]
+fn rereading_on_the_approved_path_is_not_a_supported_sequence() {
+    let mut fixture = permit();
+    let mut files = fixture.project.sources().clone();
+    let key = "processes/issue.bpmn";
+    let xml = String::from_utf8(files.remove(key).unwrap()).unwrap();
+    let read = xml[xml.find("<serviceTask").unwrap()..xml.find("<businessRuleTask").unwrap()]
+        .replace("id=\"read\"", "id=\"again\"")
+        .replace("id=\"submitted\"", "id=\"fresh\"");
+    let xml = xml.replace("targetRef=\"issue\"", "targetRef=\"again\"").replace("</process>", &format!(r#"
+        {read}
+        <sequenceFlow id="check" sourceRef="again" targetRef="fresh"/>
+        <sequenceFlow id="still_current" sourceRef="fresh" targetRef="issue">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "current"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="late_change" sourceRef="fresh" targetRef="replaced">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "superseded"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="late_withdrawal" sourceRef="fresh" targetRef="withdrawals">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "withdrawn"</conditionExpression>
+        </sequenceFlow>
+      </process>"#));
+    files.insert(key.into(), xml.into_bytes());
+    let example = files.get_mut("examples/approved.json").unwrap();
+    let mut content: Value = serde_json::from_slice(example).unwrap();
+    content["responses"]["again"] = content["responses"]["read"].clone();
+    let calls = content["expect"]["calls"].as_array_mut().unwrap();
+    let mut repeated = calls[0].clone();
+    repeated["step"] = json!("again");
+    calls.insert(2, repeated);
+    *example = serde_json::to_vec(&content).unwrap();
+    fixture.project = load_sources(files).unwrap();
+    let report = fixture.check();
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.requirement == Requirement::Sequence && f.step.as_deref() == Some("issue")));
+    assert_eq!(fixture.install(), Err(Error::Incompatible));
 }
