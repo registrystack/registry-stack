@@ -306,6 +306,13 @@ impl Runtime {
             "interpreterVersion":self.plan.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
             "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
         let plan = self.plan.checked();
+        if let Some(c) = &plan.composition {
+            report["requirements"] = json!(c.requirements);
+            report["definitions"] = json!(c.definitions);
+            report["effectiveLimits"] = json!(registry_flow_core::Bounds::LIMITS);
+            report["maximumDemand"] = json!(c.bounds);
+            report["runDeadlineDays"] = json!(c.deadlines_days);
+        }
         if plan.capability_version.is_some() {
             report["capabilityVersion"] = json!(2);
             let mut routes = json!({});

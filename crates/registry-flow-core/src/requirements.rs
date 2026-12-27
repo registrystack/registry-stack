@@ -12,6 +12,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Requirements {
     pub features: BTreeSet<String>,

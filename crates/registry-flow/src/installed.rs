@@ -29,6 +29,8 @@ pub struct Deployment {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Artifact {
+    #[serde(default)]
+    limits: Option<Value>,
     deployment: Deployment,
     sources: BTreeMap<String, String>,
 }
@@ -130,8 +132,17 @@ impl InstalledPlan {
             .into_iter()
             .map(|(name, source)| (name, source.into_bytes()))
             .collect();
-        let project = core::load_sources(files).map_err(incompatible_project)?;
-        if project.digest().map_err(incompatible_project)? != package.package_digest
+        let project = core::load_sources(files).map_err(|_| Error::Incompatible)?;
+        if archive.limits
+            != project
+                .plan
+                .composition
+                .as_ref()
+                .map(|_| json!(core::Bounds::LIMITS))
+        {
+            return Err(Error::Incompatible);
+        }
+        if project.digest().map_err(|_| Error::Incompatible)? != package.package_digest
             || !project.test().diagnostics.is_empty()
         {
             return Err(Error::Incompatible);
@@ -264,8 +275,11 @@ impl InstalledPlan {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let bytes = canonicalize_json(&json!({"deployment":deployment,"sources":sources}))
-            .map_err(Error::invalid_canonical_input)?;
+        let mut archive = json!({"deployment":deployment,"sources":sources});
+        if plan.composition.is_some() {
+            archive["limits"] = json!(core::Bounds::LIMITS);
+        }
+        let bytes = canonicalize_json(&archive).map_err(|_| Error::Invalid)?;
         Ok(Self {
             exclusive,
             package: Package {
