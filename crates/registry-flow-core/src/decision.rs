@@ -115,6 +115,14 @@ fn entry<'a, 'b>(n: Node<'a, 'b>, attrs: &[&str]) -> Checked<&'a str> {
 }
 
 pub(crate) fn read(file: &str, text: &str) -> Checked<Decision> {
+    read_table(file, text, false)
+}
+
+pub(crate) fn read_v2(file: &str, text: &str) -> Checked<Decision> {
+    read_table(file, text, true)
+}
+
+fn read_table(file: &str, text: &str, default_unique: bool) -> Checked<Decision> {
     let doc = parse(text)?;
     let root = doc.root_element();
     if !root.has_tag_name((DMN, "definitions")) {
@@ -130,8 +138,12 @@ pub(crate) fn read(file: &str, text: &str) -> Checked<Decision> {
     shape(node, &["id", "name"], &["decisionTable"])?;
     let table = one(node, "decisionTable")?;
     shape(table, &["id", "hitPolicy"], &["input", "output", "rule"])?;
-    if attr(table, "hitPolicy")? != "UNIQUE" {
-        return Err(reject(table));
+    // DMN 1.3 defaults to UNIQUE. Modelers omit the attribute when saving
+    // this policy. An empty attribute still names an unsupported policy.
+    match table.attribute("hitPolicy") {
+        Some("UNIQUE") => {}
+        None if default_unique => {}
+        _ => return Err(reject(table)),
     }
     let mut columns = Vec::new();
     let mut inputs = Index::new();

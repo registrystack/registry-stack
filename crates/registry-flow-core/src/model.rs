@@ -453,6 +453,14 @@ pub struct Step {
     pub inputs: Index<Mapping>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub sources: Index<String>,
+    /// Named private source on the producer identified by `sources[role]`.
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub source_names: Index<String>,
+    /// A standalone wait has no owner task or interrupting boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub wait: Option<Wait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local: Option<crate::local::Local>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
@@ -481,6 +489,10 @@ impl Step {
         self.inputs
             .values()
             .filter_map(Mapping::source)
+            .chain(match &self.wait {
+                Some(Wait::Field(path)) => Some(path.as_str()),
+                _ => None,
+            })
             .chain(self.initiator.as_deref())
             .chain(self.evidence_sources.iter().map(String::as_str))
     }
@@ -551,6 +563,22 @@ pub enum Kind {
     Merge,
     End,
     Timer,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Callable,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Call,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Wait,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Wait {
+    #[serde(rename = "delaySeconds")]
+    Delay(#[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))] u64),
+    Instant(String),
+    Field(String),
 }
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

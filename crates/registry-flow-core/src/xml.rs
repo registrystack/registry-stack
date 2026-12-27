@@ -2,10 +2,14 @@
 use crate::{
     fields::{field_name, local, qualified},
     problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
+    Wait,
 };
 use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeSet;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+mod presentation;
 
 const BPMN: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 const EXT: &str = "urn:registry:flow:1";
@@ -15,6 +19,13 @@ const DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
 const DRAW: &str = "http://www.omg.org/spec/DD/20100524/DI";
 const DC: &str = "http://www.omg.org/spec/DD/20100524/DC";
 pub(crate) const DMN: &str = "https://www.omg.org/spec/DMN/20191111/MODEL/";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Legacy,
+    Entry,
+    Procedure,
+}
 
 pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
     let bad = || {
@@ -124,10 +135,28 @@ pub(crate) fn one<'a, 'b>(n: Node<'a, 'b>, name: &str) -> Checked<Node<'a, 'b>> 
 /// Validate both the placement and namespace of every child. Prefixes have no
 /// significance, including a prefix that looks like a supported extension.
 pub(crate) fn shape(n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checked<()> {
+    check_shape(n, attrs, allowed, false)
+}
+
+impl Profile {
+    fn shape(self, n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checked<()> {
+        check_shape(n, attrs, allowed, self != Self::Legacy)
+    }
+}
+
+fn check_shape(
+    n: Node<'_, '_>,
+    attrs: &[&str],
+    allowed: &[&str],
+    documentation: bool,
+) -> Checked<()> {
     for a in n.attributes() {
         if a.namespace() == Some(XSI)
             && a.name() == "type"
-            && matches!(n.tag_name().name(), "conditionExpression" | "timeDuration")
+            && matches!(
+                n.tag_name().name(),
+                "conditionExpression" | "timeDuration" | "timeDate"
+            )
         {
             continue;
         }
@@ -140,6 +169,10 @@ pub(crate) fn shape(n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checke
             return Err(reject(n));
         }
         if !c.is_element() {
+            continue;
+        }
+        if documentation && c.has_tag_name((BPMN, "documentation")) {
+            presentation::text(c, &["id", "textFormat"])?;
             continue;
         }
         let ns = if n.tag_name().name() == "extensionElements" {
@@ -217,7 +250,77 @@ fn duration(n: Node<'_, '_>, timer: &str) -> Checked<u64> {
     })
 }
 
-fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
+fn timer_expression(value: Node<'_, '_>) -> Checked<()> {
+    shape(value, &[], &["#text"])?;
+    if value.attribute((XSI, "type")).is_some() && !formal_expression(value) {
+        return Err(reject(value));
+    }
+    Ok(())
+}
+
+fn wait(n: Node<'_, '_>, step: &str, profile: Profile) -> Checked<Wait> {
+    let timer = one(n, "timerEventDefinition")?;
+    profile.shape(timer, &["id"], &["timeDuration", "timeDate"])?;
+    let mut choices = children(timer).filter(|c| !c.has_tag_name((BPMN, "documentation")));
+    let (Some(value), None) = (choices.next(), choices.next()) else {
+        return Err(problem(
+            "wait.definition",
+            step,
+            "A standalone timer needs one time value.",
+            "Choose exactly one timeDuration or timeDate.",
+        )
+        .position(timer.document().text_pos_at(timer.range().start)));
+    };
+    timer_expression(value)?;
+    if value.has_tag_name((BPMN, "timeDuration")) {
+        return duration(value, step).map(Wait::Delay);
+    }
+    let date = content(value)?;
+    // The time crate permits any single byte between the date and time.
+    if matches!(date.as_bytes().get(10), Some(b'T' | b't'))
+        && OffsetDateTime::parse(date, &Rfc3339).is_ok()
+    {
+        Ok(Wait::Instant(date.into()))
+    } else if field_path(date) {
+        Ok(Wait::Field(date.into()))
+    } else {
+        Err(problem(
+            "wait.instant",
+            step,
+            "The timer date must be an instant or an instant field.",
+            "Use an RFC 3339 timestamp with an offset or a single step.field path.",
+        )
+        .position(value.document().text_pos_at(value.range().start)))
+    }
+}
+
+fn gateway_kind(n: Node<'_, '_>, step: &Step) -> Checked<Kind> {
+    let invalid = || {
+        problem(
+            "gateway.direction",
+            &step.id,
+            "The exclusive gateway direction is ambiguous or conflicts with its sequence flows.",
+            "Use one input and multiple outputs for a split, or the reverse for a merge. Correct or omit gatewayDirection.",
+        )
+        .position(n.document().text_pos_at(n.range().start))
+    };
+    let (kind, direction) = match (step.incoming.len(), step.outgoing.len()) {
+        (1, 2..) => (Kind::Split, "Diverging"),
+        (2.., 1) if step.default.is_none() => (Kind::Merge, "Converging"),
+        _ => return Err(invalid()),
+    };
+    match n.attribute("gatewayDirection") {
+        None | Some("Unspecified") => Ok(kind),
+        Some(explicit) if explicit == direction => Ok(kind),
+        _ => Err(invalid()),
+    }
+}
+
+fn layout(
+    diagram: Node<'_, '_>,
+    p: &Process,
+    metadata: &presentation::Metadata<'_>,
+) -> Checked<()> {
     // All diagram references must describe the very same graph. In particular,
     // a visible edge must never connect different tasks than the actual route.
     let plane = one(diagram, "BPMNPlane")?;
@@ -225,7 +328,9 @@ fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
     let mut drawn = BTreeSet::new();
     for shape in children(plane).filter(|n| n.has_tag_name((DI, "BPMNShape"))) {
         let target = attr(shape, "bpmnElement")?;
-        if !p.steps.contains_key(target) || !drawn.insert(target) {
+        if !(p.steps.contains_key(target) || metadata.shapes.contains(target))
+            || !drawn.insert(target)
+        {
             return Err(reject(shape));
         }
         shapes.insert(attr(shape, "id")?.to_owned(), target);
@@ -251,7 +356,12 @@ fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
             }
             (Some(DI), "BPMNEdge", "BPMNPlane") => {
                 let target = attr(n, "bpmnElement")?;
-                let edge = p.routes.get(target).ok_or_else(|| reject(n))?;
+                let (from, to) = p
+                    .routes
+                    .get(target)
+                    .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+                    .or_else(|| metadata.links.get(target).copied())
+                    .ok_or_else(|| reject(n))?;
                 if !drawn.insert(target)
                     || children(n)
                         .filter(|c| c.has_tag_name((DRAW, "waypoint")))
@@ -260,12 +370,9 @@ fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
                 {
                     return Err(reject(n));
                 }
-                for (key, endpoint) in [
-                    ("sourceElement", &edge.source),
-                    ("targetElement", &edge.target),
-                ] {
+                for (key, endpoint) in [("sourceElement", from), ("targetElement", to)] {
                     if n.attribute(key)
-                        .is_some_and(|id| shapes.get(id).copied() != Some(endpoint.as_str()))
+                        .is_some_and(|id| shapes.get(id).copied() != Some(endpoint))
                     {
                         return Err(reject(n));
                     }
@@ -320,17 +427,16 @@ fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
     Ok(())
 }
 
+fn field_path(path: &str) -> bool {
+    path.split_once('.')
+        .is_some_and(|(s, f)| local(s) && field_name(f))
+}
+
 pub(crate) fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     shape(n, &["name", "from", "value"], &[])?;
     let name = attr(n, "name")?;
     let map = match (n.attribute("from"), n.attribute("value")) {
-        (Some(from), None)
-            if from
-                .split_once('.')
-                .is_some_and(|(s, f)| local(s) && field_name(f)) =>
-        {
-            Mapping::From(from.into())
-        }
+        (Some(from), None) if field_path(from) => Mapping::From(from.into()),
         (None, Some(value)) if value.len() <= 4096 => Mapping::Value(value.into()),
         _ => return Err(reject(n)),
     };
@@ -340,13 +446,18 @@ pub(crate) fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     Ok(())
 }
 
-fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
+fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> {
     let ext = one(n, "extensionElements")?;
     if step.kind == Kind::Local {
         return crate::local::parse(ext, step);
     }
-    if step.kind == Kind::End {
-        shape(ext, &[], &["output"])?;
+    if matches!(step.kind, Kind::End | Kind::Call) {
+        let port = if step.kind == Kind::Call {
+            "input"
+        } else {
+            "output"
+        };
+        shape(ext, &[], &[port])?;
         for child in children(ext) {
             mapping(child, step)?;
         }
@@ -392,7 +503,11 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     }
     for input in children(op) {
         if input.tag_name().name() == "source" {
-            shape(input, &["role", "step"], &[])?;
+            if profile == Profile::Legacy {
+                shape(input, &["role", "step"], &[])?;
+            } else {
+                shape(input, &["role", "step", "source"], &[])?;
+            }
             let role = attr(input, "role")?;
             let producer = attr(input, "step")?;
             if !local(role)
@@ -401,6 +516,12 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
             {
                 return Err(reject(input));
             }
+            if let Some(source) = input.attribute("source") {
+                if !local(source) {
+                    return Err(reject(input));
+                }
+                step.source_names.insert(role.into(), source.into());
+            }
         } else {
             mapping(input, step)?;
         }
@@ -408,8 +529,8 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     Ok(())
 }
 
-fn route(n: Node<'_, '_>, language: Option<&str>) -> Checked<Route> {
-    shape(
+fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<Route> {
+    profile.shape(
         n,
         &["id", "name", "sourceRef", "targetRef"],
         &["conditionExpression"],
@@ -421,7 +542,7 @@ fn route(n: Node<'_, '_>, language: Option<&str>) -> Checked<Route> {
         target: attr(n, "targetRef")?.into(),
         condition: None,
     };
-    if children(n).next().is_some() {
+    if children(n).any(|c| c.has_tag_name((BPMN, "conditionExpression"))) {
         let c = one(n, "conditionExpression")?;
         shape(c, &["language"], &["#text"])?;
         if !formal_expression(c)
@@ -438,10 +559,7 @@ fn route(n: Node<'_, '_>, language: Option<&str>) -> Checked<Route> {
             .and_then(|s| s.strip_suffix('"'))
             .filter(|s| local(s))
             .ok_or_else(|| reject(c))?;
-        if !field
-            .split_once('.')
-            .is_some_and(|(s, f)| local(s) && field_name(f))
-        {
+        if !field_path(field) {
             return Err(reject(c));
         }
         edge.condition = Some(Condition {
@@ -453,12 +571,25 @@ fn route(n: Node<'_, '_>, language: Option<&str>) -> Checked<Route> {
 }
 
 pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
+    read_process(text, decl, Profile::Legacy)
+}
+
+pub(crate) fn process_v2(text: &str, decl: &ProcessFile, callable: bool) -> Checked<Process> {
+    let profile = if callable {
+        Profile::Procedure
+    } else {
+        Profile::Entry
+    };
+    read_process(text, decl, profile)
+}
+
+fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Process> {
     let doc = parse(text)?;
     let root = doc.root_element();
     if !root.has_tag_name((BPMN, "definitions")) {
         return Err(reject(root));
     }
-    shape(
+    profile.shape(
         root,
         &[
             "id",
@@ -473,21 +604,27 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
     attr(root, "targetNamespace")?;
     let lang = root.attribute("expressionLanguage");
     let body = one(root, "process")?;
-    shape(
-        body,
-        &["id", "name", "isExecutable"],
-        &[
-            "startEvent",
-            "serviceTask",
-            "task",
-            "businessRuleTask",
-            "userTask",
-            "exclusiveGateway",
-            "boundaryEvent",
-            "endEvent",
-            "sequenceFlow",
-        ],
-    )?;
+    let mut elements = vec![
+        "startEvent",
+        "serviceTask",
+        "task",
+        "businessRuleTask",
+        "userTask",
+        "exclusiveGateway",
+        "boundaryEvent",
+        "endEvent",
+        "sequenceFlow",
+    ];
+    if profile != Profile::Legacy {
+        elements.extend([
+            "callActivity",
+            "intermediateCatchEvent",
+            "laneSet",
+            "textAnnotation",
+            "association",
+        ]);
+    }
+    profile.shape(body, &["id", "name", "isExecutable"], &elements)?;
     if attr(body, "isExecutable")? != "true" {
         return Err(reject(body));
     }
@@ -503,45 +640,65 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
     };
     let mut message = None;
     let mut listed = Vec::new();
+    let mut gateways = Vec::new();
     for n in children(body) {
         let kind = match n.tag_name().name() {
+            "documentation" | "laneSet" | "textAnnotation" | "association" => continue,
             "sequenceFlow" => {
-                let e = route(n, lang)?;
+                let e = route(n, lang, profile)?;
                 p.routes.insert(e.id.clone(), e);
                 continue;
             }
             "startEvent" => {
-                shape(
-                    n,
-                    &["id", "name"],
-                    &["messageEventDefinition", "extensionElements", "outgoing"],
-                )?;
                 if !p.start.is_empty() {
                     return Err(reject(n));
                 }
                 p.start = id(n)?;
-                if children(n).any(|c| c.tag_name().name() == "messageEventDefinition") {
-                    let m = one(n, "messageEventDefinition")?;
-                    shape(m, &["id", "messageRef"], &[])?;
-                    message = Some(attr(m, "messageRef")?);
-                    Kind::Event
+                if profile == Profile::Procedure {
+                    profile.shape(n, &["id", "name"], &["outgoing"])?;
+                    Kind::Callable
                 } else {
-                    Kind::Request
+                    profile.shape(
+                        n,
+                        &["id", "name"],
+                        &["messageEventDefinition", "extensionElements", "outgoing"],
+                    )?;
+                    if children(n).any(|c| c.tag_name().name() == "messageEventDefinition") {
+                        let m = one(n, "messageEventDefinition")?;
+                        profile.shape(m, &["id", "messageRef"], &[])?;
+                        message = Some(attr(m, "messageRef")?);
+                        Kind::Event
+                    } else {
+                        Kind::Request
+                    }
                 }
             }
+            "callActivity" => {
+                profile.shape(
+                    n,
+                    &["id", "name", "calledElement"],
+                    &["extensionElements", "incoming", "outgoing"],
+                )?;
+                Kind::Call
+            }
+            "intermediateCatchEvent" => {
+                profile.shape(
+                    n,
+                    &["id", "name"],
+                    &["timerEventDefinition", "incoming", "outgoing"],
+                )?;
+                Kind::Wait
+            }
             "boundaryEvent" => {
-                shape(
+                profile.shape(
                     n,
                     &["id", "name", "attachedToRef", "cancelActivity"],
                     &["timerEventDefinition", "outgoing"],
                 )?;
                 let timer = one(n, "timerEventDefinition")?;
-                shape(timer, &["id"], &["timeDuration"])?;
+                profile.shape(timer, &["id"], &["timeDuration"])?;
                 let elapsed = one(timer, "timeDuration")?;
-                shape(elapsed, &[], &["#text"])?;
-                if elapsed.attribute((XSI, "type")).is_some() && !formal_expression(elapsed) {
-                    return Err(reject(elapsed));
-                }
+                timer_expression(elapsed)?;
                 let limit = Timer {
                     id: id(n)?,
                     seconds: duration(elapsed, &id(n)?)?,
@@ -556,19 +713,26 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
                 Kind::Timer
             }
             "exclusiveGateway" => {
-                shape(
+                profile.shape(
                     n,
                     &["id", "name", "gatewayDirection", "default"],
                     &["incoming", "outgoing"],
                 )?;
-                match attr(n, "gatewayDirection")? {
-                    "Diverging" => Kind::Split,
-                    "Converging" if !n.has_attribute("default") => Kind::Merge,
-                    _ => return Err(reject(n)),
+                if profile != Profile::Legacy {
+                    // Resolve after linking all sequence flows. A modeler may
+                    // omit both direction and the redundant incoming/outgoing.
+                    gateways.push(n);
+                    Kind::Split
+                } else {
+                    match attr(n, "gatewayDirection")? {
+                        "Diverging" => Kind::Split,
+                        "Converging" if !n.has_attribute("default") => Kind::Merge,
+                        _ => return Err(reject(n)),
+                    }
                 }
             }
             name => {
-                shape(
+                profile.shape(
                     n,
                     &["id", "name"],
                     &["extensionElements", "incoming", "outgoing"],
@@ -597,16 +761,38 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
             eligible_inputs: Index::new(),
             evidence_sources: Vec::new(),
             sources: Index::new(),
+            source_names: Index::new(),
+            wait: None,
             roles: Index::new(),
             local: None,
             local_outputs: Index::new(),
             exit_codes: Index::new(),
         };
-        if !matches!(kind, Kind::Merge | Kind::Split | Kind::Timer)
-            && (kind != Kind::End
-                || children(n).any(|c| c.tag_name().name() == "extensionElements"))
+        if kind == Kind::Wait {
+            step.wait = Some(wait(n, &step.id, profile)?);
+        }
+        if kind == Kind::Call {
+            step.reference = n
+                .attribute("calledElement")
+                .filter(|v| local(v))
+                .ok_or_else(|| {
+                    problem(
+                        "call.target",
+                        &step.id,
+                        "The call must name one local procedure.",
+                        "Set calledElement to the exact procedure identifier in this project.",
+                    )
+                    .position(n.document().text_pos_at(n.range().start))
+                })?
+                .into();
+        }
+        if !matches!(
+            kind,
+            Kind::Merge | Kind::Split | Kind::Timer | Kind::Callable | Kind::Wait
+        ) && (!matches!(kind, Kind::End | Kind::Call)
+            || children(n).any(|c| c.tag_name().name() == "extensionElements"))
         {
-            extension(n, &mut step)?
+            extension(n, &mut step, profile)?
         }
         for direction in ["incoming", "outgoing"] {
             let ids = children(n)
@@ -632,7 +818,7 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
         return Err(reject(root));
     }
     for n in messages {
-        shape(n, &["id", "name"], &[])?;
+        profile.shape(n, &["id", "name"], &[])?;
         if Some(attr(n, "id")?) != message {
             return Err(reject(n));
         }
@@ -659,8 +845,19 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
             return Err(reject(body));
         }
     }
+    for gateway in gateways {
+        let step = p
+            .steps
+            .get_mut(attr(gateway, "id")?)
+            .ok_or_else(|| reject(gateway))?;
+        step.kind = gateway_kind(gateway, step)?;
+    }
+    let metadata = presentation::Metadata::read(body, &p, profile)?;
     for di in children(root).filter(|n| n.has_tag_name((DI, "BPMNDiagram"))) {
-        layout(di, &p)?
+        layout(di, &p, &metadata)?
     }
     Ok(p)
 }
+
+#[cfg(test)]
+mod authoring;

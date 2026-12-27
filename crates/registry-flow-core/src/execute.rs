@@ -234,6 +234,7 @@ impl Plan {
                         None
                     }
                     Kind::Merge | Kind::Timer => None,
+                    Kind::Callable | Kind::Call | Kind::Wait => return Err(invalid(current)),
                     Kind::End => {
                         result.output = json!(project(step, &observed, None)?);
                         result.end = Some(step.id.clone());
