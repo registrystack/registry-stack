@@ -218,12 +218,10 @@ class ClientConstructionTests(unittest.TestCase):
 
         app.reviews = SimpleNamespace(
             review_task_context=record,
-            review_tasks=record,
             claim_review_task=record,
             decide_review_task=record,
         )
         app.review_context("task-id")
-        app.review_tasks()
         app.claim("task-id", 1, "claim-key")
         app.decide(
             "task-id",
@@ -231,7 +229,7 @@ class ClientConstructionTests(unittest.TestCase):
             "key",
             {"decision": {"type": "approve", "outcome": "approved"}},
         )
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 3)
         self.assertTrue(
             all(
                 kwargs == {"source_profile": "proposal-reviewer"} for _, kwargs in calls
@@ -246,6 +244,32 @@ class ClientConstructionTests(unittest.TestCase):
                 )
             ],
         )
+
+    def test_review_tasks_reads_every_page(self):
+        app = Composition.__new__(Composition)
+        app.config = {
+            "caseworkProfile": "staff",
+            "caseworkSourceProfile": "proposal-reviewer",
+        }
+        app.tokens = {
+            "casework": SimpleNamespace(bearer_token=lambda: "canary-casework-token")
+        }
+        tasks = [{"taskId": f"task-{number}"} for number in range(1, 28)]
+        pages = {
+            None: {"items": tasks[:25], "nextCursor": "second", "status": "complete"},
+            "second": {"items": tasks[25:26], "nextCursor": "third", "status": "budget-exhausted"},
+            "third": {"items": tasks[26:], "status": "complete"},
+        }
+
+        def review_tasks(token, profile, query=None, *, source_profile=None):
+            self.assertEqual(
+                (token, profile, source_profile),
+                ("canary-casework-token", "staff", "proposal-reviewer"),
+            )
+            return {"value": pages[(query or {}).get("cursor")]}
+
+        app.reviews = SimpleNamespace(review_tasks=review_tasks)
+        self.assertEqual(app.review_tasks(), tasks)
 
 
 class ReceiptRecoveryTests(unittest.TestCase):
