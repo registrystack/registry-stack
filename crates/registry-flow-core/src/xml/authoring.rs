@@ -116,15 +116,15 @@ fn wait_keeps_elapsed_time_and_absolute_instants_distinct_from_deadlines() {
     for (xml, expected) in [
         (
             "<timeDuration>PT1S</timeDuration>",
-            json!({"delaySeconds":1}),
+            json!({"waitForSeconds":1}),
         ),
         (
             "<timeDuration>P1DT2H30M</timeDuration>",
-            json!({"delaySeconds":95400}),
+            json!({"waitForSeconds":95400}),
         ),
         (
             "<timeDuration>P365D</timeDuration>",
-            json!({"delaySeconds":31536000}),
+            json!({"waitForSeconds":31536000}),
         ),
         (
             "<timeDate>2026-10-14T20:01:00+02:00</timeDate>",

@@ -24,7 +24,7 @@ struct FlowReport {
     diagnostics: Vec<Diagnostic>,
 }
 
-fn normalize(schema: &mut Value, key: &str) {
+fn normalize(schema: &mut Value, key: &str, version: &str) {
     let Value::Object(m) = schema else { return };
     if m.get("default").is_some_and(Value::is_null) {
         m.remove("default");
@@ -53,6 +53,12 @@ fn normalize(schema: &mut Value, key: &str) {
             "minimum".into(),
             if position {
                 json!(1)
+            } else if version == V2
+                && m.get("format")
+                    .and_then(Value::as_str)
+                    .is_some_and(|f| f.starts_with("uint"))
+            {
+                json!(0)
             } else {
                 json!(-9007199254740991i64)
             },
@@ -78,7 +84,19 @@ fn normalize(schema: &mut Value, key: &str) {
                 | "decisions"
                 | "contracts"
                 | "providerDigests"
-        ) {
+        ) || version == V2
+            && matches!(
+                key,
+                "interfaces"
+                    | "imports"
+                    | "definitions"
+                    | "products"
+                    | "returns"
+                    | "sources"
+                    | "sourceNames"
+                    | "bounds"
+                    | "deadlinesDays"
+            ) {
             "LocalId"
         } else {
             "ExternalId"
@@ -104,27 +122,34 @@ fn normalize(schema: &mut Value, key: &str) {
                 if child == true || child == &json!({}) {
                     *child = json!({"x-registry-passthrough":"The compiled input, operation or output contract checks this projection."});
                 }
-                normalize(child, field);
+                normalize(child, field, version);
             }
         } else if matches!(name.as_str(), "items" | "additionalProperties") {
-            normalize(sub, name)
+            normalize(sub, name, version)
         } else if let Value::Array(values) = sub {
             for v in values {
-                normalize(v, key)
+                normalize(v, key, version)
             }
         }
     }
 }
 
-fn document<T: JsonSchema>(name: &str, kind: &str) -> Result<Vec<u8>, serde_json::Error> {
+const V1: &str = "v1alpha1";
+const V2: &str = "v1alpha2";
+
+fn document<T: JsonSchema>(
+    name: &str,
+    kind: &str,
+    version: &str,
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut v = serde_json::to_value(schema_for!(T))?;
     v["$id"] = json!(format!(
-        "https://id.registrystack.org/schemas/flow/{name}/{name}.v1alpha1.schema.json"
+        "https://id.registrystack.org/schemas/flow/{name}/{name}.{version}.schema.json"
     ));
     for (member, value) in [
         (
             "apiVersion",
-            format!("id.registrystack.org/formats/flow/{name}/v1alpha1"),
+            format!("id.registrystack.org/formats/flow/{name}/{version}"),
         ),
         ("kind", kind.into()),
     ] {
@@ -134,11 +159,24 @@ fn document<T: JsonSchema>(name: &str, kind: &str) -> Result<Vec<u8>, serde_json
     let mut generator = schemars::SchemaGenerator::default();
     let _ = generator.subschema_for::<LocalId>();
     let _ = generator.subschema_for::<ExternalId>();
+    if name == "report" && version == V2 {
+        // The serialized plan types omit these members from the original profile.
+        // Use the reader's types for their definitions here as well.
+        v["$defs"]["Plan"]["properties"]["composition"] =
+            json!(generator.subschema_for::<crate::Composition>());
+        v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
+        v["$defs"]["Step"]["properties"]["sourceNames"] =
+            json!(generator.subschema_for::<Index<LocalId>>());
+        v["$defs"]["Kind"]["enum"].as_array_mut().unwrap().extend(
+            [crate::Kind::Callable, crate::Kind::Call, crate::Kind::Wait].map(|kind| json!(kind)),
+        );
+        v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
+    }
     v["$defs"]
         .as_object_mut()
         .unwrap()
         .extend(generator.take_definitions(false));
-    normalize(&mut v, "");
+    normalize(&mut v, "", version);
     if name == "report" {
         v["properties"]["status"] = json!({"type":"string","enum":["complete","domain-refusal","usage-error","operational-failure"]});
         // A shared reader error can precede a compiled process. The CLI
@@ -155,12 +193,60 @@ fn document<T: JsonSchema>(name: &str, kind: &str) -> Result<Vec<u8>, serde_json
             "objectId":false, "field":false, "file":false, "examples":false,
             "affected":false, "counterexample":false
         }});
+        if version == V2 {
+            v["$defs"]["Comparison"]["properties"]["previousDigest"] =
+                json!({"$ref":"#/$defs/Digest"});
+            // The original report exposes these names with underscores.
+            let each = &mut v["$defs"]["Local"]["oneOf"][1]["properties"]["each"];
+            for (legacy, published) in [
+                ("maximum_items", "maximumItems"),
+                ("maximum_bytes", "maximumBytes"),
+            ] {
+                let fields = each["properties"].as_object_mut().unwrap();
+                let field = fields.remove(legacy).unwrap();
+                fields.insert(published.into(), field);
+                for key in each["required"].as_array_mut().unwrap() {
+                    if key == legacy {
+                        *key = json!(published);
+                    }
+                }
+            }
+        }
+    }
+    if version == V2 && matches!(name, "provider" | "report") {
+        let recovery = &mut v["$defs"]["Recovery"]["properties"];
+        recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
+        recovery["reconciliationIntervalSeconds"] =
+            json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
     }
     if name == "project" {
         v["properties"]["processes"]["minProperties"] = json!(1);
         v["properties"]["processes"]["maxProperties"] = json!(64);
         v["$defs"]["Machine"]["properties"]["roles"]["minItems"] = json!(1);
         v["$defs"]["Service"]["properties"]["products"]["minItems"] = json!(1);
+    }
+    if version == V2 && matches!(name, "project" | "report") {
+        let callable = &mut v["$defs"]["Callable"]["properties"];
+        callable["inputs"]["maxProperties"] = json!(128);
+        callable["returns"]["minProperties"] = json!(1);
+        callable["returns"]["maxProperties"] = json!(128);
+        for field in ["fields", "sources"] {
+            v["$defs"]["Return"]["properties"][field]["maxProperties"] = json!(128);
+        }
+    }
+    if version == V2 && name == "project" {
+        let process = &mut v["$defs"]["ProcessV2"];
+        process["if"] = json!({"required":["callable"]});
+        process["then"] = json!({"not":{"anyOf":[{"required":["callers"]},{"required":["asService"]},{"required":["runDeadlineDays"]}]}});
+    }
+    if version == V2 && name == "example" {
+        v["properties"]["events"]["maxItems"] = json!(10000);
+        v["properties"]["startAt"]["format"] = json!("date-time");
+        let event = &mut v["$defs"]["ExampleEvent"];
+        event["properties"]["response"]["type"] = json!("object");
+        event["if"] = json!({"required":["advanceSeconds"]});
+        event["then"] = json!({"not":{"anyOf":[{"required":["step"]},{"required":["response"]}]}});
+        event["else"] = json!({"required":["step","response"]});
     }
     let mut bytes = serde_json::to_vec_pretty(&v)?;
     bytes.push(b'\n');
@@ -171,23 +257,39 @@ pub fn documents() -> Result<Index<Vec<u8>>, serde_json::Error> {
     Ok(Index::from([
         (
             "project.schema.json".into(),
-            document::<FlowProject>("project", "FlowProject")?,
+            document::<FlowProject>("project", "FlowProject", V1)?,
         ),
         (
             "mapping.schema.json".into(),
-            document::<crate::export::FlowMapping>("mapping", "FlowMapping")?,
+            document::<crate::export::FlowMapping>("mapping", "FlowMapping", V1)?,
         ),
         (
             "provider.schema.json".into(),
-            document::<FlowProvider>("provider", "FlowProvider")?,
+            document::<FlowProvider>("provider", "FlowProvider", V1)?,
         ),
         (
             "example.schema.json".into(),
-            document::<FlowExample>("example", "FlowExample")?,
+            document::<FlowExample>("example", "FlowExample", V1)?,
         ),
         (
             "report.schema.json".into(),
-            document::<FlowReport>("report", "FlowReport")?,
+            document::<FlowReport>("report", "FlowReport", V1)?,
+        ),
+        (
+            format!("project.{V2}.schema.json"),
+            document::<crate::ProjectV2>("project", "FlowProject", V2)?,
+        ),
+        (
+            format!("provider.{V2}.schema.json"),
+            document::<FlowProvider>("provider", "FlowProvider", V2)?,
+        ),
+        (
+            format!("example.{V2}.schema.json"),
+            document::<crate::ExampleV2>("example", "FlowExample", V2)?,
+        ),
+        (
+            format!("report.{V2}.schema.json"),
+            document::<FlowReport>("report", "FlowReport", V2)?,
         ),
     ]))
 }

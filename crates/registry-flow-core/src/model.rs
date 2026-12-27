@@ -588,7 +588,7 @@ pub enum Kind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum Wait {
-    #[serde(rename = "delaySeconds")]
+    #[serde(rename = "waitForSeconds")]
     Delay(#[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))] u64),
     Instant(String),
     Field(String),

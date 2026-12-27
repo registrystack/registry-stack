@@ -69,13 +69,32 @@ pub struct Return {
     pub sources: BTreeMap<LocalId, PrivateSource>,
 }
 
-// Field closes the remaining keys after 'from' is removed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+// Let the shared reader visit the Field members directly, so an invalid
+// bound or unknown key is reported at its own position in the source.
+#[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ReturnField {
     pub from: String,
-    #[serde(flatten)]
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/return-field"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
     pub shape: Field,
+}
+
+impl Serialize for ReturnField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Projection<'a> {
+            from: &'a str,
+            #[serde(flatten)]
+            shape: &'a Field,
+        }
+        Projection {
+            from: &self.from,
+            shape: &self.shape,
+        }
+        .serialize(serializer)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +182,7 @@ impl ExampleV2 {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Composition {
     pub requirements: Index<crate::Requirements>,

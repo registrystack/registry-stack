@@ -87,3 +87,95 @@ fn project_maps_enforce_the_same_local_ids_as_the_native_reader() {
         }
     }
 }
+
+#[test]
+fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema = |name: &str, version: &str| {
+        let path = if version == "v1alpha1" {
+            format!("{name}.schema.json")
+        } else {
+            format!("{name}.{version}.schema.json")
+        };
+        let doc: Value = serde_json::from_slice(
+            docs.get(&path)
+                .unwrap_or_else(|| panic!("missing schema {path}")),
+        )
+        .unwrap();
+        assert_eq!(
+            doc["$id"],
+            format!(
+                "https://id.registrystack.org/schemas/flow/{name}/{name}.{version}.schema.json"
+            )
+        );
+        assert_eq!(
+            doc["properties"]["apiVersion"]["const"],
+            format!("id.registrystack.org/formats/flow/{name}/{version}")
+        );
+        doc
+    };
+    for name in ["project", "example", "provider", "report"] {
+        let v1 = schema(name, "v1alpha1");
+        let v2 = schema(name, "v1alpha2");
+        assert_eq!(v1["properties"]["kind"], v2["properties"]["kind"]);
+    }
+    let project = schema("project", "v1alpha2");
+    assert_eq!(
+        project["$defs"]["Callable"]["properties"]["returns"]["minProperties"],
+        1
+    );
+    assert_eq!(
+        project["$defs"]["ReturnField"]["additionalProperties"],
+        false
+    );
+    assert_eq!(
+        project["$defs"]["ProcessV2"]["properties"]["runDeadlineDays"]["maximum"],
+        3650
+    );
+    assert!(schema("project", "v1alpha1")["properties"]
+        .get("imports")
+        .is_none());
+    let example = schema("example", "v1alpha2");
+    assert_eq!(example["properties"]["events"]["maxItems"], 10000);
+    assert!(example["properties"].get("responses").is_none());
+    let report = schema("report", "v1alpha2");
+    let old = schema("report", "v1alpha1");
+    assert!(report["properties"].get("trace").is_some());
+    assert!(old["properties"].get("trace").is_none());
+    assert!(report["$defs"]["Plan"]["properties"]
+        .get("composition")
+        .is_some());
+    assert!(old["$defs"]["Plan"]["properties"]
+        .get("composition")
+        .is_none());
+    assert!(report["$defs"]["Step"]["properties"].get("wait").is_some());
+    assert!(old["$defs"]["Step"]["properties"].get("wait").is_none());
+    for kind in ["provider", "report"] {
+        let current = schema(kind, "v1alpha2");
+        let earlier = schema(kind, "v1alpha1");
+        let recovery = &current["$defs"]["Recovery"]["properties"];
+        assert_eq!(
+            recovery["settlement"]["enum"],
+            serde_json::json!(["by-key", "after-cutoff", "manual"])
+        );
+        assert_eq!(
+            recovery["reconciliationIntervalSeconds"]["maximum"],
+            31_536_000
+        );
+        assert!(earlier["$defs"]["Recovery"]["properties"]
+            .get("settlement")
+            .is_none());
+    }
+    for name in ["wait", "call", "callable"] {
+        assert!(report["$defs"]["Kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == name));
+        assert!(old["$defs"]["Kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|k| k != name));
+    }
+}

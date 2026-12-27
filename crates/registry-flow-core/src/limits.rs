@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Bounds {
     pub depth: u64,
@@ -16,7 +17,9 @@ pub struct Bounds {
     pub requests: u64,
     pub attempts: u64,
     pub waits: u64,
+    #[serde(rename = "runningTimeSeconds")]
     pub duration_seconds: u64,
+    #[serde(rename = "providerRecoverySeconds")]
     pub recovery_seconds: u64,
 }
 
