@@ -597,45 +597,62 @@ async fn installed_external_read_uses_the_approved_budget() {
         ("central", "unlisted", "404 Not Found", "", 1),
         ("east", "follow_up", "503 Service Unavailable", "", 2),
     ];
+    let mut starts = BTreeMap::new();
+    for (district, ..) in scenarios {
+        let input = json!({"district":district,"period":"am"});
+        let start = api
+            .flow
+            .admit(&caller, "opening", district, input.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            api.flow
+                .admit(&caller, "opening", district, input, None)
+                .await
+                .unwrap()
+                .run,
+            start.run
+        );
+        starts.insert(district, start.run);
+    }
+    // A worker is the sole writer to its audit journal. Leave starts
+    // pending for the installed host to recover after admission stops.
+    drop(api);
     let run = async {
         let session = db.protected_session().await.unwrap();
-        for (district, end, code, body, count) in scenarios {
-            let input = json!({"district":district,"period":"am"});
-            let start = api
-                .flow
-                .admit(&caller, "opening", district, input.clone(), None)
-                .await
-                .unwrap();
-            assert_eq!(
-                api.flow
-                    .admit(&caller, "opening", district, input, None)
-                    .await
-                    .unwrap()
-                    .run,
-                start.run
-            );
-            for _ in 0..count {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut wire = Vec::new();
-                while !wire.ends_with(b"\r\n\r\n") {
-                    assert!(wire.len() < 8192);
-                    wire.push(socket.read_u8().await.unwrap());
-                }
-                let message = std::str::from_utf8(&wire).unwrap();
-                assert!(message.starts_with(&format!(
-                    "GET /availability/{district}?period=am HTTP/1.1\r\n"
-                )));
-                assert!(message.lines().skip(1).all(|s| s.is_empty()
-                    || matches!(
-                        s.split_once(':').unwrap().0.to_ascii_lowercase().as_str(),
-                        "accept" | "host"
-                    )));
-                socket.write_all(format!("HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        let mut observed = BTreeMap::new();
+        for _ in 0..scenarios.iter().map(|(_, _, _, _, n)| n).sum::<i16>() {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut wire = Vec::new();
+            while !wire.ends_with(b"\r\n\r\n") {
+                assert!(wire.len() < 8192);
+                wire.push(socket.read_u8().await.unwrap());
             }
+            let message = std::str::from_utf8(&wire).unwrap();
+            let (district, _, code, body, _) = scenarios
+                .into_iter()
+                .find(|(district, ..)| {
+                    message.starts_with(&format!(
+                        "GET /availability/{district}?period=am HTTP/1.1\r\n"
+                    ))
+                })
+                .unwrap();
+            *observed.entry(district).or_insert(0i16) += 1;
+            assert!(message.lines().skip(1).all(|s| s.is_empty()
+                || matches!(
+                    s.split_once(':').unwrap().0.to_ascii_lowercase().as_str(),
+                    "accept" | "host"
+                )));
+            socket.write_all(format!("HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        for (district, end, _, _, count) in scenarios {
+            assert_eq!(observed[district], count);
+            let id = starts[district];
             loop {
-                let status = api.flow.status(&caller, start.run).await.unwrap();
-                if status.receipt.is_some() {
-                    assert_eq!(status.outcome.as_deref(), Some(end));
+                let row=session.query_one("SELECT outcome,state,terminal_receipt IS NOT NULL FROM flow_runs WHERE run_id=$1",&[&id]).await.unwrap();
+                if row.get::<_, bool>(2) {
+                    assert_eq!(row.get::<_, &str>(1), "completed");
+                    assert_eq!(row.get::<_, &str>(0), end);
                     break;
                 }
                 sleep(Duration::from_millis(100)).await;
@@ -643,7 +660,7 @@ async fn installed_external_read_uses_the_approved_budget() {
             let effect = session
                 .query_one(
                     "SELECT attempts,disposition,output,evidence FROM flow_effects WHERE run_id=$1",
-                    &[&start.run],
+                    &[&id],
                 )
                 .await
                 .unwrap();
