@@ -125,7 +125,7 @@ def tasks(owners):
     return owners.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
 
 
-def pending(owners, record, policy):
+def pending(owners, record, policy, db):
     [task] = wait_for(lambda: tasks(owners), 75)
     assert task["subject"]["id"] == record and task["subject"]["version"] == "2"
     path = "/v1/review-requests/" + task["requestId"]
@@ -134,8 +134,14 @@ def pending(owners, record, policy):
     assert (accepted["requestId"], accepted["subject"], accepted["policy"]) == (
         task["requestId"], task["subject"], policy)
     assert "dueAt" not in receipt
-    assert (datetime.fromisoformat(receipt["recoveryDeadline"]) -
-            datetime.fromisoformat(receipt["createdAt"])) == timedelta(days=90)
+    # Casework reserves the submission before creating a task. Each clock
+    # has its own origin, including when a previous round delays admission.
+    [(reserved, deadline)] = db.execute(
+        "SELECT created_at, recovery_deadline FROM casework_review_submission_reservations "
+        "WHERE request_id=%s", (accepted["requestId"],)).fetchall()
+    assert deadline == datetime.fromisoformat(receipt["recoveryDeadline"])
+    assert deadline - reserved == timedelta(days=90)
+    assert reserved <= datetime.fromisoformat(receipt["createdAt"]) < deadline
     owners.request("casework", path + "/result", office.WORKER, expected=(202,))
     return accepted
 
@@ -202,7 +208,7 @@ def lose_acceptance(host, owners, db, policy):
                 _, status = os.waitpid(child.pid, os.WUNTRACED)
                 assert os.WIFSTOPPED(status)
             # Commit and check a real task while the caller cannot read a reply.
-            accepted = pending(owners, record, policy)
+            accepted = pending(owners, record, policy, db)
             return Filing(record, reference, admission, accepted)
         finally:
             child.kill()
@@ -253,7 +259,7 @@ def exercise(args):
             assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
         with hosted.serving(host.command, host.env, host.origin):
             record, reference, admission = file(host, owners, 0)
-            accepted = pending(owners, record, policy)
+            accepted = pending(owners, record, policy, db)
             first = Filing(record, reference, admission, accepted)
             wait_for(lambda: host.status(admission)["occurrences"]["byState"] ==
                      {"accepted": 1, "confirmed": 1}, 60)
