@@ -73,7 +73,7 @@ pub struct Grant {
     pub(crate) variants: Option<Vec<crate::components::Variant>>,
     pub role: LocalId,
     pub profile: LocalId,
-    #[cfg_attr(feature = "schema", schemars(required, with = "cfg::SecretReference"))]
+    #[cfg_attr(feature = "schema", schemars(required))]
     pub token_ref: Option<cfg::SecretReference>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
 }
@@ -464,13 +464,24 @@ pub(crate) fn local_keys(schema: &mut schemars::Schema) {
 /// Emit the envelope consumed by RuntimeConfigLoader and the typed fields it passes on.
 #[cfg(feature = "schema")]
 pub fn schema() -> serde_json::Result<Vec<u8>> {
+    schema_for(ENVELOPE)
+}
+
+#[cfg(feature = "schema")]
+pub fn schema_v2() -> serde_json::Result<Vec<u8>> {
+    schema_for(ENVELOPE_V2)
+}
+
+#[cfg(feature = "schema")]
+fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     use serde_json::json;
     let mut doc = serde_json::to_value(schemars::schema_for!(Installation))?;
-    doc["$id"] = json!(
-        "https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json"
-    );
-    doc["properties"]["apiVersion"] = json!({"type":"string","const":ENVELOPE.api_version});
-    doc["properties"]["kind"] = json!({"type":"string","const":ENVELOPE.kind});
+    let version = envelope.api_version.rsplit('/').next().unwrap();
+    doc["$id"] = json!(format!(
+        "https://id.registrystack.org/schemas/flow/installation/installation.{version}.schema.json"
+    ));
+    doc["properties"]["apiVersion"] = json!({"type":"string","const":envelope.api_version});
+    doc["properties"]["kind"] = json!({"type":"string","const":envelope.kind});
     doc["required"]
         .as_array_mut()
         .expect("required fields")
@@ -503,6 +514,7 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         }
         schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
     }
+    doc["$defs"]["Grant"]["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
@@ -513,6 +525,39 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
     doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
+    if envelope == ENVELOPE_V2 {
+        let mut generator = schemars::SchemaGenerator::default();
+        doc["$defs"]["Variant"]["properties"]["external"] =
+            json!(generator.subschema_for::<crate::external::Config>());
+        doc["$defs"]
+            .as_object_mut()
+            .unwrap()
+            .extend(generator.take_definitions(false));
+        doc["$defs"]["Variant"]["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"required":["external"]}));
+        doc["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("capabilityVersion"));
+        doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
+        let grant = &mut doc["$defs"]["Grant"];
+        grant["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "tokenRef");
+        grant["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("variants"));
+        grant["properties"]["variants"]["type"] = json!("array");
+        grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
+        grant["then"] = json!({"not":{"required":["tokenRef"]},
+            "properties":{"variants":{"items":{"required":["external"]}},
+            "attemptTimeoutMilliseconds":{"maximum":10000}}});
+        grant["else"] = json!({"required":["tokenRef"]});
+    }
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)

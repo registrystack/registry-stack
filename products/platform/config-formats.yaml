@@ -2870,6 +2870,33 @@ formats:
     syntax: yaml
     audience: operator
     stability: experimental
+    additionalVersions:
+      - current:
+          apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
+          kind: FlowInstallation
+          checkedBy:
+            file: crates/registry-flow-host/src/installation.rs
+            symbol: ENVELOPE_V2
+        target:
+          apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
+          kind: FlowInstallation
+        schema:
+          path: products/flow/generated/installation/installation.v1alpha2.schema.json
+          id: https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
+          origin: generated
+          generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --example flow-installation-schema -- v1alpha2 > products/flow/generated/installation/installation.v1alpha2.schema.json
+          driftCheck: crates/registry-flow-host/tests/contracts.rs
+        reader:
+          crate: registry-flow-host
+          file: crates/registry-flow-host/src/bootstrap.rs
+          function: load
+          type: Installation
+        example: products/flow/examples/installation-v2/installation.yaml
+        conformance:
+          requiredText: /providers/directory/provider
+          optionalText: /providers/directory/audience
+          integer: /providers/directory/operations/hours/attemptTimeoutMilliseconds
+          boolean: none
     current:
       apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
       kind: FlowInstallation
