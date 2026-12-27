@@ -726,11 +726,17 @@ async fn an_exchange_finishes_and_journals_when_the_caller_disconnects() {
     let upstream = UpstreamDouble::start();
     let (status, body) = capture("get-found");
     upstream.respond_with(vec![Response::json(status, &body)]);
-    upstream.delay_answers(std::time::Duration::from_millis(800));
+    let held = upstream.hold_answers();
     let served = Served::start(&upstream.url("")).await;
 
     let token = served.token("records.read");
-    served.get_and_disconnect("/v1/records/person/EeBJ3Sn9uLg", &token);
+    let caller = served.get_without_reading("/v1/records/person/EeBJ3Sn9uLg", &token);
+    upstream.wait_for_requests(1);
+    drop(caller);
+    // Give the adapter time to notice the closed connection before the source
+    // answers. Too short a pause makes the test prove less, never fail.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    held.release();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
@@ -922,10 +928,10 @@ async fn a_previous_cursor_key_without_a_current_key_refuses_startup() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_journal_that_fails_mid_exchange_answers_500_and_discloses_nothing() {
-    let upstream = UpstreamDouble::start();
+    let upstream = std::sync::Arc::new(UpstreamDouble::start());
     let (status, body) = capture("get-found");
     upstream.respond_with(vec![Response::json(status, &body)]);
-    upstream.delay_answers(std::time::Duration::from_millis(1500));
+    let held = upstream.hold_answers();
     let served = std::sync::Arc::new(Served::start(&upstream.url("")).await);
     let token = served.token("records.read");
 
@@ -933,9 +939,11 @@ async fn a_journal_that_fails_mid_exchange_answers_500_and_discloses_nothing() {
     // becomes unwritable while the source is still answering.
     let breaker = {
         let served = std::sync::Arc::clone(&served);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let upstream = std::sync::Arc::clone(&upstream);
+        tokio::task::spawn_blocking(move || {
+            upstream.wait_for_requests(1);
             served.break_audit();
+            held.release();
         })
     };
     let (status, _, body) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&token));

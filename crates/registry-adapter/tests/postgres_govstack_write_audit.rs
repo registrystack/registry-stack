@@ -750,18 +750,13 @@ async fn a_retry_under_a_stale_guard_is_answered_in_flight_while_its_update_runs
     let second_token = second.token("records.write");
     let key = r#""in-flight-update""#;
     let data = json!({"name": "Augusta Ada King"});
-    first_source.delay_answers(Duration::from_secs(4));
 
     std::thread::scope(|scope| {
+        // Inside the scope, so a failed check answers the first Update and
+        // lets its thread end.
+        let held = first_source.hold_answers();
         let running = scope.spawn(|| patch(&first, &token, key, &created, &[], &data));
-        let started = std::time::Instant::now();
-        while first_source.request_count() < 2 {
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "the first Update never reached its source"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        first_source.wait_for_requests(2);
 
         let (status, head, problem) = patch(&second, &second_token, key, &created, &[], &data);
         assert_eq!(
@@ -773,6 +768,7 @@ async fn a_retry_under_a_stale_guard_is_answered_in_flight_while_its_update_runs
         assert_eq!(problem["type"], IN_FLIGHT, "{problem}");
         assert_eq!(header(&head, "retry-after"), Some("5"));
 
+        held.release();
         let (status, _, body) = running.join().expect("the first Update");
         assert_eq!(status, 204, "{body}\n{}", first.stderr_text());
     });

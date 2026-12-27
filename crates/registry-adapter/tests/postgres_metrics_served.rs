@@ -9,18 +9,11 @@
 mod served_harness;
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 
+use registry_platform_testing::ReservedPort;
 use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{copy_example_project, Served};
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind a probe port")
-        .local_addr()
-        .expect("the probe port")
-        .port()
-}
 
 /// One scrape of the metrics listener: the status line and the body.
 fn scrape(port: u16) -> (String, String) {
@@ -47,7 +40,8 @@ async fn requests_upstream_failures_and_journal_failures_are_counted() {
     upstream.respond_with(vec![Response::json(500, r#"{"status":"ERROR"}"#)]);
     let directory = tempfile::tempdir().expect("a scratch directory");
     copy_example_project(directory.path());
-    let metrics_port = free_port();
+    let metrics = ReservedPort::new();
+    let metrics_port = metrics.port();
     let served =
         Served::start_with_metrics(&upstream.url(""), directory.path(), metrics_port).await;
     assert!(
@@ -114,7 +108,8 @@ async fn the_facade_listener_never_serves_metrics() {
     let upstream = UpstreamDouble::start();
     let directory = tempfile::tempdir().expect("a scratch directory");
     copy_example_project(directory.path());
-    let metrics_port = free_port();
+    let metrics = ReservedPort::new();
+    let metrics_port = metrics.port();
     let served =
         Served::start_with_metrics(&upstream.url(""), directory.path(), metrics_port).await;
     let (status, _, body) = served.get("/metrics", None);

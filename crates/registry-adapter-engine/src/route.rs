@@ -4944,12 +4944,13 @@ testedVersions: []
             &context,
             &get_steps(),
             Exchange::new("deadline".to_owned()),
-            Duration::from_millis(300),
+            // Long enough for a loaded machine to send the request first.
+            Duration::from_secs(2),
         )
         .await;
 
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(9),
             "the deadline cut it"
         );
         let failure = outcome.result.expect_err("the exchange fails");

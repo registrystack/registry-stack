@@ -379,7 +379,7 @@ async fn a_malformed_page_fails_with_its_page_code() {
 #[tokio::test]
 async fn a_page_deadline_exceeded_fails_as_budget() {
     let fixture = write_fixture(PAGE_SCRIPT, 200, false);
-    fixture.double.delay_answers(Duration::from_secs(3));
+    let _held = fixture.double.hold_answers();
     fixture.double.respond_with(vec![upstream::Response::json(
         200,
         &reply_page().to_string(),

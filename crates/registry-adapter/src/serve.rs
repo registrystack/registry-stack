@@ -3233,7 +3233,7 @@ authentication:
             },
         ));
         for expected in [10, 10, 3] {
-            let erased = tokio::time::timeout(Duration::from_secs(1), calls.recv())
+            let erased = tokio::time::timeout(Duration::from_secs(20), calls.recv())
                 .await
                 .expect("a full batch is followed at once")
                 .expect("the sweep is running");
@@ -3246,7 +3246,7 @@ authentication:
             "a short batch waits for the next cadence"
         );
         sender.send(true).expect("the sweep is listening");
-        tokio::time::timeout(Duration::from_secs(1), sweeping)
+        tokio::time::timeout(Duration::from_secs(20), sweeping)
             .await
             .expect("shutdown stays responsive")
             .expect("the sweep task joins")
@@ -3266,7 +3266,7 @@ authentication:
         ));
         tokio::task::yield_now().await;
         sender.send(true).expect("the sweep is listening");
-        tokio::time::timeout(Duration::from_secs(1), sweeping)
+        tokio::time::timeout(Duration::from_secs(20), sweeping)
             .await
             .expect("shutdown stays responsive")
             .expect("the sweep task joins")

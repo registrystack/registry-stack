@@ -19,6 +19,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
+use registry_platform_testing::ReservedPort;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
@@ -98,12 +99,8 @@ async fn provision_then_serve_with_split_roles() {
     );
     secret("postgres-ca.pem", &String::from_utf8_lossy(&ca));
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let bind = format!("127.0.0.1:{port}");
+    let reserved = ReservedPort::new();
+    let bind = reserved.address().to_string();
     let runtime_file = directory.path().join("runtime.yaml");
     std::fs::write(
         &runtime_file,

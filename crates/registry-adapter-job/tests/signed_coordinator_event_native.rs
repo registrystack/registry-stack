@@ -51,7 +51,9 @@ use registry_adapter_job::store::{self, ItemStatus};
 use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_httputil::destination::{DestinationProfile, EventDestinationPolicy};
-use registry_platform_testing::{fixtures, TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{
+    fixtures, ReservedPort, TestActorKind, TestAuthorizationServer, TestClient,
+};
 use run_state_trace::RunStateTrace;
 use serde_json::{json, Value};
 use tokio_postgres::{Config as PgConfig, NoTls};
@@ -284,6 +286,7 @@ struct NativeCoordinator {
     _process: CoordinatorProcess,
     _owned: OwnedCoordinator,
     _root: FixtureRoot,
+    _port: ReservedPort,
 }
 
 impl NativeCoordinator {
@@ -292,8 +295,9 @@ impl NativeCoordinator {
         breg_origin: &str,
         breg_contract: Value,
         casework: &casework_native_service::Casework,
-        address: std::net::SocketAddr,
+        port: ReservedPort,
     ) -> Self {
+        let address = port.address();
         let ctl = binary("ADAPTER_COORDINATORCTL_BIN");
         let runtime_binary = binary("ADAPTER_COORDINATOR_BIN");
         let root = FixtureRoot(
@@ -505,6 +509,7 @@ impl NativeCoordinator {
                 role,
             },
             _root: root,
+            _port: port,
         }
     }
 }
@@ -671,7 +676,7 @@ async fn wait_for_outcome(
     // between observation reads on a wait step. When the initial observation runs before
     // the synthetic approval lands, the completion webhook wakes the step at `not_before`
     // and the worker picks it up on its next 1-second idle poll, so allow headroom past 30s.
-    let deadline = started + Duration::from_secs(45);
+    let deadline = started + Duration::from_secs(90);
     let mut trace = RunStateTrace::default();
     loop {
         let status: Value = registry_platform_httputil::reqwest_client()
@@ -886,20 +891,15 @@ async fn a_lost_native_event_answer_recovers_the_same_coordinator_run() {
     let issuer = issuer().await;
     let breg = registry_adapter_connectors::test_support::Breg::start(&issuer).await;
     let breg_contract = breg.action_contract();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve the Coordinator address");
-    let coordinator_address = listener.local_addr().expect("the Coordinator address");
-    drop(listener);
+    let coordinator_port = ReservedPort::new();
     let casework =
-        casework_native_service::Casework::start(&issuer, &format!("http://{coordinator_address}"))
-            .await;
+        casework_native_service::Casework::start(&issuer, &coordinator_port.origin()).await;
     let coordinator = NativeCoordinator::start(
         &issuer,
         &breg.origin(),
         breg_contract,
         &casework,
-        coordinator_address,
+        coordinator_port,
     )
     .await;
     let proxy = LoseFirstRunHeader {
@@ -1001,20 +1001,15 @@ async fn maintained_kobo_pack_reaches_proposal_repeat_and_resolved_revision_revi
     let issuer = issuer().await;
     let breg = registry_adapter_connectors::test_support::Breg::start(&issuer).await;
     let breg_contract = breg.action_contract();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve the Coordinator address");
-    let coordinator_address = listener.local_addr().expect("the Coordinator address");
-    drop(listener);
+    let coordinator_port = ReservedPort::new();
     let casework =
-        casework_native_service::Casework::start(&issuer, &format!("http://{coordinator_address}"))
-            .await;
+        casework_native_service::Casework::start(&issuer, &coordinator_port.origin()).await;
     let coordinator = NativeCoordinator::start(
         &issuer,
         &breg.origin(),
         breg_contract,
         &casework,
-        coordinator_address,
+        coordinator_port,
     )
     .await;
     let source = kobo_native_source::MaintainedKoboSource::start().await;
@@ -1212,20 +1207,15 @@ async fn postgres_source_reaches_native_coordinator_and_reviews_a_revised_row() 
     let issuer = issuer().await;
     let breg = registry_adapter_connectors::test_support::Breg::start(&issuer).await;
     let breg_contract = breg.action_contract();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve the Coordinator address");
-    let coordinator_address = listener.local_addr().expect("the Coordinator address");
-    drop(listener);
+    let coordinator_port = ReservedPort::new();
     let casework =
-        casework_native_service::Casework::start(&issuer, &format!("http://{coordinator_address}"))
-            .await;
+        casework_native_service::Casework::start(&issuer, &coordinator_port.origin()).await;
     let coordinator = NativeCoordinator::start(
         &issuer,
         &breg.origin(),
         breg_contract,
         &casework,
-        coordinator_address,
+        coordinator_port,
     )
     .await;
     let policy = Arc::new(

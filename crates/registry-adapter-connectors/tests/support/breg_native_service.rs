@@ -19,7 +19,9 @@ use registry_breg_client::{
     StaticToken, TokenProvider,
 };
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-use registry_platform_testing::{fixtures, TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{
+    fixtures, ReservedPort, TestActorKind, TestAuthorizationServer, TestClient,
+};
 use serde_json::{json, Value};
 
 fn binary(variable: &str) -> PathBuf {
@@ -166,6 +168,7 @@ pub struct Breg {
     roles: [String; 2],
     spatial_role: Option<String>,
     child: Option<Child>,
+    port: ReservedPort,
 }
 
 impl Breg {
@@ -215,6 +218,7 @@ impl Breg {
             roles: [format!("adapter_breg_migrate_{suffix}"), runtime_role],
             spatial_role,
             child: None,
+            port: ReservedPort::new(),
         };
         let password = uuid::Uuid::new_v4().simple().to_string();
         let (admin, connection) =
@@ -578,8 +582,7 @@ impl Breg {
             }),
         );
         std::fs::create_dir(service.root.join("empty-package")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let address = service.port.address();
         let runtime = |database: usize, package: &Path| {
             json!({
                 "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
@@ -708,7 +711,6 @@ impl Breg {
             ],
             &service.root.join("provision-live.log"),
         );
-        drop(listener);
         operator(
             &ctl,
             &[
@@ -736,7 +738,7 @@ impl Breg {
                 .spawn()
                 .unwrap(),
         );
-        service.base_url = format!("http://{address}");
+        service.base_url = service.port.origin();
         let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .build()

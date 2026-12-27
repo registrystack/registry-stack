@@ -785,7 +785,7 @@ mod tests {
         let (reader, mut writer) = std::os::unix::net::UnixStream::pair().expect("the pipe pair");
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let release = std::thread::spawn(move || {
-            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
             writer.write_all(b"released").expect("release the read");
         });
         let reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));

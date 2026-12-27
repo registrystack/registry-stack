@@ -799,7 +799,7 @@ mod tests {
     /// the clock or blocks its thread, and each one fails the call at once.
     #[test]
     fn a_script_cannot_read_the_clock_or_block_its_thread() {
-        for call in ["timestamp()", "sleep(2)", r#"Fn("sleep").call(2.0)"#] {
+        for call in ["timestamp()", "sleep(30)", r#"Fn("sleep").call(30.0)"#] {
             let source = format!("fn probe(exchange) {{ {call}; 1 }}");
             let directory = tempfile::tempdir().expect("a scratch directory");
             std::fs::write(directory.path().join("probe.rhai"), &source)
@@ -816,7 +816,7 @@ mod tests {
                 scripts.call(&Arc::new(BTreeMap::new()), "probe.rhai", "probe", &exchange);
 
             assert!(
-                started.elapsed() < Duration::from_secs(1),
+                started.elapsed() < Duration::from_secs(20),
                 "{call} held the call for {:?}",
                 started.elapsed()
             );

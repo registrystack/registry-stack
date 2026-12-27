@@ -7,6 +7,7 @@ import { chmod, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 export const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -154,11 +155,12 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-export async function unusedPort() {
-  const server = http.createServer();
-  const url = await listen(server);
-  await new Promise((resolve) => server.close(resolve));
-  return Number(new URL(url).port);
+// Keep a port for a service that listens on it by number, until this process
+// ends. Node cannot bind a socket without listening on it, so a helper does.
+export function reservedPort() {
+  const helper = fileURLToPath(new URL('../../breg/scripts/reserve_port.py', import.meta.url));
+  const address = command('python3', [helper, '--for-process', String(process.pid)], { json: false }).trim();
+  return Number(new URL(`http://${address}`).port);
 }
 
 export async function authorization(secretsRoot) {

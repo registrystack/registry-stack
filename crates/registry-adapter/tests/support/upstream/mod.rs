@@ -29,7 +29,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -136,6 +136,54 @@ pub struct UpstreamDouble {
     responses: Arc<Mutex<VecDeque<(Response, ResponseDelivery, bool)>>>,
     logical_effects: LogicalEffects,
     delay_millis: Arc<AtomicU64>,
+    gate: Arc<AnswerGate>,
+}
+
+/// How many recorded requests may be answered, while a test holds the rest.
+#[derive(Default)]
+struct AnswerGate {
+    answered: Mutex<Option<usize>>,
+    opened: Condvar,
+}
+
+impl AnswerGate {
+    /// Wait until the request in `position`, counted from one, may be answered.
+    fn pass(&self, position: usize) {
+        let answered = self.answered.lock().expect("the answer gate");
+        drop(
+            self.opened
+                .wait_while(answered, |answered| {
+                    answered.is_some_and(|answered| position > answered)
+                })
+                .expect("the answer gate"),
+        );
+    }
+
+    fn set(&self, answered: Option<usize>) {
+        *self
+            .answered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = answered;
+        self.opened.notify_all();
+    }
+}
+
+/// Requests the double has recorded and not answered. Dropping this answers
+/// them, so a failed assertion does not leave a caller waiting.
+#[must_use = "the answers are held only while this value lives"]
+pub struct HeldAnswers {
+    gate: Arc<AnswerGate>,
+}
+
+impl HeldAnswers {
+    /// Answer the held requests, and every later one at once.
+    pub fn release(self) {}
+}
+
+impl Drop for HeldAnswers {
+    fn drop(&mut self) {
+        self.gate.set(None);
+    }
 }
 
 impl UpstreamDouble {
@@ -146,6 +194,7 @@ impl UpstreamDouble {
         let responses = Arc::new(Mutex::new(VecDeque::new()));
         let logical_effects = Arc::new(Mutex::new(HashSet::new()));
         let delay_millis = Arc::new(AtomicU64::new(0));
+        let gate = Arc::new(AnswerGate::default());
         let double = Self {
             listener: listener
                 .try_clone()
@@ -154,6 +203,7 @@ impl UpstreamDouble {
             responses: Arc::clone(&responses),
             logical_effects: Arc::clone(&logical_effects),
             delay_millis: Arc::clone(&delay_millis),
+            gate: Arc::clone(&gate),
         };
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -164,8 +214,16 @@ impl UpstreamDouble {
                 let responses = Arc::clone(&responses);
                 let delay_millis = Arc::clone(&delay_millis);
                 let logical_effects = Arc::clone(&logical_effects);
+                let gate = Arc::clone(&gate);
                 std::thread::spawn(move || {
-                    serve(stream, requests, responses, logical_effects, delay_millis)
+                    serve(
+                        stream,
+                        requests,
+                        responses,
+                        logical_effects,
+                        delay_millis,
+                        gate,
+                    )
                 });
             }
         });
@@ -262,6 +320,35 @@ impl UpstreamDouble {
         self.delay_millis.store(millis, Ordering::SeqCst);
     }
 
+    /// Record every later request without answering it until the returned
+    /// value is released. Use this, not a delay, when something must happen
+    /// while the source is still working.
+    pub fn hold_answers(&self) -> HeldAnswers {
+        self.hold_answers_after(0)
+    }
+
+    /// Answer the next `answered` requests, then hold like
+    /// [`UpstreamDouble::hold_answers`].
+    pub fn hold_answers_after(&self, answered: usize) -> HeldAnswers {
+        self.gate.set(Some(self.request_count() + answered));
+        HeldAnswers {
+            gate: Arc::clone(&self.gate),
+        }
+    }
+
+    /// Wait until the double has recorded `expected` requests in all.
+    pub fn wait_for_requests(&self, expected: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while self.request_count() < expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the source received {} of {expected} requests",
+                self.request_count()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Every request the double received, in order.
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.requests.lock().expect("the request record").clone()
@@ -292,6 +379,7 @@ fn serve(
     responses: Arc<Mutex<VecDeque<(Response, ResponseDelivery, bool)>>>,
     logical_effects: LogicalEffects,
     delay_millis: Arc<AtomicU64>,
+    gate: Arc<AnswerGate>,
 ) {
     let request = match read_request(&mut stream) {
         Some(request) => request,
@@ -306,10 +394,12 @@ fn serve(
             return;
         }
     };
-    requests
-        .lock()
-        .expect("the request record")
-        .push(request.clone());
+    let position = {
+        let mut requests = requests.lock().expect("the request record");
+        requests.push(request.clone());
+        requests.len()
+    };
+    gate.pass(position);
     std::thread::sleep(Duration::from_millis(delay_millis.load(Ordering::SeqCst)));
     let (response, delivery, applies_effect) = responses
         .lock()

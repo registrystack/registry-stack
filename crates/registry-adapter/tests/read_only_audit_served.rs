@@ -252,10 +252,8 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     write("audit-key", served_harness::AUDIT_KEY);
     write("client-id", served_harness::USERNAME);
     write("client-secret", served_harness::PASSWORD);
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let port = registry_platform_testing::ReservedPort::new();
+    let address = port.address();
     let runtime = write(
         "runtime.yaml",
         &json!({

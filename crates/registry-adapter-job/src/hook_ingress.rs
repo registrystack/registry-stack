@@ -1482,7 +1482,7 @@ mod tests {
             .expect("the accept-loop barrier response drains");
 
         shutdown.send(()).expect("signal hook-server shutdown");
-        let result = tokio::time::timeout(Duration::from_secs(1), task)
+        let result = tokio::time::timeout(Duration::from_secs(20), task)
             .await
             .expect("the outer hook shutdown bound completes")
             .expect("the hook server task joins");

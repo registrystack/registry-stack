@@ -26,6 +26,7 @@ use registry_adapter_core::{
     ErrorClass, RuntimeCredential, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 use registry_platform_config::SecretResolver;
+use registry_platform_testing::RefusingPort;
 use registry_platform_yaml::{
     BoundedU64, ExternalId, LocalId, SecretProvider, SecretReference, UniqueList, Url,
 };
@@ -838,12 +839,9 @@ async fn the_pinned_origin_refuses_foreign_links_and_sends_the_target_unchanged(
         .expect("a basic kind resolves its pair");
     let credential = credential.expect("a basic kind produces a header").header;
 
-    // A different port is a different origin: a probe port the double
-    // does not hold, free again by the time the pin refuses the link.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe");
-    let foreign_port = probe.local_addr().expect("probe port").port();
-    drop(probe);
-    let foreign = format!("http://127.0.0.1:{foreign_port}/api/records");
+    // A different port is a different origin, whoever holds it.
+    let other = RefusingPort::new();
+    let foreign = format!("{}/api/records", other.origin());
     let error = bound
         .send(registry_adapter::engine::egress::OutboundSend {
             link: &foreign,
@@ -1466,17 +1464,15 @@ fn a_declared_cidr_admits_an_https_origin_and_never_plain_http() {
 /// failure carries neither a status nor a body.
 #[tokio::test]
 async fn an_unreachable_upstream_raises_connection_not_sent() {
-    // A port with no listener by the time the send runs; the binding
+    // Nothing listens on this port while the test holds it; the binding
     // pins its origin, so the send is admitted and dies at the connect.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe");
-    let dead_port = probe.local_addr().expect("probe port").port();
-    drop(probe);
+    let dead = RefusingPort::new();
     let (egress, credential) = {
         std::env::set_var("EGR_C4B_DEAD_USER", "dead-user");
         std::env::set_var("EGR_C4B_DEAD_PASSWORD", "dead-pass");
         let config = runtime_config(vec![basic_binding(
             "dead-api",
-            &format!("http://127.0.0.1:{dead_port}/"),
+            &format!("{}/", dead.origin()),
             "EGR_C4B_DEAD_USER",
             "EGR_C4B_DEAD_PASSWORD",
         )]);
@@ -1498,7 +1494,7 @@ async fn an_unreachable_upstream_raises_connection_not_sent() {
     let bound = egress.endpoint("dead-api").expect("the endpoint");
     let error = bound
         .send(registry_adapter::engine::egress::OutboundSend {
-            link: &format!("http://127.0.0.1:{dead_port}/records"),
+            link: &format!("{}/records", dead.origin()),
             exchange_headers: &[],
             shape: SendShape::Get,
             authorization: Some(&credential),

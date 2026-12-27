@@ -11,6 +11,7 @@
 //! exit reaps it.
 
 use base64::Engine as _;
+use registry_platform_testing::RefusingPort;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -509,14 +510,6 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// A loopback port with no listener behind it: bind, read the port, drop.
-fn refused_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
 /// A constant send drives the double with the credential the runtime
 /// names, the placeholders filled from constants and the instantiation,
 /// and the answer inside the send's declared range passes.
@@ -606,8 +599,8 @@ fn an_answer_outside_the_declared_range_refuses() {
 /// never the destination or a credential value.
 #[test]
 fn a_transport_failure_is_an_operational_failure() {
-    let port = refused_port();
-    let (_root, project) = workspace(&format!("http://127.0.0.1:{port}"), "T", "T");
+    let refusing = RefusingPort::new();
+    let (_root, project) = workspace(&refusing.origin(), "T", "T");
     let runtime = Path::new(&project).parent().unwrap().join("runtime.yaml");
 
     let (exit, report, _stderr) = run_json(&[
@@ -627,7 +620,7 @@ fn a_transport_failure_is_an_operational_failure() {
     let message = finding["message"].as_str().expect("message");
     assert!(message.contains("verify-source"), "{message}");
     assert!(!message.contains("127.0.0.1"), "{message}");
-    assert!(!message.contains(&port.to_string()), "{message}");
+    assert!(!message.contains(&refusing.port().to_string()), "{message}");
 }
 
 /// A default build applies production HTTPS policy, which refuses a
@@ -635,8 +628,8 @@ fn a_transport_failure_is_an_operational_failure() {
 #[cfg(not(feature = "tls-test"))]
 #[test]
 fn production_https_refuses_a_loopback_origin() {
-    let port = refused_port();
-    let (_root, project) = workspace(&format!("https://127.0.0.1:{port}"), "S", "S");
+    let refusing = RefusingPort::new();
+    let (_root, project) = workspace(&format!("https://{}", refusing.address()), "S", "S");
     let runtime = Path::new(&project).parent().unwrap().join("runtime.yaml");
 
     let (exit, report, _stderr) = run_json(&[
@@ -656,7 +649,7 @@ fn production_https_refuses_a_loopback_origin() {
         .expect("the destination policy refusal");
     let message = finding["message"].as_str().expect("message");
     assert!(!message.contains("127.0.0.1"), "{message}");
-    assert!(!message.contains(&port.to_string()), "{message}");
+    assert!(!message.contains(&refusing.port().to_string()), "{message}");
 }
 
 #[cfg(feature = "tls-test")]

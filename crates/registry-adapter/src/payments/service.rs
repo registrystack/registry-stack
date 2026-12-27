@@ -1637,9 +1637,9 @@ mod tests {
         let mut pg_config: tokio_postgres::Config = url.parse().unwrap();
         let existing = pg_config.get_options().map(str::trim).unwrap_or("");
         let options = if existing.is_empty() {
-            "-c idle_in_transaction_session_timeout=200ms".to_owned()
+            "-c idle_in_transaction_session_timeout=1s".to_owned()
         } else {
-            format!("{existing} -c idle_in_transaction_session_timeout=200ms")
+            format!("{existing} -c idle_in_transaction_session_timeout=1s")
         };
         pg_config.options(&options);
 
@@ -1668,7 +1668,7 @@ mod tests {
         let tx1 = client1.transaction().await.unwrap();
         service.lock_attempt(&tx1, attempt_id).await.unwrap();
 
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
 
         let mut client2 = pool.get().await.unwrap();
         let tx2 = client2.transaction().await.unwrap();
@@ -1688,6 +1688,6 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(session_timeout, "200ms");
+        assert_eq!(session_timeout, "1s");
     }
 }

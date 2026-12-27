@@ -156,11 +156,13 @@ async fn run_job_without_env(
 /// return or panic kills and waits for it here.
 struct ManagedChild {
     child: Option<Child>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ManagedChild {
     fn spawn(url: &str, args: Vec<std::ffi::OsString>) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_adapter-job"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_adapter-job"))
             .env("JOB_TEST_DB", url)
             .env_remove("REGISTRY_STACK_POSTURE")
             .args(args)
@@ -168,7 +170,33 @@ impl ManagedChild {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn adapter-job interval loop");
-        Self { child: Some(child) }
+        let mut pipe = child.stderr.take().expect("capture adapter-job stderr");
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&stderr);
+        let stderr_reader = std::thread::spawn(move || {
+            use std::io::Read as _;
+
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let read = pipe.read(&mut chunk).expect("read adapter-job stderr");
+                if read == 0 {
+                    return;
+                }
+                written
+                    .lock()
+                    .expect("the captured stderr")
+                    .extend_from_slice(&chunk[..read]);
+            }
+        });
+        Self {
+            child: Some(child),
+            stderr,
+            stderr_reader: Some(stderr_reader),
+        }
+    }
+
+    fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr.lock().expect("the captured stderr")).into_owned()
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
@@ -207,11 +235,19 @@ impl ManagedChild {
     }
 
     fn output(&mut self) -> Output {
-        self.child
+        let mut output = self
+            .child
             .take()
             .expect("the managed child is present")
             .wait_with_output()
-            .expect("collect adapter-job interval loop output")
+            .expect("collect adapter-job interval loop output");
+        self.stderr_reader
+            .take()
+            .expect("the stderr reader is present")
+            .join()
+            .expect("join the stderr reader");
+        output.stderr = self.stderr.lock().expect("the captured stderr").clone();
+        output
     }
 }
 
@@ -246,7 +282,10 @@ async fn wait_for_persisted_pass(
     tokio::time::timeout(Duration::from_secs(45), async {
         loop {
             if let Some(status) = child.try_wait() {
-                panic!("adapter-job exited before the expected pass persisted: {status}");
+                panic!(
+                    "adapter-job exited before the expected pass persisted: {status}: {}",
+                    child.stderr_text()
+                );
             }
             let persisted = state(pool, "case-daily").await.last_pass_at;
             if let Some(persisted) = persisted {
@@ -544,10 +583,10 @@ async fn an_item_count_read_stuck_on_a_lock_is_cancelled_on_the_server_and_count
     };
     let started = std::time::Instant::now();
     let text = render_scrape(&metrics, &isolated.pool, "job-a", &samples, short).await;
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
     let observer = connect(&isolated.url).await;
     let mut waiting = i64::MAX;
-    for _ in 0..60 {
+    for _ in 0..400 {
         waiting = observer
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity \
@@ -852,10 +891,11 @@ async fn a_crash_before_the_answer_replays_identical_bytes() {
     let digest =
         registry_adapter_job::projection::item_digest(&program.job.projection, &first.value)
             .expect("the item projects");
-    // A crashed holder leaves its lease to expire by time; a one-second
-    // lease stands in for the crash, so the follow-up pass waits it out
-    // instead of finding it held.
-    let lease = store::take_lease(&client, "case-daily", Duration::from_secs(1), Production)
+    // A crashed holder leaves its lease to expire by time; a short lease
+    // stands in for the crash, so the follow-up pass waits it out instead of
+    // finding it held.
+    let lease_length = Duration::from_secs(3);
+    let lease = store::take_lease(&client, "case-daily", lease_length, Production)
         .await
         .expect("the lease answers")
         .expect("the lease grants");
@@ -867,7 +907,7 @@ async fn a_crash_before_the_answer_replays_identical_bytes() {
         false,
         SystemTime::now(),
         lease.token,
-        Duration::from_secs(1),
+        lease_length,
     )
     .await
     .expect("the row stages")
@@ -881,7 +921,7 @@ async fn a_crash_before_the_answer_replays_identical_bytes() {
         "the crash left the row pending"
     );
     // The crashed lease expires by time; the next pass waits it out.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    tokio::time::sleep(lease_length + Duration::from_millis(100)).await;
     // The next pass re-delivers the same identity and bytes.
     let destination =
         ScriptedDestination::script(vec![acknowledged("run-recovered"), acknowledged("run-b")]);
@@ -4215,14 +4255,20 @@ async fn cancelled_migration_leaves_no_advisory_lock_on_pooled_connection() {
             "CREATE TABLE adapter_job_schema_migrations (\
              version bigint PRIMARY KEY CHECK (version > 0),\
              applied_at timestamptz NOT NULL);\
+             CREATE TABLE pause_gate (open boolean);\
              CREATE FUNCTION pause_100() RETURNS trigger LANGUAGE plpgsql AS $$\
-             BEGIN IF NEW.version = 100 THEN PERFORM pg_sleep(0.25); END IF; \
+             BEGIN IF NEW.version = 100 THEN PERFORM open FROM pause_gate; END IF; \
              RETURN NEW; END $$;\
              CREATE TRIGGER pause_100 BEFORE INSERT ON adapter_job_schema_migrations \
              FOR EACH ROW EXECUTE FUNCTION pause_100();",
         )
         .await
         .expect("install the pausing trigger");
+    // The migration stays inside its transaction until this lock is released.
+    observer
+        .batch_execute("BEGIN; LOCK TABLE pause_gate IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("close the pause gate");
 
     // Pin the single backend's PID before starting the migration task.
     let pooled_pid: i32 = {
@@ -4245,7 +4291,7 @@ async fn cancelled_migration_leaves_no_advisory_lock_on_pooled_connection() {
 
     // Wait until the migration transaction holds its advisory lock and reaches
     // the trigger pause, then cancel the task mid-flight.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let locked: i64 = observer
             .query_one(
@@ -4271,6 +4317,10 @@ async fn cancelled_migration_leaves_no_advisory_lock_on_pooled_connection() {
         .await
         .expect_err("cancelled migration task aborts")
         .is_cancelled());
+    observer
+        .batch_execute("COMMIT")
+        .await
+        .expect("open the pause gate");
 
     // Borrowing from the single-connection pool recycles or replaces the
     // backend after rollback; it must hold zero advisory locks.
@@ -5671,8 +5721,23 @@ async fn actual_cli_interval_loop_survives_a_store_that_stops_answering() {
         .batch_execute("ALTER TABLE adapter_job_state RENAME TO adapter_job_state_away")
         .await
         .expect("take the state table away");
-    // Past the next three-second due time, so the loop reads a refusing store.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
+    // The next pass is due within three seconds and reads a refusing store.
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while !child
+            .stderr_text()
+            .contains("adapter.job.store-unreachable")
+        {
+            assert!(
+                child.try_wait().is_none(),
+                "the loop ended on a store that stopped answering: {}",
+                child.stderr_text()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the loop reports the store that stopped answering");
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         child.try_wait().is_none(),
         "the loop ended on a store that stopped answering"

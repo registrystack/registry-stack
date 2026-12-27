@@ -1294,15 +1294,15 @@ audit:
             .collect()
     }
 
-    /// Send one GET, give the adapter time to start the exchange, then drop
-    /// the connection without reading the answer.
-    pub fn get_and_disconnect(&self, path: &str, bearer: &str) {
+    /// Send one GET and return its connection. Dropping it disconnects the
+    /// caller before the answer.
+    pub fn get_without_reading(&self, path: &str, bearer: &str) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
         let request = format!(
             "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).expect("write");
-        std::thread::sleep(Duration::from_millis(300));
+        stream
     }
 
     pub fn token(&self, scope: &str) -> String {

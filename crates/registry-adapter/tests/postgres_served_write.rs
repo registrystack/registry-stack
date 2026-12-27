@@ -458,7 +458,7 @@ async fn changed_artifacts_under_one_runtime_id_mismatch_without_a_fresh_send() 
 async fn a_concurrent_duplicate_conflicts_while_the_first_source_send_is_in_flight() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![accepted_upstream_response()]);
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let served = std::sync::Arc::new(Served::start(&upstream.url("")).await);
     let token = served.token("records.write");
     let request = accepted_record("2026-03-01T12:00:00.000");
@@ -471,15 +471,9 @@ async fn a_concurrent_duplicate_conflicts_while_the_first_source_send_is_in_flig
             raw_post(&served, &token, "create-person-race", &request)
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the first write never reached the source"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(1);
     let duplicate = raw_post_response(&served, &token, "create-person-race", None, &request);
+    held.release();
     let first = first.await.expect("first caller completes");
 
     assert_eq!(
@@ -522,7 +516,7 @@ async fn a_failure_after_the_source_send_is_recorded_and_replayed_without_a_fres
 async fn a_custody_commit_failure_records_no_false_completion_and_never_reexecutes() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![accepted_upstream_response()]);
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let served = std::sync::Arc::new(Served::start(&upstream.url("")).await);
     let token = served.token("records.write");
     let request = accepted_record("2026-03-01T12:00:00.000");
@@ -535,14 +529,7 @@ async fn a_custody_commit_failure_records_no_false_completion_and_never_reexecut
             raw_post(&served, &token, "create-person-commit-failure", &request)
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the write never reached the source"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(1);
     // The response custody table disappears while the source answers, so
     // the terminal custody transaction cannot commit.
     served
@@ -550,6 +537,7 @@ async fn a_custody_commit_failure_records_no_false_completion_and_never_reexecut
             "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
         )
         .await;
+    held.release();
     let first = first.await.expect("first caller completes");
     assert_eq!(first.0, 500, "{}", String::from_utf8_lossy(&first.1));
     served
@@ -642,7 +630,7 @@ async fn a_custody_commit_failure_records_no_false_completion_and_never_reexecut
 async fn an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![accepted_upstream_response()]);
-    upstream.delay_answers(Duration::from_millis(700));
+    let held = upstream.hold_answers();
     let served = std::sync::Arc::new(Served::start(&upstream.url("")).await);
     let token = served.token("records.write");
     let request = accepted_record("2026-03-01T12:00:00.000");
@@ -655,15 +643,9 @@ async fn an_audit_failure_after_custody_commits_is_replayed_after_restart_withou
             raw_post(&served, &token, "create-person-audit-failure", &request)
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.request_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the write never reached the source"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    upstream.wait_for_requests(1);
     served.break_audit();
+    held.release();
     let first = first.await.expect("first caller completes");
     assert_eq!(first.0, 500, "{}", String::from_utf8_lossy(&first.1));
     assert_eq!(

@@ -18,6 +18,7 @@ use registry_payment_protocol::{
     CollectionState, Money, PaymentProblemCode as Error, RequestCollection,
 };
 use registry_payment_simulator_connector::{ConnectorError, Observation};
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1216,6 +1217,7 @@ struct PythonSimulator {
     port: u16,
     token: String,
     _state: tempfile::TempDir,
+    _port: ReservedPort,
 }
 
 impl Drop for PythonSimulator {
@@ -1236,11 +1238,8 @@ async fn start_python_simulator() -> PythonSimulator {
     let token_file = state.path().join("token");
     std::fs::write(&token_file, &token).unwrap();
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/payment-simulator");
     // Sync the locked environment first and start its entry point directly:
@@ -1267,6 +1266,7 @@ async fn start_python_simulator() -> PythonSimulator {
         port,
         token,
         _state: state,
+        _port: reserved,
     };
     for _ in 0..240 {
         if let Ok((200, _, _)) = http(port, "GET", "/openapi.json", None).await {
