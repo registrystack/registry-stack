@@ -413,7 +413,7 @@ def check_renewal_effects(rows, route, event, record, proposed, result):
     return application, filed_at
 
 
-def observe_renewal(service, db, names, route, run_id, event, reference, source, record, proposed, result):
+def observe_renewal(service, db, names, route, run_id, event, reference, source, record, proposed, result, source_record):
     """Count actual owner rows and match the registered write to Flow's protected receipt."""
     with psycopg.connect(db["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
                          sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
@@ -427,9 +427,6 @@ def observe_renewal(service, db, names, route, run_id, event, reference, source,
     event = dict(eventId=event, reference=reference, revision=2, source=source,
                  eventType="renewal_filed", objectType="licence")
     application, filed_at = check_renewal_effects(rows, route, event, record, proposed, result)
-    source_record = service.request(
-        "breg", "/v1/records/licences/" + record + "/revisions/2?accessProfile=licensing_read",
-        "read-worker")[1]["data"]
     assert source_record["recordId"] == record and int(source_record["revisionId"]) == 2
     filing = source_record["domainData"]
     assert datetime.fromisoformat(filing["firstSubmittedAt"]) == filed_at

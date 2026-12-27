@@ -464,6 +464,11 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
                 key="own-filing-" + task["taskId"], revision=task["revision"], expected=(403,))
             assert refusal["code"] == "review.initiator-excluded"
             print("Casework excluded the filing initiator from self-review.", flush=True)
+            # The reader is authorized for the current version only. Observe
+            # the filing while the review is open, before anyone may decide.
+            submission = service.request(
+                "breg", "/v1/records/licences/" + record + "?accessProfile=licensing_read",
+                "read-worker")[1]["data"]
             filed = register.inspect_licence(service, record)
             assert filed["recordId"] == record and int(filed["revisionId"]) == revision
             fields = filed["domainData"]
@@ -557,7 +562,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
             assert result["status"] == ("approved" if updated else "rejected")
             if not updated:
                 assert not data.get("approvalRequestId") and not data.get("approvalResultId")
-            observe(admission["run"], event, reference, host.hook["source"], record, proposed, result)
+            observe(admission["run"], event, reference, host.hook["source"], record, proposed, result, submission)
             assert record not in previous
             previous[record] = (row["data"]["revisionId"], data)
         assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
