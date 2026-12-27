@@ -152,3 +152,58 @@ fn invalid_bounds_and_unavailable_results_fail_before_install() {
     outputs.get_mut("open").unwrap().on = serde_json::from_value(json!(["missing"])).unwrap();
     assert!(refused(mapping, &inputs, &outputs));
 }
+
+#[test]
+fn exhaustion_requires_an_explicit_failure_route() {
+    let (mut value, inputs, mut outputs) = example();
+    value.as_object_mut().unwrap().remove("afterBudget");
+    outputs.get_mut("status").unwrap().codes =
+        serde_json::from_value(json!(["found", "absent"])).unwrap();
+    let read: HttpRead = serde_json::from_value(value.clone()).unwrap();
+    read.validate(&inputs, &outputs).unwrap();
+    assert!(!read.statuses().any(|c| c == "not-checked"));
+    value["afterBudget"] = json!("absent");
+    assert!(refused(value, &inputs, &outputs));
+}
+
+#[test]
+fn only_checked_versioned_named_reads_can_supply_an_http_mapping() {
+    let p = registry_flow_core::load("../../products/flow/examples/district-hours").unwrap();
+    let report = p.test();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.examples.len(), 3);
+    let name = "contracts/providers/partner.hours.json";
+    let original: Value = serde_json::from_slice(&p.sources()[name]).unwrap();
+    let mut valid = original.clone();
+    for edit in [
+        "v1",
+        "alias",
+        "missing-version",
+        "wrong-method",
+        "unmapped",
+        "unreachable-code",
+        "wrong-branch",
+    ] {
+        let op = &mut valid["operations"]["hours"][0];
+        match edit {
+            "v1" => {
+                valid["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha1")
+            }
+            "alias" => op["activity"] = json!("read-record"),
+            "missing-version" => op["settings"] = json!({}),
+            "wrong-method" => op["recovery"]["method"] = json!("lookup"),
+            "unmapped" => {
+                op.as_object_mut().unwrap().remove("http");
+            }
+            "unreachable-code" => op["outputs"]["status"]["codes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("fiction")),
+            _ => op["http"]["afterBudget"] = json!("absent"),
+        }
+        let mut sources = p.sources().clone();
+        sources.insert(name.to_owned(), serde_json::to_vec(&valid).unwrap());
+        assert!(registry_flow_core::load_sources(sources).is_err(), "{edit}");
+        valid = original.clone();
+    }
+}
