@@ -88,6 +88,7 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
             && matches!(
                 key,
                 "interfaces"
+                    | "answerRoles"
                     | "imports"
                     | "definitions"
                     | "products"
@@ -266,6 +267,10 @@ fn document<T: JsonSchema>(
             .as_array_mut()
             .unwrap()
             .push(json!(crate::Activity::CallExternal));
+        let mut roles = json!(generator.subschema_for::<Index<crate::export::AnswerRole>>());
+        roles["minProperties"] = json!(1);
+        roles["maxProperties"] = json!(16);
+        v["$defs"]["Native"]["properties"]["answerRoles"] = roles;
         v["$defs"]["Operation"]["properties"]["http"] =
             json!(generator.subschema_for::<crate::external::HttpRead>());
     }

@@ -336,6 +336,21 @@ fn validate_provider(
     }
     for (operation, variants) in &export.operations {
         for op in variants {
+            if let Some(roles) = op.native.as_ref().and_then(|n| n.answer_roles.as_ref()) {
+                if !v2
+                    || op.activity != crate::Activity::RequestDecision
+                    || !(1..=16).contains(&roles.len())
+                    || roles.iter().any(|(name, role)| {
+                        registry_platform_yaml::LocalId::new(name).is_err() || !role.valid()
+                    })
+                {
+                    return Err(vec![problem(
+                        "provider.answer-roles", operation,
+                        "The approval requires a bounded set of findings under the v1alpha2 group contract.",
+                        "Re-export this decision from Casework. Check each policy, allowed outcome, relationship, item limit and revisit limit.",
+                    ).at(name)]);
+                }
+            }
             if let Some((_, remedy)) = recovery_issue(op, v2) {
                 return Err(vec![problem(
                     "operation.settlement",

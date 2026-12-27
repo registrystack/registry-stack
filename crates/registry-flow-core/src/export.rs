@@ -88,6 +88,83 @@ pub struct Native {
     pub inputs: Index<String>,
     pub outputs: Index<String>,
     pub effects: UniqueList<LocalId>,
+    /// Only the Casework explanation can supply roles. The policy revision
+    /// above also covers the owner-selected visibility and separation rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub answer_roles: Option<Index<AnswerRole>>,
+}
+
+/// Public review-policy pins in an approved v2 export. They constrain the
+/// plan. The office independently validates actual answers and permissions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnswerRole {
+    pub policy: AnswerPolicy,
+    pub procedure: LocalId,
+    pub step: LocalId,
+    pub cardinality: Cardinality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relationship: Option<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_items: Option<BoundedU32<1, 64>>,
+    pub outcomes: UniqueList<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisit: Option<Revisit>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub question: Index<ExternalId>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub result: Index<ExternalId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AnswerPolicy {
+    pub id: LocalId,
+    pub version: ExternalId,
+    pub digest: Digest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Cardinality {
+    One,
+    Each,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Revisit {
+    pub outcome: LocalId,
+    pub maximum_passes: BoundedU32<2, 64>,
+}
+
+impl AnswerRole {
+    pub(crate) fn valid(&self) -> bool {
+        let each = self.cardinality == Cardinality::Each;
+        each == self.relationship.is_some()
+            && each == self.maximum_items.is_some()
+            && (1..=64).contains(&self.outcomes.len())
+            && self
+                .revisit
+                .as_ref()
+                .is_none_or(|r| !self.outcomes.contains(&r.outcome))
+            && self
+                .question
+                .keys()
+                .chain(self.result.keys())
+                .all(|n| ExternalId::new(n).is_ok())
+            && self
+                .result
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.result.len()
+    }
 }
 
 fn invalid(at: &str) -> Errors {
@@ -185,6 +262,7 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
         return None;
     }
     let mut action_revision = None;
+    let mut answer_roles = None;
     let revision = match owner.product {
         Product::Breg => {
             let model = &report["explanation"];
@@ -311,6 +389,13 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                 "/binding/id",
                 op.settings.get("policy")?,
             )?;
+            if let Some(value) = policy.get("answerRoles") {
+                let roles: Index<AnswerRole> = serde_json::from_value(value.clone()).ok()?;
+                if json!(roles) != *value {
+                    return None;
+                }
+                answer_roles = Some(roles);
+            }
             let display = &policy["displaySchema"];
             if policy["binding"]["version"] != op.settings.get("version")?.as_str()
                 || policy["purpose"]
@@ -375,6 +460,7 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
         inputs: s.inputs,
         outputs: s.outputs,
         effects: s.effects,
+        answer_roles,
     });
     Some(s.contract)
 }
