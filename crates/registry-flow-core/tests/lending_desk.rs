@@ -21,6 +21,15 @@ fn only_the_two_desks_admit_machines_and_all_ends_have_examples() {
     assert_eq!(supplier.plan.processes.len(), 1);
     assert!(supplier.plan.callable("sample").is_some());
     let c = desk.plan.composition.as_ref().unwrap();
+    let objects = desk.objects();
+    assert_eq!(
+        objects["process/stock_check"]["usedBy"],
+        json!(["pair.body", "pair.lens"])
+    );
+    assert_eq!(
+        objects["process/pair"]["usedBy"],
+        json!(["counter.bundle", "locker.pickup"])
+    );
     assert_eq!(c.imports.len(), 1);
     assert_eq!(c.imports["stock_check"].process.as_str(), "sample");
     assert_eq!(c.imports["stock_check"].file, VENDOR);
@@ -256,6 +265,14 @@ fn supplier_revisions_change_the_desk_only_after_a_new_import() {
     );
     let review = revised.review(&desk);
     assert!(review.processes.contains_key("stock_check"));
+    let owner = registry_flow_core::owner_review::proposal(&revised, Some(&desk)).unwrap();
+    let statement = owner.text();
+    for caller in ["counter", "locker", "pair"] {
+        assert!(
+            statement.contains(&format!("{caller} uses the changed procedure stock_check.")),
+            "missing affected caller {caller}"
+        );
+    }
     let updated = tmp.path().join("revised");
     let after = revised.build(&updated).unwrap();
     assert_ne!(before, after);
