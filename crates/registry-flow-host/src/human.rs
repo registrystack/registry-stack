@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod dispatch;
+mod group;
 mod projection;
 #[cfg(test)]
 mod tests;
@@ -163,6 +164,7 @@ impl Settlement {
 }
 
 struct Office {
+    group: Option<group::Group>,
     config: Config,
     client: CaseworkClient,
     token: Arc<dyn TokenProvider>,
@@ -192,8 +194,36 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     let mut fields = BTreeMap::new();
     let mut locate = |group: &str, path: &str| -> Result<()> {
         let (step, _) = path.split_once('.').ok_or(Error::Incompatible)?;
-        let producer = ctx.process.steps.get(step).ok_or(Error::Incompatible)?;
-        let key = (step.to_owned(), producer.reference.clone());
+        let reference = if step == "start" && ctx.plan.callable(&ctx.process.id).is_some() {
+            let origin = op
+                .origins
+                .values()
+                .chain(&op.requires)
+                .find(|o| o.group.as_str() == group && o.operation.is_some())
+                .ok_or(Error::Incompatible)?;
+            let provider = origin.provider.as_ref().ok_or(Error::Incompatible)?;
+            let mut candidates = ctx
+                .plan
+                .contracts
+                .iter()
+                .filter(|(_, c)| &c.provider == provider);
+            let (alias, _) = candidates.next().ok_or(Error::Incompatible)?;
+            if candidates.next().is_some() {
+                return Err(Error::Incompatible);
+            }
+            format!(
+                "{alias}.{}",
+                origin.operation.as_ref().ok_or(Error::Incompatible)?
+            )
+        } else {
+            ctx.process
+                .steps
+                .get(step)
+                .ok_or(Error::Incompatible)?
+                .reference
+                .clone()
+        };
+        let key = (step.to_owned(), reference);
         if groups
             .insert(group.into(), key.clone())
             .is_some_and(|prior| prior != key)
@@ -239,6 +269,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         .map(|t| i64::try_from(t.seconds).map_err(|_| Error::Incompatible))
         .transpose()?;
     let timeout = Duration::from_millis(ctx.binding.attempt_timeout_milliseconds);
+    let group = group::Group::selected(&ctx)?;
     let client = CaseworkClient::new(
         CaseworkClientConfig::new(ctx.endpoint, ctx.peer)
             .with_attempt_timeout(timeout)
@@ -251,7 +282,14 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     } else {
         client
     };
+    if group.is_some()
+        && (!config.answers.is_empty()
+            || op.recovery.settlement != Some(registry_flow_core::Settlement::ByKey))
+    {
+        return Err(Error::Incompatible);
+    }
     Ok(Arc::new(Office {
+        group,
         config: config.clone(),
         client,
         token: ctx.token,
@@ -324,6 +362,13 @@ fn proof<'a>(protected: &'a Value, group: &str) -> Result<&'a Value> {
         .as_str()
         .and_then(|path| path.split_once('.'))
         .ok_or(Error::Invalid)?;
+    if step == "start"
+        && protected["occurrence"]["scope"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    {
+        return protected["ancestorProofs"].get(group).ok_or(Error::Invalid);
+    }
     protected["steps"].get(step).ok_or(Error::Invalid)
 }
 
@@ -498,7 +543,13 @@ impl Office {
             )?;
         }
         for (input, (step, field)) in &self.fields {
-            require(values.get(input) == r.protected["steps"][step]["output"].get(field))?;
+            let source = if step == "start" {
+                let origin = self.operation.origins.get(input).ok_or(Error::Invalid)?;
+                proof(&r.protected, origin.group.as_str())?
+            } else {
+                &r.protected["steps"][step]
+            };
+            require(values.get(input) == source["output"].get(field))?;
         }
         require(
             r.protected.get("occurrence").is_some()
@@ -522,14 +573,18 @@ impl Office {
                     .map_or(field.optional, |v| field.accepts(v)),
             )?;
         }
-        self.config.body(
+        let body = self.config.body(
             &self.step,
             &r.operation_key,
             r.deadline_seconds,
             values,
             &r.protected,
             &self.source,
-        )
+        )?;
+        match &self.group {
+            Some(selected) => selected.bind(body, &self.config, &r.protected),
+            None => Ok(body),
+        }
     }
 }
 

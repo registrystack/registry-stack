@@ -32,16 +32,20 @@ impl Office {
     async fn live(&self) -> Result<ReviewPolicyClosure> {
         let bearer = self.bearer().await?;
         let id = self.config.policy.id.as_str();
-        let response =
-            if self.operation.recovery.settlement == Some(registry_flow_core::Settlement::ByKey) {
-                self.client.work_review_policy(self.auth(&bearer), id).await
-            } else if self.deadline.is_some() {
-                self.client
-                    .timed_review_policy(self.auth(&bearer), id)
-                    .await
-            } else {
-                self.client.review_policy(self.auth(&bearer), id).await
-            };
+        let response = if self.group.is_some() {
+            self.client
+                .group_review_policy(self.auth(&bearer), id)
+                .await
+        } else if self.operation.recovery.settlement == Some(registry_flow_core::Settlement::ByKey)
+        {
+            self.client.work_review_policy(self.auth(&bearer), id).await
+        } else if self.deadline.is_some() {
+            self.client
+                .timed_review_policy(self.auth(&bearer), id)
+                .await
+        } else {
+            self.client.review_policy(self.auth(&bearer), id).await
+        };
         let policy = response.map_err(owner_error)?.value;
         self.check_policy(&policy)?;
         Ok(policy)
@@ -51,7 +55,7 @@ impl Office {
         let ReviewContext::Submitted { snapshot } = &body.request().context else {
             return Err(Error::Invalid);
         };
-        let display = if self.config.answers.is_empty() {
+        let display = if self.config.answers.is_empty() && self.group.is_none() {
             snapshot
         } else {
             &snapshot["display"]

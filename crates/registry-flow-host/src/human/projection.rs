@@ -280,6 +280,12 @@ impl Office {
                 .map(String::as_str)
                 .eq(conf.answers.keys().map(|k| k.as_str())),
         )?;
+        match &self.group {
+            Some(group::Group::Decision(roles)) => {
+                require(json!(roles) == json!(policy.answer_roles))?
+            }
+            _ => require(policy.answer_roles.is_empty())?,
+        }
         for (role, requirement) in &policy.required_answers {
             if let Some(source) = &requirement.from {
                 let key = LocalId::new(role).map_err(|_invalid_role_id| Error::Invalid)?;
