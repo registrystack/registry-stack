@@ -286,6 +286,10 @@ pub struct Status {
     pub status_link: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// External work for a v2 run. Only single-run inspection with read-all
+    /// includes this projection. An occurrence never grants result access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrences: Option<OccurrenceSummary>,
     pub waiting_for: Option<String>,
     pub last_confirmed_at: Option<DateTime<Utc>>,
     pub run: Uuid,
@@ -301,6 +305,79 @@ pub struct Status {
     pub due_at: Option<DateTime<Utc>>,
     pub receipt: Option<Uuid>,
     pub next_action: Option<String>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OccurrenceSummary {
+    /// Each reservation counts once, including retries of the same request.
+    pub by_state: BTreeMap<OccurrenceState, u32>,
+    /// Counts only operations that have reached a disposition.
+    pub by_disposition: BTreeMap<OccurrenceDisposition, u32>,
+    /// Opaque correlation within this run. Keys cannot be used for owner calls.
+    pub details: BTreeMap<String, OccurrenceStatus>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OccurrenceStatus {
+    /// Local checked step ID when the original definition and request remain available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::LocalId>")
+    )]
+    pub step: Option<String>,
+    pub state: OccurrenceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<OccurrenceDisposition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<OccurrenceAction>,
+    /// End of the current recovery window. Only the owner can prove expiry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cutoff: Option<DateTime<Utc>>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceState {
+    Unsent,
+    Reserved,
+    Unknown,
+    Retryable,
+    Accepted,
+    Confirmed,
+    Closed,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceDisposition {
+    Suppressed,
+    Abandoned,
+    Prevented,
+    Closed,
+    Committed,
+    Unverified,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceAction {
+    AwaitDispatch,
+    AwaitOffice,
+    AwaitOwner,
+    AwaitLookup,
+    AwaitClosure,
+    AwaitStop,
+    AwaitOperator,
+    AwaitRestore,
+    Reconcile,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

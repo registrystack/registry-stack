@@ -260,6 +260,195 @@
         },
         "type": "array"
       },
+      "OccurrenceAction": {
+        "enum": [
+          "await-dispatch",
+          "await-office",
+          "await-owner",
+          "await-lookup",
+          "await-closure",
+          "await-stop",
+          "await-operator",
+          "await-restore",
+          "reconcile"
+        ],
+        "type": "string"
+      },
+      "OccurrenceDisposition": {
+        "enum": [
+          "suppressed",
+          "abandoned",
+          "prevented",
+          "closed",
+          "committed",
+          "unverified"
+        ],
+        "type": "string"
+      },
+      "OccurrenceState": {
+        "enum": [
+          "unsent",
+          "reserved",
+          "unknown",
+          "retryable",
+          "accepted",
+          "confirmed",
+          "closed"
+        ],
+        "type": "string"
+      },
+      "OccurrenceStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "cutoff": {
+            "description": "End of the current recovery window. Only the owner can prove expiry.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceDisposition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextAction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/OccurrenceState"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Local checked step ID when the original definition and request remain available."
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "OccurrenceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "byDisposition": {
+            "additionalProperties": false,
+            "description": "Counts only operations that have reached a disposition.",
+            "properties": {
+              "abandoned": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "closed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "committed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prevented": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suppressed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unverified": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "byState": {
+            "additionalProperties": false,
+            "description": "Each reservation counts once, including retries of the same request.",
+            "properties": {
+              "accepted": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "closed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "confirmed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reserved": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retryable": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unknown": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unsent": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "details": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OccurrenceStatus"
+            },
+            "description": "Opaque correlation within this run. Keys cannot be used for owner calls.",
+            "maxProperties": 4096,
+            "propertyNames": {
+              "pattern": "^(hmac-)?sha256:[0-9a-f]{64}$"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "byState",
+          "byDisposition",
+          "details"
+        ],
+        "type": "object"
+      },
       "Problem": {
         "properties": {
           "code": {
@@ -363,6 +552,17 @@
               "string",
               "null"
             ]
+          },
+          "occurrences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "External work for a v2 run. Only single-run inspection with read-all\nincludes this projection. An occurrence never grants result access."
           },
           "outcome": {
             "type": [

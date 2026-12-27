@@ -102,8 +102,11 @@ async fn read_all_counts_distinct_occurrences_without_private_fields() {
     viewer.permissions.push(Permission::Reconcile);
     let authorized = json!(flow.status(&viewer, run).await.unwrap());
     for (id, detail) in details {
-        assert_eq!(id.len(), 64);
-        assert!(id.as_bytes().iter().all(u8::is_ascii_hexdigit));
+        let hash = id.strip_prefix("hmac-sha256:").unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(hash
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_eq!(
             detail["step"].as_str(),
             (detail["state"] == "accepted").then_some("question")

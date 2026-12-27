@@ -94,7 +94,10 @@ fn operator_occurrence_details_are_optional_and_bounded_on_the_status_route() {
         details["maxProperties"],
         registry_flow_core::Bounds::LIMITS.requests
     );
-    assert_eq!(details["propertyNames"]["pattern"], "^[0-9a-f]{64}$");
+    assert_eq!(
+        details["propertyNames"]["pattern"],
+        "^(hmac-)?sha256:[0-9a-f]{64}$"
+    );
     assert_eq!(
         details["additionalProperties"]["$ref"],
         "#/components/schemas/OccurrenceStatus"
@@ -126,4 +129,39 @@ fn legacy_status_with_a_named_last_step_round_trips_without_new_fields() {
     });
     let wire: registry_flow::Status = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(wire).unwrap(), value);
+}
+
+#[test]
+fn the_largest_pending_summary_fits_the_existing_machine_client() {
+    use registry_flow::{
+        decode, OccurrenceAction, OccurrenceState, OccurrenceStatus, OccurrenceSummary,
+    };
+    let limit = registry_flow_core::Bounds::LIMITS.requests;
+    let summary = OccurrenceSummary {
+        by_state: [(OccurrenceState::Retryable, limit as u32)].into(),
+        by_disposition: Default::default(),
+        details: (0..limit)
+            .map(|id| {
+                (
+                    format!("hmac-sha256:{id:064x}"),
+                    OccurrenceStatus {
+                        step: Some("a".repeat(64)),
+                        state: OccurrenceState::Retryable,
+                        disposition: None,
+                        next_action: Some(OccurrenceAction::AwaitDispatch),
+                        cutoff: Some("2036-12-27T22:52:00.123456Z".parse().unwrap()),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let envelope = serde_json::json!({
+        "statusLink":"/v1/runs/00000000-0000-0000-0000-000000000001",
+        "run":"00000000-0000-0000-0000-000000000001","revision":5,"version":"2",
+        "state":"waiting","waitingFor":"owner","admittedAt":"2026-03-04T00:00:00Z",
+        "occurrences":summary,
+    });
+    let wire = serde_json::to_vec(&envelope).unwrap();
+    let decoded: registry_flow::Status = serde_json::from_value(decode(&wire).unwrap()).unwrap();
+    assert_eq!(decoded.occurrences.unwrap().details.len() as u64, limit);
 }

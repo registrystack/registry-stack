@@ -88,6 +88,9 @@ fn openapi() -> serde_json::Result<Value> {
         "paths":{}
     });
     let items = &mut doc["components"]["schemas"];
+    let details = &mut items["OccurrenceSummary"]["properties"]["details"];
+    details["maxProperties"] = json!(registry_flow_core::Bounds::LIMITS.requests);
+    details["propertyNames"] = json!({"pattern":"^(hmac-)?sha256:[0-9a-f]{64}$"});
     items["StartInput"] = json!({"type":"object","description":"The exact typed input of this installed process. The principal is established by its signed token."});
     items["LookupResult"] = json!({"type":"array","items":{"$ref":"#/components/schemas/Status"}});
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],

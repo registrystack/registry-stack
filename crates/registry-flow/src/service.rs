@@ -242,15 +242,56 @@ impl Flow {
     pub async fn status(&self, caller: &Principal, run: Uuid) -> Result<Status> {
         let actor = self.pseudonym("principal", &caller.subject)?;
         self.before("status", &actor).await?;
+        let inspect = caller.require(Permission::ReadAll).is_ok();
         let row = self
             .db
             .client()
             .await?
-            .query_opt(&format!("{} WHERE r.run_id=$1", select()), &[&run])
+            .query_opt(&format!("{} WHERE r.run_id=$1", select(inspect)), &[&run])
             .await?
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
-        Ok(visible_status(&row, caller))
+        let mut result = visible_status(&row, caller);
+        if inspect && row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2 {
+            result.occurrences = Some(self.occurrences(&row, caller)?);
+        }
+        Ok(result)
+    }
+
+    fn occurrences(&self, row: &Row, caller: &Principal) -> Result<OccurrenceSummary> {
+        let run: Uuid = row.get("run_id");
+        let plan = self
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .and_then(|p| p.execution());
+        let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
+        let mut summary = OccurrenceSummary::default();
+        for effect in effects {
+            // Return a name only from this activation's checked definition.
+            // After erasure, the correlation and disposition remain available.
+            let step = plan.and_then(|p| {
+                let process = p.processes.get(effect.procedure.as_ref()?)?;
+                let step = process.steps.get(effect.local.as_ref()?)?;
+                (effect.operation.as_ref()? == &step.reference).then(|| step.id.clone())
+            });
+            let correlation =
+                self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
+            let entry = OccurrenceStatus {
+                step,
+                state: effect.state,
+                disposition: effect.disposition,
+                next_action: effect.next_action(row, caller),
+                cutoff: effect.disposition.is_none().then_some(effect.cutoff),
+            };
+            *summary.by_state.entry(entry.state).or_default() += 1;
+            if let Some(disposition) = entry.disposition {
+                *summary.by_disposition.entry(disposition).or_default() += 1;
+            }
+            if summary.details.insert(correlation, entry).is_some() {
+                return Err(Error::Conflict);
+            }
+        }
+        Ok(summary)
     }
 
     pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
@@ -263,7 +304,7 @@ impl Flow {
             .query(
                 &format!(
                     "{} WHERE r.reference_key=$1 ORDER BY r.admitted_at",
-                    select()
+                    select(false)
                 ),
                 &[&self.reference_key(reference)?],
             )
@@ -351,7 +392,7 @@ impl Flow {
         loop {
             let mut client = self.db.client().await?;
             let tx = client.transaction().await?;
-            let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select());
+            let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select(false));
             let row = tx
                 .query_opt(&select, &[&run])
                 .await?
@@ -368,7 +409,14 @@ impl Flow {
                 if repeat.get::<_, String>(0) != hash {
                     return Err(Error::Conflict);
                 }
-                return Ok(disclose(serde_json::from_value(repeat.get(1))?, caller));
+                let mut saved: Status = serde_json::from_value(repeat.get(1))?;
+                // Earlier v2 command receipts could include an internal
+                // occurrence address. Reapply today's disclosure boundary.
+                saved.occurrences = None;
+                if row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION {
+                    saved.last_confirmed_step = None;
+                }
+                return Ok(disclose(saved, caller));
             }
             let before = status(&row);
             let mut generation: i64 = row.get("generation");
@@ -568,14 +616,83 @@ fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
     }
 }
 
-fn select() -> String {
-    format!("SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+#[derive(serde::Deserialize)]
+struct EffectView {
+    key: String,
+    state: OccurrenceState,
+    disposition: Option<OccurrenceDisposition>,
+    procedure: Option<String>,
+    local: Option<String>,
+    operation: Option<String>,
+    human: bool,
+    read_only: bool,
+    held: bool,
+    handed: bool,
+    cutoff: chrono::DateTime<chrono::Utc>,
+}
+
+impl EffectView {
+    fn next_action(&self, row: &Row, caller: &Principal) -> Option<OccurrenceAction> {
+        use OccurrenceAction::*;
+        if self.disposition.is_some() {
+            return None;
+        }
+        if row.get::<_, bool>("upgrade_hold") {
+            return Some(AwaitRestore);
+        }
+        if row.get::<_, bool>("interrupted") || self.held {
+            return Some(if caller.require(Permission::Reconcile).is_ok() {
+                Reconcile
+            } else {
+                AwaitOperator
+            });
+        }
+        if row.get::<_, Option<&str>>("stopping").is_some() {
+            return Some(if !self.handed || self.read_only {
+                AwaitStop
+            } else if self.human {
+                AwaitClosure
+            } else {
+                AwaitLookup
+            });
+        }
+        Some(match self.state {
+            OccurrenceState::Unsent | OccurrenceState::Retryable => AwaitDispatch,
+            OccurrenceState::Unknown => AwaitLookup,
+            OccurrenceState::Accepted if self.human => AwaitOffice,
+            _ => AwaitOwner,
+        })
+    }
+}
+
+fn select(inspect: bool) -> String {
+    // A single statement reads the run and its effects at one revision. Keep
+    // lists, command receipts and ordinary caller responses compact. Never
+    // project input, item path, evidence, operation key or owner acceptance.
+    let effects = if inspect {
+        ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'key',e.step,'state',e.phase,'disposition',e.disposition,
+            'procedure',e.request #>> '{protected,procedure}',
+            'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
+            'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
+            'handed',e.first_handed_at IS NOT NULL,
+            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','unknown'),
+            'cutoff',e.recovery_until)), '[]'::jsonb)
+            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
+    } else {
+        ""
+    };
+    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
-    (SELECT CASE WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
+    (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
+            THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
+                 WHEN count(*)>0 THEN 'owner' END
+            WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
         FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')) AS pending
+    {effects}
     FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
 }
 
@@ -624,6 +741,7 @@ fn status(row: &Row) -> Status {
         run: row.get("run_id"),
         status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
         output: None,
+        occurrences: None,
         waiting_for: match state.as_str() {
             "waiting" if timer => Some("timer".into()),
             "waiting" => Some(
@@ -642,7 +760,11 @@ fn status(row: &Row) -> Status {
         state,
         reason: row.get("reason"),
         outcome: row.get("outcome"),
-        last_confirmed_step: row.get("last_step"),
+        last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
+            row.get("last_step")
+        } else {
+            None
+        },
         admitted_at: row.get("admitted_at"),
         checked_at: row.get("checked_at"),
         check_expected_at: row.get("check_expected_at"),

@@ -95,3 +95,25 @@ example, give `events` as a list, possibly empty. Each entry supplies either
 a positive `advanceSeconds` or both a step path and an object response.
 An optional `startAt` uses an RFC 3339 instant with an explicit UTC offset.
 The test command includes the simulated trace only with `--trace`.
+
+## Inspect external work
+
+Use the status link from the admission receipt to inspect one run. For a
+v2 run, a caller with `read-all` also receives `occurrences`. The
+`byState` counts include every reserved request once, even after retries.
+The `byDisposition` counts cover requests with a recorded disposition.
+An empty map means no matching work. A mixed wait reports `owner` at
+run level. A wait solely for human tasks reports `office`.
+
+Each entry in `details` has an opaque correlation key. Compare it across
+status reads of this run to follow the same request. The key cannot start
+a request or retrieve its owner's records. The local step ID appears only
+when the original checked definition and request are available. The
+`cutoff` is the end of the current recovery window. Only the owner can
+establish expiry. A held request shows `reconcile` only with reconciliation
+permission. A read-only operator sees `await-operator` instead.
+
+The ordinary caller view, lookup lists and command receipts omit this
+detail. v2 leaves `lastConfirmedStep` empty to keep the private occurrence
+address out of responses. Reading a terminal output still requires
+`read-result`. Earlier flows keep their existing status fields.
