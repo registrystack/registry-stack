@@ -442,3 +442,22 @@ fn unavailable_declared_sources_are_distinct_from_malformed_files() {
         assert_eq!(body["projectStatus"], "invalid");
     }
 }
+
+#[test]
+fn the_starter_identifies_its_example_and_the_next_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (text, _) = flow(dir.path(), &["init", "desk"], 0);
+    for term in ["examples/received.json", "received", "flow test desk"] {
+        assert!(text.contains(term), "{term} missing in {text}");
+    }
+    let body = report(dir.path(), &["init", "desk2"], 0);
+    assert_eq!(
+        body["starter"]["examples"],
+        json!(["examples/received.json"])
+    );
+    assert_eq!(body["starter"]["next"], "flow test desk2");
+    let (help, _) = flow(dir.path(), &["--help"], 0);
+    for term in ["--scaffold", "--target", "v1alpha1", "v1alpha2"] {
+        assert!(help.contains(term), "{term} missing in {help}");
+    }
+}
