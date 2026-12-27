@@ -28,6 +28,9 @@
   event hook delivery is blocked or its payload is about to expire. `registry-compact`
   and `registry-mcp` log when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.
+- With `--asset-dir`, the installer and `rstack` name every missing file of a
+  step at once. The files of the components follow once the release manifest is
+  there. Before, they named one file for each attempt.
 - Fixed: `rstack dev check` refuses a BReg project without `tests/journeys.yaml`
   and a canonical review project that is not paired, as `rstack dev start` does.
   Before, it called them valid.

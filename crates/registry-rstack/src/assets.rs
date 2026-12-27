@@ -60,6 +60,30 @@ impl AssetProvider {
         })
     }
 
+    /// Refuse an asset directory that lacks any of these files, and name every
+    /// one it lacks. A release from the network is not looked at here.
+    pub fn check_present<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let Some(directory) = &self.asset_dir else {
+            return Ok(());
+        };
+        let missing: Vec<&str> = names
+            .into_iter()
+            .filter(|name| fs::symlink_metadata(directory.join(name)).is_err())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "asset directory {} lacks {}. Download each from the page of release {}",
+            directory.display(),
+            missing.join(", "),
+            self.release
+        ))
+    }
+
     /// Fetch a small manifest or checksum list before its digest is known.
     /// Callers must verify it against the expected checksum before using it.
     pub fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, String> {
