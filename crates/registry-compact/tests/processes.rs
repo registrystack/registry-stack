@@ -3,16 +3,16 @@
 //! and a small HTTP server in the place of a supporting service.
 #![cfg(target_os = "linux")]
 
+use registry_platform_testing::ReservedPort;
 use rustix::process::{kill_process, Pid, Signal};
 use std::{
     collections::BTreeMap,
     fs,
     io::Read,
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
 
@@ -59,16 +59,8 @@ struct Deployment {
     root: PathBuf,
     product: SocketAddr,
     service: SocketAddr,
-}
-
-/// A free port on a loopback address that no other test uses. On 127.0.0.1 a
-/// connection made by any program could take the port before the host does.
-fn unused() -> SocketAddr {
-    static USED: AtomicU8 = AtomicU8::new(1);
-    let [.., high, low] = std::process::id().to_be_bytes();
-    let own = USED.fetch_add(1, Ordering::Relaxed);
-    let listener = TcpListener::bind((Ipv4Addr::new(127, high, low, own), 0)).unwrap();
-    listener.local_addr().unwrap()
+    /// The ports in the runtime files, kept from any other program.
+    ports: Vec<ReservedPort>,
 }
 
 fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
@@ -77,12 +69,39 @@ fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Put an executable script in place through a child process, whole or not at
+/// all. A concurrent test's fork then never inherits a descriptor that is open
+/// for writing on it, which would refuse its start with "Text file busy", and
+/// a host that restarts the service meanwhile never runs half of it.
+fn write_executable(path: &Path, script: &str) {
+    use std::io::Write as _;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Command::new("sh")
+        .args([
+            "-c",
+            "cat > \"$1.new\" && chmod 700 \"$1.new\" && mv \"$1.new\" \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 impl Deployment {
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
         fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = temporary.path().canonicalize().unwrap();
-        let (product, service) = (unused(), unused());
+        let ports = vec![ReservedPort::new(), ReservedPort::new()];
+        let (product, service) = (ports[0].address(), ports[1].address());
         write(
             &root.join("service.yaml"),
             "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n\
@@ -127,12 +146,13 @@ impl Deployment {
                 root.join("package").to_str().unwrap(),
             );
         write(&root.join("discovery/runtime.yaml"), runtime, 0o600);
-        write(&root.join("service/binary"), SERVICE, 0o700);
+        write_executable(&root.join("service/binary"), SERVICE);
         let deployment = Self {
             _root: temporary,
             root,
             product,
             service,
+            ports,
         };
         deployment.service_runtime("");
         deployment
@@ -140,7 +160,7 @@ impl Deployment {
 
     /// Declare Scheduling beside Discovery. Its database secret is not there,
     /// so it is verified and then fails each start.
-    fn with_scheduling(self) -> Self {
+    fn with_scheduling(mut self) -> Self {
         let example = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/scheduling/examples/standalone-exact-time");
         let policy = fs::read(example.join("scheduling.yaml")).unwrap();
@@ -158,16 +178,18 @@ impl Deployment {
         )
         .unwrap();
         let root = self.root.to_str().unwrap();
+        let (api, metrics) = (ReservedPort::new(), ReservedPort::new());
         let runtime = fs::read_to_string(example.join("runtime.example.yaml"))
             .unwrap()
-            .replace("127.0.0.1:8105", &unused().to_string())
-            .replace("127.0.0.1:9105", &unused().to_string())
+            .replace("127.0.0.1:8105", &api.address().to_string())
+            .replace("127.0.0.1:9105", &metrics.address().to_string())
             .replace(
                 "/srv/registry-scheduling/package",
                 &format!("{root}/scheduling-package"),
             )
             .replace("/var/lib/registry-scheduling", root);
         write(&self.root.join("scheduling/runtime.yaml"), runtime, 0o600);
+        self.ports.extend([api, metrics]);
         let service = self.root.join("service.yaml");
         let declared = fs::read_to_string(&service).unwrap();
         fs::write(service, declared + "  scheduling:\n    path: scheduling\n").unwrap();
@@ -430,7 +452,7 @@ fn a_refused_package_fails_the_start_before_anything_starts() {
 fn a_service_that_cannot_start_is_reported_at_once_and_serves_once_it_can() {
     let deployment = Deployment::new();
     let binary = deployment.root.join("service/binary");
-    write(&binary, "#!/nonexistent/interpreter\n", 0o700);
+    write_executable(&binary, "#!/nonexistent/interpreter\n");
     let mut host = deployment.start();
     host.serving("discovery", 1);
     until("the first failure is logged", || {
@@ -449,7 +471,7 @@ fn a_service_that_cannot_start_is_reported_at_once_and_serves_once_it_can() {
         })
     });
     assert!(answers(deployment.product));
-    write(&binary, SERVICE, 0o700);
+    write_executable(&binary, SERVICE);
     host.serving("evidence", 1);
     host.serving("discovery", 1);
     assert_eq!(host.stop().code(), Some(0), "{}", host.log());
@@ -478,16 +500,15 @@ fn a_stop_between_two_instances_starts_no_other() {
     host.serving("evidence", 1);
     // A binary that cannot be run fails every restart, so that the pause grows
     // to sixteen seconds.
-    write(
+    write_executable(
         &deployment.root.join("service/binary"),
         "#!/nonexistent/interpreter\n",
-        0o700,
     );
     kill_process(pid(&first), Signal::KILL).unwrap();
     until("the fifth failure is noticed", || {
         host.log().contains("keeps failing and is not serving")
     });
-    write(&deployment.root.join("service/binary"), SERVICE, 0o700);
+    write_executable(&deployment.root.join("service/binary"), SERVICE);
     assert!(host.stop().success(), "{}", host.log());
     assert!(!deployment.root.join("service/started").exists());
 }

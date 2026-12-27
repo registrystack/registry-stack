@@ -189,15 +189,11 @@ async fn answered(listener: SocketAddr) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_testing::ReservedPort;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
-
-    fn nowhere() -> Vec<SocketAddr> {
-        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        vec![unused.local_addr().unwrap()]
-    }
 
     const BRIEF: Patience = Patience::Limited(RUNTIME_STOP);
 
@@ -221,9 +217,11 @@ mod tests {
     #[tokio::test]
     async fn detached_tasks_and_threads_end_with_their_instance() {
         let tasks = Arc::new(AtomicUsize::new(0));
+        let nowhere = ReservedPort::new();
         for _ in 0..20 {
             let count = tasks.clone();
-            let instance = start("detaching", 2, nowhere(), BRIEF, move || async move {
+            let listeners = vec![nowhere.address()];
+            let instance = start("detaching", 2, listeners, BRIEF, move || async move {
                 for _ in 0..4 {
                     count.fetch_add(1, Ordering::SeqCst);
                     let running = Running(count.clone());
@@ -255,7 +253,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_is_reported_as_that_members_failure() {
-        let ended = start("panicking", 1, nowhere(), BRIEF, || async {
+        let nowhere = ReservedPort::new();
+        let ended = start("panicking", 1, vec![nowhere.address()], BRIEF, || async {
             panic!("expected")
         })
         .ended
@@ -268,7 +267,9 @@ mod tests {
     async fn blocking_work_past_the_bound_is_reported_as_left_behind() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let bound = Patience::Limited(Duration::from_millis(50));
-        let ended = start("blocking", 1, nowhere(), bound, move || async move {
+        let nowhere = ReservedPort::new();
+        let listeners = vec![nowhere.address()];
+        let ended = start("blocking", 1, listeners, bound, move || async move {
             let (taken, started) = oneshot::channel();
             tokio::task::spawn_blocking(move || {
                 let _ = taken.send(());
@@ -290,7 +291,9 @@ mod tests {
         let count = written.clone();
         let late = RUNTIME_STOP + Duration::from_millis(500);
         let patience = Patience::of(None, &stop);
-        let ended = start("unlimited", 1, nowhere(), patience, move || async move {
+        let nowhere = ReservedPort::new();
+        let listeners = vec![nowhere.address()];
+        let ended = start("unlimited", 1, listeners, patience, move || async move {
             let (taken, started) = oneshot::channel();
             tokio::task::spawn_blocking(move || {
                 let _ = taken.send(());
@@ -318,7 +321,8 @@ mod tests {
             }
         });
         let api_taken = vec![taken];
-        let metrics_taken = vec![nowhere()[0], taken];
+        let nowhere = ReservedPort::new();
+        let metrics_taken = vec![nowhere.address(), taken];
         for listeners in [api_taken, metrics_taken] {
             let Instance { served, ended } = start("colliding", 1, listeners, BRIEF, || async {
                 panic!("must not start")

@@ -736,6 +736,7 @@ fn evidence_routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_testing::ReservedPort;
 
     #[test]
     fn declared_assets_are_bounded_regular_files_under_the_project() {
@@ -1753,13 +1754,10 @@ mod tests {
     /// then.
     #[tokio::test]
     async fn a_product_serves_what_was_verified_without_reading_it_again() {
-        let ephemeral = || {
-            let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            unused.local_addr().unwrap()
-        };
+        let [api, metrics, idle] = [(); 3].map(|()| ReservedPort::new());
         let casework = casework();
         casework.package("casework.yaml", &registry_casework::package_limits());
-        let messaging = messaging(&ephemeral().to_string(), &ephemeral().to_string());
+        let messaging = messaging(&api.address().to_string(), &metrics.address().to_string());
         // Discovery needs no secret.
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let discovery = discovery(&taken.local_addr().unwrap().to_string());
@@ -1778,7 +1776,7 @@ mod tests {
             let placement = std::sync::Arc::new(prepared.placement(product));
             let mut checked = crate::check(product, &placement, posture).unwrap();
             // Where the host looks for an answer. No product gets that far.
-            checked.verified.listeners = vec![ephemeral()];
+            checked.verified.listeners = vec![idle.address()];
             // The Adapter serves its project and has no package.
             let served = match product {
                 "adapter" => prepared.project.clone(),
