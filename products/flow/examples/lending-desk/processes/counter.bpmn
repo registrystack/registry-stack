@@ -1,0 +1,39 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:flow="urn:registry:flow:1"
+             expressionLanguage="urn:registry:flow:condition:1"
+             targetNamespace="urn:example:lending">
+  <process id="counter" name="Recommend a counter handoff" isExecutable="true">
+    <startEvent id="request" name="Receive a camera kit request">
+      <extensionElements><flow:request ref="intake.kit"/></extensionElements>
+    </startEvent>
+    <callActivity id="bundle" name="Check the selected pair" calledElement="pair">
+      <extensionElements>
+        <flow:input name="bodyTag" from="request.bodyTag"/>
+        <flow:input name="lensTag" from="request.lensTag"/>
+      </extensionElements>
+    </callActivity>
+    <exclusiveGateway id="route" name="Which recommendation applies?"/>
+    <endEvent id="collect" name="Offer the kit">
+      <extensionElements><flow:output name="advice" from="bundle.advice"/></extensionElements>
+    </endEvent>
+    <endEvent id="queue" name="Offer the waiting list">
+      <extensionElements><flow:output name="advice" from="bundle.advice"/></extensionElements>
+    </endEvent>
+    <endEvent id="refer" name="Refer to the repair desk">
+      <extensionElements><flow:output name="advice" from="bundle.advice"/></extensionElements>
+    </endEvent>
+
+    <sequenceFlow id="check_pair" sourceRef="request" targetRef="bundle"/>
+    <sequenceFlow id="choose" sourceRef="bundle" targetRef="route"/>
+    <sequenceFlow id="to_collect" sourceRef="route" targetRef="collect">
+      <conditionExpression xsi:type="tFormalExpression">bundle.advice = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_queue" sourceRef="route" targetRef="queue">
+      <conditionExpression xsi:type="tFormalExpression">bundle.advice = "later"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_refer" sourceRef="route" targetRef="refer">
+      <conditionExpression xsi:type="tFormalExpression">bundle.advice = "manual"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

@@ -1,0 +1,15 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: lending_checks, version: "1"}
+processes:
+  sample:
+    file: processes/sample.bpmn
+    callable:
+      inputs:
+        tag: {type: string, maximumLength: 16, basis: confirmed}
+      returns:
+        clear: {}
+        busy: {}
+        withdrawn: {}
+connections:
+  stock: lending.inventory

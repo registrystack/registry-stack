@@ -1,0 +1,39 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:flow="urn:registry:flow:1"
+             expressionLanguage="urn:registry:flow:condition:1"
+             targetNamespace="urn:example:lending">
+  <process id="locker" name="Assess a locker pickup" isExecutable="true">
+    <startEvent id="request" name="Receive a camera kit request">
+      <extensionElements><flow:request ref="intake.kit"/></extensionElements>
+    </startEvent>
+    <callActivity id="pickup" name="Check the selected pair" calledElement="pair">
+      <extensionElements>
+        <flow:input name="bodyTag" from="request.bodyTag"/>
+        <flow:input name="lensTag" from="request.lensTag"/>
+      </extensionElements>
+    </callActivity>
+    <exclusiveGateway id="route" name="Which recommendation applies?"/>
+    <endEvent id="unlock" name="Eligible for collection">
+      <extensionElements><flow:output name="advice" from="pickup.advice"/></extensionElements>
+    </endEvent>
+    <endEvent id="retry" name="Ask the reader to check later">
+      <extensionElements><flow:output name="advice" from="pickup.advice"/></extensionElements>
+    </endEvent>
+    <endEvent id="divert" name="Direct the reader to the desk">
+      <extensionElements><flow:output name="advice" from="pickup.advice"/></extensionElements>
+    </endEvent>
+
+    <sequenceFlow id="check_pair" sourceRef="request" targetRef="pickup"/>
+    <sequenceFlow id="choose" sourceRef="pickup" targetRef="route"/>
+    <sequenceFlow id="to_unlock" sourceRef="route" targetRef="unlock">
+      <conditionExpression xsi:type="tFormalExpression">pickup.advice = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_retry" sourceRef="route" targetRef="retry">
+      <conditionExpression xsi:type="tFormalExpression">pickup.advice = "later"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_divert" sourceRef="route" targetRef="divert">
+      <conditionExpression xsi:type="tFormalExpression">pickup.advice = "manual"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

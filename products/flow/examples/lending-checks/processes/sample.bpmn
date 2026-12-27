@@ -1,0 +1,36 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:flow="urn:registry:flow:1"
+             expressionLanguage="urn:registry:flow:condition:1"
+             targetNamespace="urn:example:lending">
+  <process id="sample" name="Allow the shelf scanner to settle before reading one tag" isExecutable="true">
+    <startEvent id="start"/>
+    <intermediateCatchEvent id="settle" name="Wait two minutes for scans">
+      <timerEventDefinition><timeDuration>PT2M</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <serviceTask id="query" name="Check only this item">
+      <extensionElements>
+        <flow:call ref="stock.inspect">
+          <flow:input name="tag" from="start.tag"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="condition" name="Is the item in circulation?"/>
+    <endEvent id="clear" name="Available"/>
+    <endEvent id="busy" name="Already on loan"/>
+    <endEvent id="withdrawn" name="Out for service"/>
+
+    <sequenceFlow id="stabilize" sourceRef="start" targetRef="settle"/>
+    <sequenceFlow id="read" sourceRef="settle" targetRef="query"/>
+    <sequenceFlow id="classify" sourceRef="query" targetRef="condition"/>
+    <sequenceFlow id="on_shelf" sourceRef="condition" targetRef="clear">
+      <conditionExpression xsi:type="tFormalExpression">query.status = "shelved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="in_use" sourceRef="condition" targetRef="busy">
+      <conditionExpression xsi:type="tFormalExpression">query.status = "lent"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="in_shop" sourceRef="condition" targetRef="withdrawn">
+      <conditionExpression xsi:type="tFormalExpression">query.status = "servicing"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

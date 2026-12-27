@@ -1,0 +1,92 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/project/v1alpha2",
+  "connections": {
+    "intake": "lending.intake",
+    "stock": "lending.inventory"
+  },
+  "decisions": [
+    "decisions/kit_status.dmn"
+  ],
+  "imports": {
+    "stock_check": {
+      "digest": "sha256:195b990b36ba5545149c33532ade76947e456b8950cc9c466124da979badd43c",
+      "file": "vendor/stock_check.flowpkg",
+      "process": "sample"
+    }
+  },
+  "kind": "FlowProject",
+  "processes": {
+    "counter": {
+      "asService": {
+        "products": [
+          "stock"
+        ],
+        "role": "loans"
+      },
+      "callers": {
+        "machine": {
+          "roles": [
+            "clerk_machine"
+          ]
+        }
+      },
+      "file": "processes/counter.bpmn",
+      "runDeadlineDays": 1
+    },
+    "locker": {
+      "asService": {
+        "products": [
+          "stock"
+        ],
+        "role": "collection"
+      },
+      "callers": {
+        "machine": {
+          "roles": [
+            "locker_machine"
+          ]
+        }
+      },
+      "file": "processes/locker.bpmn",
+      "runDeadlineDays": 1
+    },
+    "pair": {
+      "callable": {
+        "inputs": {
+          "bodyTag": {
+            "basis": "confirmed",
+            "maximumLength": 16,
+            "type": "string"
+          },
+          "lensTag": {
+            "basis": "confirmed",
+            "maximumLength": 16,
+            "type": "string"
+          }
+        },
+        "returns": {
+          "evaluated": {
+            "fields": {
+              "advice": {
+                "basis": "derived",
+                "codes": [
+                  "ready",
+                  "later",
+                  "manual"
+                ],
+                "from": "assess.advice",
+                "publish": true,
+                "type": "code"
+              }
+            }
+          }
+        }
+      },
+      "file": "processes/pair.bpmn"
+    }
+  },
+  "project": {
+    "id": "lending_desk",
+    "version": "1"
+  }
+}

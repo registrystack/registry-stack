@@ -1,0 +1,33 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "locker",
+  "input": {"member": "M-52", "bodyTag": "B-17", "lensTag": "L-39"},
+  "startAt": "2032-07-09T08:00:00Z",
+  "events": [
+    {"advanceSeconds": 120},
+    {"step": "pickup/body/query", "response": {"status": "lent", "tag": "B-17", "bin": "East-8"}},
+    {"advanceSeconds": 120},
+    {"step": "pickup/lens/query", "response": {"status": "servicing", "tag": "L-39", "bin": "West-6"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "pickup/body/query", "operation": "stock.inspect", "values": {"tag": "B-17"}},
+      {"step": "pickup/lens/query", "operation": "stock.inspect", "values": {"tag": "L-39"}}
+    ],
+    "disclosures": {
+      "pickup/body/query": {"operation": "stock.inspect", "recipient": "inventory", "purpose": "check_availability", "settings": {}, "fields": ["tag"], "verifiedInitiator": false},
+      "pickup/lens/query": {"operation": "stock.inspect", "recipient": "inventory", "purpose": "check_availability", "settings": {}, "fields": ["tag"], "verifiedInitiator": false}
+    },
+    "rule": {"pickup/assess": "loan_and_service"},
+    "values": {"pickup/assess.advice": "manual"},
+    "route": [
+      "request", "pickup", "pickup/start",
+      "pickup/body", "pickup/body/start", "pickup/body/settle", "pickup/body/query", "pickup/body/condition", "pickup/body/busy",
+      "pickup/lens", "pickup/lens/start", "pickup/lens/settle", "pickup/lens/query", "pickup/lens/condition", "pickup/lens/withdrawn",
+      "pickup/assess", "pickup/evaluated", "route", "divert"
+    ],
+    "end": "divert",
+    "output": {"advice": "manual"}
+  }
+}

@@ -1,0 +1,33 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:flow="urn:registry:flow:1"
+             expressionLanguage="urn:registry:flow:condition:1"
+             targetNamespace="urn:example:lending">
+  <process id="pair" name="Check camera and lens as a kit" isExecutable="true">
+    <startEvent id="start"/>
+    <callActivity id="body" name="Check the camera body" calledElement="stock_check">
+      <extensionElements>
+        <flow:input name="tag" from="start.bodyTag"/>
+      </extensionElements>
+    </callActivity>
+    <callActivity id="lens" name="Check the lens separately" calledElement="stock_check">
+      <extensionElements>
+        <flow:input name="tag" from="start.lensTag"/>
+      </extensionElements>
+    </callActivity>
+    <businessRuleTask id="assess" name="Decide whether to offer the whole kit">
+      <extensionElements>
+        <flow:decision ref="kit_status">
+          <flow:input name="camera" from="body.outcome"/>
+          <flow:input name="optic" from="lens.outcome"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <endEvent id="evaluated" name="Return the recommendation"/>
+
+    <sequenceFlow id="first" sourceRef="start" targetRef="body"/>
+    <sequenceFlow id="second" sourceRef="body" targetRef="lens"/>
+    <sequenceFlow id="compare" sourceRef="lens" targetRef="assess"/>
+    <sequenceFlow id="summarize" sourceRef="assess" targetRef="evaluated"/>
+  </process>
+</definitions>
