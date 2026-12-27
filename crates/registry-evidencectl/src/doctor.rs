@@ -450,7 +450,7 @@ fn check_audit(project: &Path, runtime: &YamlValue, runtime_path: &Path) -> Chec
     };
     let declared_path = match audit.get("path").map(YamlValue::as_str) {
         None => None,
-        Some(Some(path)) => Some(resolve_against(runtime_path, project, Path::new(path))),
+        Some(Some(path)) => Some(PathBuf::from(path)),
         Some(None) => {
             run.refuse(
                 runtime_path,
@@ -472,34 +472,24 @@ fn check_audit(project: &Path, runtime: &YamlValue, runtime_path: &Path) -> Chec
         );
         return run.finish();
     };
-    // The writer holds only absolute paths; a current-directory project
-    // resolves a relative one against the working directory.
-    let absolute = match declared_path
-        .as_deref()
-        .map(std::path::absolute)
-        .transpose()
-    {
-        Ok(absolute) => absolute,
+    // The declared path goes in as written: the service refuses a relative
+    // one, so an inspection that resolved it would pass a runtime file that
+    // does not start.
+    let destination = match AuditDestination::from_settings(
+        kind,
+        declared_path.clone(),
+        rotate_bytes,
+        retention_days,
+    ) {
+        Ok(destination) => destination,
         Err(error) => {
-            let path = declared_path.as_deref().unwrap_or(runtime_path);
             run.refuse(
-                path,
-                format!("cannot be resolved to an absolute path: {error}"),
+                runtime_path,
+                format!("declares audit settings the service refuses: {error}"),
             );
             return run.finish();
         }
     };
-    let destination =
-        match AuditDestination::from_settings(kind, absolute, rotate_bytes, retention_days) {
-            Ok(destination) => destination,
-            Err(error) => {
-                run.refuse(
-                    runtime_path,
-                    format!("declares audit settings the service refuses: {error}"),
-                );
-                return run.finish();
-            }
-        };
     let (AuditDestination::File(_), Some(path)) = (&destination, declared_path) else {
         run.note(
             "stdout destination: the collector reading the service's standard output owns \

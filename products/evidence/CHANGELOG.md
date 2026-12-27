@@ -38,6 +38,8 @@
   `package` name that definition in `evidence.yaml` with the code
   `evidence.definition.invalid`, not the target's `publication` member. The file
   path is also right when the project is given by a relative path.
+- `evidencectl artifact inspect` refuses a relative `audit.path`, as the service
+  does.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
