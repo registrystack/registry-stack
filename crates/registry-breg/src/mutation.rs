@@ -2960,7 +2960,8 @@ pub enum MutationError {
     HierarchyTooDeep,
     #[error("hierarchy move exceeds closure row limit")]
     HierarchyMoveTooLarge,
-    /// A Proposal application reached a PostgreSQL unique constraint. The
+    /// A Proposal application reached a PostgreSQL unique constraint or a
+    /// declared `temporal-non-overlap` constraint. The
     /// public problem stays the generic value-free mutation conflict, while
     /// the Proposal controller may durably close this exact Apply attempt.
     #[error("mutation conflicts with current state")]
@@ -5673,8 +5674,9 @@ fn map_field_database_error(
     if violates_record_disclosure_policy(&error, entity) {
         return MutationError::WriteOutsideBoundary;
     }
-    if error.code() == Some(&SqlState::UNIQUE_VIOLATION)
-        && matches!(disclosure, Some(ConstraintDisclosure::ProposalApplication))
+    if matches!(disclosure, Some(ConstraintDisclosure::ProposalApplication))
+        && (error.code() == Some(&SqlState::UNIQUE_VIOLATION)
+            || violates_declared_non_overlap(&error))
     {
         return MutationError::ProposalUniqueConflict;
     }
@@ -5854,6 +5856,17 @@ fn map_field_database_error(
         }
     }
     map_database_error(error)
+}
+
+/// Whether `error` is a `temporal-non-overlap` constraint that the project
+/// declares. The membership window has its own exclusion constraint, its own
+/// name prefix and its own answer.
+fn violates_declared_non_overlap(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&SqlState::EXCLUSION_VIOLATION)
+        && error
+            .as_db_error()
+            .and_then(|error| error.constraint())
+            .is_some_and(|name| name.starts_with(DECLARED_CONSTRAINT_PREFIX))
 }
 
 /// Whether `error` is the restrictive row policy of one of `entity`'s `record`
