@@ -714,3 +714,4 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 }
 
 mod independent;
+mod status;

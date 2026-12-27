@@ -82,3 +82,48 @@ fn installed_wire_hook_has_an_empty_ack_and_event_receipts_remain_available() {
         assert_eq!(hook[name], submit[name]);
     }
 }
+
+#[test]
+fn operator_occurrence_details_are_optional_and_bounded_on_the_status_route() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let types = &api["components"]["schemas"];
+    let details = &types["OccurrenceSummary"]["properties"]["details"];
+    assert_eq!(
+        details["maxProperties"],
+        registry_flow_core::Bounds::LIMITS.requests
+    );
+    assert_eq!(details["propertyNames"]["pattern"], "^[0-9a-f]{64}$");
+    assert_eq!(
+        details["additionalProperties"]["$ref"],
+        "#/components/schemas/OccurrenceStatus"
+    );
+    let status = &types["Status"];
+    assert!(status["properties"]["occurrences"].is_object());
+    assert!(!status["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|name| name == "occurrences"));
+    assert_eq!(types["OccurrenceStatus"]["additionalProperties"], false);
+    assert_eq!(
+        api["paths"]["/v1/runs/{run}"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]["$ref"],
+        "#/components/schemas/Status"
+    );
+}
+
+#[test]
+fn legacy_status_with_a_named_last_step_round_trips_without_new_fields() {
+    let value = serde_json::json!({
+        "statusLink":"/v1/runs/00000000-0000-0000-0000-000000000001",
+        "waitingFor":"office","lastConfirmedAt":null,
+        "run":"00000000-0000-0000-0000-000000000001","revision":5,"version":"1",
+        "state":"waiting","reason":null,"outcome":null,"lastConfirmedStep":"read",
+        "admittedAt":"2026-03-04T00:00:00Z","checkedAt":null,"checkExpectedAt":null,
+        "dueAt":null,"receipt":null,"nextAction":"await-owner"
+    });
+    let wire: registry_flow::Status = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(wire).unwrap(), value);
+}
