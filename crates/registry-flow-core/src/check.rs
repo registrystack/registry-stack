@@ -576,6 +576,82 @@ impl Plan {
         Ok(())
     }
 
+    /// Follow the checked return declarations, never a caller-supplied receipt.
+    /// Each selected end must resolve to the office policy and producing task
+    /// that the decision owner pinned. The owner checks the actual answer again.
+    fn findings(
+        &self,
+        process: &Process,
+        step: &Step,
+        state: &Fields,
+        roles: &Index<crate::export::AnswerRole>,
+    ) -> Checked<()> {
+        let mut producers = BTreeSet::new();
+        for (role, rule) in roles {
+            let fail = || {
+                problem("decision.findings", &step.id,
+                &format!("Decision {} requires a verified {role} finding from {}/{} under policy {}.",step.id,rule.procedure,rule.step,rule.policy.id),
+                &format!("Bind flow:source role=\"{role}\" to the completed call and its private source. Route only permitted final outcomes to this decision."))
+            };
+            let producer = step.sources.get(role).ok_or_else(fail)?;
+            let name = step.source_names.get(role).ok_or_else(fail)?;
+            let call = process.steps.get(producer).ok_or_else(fail)?;
+            if !producers.insert((producer, name))
+                || call.kind != Kind::Call
+                || rule.cardinality != crate::export::Cardinality::One
+            {
+                return Err(fail());
+            }
+            let outcomes = available(state, &format!("{producer}.outcome")).ok_or_else(fail)?;
+            if outcomes.optional
+                || outcomes.codes.is_empty()
+                || outcomes
+                    .codes
+                    .iter()
+                    .any(|code| !rule.outcomes.contains(code))
+            {
+                return Err(fail());
+            }
+            for code in &outcomes.codes {
+                let mut target = call.reference.as_str();
+                let mut source = LocalId::new(name).map_err(|_| fail())?;
+                loop {
+                    let child = self.processes.get(target).ok_or_else(fail)?;
+                    let link = self
+                        .callable(target)
+                        .and_then(|c| c.returns.get(code))
+                        .and_then(|end| end.sources.get(&source))
+                        .ok_or_else(fail)?;
+                    let producer = child.steps.get(link.step.as_str()).ok_or_else(fail)?;
+                    if let Some(inner) = &link.source {
+                        if producer.kind != Kind::Call {
+                            return Err(fail());
+                        }
+                        target = &producer.reference;
+                        source = inner.clone();
+                        continue;
+                    }
+                    let op = self.operation(producer).ok_or_else(fail)?;
+                    if op.activity != Activity::AskAnOffice
+                        || rule.procedure.as_str() != child.id
+                        || rule.step.as_str() != producer.id
+                        || op.settings.get("policy").map(String::as_str)
+                            != Some(rule.policy.id.as_str())
+                        || op.settings.get("version").map(String::as_str)
+                            != Some(rule.policy.version.as_str())
+                        || op.native.as_ref().map(|n| &n.revision) != Some(&rule.policy.digest)
+                        || step.reference.split_once('.').map(|(alias, _)| alias)
+                            != producer.reference.split_once('.').map(|(alias, _)| alias)
+                    {
+                        return Err(fail());
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_call<'a>(
         &'a self,
         p: &Process,
@@ -625,13 +701,22 @@ impl Plan {
             ));
         }
         let mut groups = Index::new();
+        let findings = op.native.as_ref().and_then(|n| n.answer_roles.as_ref());
+        if let Some(roles) = findings {
+            self.findings(p, step, fields, roles)?;
+        }
         if !step.sources.is_empty()
             && (self.capability_version.is_none()
                 || self.contracts[alias].capability_version.is_none()
-                || step
-                    .sources
-                    .keys()
-                    .any(|r| !op.requires.iter().any(|o| o.group.as_str() == r)))
+                || step.sources.keys().any(|r| {
+                    if findings.is_some_and(|roles| roles.contains_key(r)) {
+                        op.requires.iter().any(|o| o.group.as_str() == r)
+                            || op.origins.values().any(|o| o.group.as_str() == r)
+                    } else {
+                        step.source_names.contains_key(r)
+                            || !op.requires.iter().any(|o| o.group.as_str() == r)
+                    }
+                }))
         {
             return Err(origin_error(id));
         }
