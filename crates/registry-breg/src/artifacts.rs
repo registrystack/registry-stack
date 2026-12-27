@@ -2148,6 +2148,12 @@ pub(crate) fn openapi_action_operation(
             "properties": {"lookupReceipt": command}
         }, {
             "type": "object",
+            "description": "Settle the original command under the same caller and key. Recover its receipt or permanently prevent that command, without invoking it.",
+            "additionalProperties": false,
+            "required": ["settleReceipt"],
+            "properties": {"settleReceipt": command}
+        }, {
+            "type": "object",
             "description": "Observe the same keyed receipt. action.receipt-absent means none was held during this check. An in-flight operation may yet commit.",
             "additionalProperties": false,
             "required": ["observeReceipt"],
@@ -2409,6 +2415,9 @@ fn immediate_binding(
             "contextInputs":guard.context_inputs.iter().map(|id|input(id)).collect::<BTreeSet<_>>(),
             "answers":guard.required_answers,
         });
+        if !guard.answer_groups.is_empty() {
+            descriptor["answerGroups"]=json!(guard.answer_groups);
+        }
         if !guard.context_files.is_empty() {
             descriptor["contextFiles"]=json!(guard.context_files.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
         }
@@ -3700,11 +3709,23 @@ fn action_operation_responses(
                     openapi_action_availability_response_schema_id(&action.id)
                 )}),
             ),
-            ActionRouteKind::Invoke => success_response(
-                "Immediate action committed",
-                StatusResponseHeaders::ActionMutation,
-                json!({"$ref": format!("#/components/schemas/{}", openapi_action_response_schema_id(&action.id))}),
-            ),
+            ActionRouteKind::Invoke => {
+                let receipt = json!({"$ref": format!("#/components/schemas/{}", openapi_action_response_schema_id(&action.id))});
+                if action.supports_receipt_lookup(route.kind) {
+                    success_response(
+                        "Immediate action receipt or confirmed prevention on settleReceipt",
+                        StatusResponseHeaders::ActionMutation,
+                        json!({"oneOf":[receipt,{"type":"object","additionalProperties":false,
+                        "properties":{"settlement":{"const":"prevented"}},"required":["settlement"]}]}),
+                    )
+                } else {
+                    success_response(
+                        "Immediate action committed",
+                        StatusResponseHeaders::ActionMutation,
+                        receipt,
+                    )
+                }
+            }
             ActionRouteKind::TargetConditions => success_response(
                 "Action target conditions returned",
                 StatusResponseHeaders::NoStore,
@@ -6003,6 +6024,10 @@ pub(crate) fn append_discovery_openapi(
             json!({"$ref": "#/components/schemas/RegistryMetadata"}),
         );
         metadata_ok["headers"]["Registry-Engine-Version"] = registry_engine_version_header();
+        metadata_ok["headers"]["Registry-Action-Settlement"] = json!({
+            "description":"Immediate Actions with receipt lookup support settleReceipt under the original key.",
+            "schema":{"type":"string","const":"by-key-v1"}
+        });
         paths.insert(
             "/v1/registry".to_owned(),
             json!({

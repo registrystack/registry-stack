@@ -2502,6 +2502,7 @@ impl BaseRegistryClient {
         Ok(BRegWire {
             metadata: BRegResponseMetadata::new(trace_id, etag)
                 .with_engine_version(engine_version)
+                .with_action_settlement(&headers)
                 .with_response_bytes(body.len()),
             body,
             media_type: expected_media.to_owned(),

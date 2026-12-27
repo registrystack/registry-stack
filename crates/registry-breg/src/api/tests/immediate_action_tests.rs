@@ -8,6 +8,7 @@ use crate::compiler::{compile_project, CompileProfile};
 use crate::contract::parse_project_yaml;
 use crate::cursor::CursorCodec;
 use crate::model::{CompiledAction, CompiledRegistry, HttpMethod};
+use crate::mutation::ActionIntent;
 use crate::postgres::{
     ConnectionConfig, ExpectedRegistryIdentity, PoolBounds, PostgresRecordMutationService,
     RegistryLockKey,
@@ -857,11 +858,16 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
     let lookup = json!({"lookupReceipt": command});
     let wrapped = serde_json::to_vec(&lookup).unwrap();
     let held = parse_body(&registry, action, ActionRouteKind::Invoke, &wrapped).unwrap();
-    assert!(!parsed.lookup_receipt);
-    assert!(held.lookup_receipt);
+    assert_eq!(parsed.intent, ActionIntent::Invoke);
+    assert_eq!(held.intent, ActionIntent::LookupReceipt);
     let observed = serde_json::to_vec(&json!({"observeReceipt": command})).unwrap();
     let explicit = parse_body(&registry, action, ActionRouteKind::Invoke, &observed).unwrap();
-    assert!(explicit.lookup_receipt && explicit.observe_receipt);
+    assert_eq!(explicit.intent, ActionIntent::ObserveReceipt);
+    let settlement = serde_json::to_vec(&json!({"settleReceipt":command})).unwrap();
+    let settle = parse_body(&registry, action, ActionRouteKind::Invoke, &settlement).unwrap();
+    assert_eq!(settle.intent, ActionIntent::SettleReceipt);
+    assert_eq!(settle.input, parsed.input);
+    assert_eq!(settle.preconditions, parsed.preconditions);
     assert_eq!(explicit.input, parsed.input);
     assert_eq!(explicit.preconditions, parsed.preconditions);
     assert!(parse_action_envelope(
@@ -888,6 +894,9 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
         json!({"observeReceipt": null}),
         json!({"observeReceipt":command,"lookupReceipt":command}),
         json!({"observeReceipt":lookup}),
+        json!({"settleReceipt":lookup}),
+        json!({"settleReceipt":command,"input":command["input"]}),
+        json!({"settleReceipt":null}),
     ] {
         assert!(parse_body(
             &registry,

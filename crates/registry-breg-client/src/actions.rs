@@ -490,6 +490,13 @@ impl BRegActionResultReference {
     }
 }
 
+/// Durable disposition returned for an immediate Action under its original key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BRegActionSettlement {
+    Committed(BRegActionReceipt),
+    Prevented,
+}
+
 /// Successful immediate-action application receipt.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -699,6 +706,55 @@ impl BaseRegistryClient {
     ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
         self.read_action_receipt(action, prepared, original_inputs, original_key, true)
             .await
+    }
+
+    /// Settle under the original key in a single exchange. Either recover the
+    /// original receipt or permanently prevent a future commit. An error
+    /// establishes neither outcome. Never send an invocation from this method.
+    pub async fn settle_action_receipt(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegActionSettlement>, BaseRegistryClientError> {
+        if action.mode() != crate::BRegActionMode::Immediate {
+            return Err(action_recovery_refusal());
+        }
+        let request =
+            self.recover_continued_action(action, prepared, original_inputs, original_key)?;
+        let body = [
+            br#"{"settleReceipt":"#.as_slice(),
+            request.body.as_slice(),
+            b"}",
+        ]
+        .concat();
+        let raw = self
+            .without_mutation_retries()
+            .execute_bound_json(
+                action.invoke_path(),
+                action.access_profile(),
+                body,
+                Some(original_key),
+            )
+            .await?;
+        let invalid = || {
+            BaseRegistryClientError::protocol(
+                200,
+                crate::BRegProtocolFailure::Body,
+                Some(raw.metadata.trace_id().clone()),
+            )
+        };
+        let parsed = crate::strict_json::from_slice(raw.value.as_bytes()).map_err(|_| invalid())?;
+        let value = if parsed == serde_json::json!({"settlement":"prevented"}) {
+            BRegActionSettlement::Prevented
+        } else {
+            BRegActionSettlement::Committed(receipt_value(&parsed, action).map_err(|_| invalid())?)
+        };
+        Ok(BRegComplete {
+            value,
+            metadata: raw.metadata,
+        })
     }
 
     async fn read_action_receipt(
@@ -1218,8 +1274,17 @@ fn decode_receipt(
 ) -> Result<BRegActionReceipt, BRegActionError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegActionError::InvalidResponse)?;
+    receipt_value(&value, action)
+}
+
+fn receipt_value(
+    value: &Value,
+    action: &BRegActionBinding,
+) -> Result<BRegActionReceipt, BRegActionError> {
     let object = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
-    if object.get("action").and_then(Value::as_str) != Some(action.action_identifier()) {
+    if object.contains_key("settlement")
+        || object.get("action").and_then(Value::as_str) != Some(action.action_identifier())
+    {
         return Err(BRegActionError::InvalidResponse);
     }
     let application_id = object

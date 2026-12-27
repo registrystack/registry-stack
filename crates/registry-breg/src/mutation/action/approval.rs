@@ -170,8 +170,10 @@ fn submission(
 ) -> Result<(ReviewCreateRequest, SubmissionDigest, Option<u32>), MutationError> {
     let raw = registry_platform_canonical_json::parse_json_strict(bytes)
         .map_err(|_| MutationError::InvalidRequest)?;
-    if grouped {
-        use registry_review_protocol::{work_submission_digest, ReviewWorkSubmission};
+    if grouped || raw.get("workId").is_some() {
+        use registry_review_protocol::{
+            work_submission_digest, ReviewContext, ReviewGroupSnapshot, ReviewWorkSubmission,
+        };
         let work: ReviewWorkSubmission =
             serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
         check_envelope(
@@ -179,6 +181,12 @@ fn submission(
             serde_json::to_value(&work).map_err(|_| MutationError::InvalidRequest)?,
             "/request/firstSubmittedAt",
         )?;
+        let ReviewContext::Submitted { snapshot } = &work.request.context else {
+            return Err(MutationError::InvalidRequest);
+        };
+        if ReviewGroupSnapshot::read(snapshot).is_ok() != grouped {
+            return Err(MutationError::InvalidRequest);
+        }
         let digest = work_submission_digest(producer, namespace, &work)
             .map_err(|_| MutationError::InvalidRequest)?;
         Ok((work.request, digest, work.expires_after_seconds))
@@ -628,9 +636,17 @@ mod tests {
         let mut single = original.clone();
         single["request"]["context"]["snapshot"] = json!({"label":"file"});
         let single_wire: ReviewWorkSubmission = serde_json::from_value(single.clone()).unwrap();
-        let (_, single_digest, _) = submission(&serde_json::to_vec(&single).unwrap(), "sender", "source", false)
-            .expect("an ordinary decision may also bind one independent work ID");
-        assert_eq!(single_digest, work_submission_digest("sender","source",&single_wire).unwrap());
+        let (_, single_digest, _) = submission(
+            &serde_json::to_vec(&single).unwrap(),
+            "sender",
+            "source",
+            false,
+        )
+        .expect("an ordinary decision may also bind one independent work ID");
+        assert_eq!(
+            single_digest,
+            work_submission_digest("sender", "source", &single_wire).unwrap()
+        );
         assert!(parse(&single).is_err());
         assert!(parse(&original["request"]).is_err());
         assert!(parse(&json!({"request":original["request"], "expiresAfterSeconds":60})).is_err());

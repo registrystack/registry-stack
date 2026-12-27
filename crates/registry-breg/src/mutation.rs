@@ -789,6 +789,8 @@ pub enum PatchOperation {
 pub(crate) enum ActionIntent {
     Invoke,
     LookupReceipt,
+    ObserveReceipt,
+    SettleReceipt,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

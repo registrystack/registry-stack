@@ -145,6 +145,8 @@ pub struct BRegResponseMetadata {
     #[serde(skip)]
     engine_version: Option<String>,
     #[serde(skip)]
+    action_settlement: bool,
+    #[serde(skip)]
     response_bytes: Option<usize>,
 }
 
@@ -155,8 +157,24 @@ impl BRegResponseMetadata {
             etag,
             location: None,
             engine_version: None,
+            action_settlement: false,
             response_bytes: None,
         }
+    }
+
+    /// A Registry metadata response explicitly advertised by-key settlement
+    /// for immediate Actions that support receipt lookup. The caller must
+    /// separately check the selected action and its grants.
+    #[must_use]
+    pub fn supports_action_settlement(&self) -> bool {
+        self.action_settlement
+    }
+
+    pub(crate) fn with_action_settlement(mut self, headers: &reqwest::header::HeaderMap) -> Self {
+        let mut values = headers.get_all("registry-action-settlement").iter();
+        self.action_settlement =
+            values.next().is_some_and(|h| h == "by-key-v1") && values.next().is_none();
+        self
     }
 
     /// Exact decoded body size for bounded register and Proposal reads.

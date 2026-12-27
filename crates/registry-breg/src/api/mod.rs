@@ -1303,10 +1303,16 @@ async fn registry_metadata(
     // Casework source adapter, compares this header with its own release and
     // names a mismatch instead of reporting an undecodable contract.
     (
-        [(
-            axum::http::HeaderName::from_static("registry-engine-version"),
-            registry_platform_buildinfo::DISPLAY_VERSION,
-        )],
+        [
+            (
+                axum::http::HeaderName::from_static("registry-engine-version"),
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            ),
+            (
+                axum::http::HeaderName::from_static("registry-action-settlement"),
+                "by-key-v1",
+            ),
+        ],
         Json(metadata),
     )
         .into_response()
