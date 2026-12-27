@@ -40,6 +40,9 @@ MAX_RECORD_BYTES = 1 << 20
 # A pull request seldom has more than two runs at one head: its last push, and
 # the run a label started.
 MAX_RUNS = 5
+# The merge queue groups at most this many entries into one push that this
+# routing follows. Each needs one request.
+MAX_ENTRIES = 10
 SHA = re.compile(r"[0-9a-f]{40}")
 QUEUE_REF = re.compile(
     r"refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-([0-9a-f]{40})"
@@ -90,6 +93,59 @@ def successful_run(run: Any, event: str) -> bool:
         and run.get("status") == "completed"
         and run.get("conclusion") == "success"
     )
+
+
+def queue_entry(runs: Iterable[Any], head: str) -> tuple[int, str] | None:
+    """Return the successful queue run of one commit, and the commit it was built on.
+
+    The queue pushes the commit it tested. GitHub ends a queue branch with the
+    commit that branch was built on.
+    """
+    for run in runs:
+        if not successful_run(run, "merge_group") or run.get("head_sha") != head:
+            continue
+        if match := QUEUE_REF.fullmatch(f"refs/heads/{run.get('head_branch')}"):
+            return run["id"], match.group(2)
+    return None
+
+
+def queue_chain(runs: Iterable[Any], base: str, head: str) -> list[tuple[int, str, str]]:
+    """Return the queue runs that lead from ``base`` to ``head``, newest first.
+
+    Entries that merge together reach main in one push, and the last run covers
+    only its own change. Each run must have succeeded on the commit the next
+    one was built on. A gap proves nothing about the push.
+    """
+    runs = list(runs)
+    chain = []
+    commit = head
+    while commit != base:
+        entry = queue_entry(runs, commit)
+        if entry is None or len(chain) == MAX_ENTRIES:
+            return []
+        run_id, before = entry
+        chain.append((run_id, before, commit))
+        commit = before
+    return chain
+
+
+def collect_queue_runs(
+    repository: str, base: str, head: str, api: Api = github_api
+) -> list[dict[str, Any]]:
+    """List the queue runs of each entry of a push, as far as they link up."""
+    listed: list[dict[str, Any]] = []
+    commit = head
+    for _ in range(MAX_ENTRIES):
+        answer = json.loads(api(
+            f"repos/{repository}/actions/workflows/ci.yml/runs"
+            f"?event=merge_group&head_sha={commit}&per_page=100"
+        ))
+        listed += answer["workflow_runs"]
+        entry = queue_entry(answer["workflow_runs"], commit)
+        if entry is None or entry[1] == base:
+            break
+        commit = entry[1]
+    return listed
 
 
 def read_record(api: Api, repository: str, run_id: int) -> Any:

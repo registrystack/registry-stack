@@ -175,9 +175,10 @@ jobs:
           fetch-depth: 0
           submodules: false
 
-      # The merge queue pushes the commit it tested. ci_event_routing.py leaves
-      # out what that run proved. Without an answer the push runs in full.
-      - name: Find the merge queue run of this push
+      # The merge queue pushes the commit it tested, and entries that merge
+      # together reach main in one push. ci_event_routing.py leaves out what the
+      # runs of all entries proved. Without an answer the push runs in full.
+      - name: Find the merge queue runs of this push
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -185,9 +186,8 @@ jobs:
         run: |
           set -euo pipefail
           answer="${RUNNER_TEMP}/merge-queue-runs.json"
-          if ! gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${GITHUB_SHA}&per_page=100" \
-            > "${answer}"; then
+          if ! PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 .github/scripts/ci_event_routing.py \
+            --collect-queue-runs "${answer}"; then
             echo "::warning::GitHub did not list the merge queue runs, so this push runs in full."
             rm -f "${answer}"
           fi
@@ -256,16 +256,6 @@ jobs:
           overwrite: true
           retention-days: 7
 
-      - name: Name the merge queue run that tested this push
-        if: steps.filter.outputs.queue_run != ''
-        env:
-          QUEUE_RUN: ${{ steps.filter.outputs.queue_run }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'Merge queue run [%s](%s/%s/actions/runs/%s) tested this exact push. Only work the queue leaves out runs here.\n' \
-            "${QUEUE_RUN}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${QUEUE_RUN}" >> "${GITHUB_STEP_SUMMARY}"
-
       - name: Name the earlier runs this run builds on
         if: steps.filter.outputs.evidence_runs != ''
         env:
@@ -276,7 +266,7 @@ jobs:
           set -euo pipefail
           {
             for run in ${EVIDENCE_RUNS}; do
-              printf 'Pull request run [%s](%s/%s/actions/runs/%s) already did part of this work, and nothing it reads has changed since.\n\n' \
+              printf 'Run [%s](%s/%s/actions/runs/%s) of this change already did part of this work, and nothing it reads has changed since.\n\n' \
                 "${run}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${run}"
             done
             printf 'Left out here: %s\n' "${LEFT_OUT}"

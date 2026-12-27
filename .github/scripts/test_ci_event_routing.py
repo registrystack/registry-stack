@@ -18,11 +18,18 @@ from ci_changes import (
     BREG_CONTRACTS_LANES, BREG_REVIEW_LANES, RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify,
 )
 from ci_event_routing import route, select_event, selection_outputs, write_record
-from ci_evidence import EvidenceError, collect
+from ci_evidence import EvidenceError, collect, collect_queue_runs, queue_chain
 from ci_workflow import Workflow
 
 
 ROOT = Path(__file__).resolve().parents[2]
+BREG = "crates/registry-breg/src/lib.rs"
+DOCS = "docs/site/src/content/docs/index.mdx"
+RENDER = "crates/registry-render/src/lib.rs"
+CI_YML = ".github/workflows/ci.yml"
+WORKFLOW_TEXT = (ROOT / CI_YML).read_text(encoding="utf-8")
+WORKFLOW = Workflow(WORKFLOW_TEXT)
+REPOSITORY = "owner/name"
 
 
 class RoutingRepository(unittest.TestCase):
@@ -44,7 +51,8 @@ class RoutingRepository(unittest.TestCase):
         self.git("config", "user.email", "ci-test@example.invalid")
         self.git("config", "user.name", "CI routing test")
         self.git("config", "commit.gpgsign", "false")
-        self.base = self.commit("README.md")
+        self.commit("README.md")
+        self.base = self.commit(CI_YML, WORKFLOW_TEXT)
         self.git("update-ref", "refs/remotes/origin/main", self.base)
 
     def git(self, *args: str) -> str:
@@ -378,7 +386,7 @@ class EventRoutingTest(RoutingRepository):
         event, head = self.change_events(path)["push"]
         runs = [self.queue_run(event["before"], head)]
         selection = select_event(self.repo, "push", event, head, queue_runs=runs)
-        self.assertEqual(selection.queue_run, 7)
+        self.assertEqual([link.run_id for link in selection.queue_links], [7])
         self.assertEqual(selection.paths, (path,))
         outputs = selection_outputs(self.workspace, selection)
         # The archive baseline is a rule for the archive job, not a selection.
@@ -414,7 +422,8 @@ class EventRoutingTest(RoutingRepository):
             "cancelled": [self.queue_run(base, head, conclusion="cancelled")],
             "unfinished": [self.queue_run(base, head, status="in_progress", conclusion=None)],
             "another commit": [self.queue_run(base, other)],
-            # Entries merged together: the last run covers only its own change.
+            # Entries merged together: the last run covers only its own change,
+            # and nothing here covers the entries before it.
             "another base": [self.queue_run(other, head)],
             "another event": [self.queue_run(base, head, event="pull_request")],
             "another workflow": [
@@ -433,8 +442,91 @@ class EventRoutingTest(RoutingRepository):
         for reason, runs in refused.items():
             with self.subTest(reason=reason):
                 selection = select_event(self.repo, "push", event, head, queue_runs=runs)
-                self.assertIsNone(selection.queue_run)
+                self.assertEqual((), selection.queue_links)
                 self.assertEqual(selection_outputs(self.workspace, selection), ordinary)
+
+    def test_a_push_of_merged_together_entries_follows_every_queue_run(self) -> None:
+        base = self.base
+        breg = self.commit("crates/registry-breg/src/lib.rs", "one\n")
+        render = self.commit("crates/registry-render/src/lib.rs", "two\n")
+        head = self.commit("docs/site/src/content/docs/index.mdx", "three\n")
+        event = {"before": base}
+        runs = [
+            self.queue_run(render, head, id=9),
+            self.queue_run(breg, render, id=8),
+            self.queue_run(base, breg, id=7),
+        ]
+        ordinary = selection_outputs(
+            self.workspace, select_event(self.repo, "push", event, head)
+        )
+        self.assertTrue(ordinary["breg_contracts"] and ordinary["render_tutorial"])
+        outputs, supplied = route(
+            self.workspace, select_event(self.repo, "push", event, head, queue_runs=runs)
+        )
+        self.assertEqual({7, 8, 9}, set(supplied))
+        # The configuration checks compare the whole push with its base, and no
+        # single entry did that.
+        self.assertEqual(
+            {"archive_comparison_required", "config_conformance"},
+            {name for name, value in outputs.items() if value is True},
+        )
+        self.assertEqual([], outputs["rust_packages"])
+        # Every entry needs its own successful run.
+        for reason, chain in {
+            "first missing": runs[:2],
+            "middle missing": [runs[0], runs[2]],
+            "last missing": runs[1:],
+            "middle failed": [runs[0], {**runs[1], "conclusion": "failure"}, runs[2]],
+            "middle cancelled": [runs[0], {**runs[1], "conclusion": "cancelled"}, runs[2]],
+            "middle of another base": [runs[0], self.queue_run("f" * 40, render), runs[2]],
+            "loop": [self.queue_run(head, head)],
+        }.items():
+            with self.subTest(reason=reason):
+                selection = select_event(self.repo, "push", event, head, queue_runs=chain)
+                self.assertEqual((), selection.queue_links)
+                self.assertEqual(ordinary, selection_outputs(self.workspace, selection))
+
+    def test_a_later_entry_answers_again_for_the_work_it_selects(self) -> None:
+        # The first run tested the engine before the second entry changed it
+        # again. The second run selects it too, so the push still skips it.
+        base = self.base
+        first = self.commit("crates/registry-breg/src/lib.rs", "one\n")
+        head = self.commit("crates/registry-breg/src/lib.rs", "two\n")
+        runs = [self.queue_run(first, head, id=8), self.queue_run(base, first, id=7)]
+        _, supplied = route(self.workspace, select_event(
+            self.repo, "push", {"before": base}, head, queue_runs=runs
+        ))
+        self.assertEqual({8}, set(supplied))
+        # The release checks compare the whole push with its base. Neither run
+        # did that when both entries touch them.
+        base = head
+        first = self.commit("release/scripts/one.py", "one\n")
+        head = self.commit("release/scripts/two.py", "two\n")
+        runs = [self.queue_run(first, head, id=8), self.queue_run(base, first, id=7)]
+        outputs = selection_outputs(self.workspace, select_event(
+            self.repo, "push", {"before": base}, head, queue_runs=runs
+        ))
+        self.assertTrue(outputs["release_tool"])
+
+    def test_the_collector_follows_the_entries_within_a_bound(self) -> None:
+        shas = [f"{number:040x}" for number in range(1, 15)]
+        asked = []
+
+        def api(path: str) -> bytes:
+            sha = path.split("head_sha=", 1)[1].split("&", 1)[0]
+            asked.append(sha)
+            position = shas.index(sha)
+            return json.dumps({
+                "workflow_runs": [self.queue_run(shas[position + 1], sha, id=position + 1)]
+            }).encode()
+
+        runs = collect_queue_runs("owner/name", shas[3], shas[0], api=api)
+        self.assertEqual(shas[:3], asked)
+        self.assertEqual(3, len(queue_chain(runs, shas[3], shas[0])))
+        asked.clear()
+        runs = collect_queue_runs("owner/name", "f" * 40, shas[0], api=api)
+        self.assertEqual(shas[:10], asked)
+        self.assertEqual([], queue_chain(runs, "f" * 40, shas[0]))
 
     def test_only_a_comparable_push_reuses_a_queue_run(self) -> None:
         events = self.change_events("crates/registry-breg/src/lib.rs")
@@ -443,8 +535,10 @@ class EventRoutingTest(RoutingRepository):
         for name in ("pull_request", "merge_group"):
             with self.subTest(event=name):
                 selection = select_event(self.repo, name, *events[name], queue_runs=runs)
-                self.assertIsNone(selection.queue_run)
-        self.assertIsNone(select_event(self.repo, "schedule", {}, head, queue_runs=runs).queue_run)
+                self.assertEqual((), selection.queue_links)
+        self.assertEqual(
+            (), select_event(self.repo, "schedule", {}, head, queue_runs=runs).queue_links
+        )
         # A push whose base is unknown cannot be compared, so it stays complete.
         for before in ("", "0" * 40):
             with self.subTest(before=before):
@@ -453,7 +547,7 @@ class EventRoutingTest(RoutingRepository):
                     queue_runs=[self.queue_run(before, head)],
                 )
                 self.assertTrue(selection.full_sweep)
-                self.assertIsNone(selection.queue_run)
+                self.assertEqual((), selection.queue_links)
 
     def test_queue_run_answer_that_cannot_be_read_selects_the_ordinary_run(self) -> None:
         event, head = self.change_events("crates/registry-breg/src/lib.rs")["push"]
@@ -469,41 +563,49 @@ class EventRoutingTest(RoutingRepository):
                     answer.write_text(text, encoding="utf-8")
                 (self.repo / "output").unlink(missing_ok=True)
                 values = self.run_entrypoint("push", event, head, "--queue-runs", str(answer))
-                self.assertEqual(values.get("queue_run"), expected or "")
+                self.assertEqual(values["evidence_runs"], expected or "")
                 self.assertEqual(values["breg_contracts"], "false" if expected else "true")
 
     def test_workflow_asks_for_the_queue_run_of_a_push(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         changes = workflow.split("\n  changes:\n", 1)[1].split("\n  repository-checks:\n", 1)[0]
         self.assertIn("    permissions:\n      actions: read\n      contents: read\n", changes)
-        step = changes.split("      - name: Find the merge queue run of this push\n", 1)[1]
+        step = changes.split("      - name: Find the merge queue runs of this push\n", 1)[1]
         step = step.split("\n      - name:", 1)[0]
         self.assertIn("        if: github.event_name == 'push'\n", step)
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1]).replace(
+            ".github/scripts/", f"{ROOT}/.github/scripts/"
+        )
         self.assertIn('--queue-runs "${RUNNER_TEMP}/merge-queue-runs.json"', changes)
 
+        event, head = self.change_events("crates/registry-breg/src/lib.rs")["push"]
+        (self.repo / "event.json").write_text(json.dumps(event), encoding="utf-8")
         gh = self.repo / "gh"
-        for body, status in (('{"workflow_runs": []}', 0), ("rate limited", 1)):
-            with self.subTest(status=status):
+        listed = json.dumps({"workflow_runs": [self.queue_run(event["before"], head)]})
+        for body, status in ((listed, 0), ("rate limited", 1), ("not json", 0)):
+            with self.subTest(body=body, status=status):
                 gh.write_text(
                     f"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARG_LOG\"\nprintf '%s' '{body}'\nexit {status}\n"
                 )
                 gh.chmod(0o755)
                 log = self.repo / "args"
-                subprocess.run(
+                result = subprocess.run(
                     ["bash", "-e", "-c", script], cwd=self.repo, check=True,
                     capture_output=True, text=True,
                     env={**os.environ, "PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}",
                          "ARG_LOG": str(log), "RUNNER_TEMP": str(self.repo),
-                         "GITHUB_REPOSITORY": "owner/name", "GITHUB_SHA": "a" * 40},
+                         "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": head,
+                         "GITHUB_EVENT_PATH": str(self.repo / "event.json"),
+                         "GITHUB_REPOSITORY": "owner/name"},
                 )
                 self.assertIn(
                     "repos/owner/name/actions/workflows/ci.yml/runs"
-                    f"?event=merge_group&head_sha={'a' * 40}&per_page=100",
+                    f"?event=merge_group&head_sha={head}&per_page=100",
                     log.read_text().splitlines(),
                 )
                 answer = self.repo / "merge-queue-runs.json"
-                self.assertEqual(answer.exists(), status == 0)
+                self.assertEqual(answer.exists(), body == listed)
+                self.assertEqual("::warning::" in result.stdout, body != listed)
 
     def test_actual_entrypoint_publishes_selection_and_archive_policy(self) -> None:
         values = self.run_entrypoint("schedule", {}, self.base)
@@ -557,15 +659,6 @@ class EventRoutingTest(RoutingRepository):
                 self.assertEqual(log.read_text().splitlines() if log.exists() else [], args)
 
 
-BREG = "crates/registry-breg/src/lib.rs"
-DOCS = "docs/site/src/content/docs/index.mdx"
-RENDER = "crates/registry-render/src/lib.rs"
-CI_YML = ".github/workflows/ci.yml"
-WORKFLOW_TEXT = (ROOT / CI_YML).read_text(encoding="utf-8")
-WORKFLOW = Workflow(WORKFLOW_TEXT)
-REPOSITORY = "owner/name"
-
-
 def edit_job(name: str, text: str = WORKFLOW_TEXT) -> str:
     """Change the time limit of one job."""
     head, separator, rest = text.partition(f"\n  {name}:\n")
@@ -583,8 +676,7 @@ class ReusedRunTest(RoutingRepository):
 
     def setUp(self) -> None:
         super().setUp()
-        self.commit("Cargo.lock", (ROOT / "Cargo.lock").read_text(encoding="utf-8"))
-        self.base = self.commit(CI_YML, WORKFLOW_TEXT)
+        self.base = self.commit("Cargo.lock", (ROOT / "Cargo.lock").read_text(encoding="utf-8"))
         self.origin = self.repo / ".origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         self.git("remote", "add", "origin", str(self.origin))
