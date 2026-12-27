@@ -2171,7 +2171,7 @@ def classify(
             ".github/scripts/relax-postgres-durability.sh",
         }
         or (is_root_workflow(path) and path not in SECURITY_WORKFLOW_GATES)
-        or path.startswith(".cargo/")
+        or path.startswith((".cargo/", ".github/actions/"))
         or path in ROOT_RUST_INPUTS
         for path in paths
     )

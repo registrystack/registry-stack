@@ -1,0 +1,29 @@
+name: Compile cache
+description: Reuse third-party crates that main already compiled. Never fails the job.
+
+# See "Compile cache" in CONTRIBUTING.md. Pull request and merge queue jobs only
+# read. The compile-cache job of ci.yml, on main, is the only writer.
+runs:
+  using: composite
+  steps:
+    - name: Restore the crates main compiled
+      # A cache service problem costs a plain build, not the job.
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: ~/.cache/registry-compile-cache
+        # The writer appends its run, so this names the newest blob of the toolchain.
+        key: compile-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+        restore-keys: compile-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+
+    - name: Compile third-party crates through the cache
+      shell: bash
+      continue-on-error: true
+      env:
+        # Only a full run on main feeds the cache, so only it may start empty.
+        COMPILE_CACHE_FILL: >-
+          ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true')) }}
+      run: '"${GITHUB_ACTION_PATH}/start.sh"'

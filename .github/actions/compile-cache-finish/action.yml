@@ -1,0 +1,38 @@
+name: Compile cache report
+description: Report the hit rate and, on a full run of main, hand over the compiled crates.
+
+# Belongs at the end of every job that uses the compile-cache action.
+inputs:
+  index:
+    description: The job's index in its matrix, which keeps artifact names apart.
+    default: "0"
+runs:
+  using: composite
+  steps:
+    - name: Report the compile cache
+      id: finish
+      if: always()
+      continue-on-error: true
+      shell: bash
+      run: python3 .github/scripts/compile_cache.py finish --output "${RUNNER_TEMP}/compile-cache/export"
+
+    - name: Hand over which crates this job used
+      if: always() && steps.finish.outputs.export == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: compile-cache-uses-${{ github.job }}-${{ inputs.index }}
+        path: ${{ runner.temp }}/compile-cache/export/uses.txt
+        retention-days: 1
+        overwrite: true
+
+    - name: Hand over the crates this job compiled
+      if: always() && steps.finish.outputs.objects == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: compile-cache-objects-${{ github.job }}-${{ inputs.index }}
+        path: ${{ runner.temp }}/compile-cache/export/objects.tar
+        retention-days: 1
+        compression-level: 0
+        overwrite: true

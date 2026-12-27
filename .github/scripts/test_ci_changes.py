@@ -475,6 +475,13 @@ class DependabotGroupingTest(unittest.TestCase):
                 )
                 self.assertEqual(update["patterns"], ["*"])
 
+    def test_the_pins_of_local_actions_are_updated_with_the_workflows(self) -> None:
+        configuration = yaml.safe_load(Path(".github/dependabot.yml").read_text(encoding="utf-8"))
+        actions = next(
+            update for update in configuration["updates"] if update["package-ecosystem"] == "github-actions"
+        )
+        self.assertEqual(["/", "/.github/actions/*"], actions["directories"])
+
 
 class PlatformRetirementTest(unittest.TestCase):
     def test_orphan_platform_crates_and_oid4vci_fuzz_surface_are_absent(self) -> None:
@@ -1351,6 +1358,7 @@ class CiChangesTest(unittest.TestCase):
             "chart-cluster",
             "ci-binaries",
             "ci-image-binaries",
+            "compile-cache",
             "ci-result",
         }
         self.assertEqual(expected_jobs, set(self.workflow_jobs))
@@ -1514,6 +1522,8 @@ class CiChangesTest(unittest.TestCase):
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
         self.assertNotIn("platform-coverage-upload", final_needs)
+        # Filling the compile cache for later runs judges nothing.
+        self.assertNotIn("compile-cache", final_needs)
 
         def embedded_python(job: dict[str, Any]) -> str:
             run = job["steps"][0]["run"]
@@ -4177,6 +4187,12 @@ class CiChangesTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["platform_hygiene"])
+
+    def test_a_local_action_change_proves_every_job_that_uses_it(self) -> None:
+        # The compile cache stands between Cargo and rustc in every Rust job.
+        changed = classify(self.workspace, (".github/actions/compile-cache/start.sh",))
+        self.assertEqual(classify(self.workspace, (".github/workflows/ci.yml",)), changed)
+        self.assertTrue(changed["rust"])
 
     def test_session_dependency_gate_runs_for_manifest_and_gate_changes(self) -> None:
         for path in (
@@ -9313,7 +9329,7 @@ class SharedBinariesTest(unittest.TestCase):
                 self.assertIn(f'"${{RUNNER_TEMP}}/ci-image-binaries/{package}"', runtime["run"])
         [archive] = [step for step in steps if "tar -C" in step.get("run", "")]
         self.assertIn("-p registry-compact", archive["run"])
-        upload = steps[-1]
+        [upload] = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
         self.assertEqual("ci-image-binaries", upload["with"]["name"])
         self.assertEqual("error", upload["with"]["if-no-files-found"])
         # The profiles that build an image from them take them from this job.

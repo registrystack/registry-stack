@@ -272,6 +272,43 @@ when one names a file that would not select it. The scan does not see a path
 that code computes, or a file that another product file names, so check those
 yourself.
 
+#### Compile cache
+
+Many jobs build the same third-party crates. The `compile-cache` action
+(`.github/actions/compile-cache`) puts sccache between Cargo and `rustc` for
+them, over one cache entry that `main` publishes. A Rust job in `ci.yml` starts
+it after `Cache Cargo registry` and ends with `compile-cache-finish`, whose log
+shows the hit rate. `.github/scripts/test_compile_cache.py` holds the jobs to
+that shape.
+
+- **What is cached.** Only crates downloaded from the registry, with the C
+  sources they compile. The job compiles and lints every crate of this
+  repository itself, so no verdict on the code under review comes from the
+  cache. For `aws-lc-fips-sys`, `aws-lc-sys` and `pg_query`, `build-script.sh`
+  stores the output of the whole build script, because their C builds take
+  longer than all other third-party crates together.
+- **Who writes.** Only the `compile-cache` job, after a nightly or full manual
+  run on `main`. Each job of that run hands over the objects it used. The job
+  keeps those that most jobs use, up to `BUDGET_MB` in
+  `.github/scripts/compile_cache.py`, because every job restores the whole
+  entry. Its summary shows what other budgets would serve. It publishes a new
+  entry only when an object joins, so an unchanged `Cargo.lock` adds nothing to
+  the repository's 10 GB of caches, and GitHub evicts superseded entries.
+- **When it is empty.** After a toolchain change, or an eviction, jobs build
+  everything themselves until the next nightly run. To fill it at once, run
+  `RegistryStack CI` manually on `main` with `full` on. No problem with the
+  cache fails a job.
+- **Why a restored object is trusted.** It is trusted like the Cargo registry
+  archives restored beside it. GitHub lets a pull request or merge queue run
+  read the entries of `main` but not write them, and the sccache binary is
+  checked against a pinned digest before it runs. An object is found by the
+  digest of the compiler, its arguments, the crate's sources and its
+  dependencies. A stored build script is found by Cargo's hash of the crate, its
+  build environment and the versions of the C tools.
+- **What never uses it.** Release, nightly coverage, line coverage and fuzz
+  builds compile from source. `ci.yml` is the only workflow that names the
+  cache.
+
 Merge-queue checks and main pushes select affected work using the event's
 exact before/after commits, including every commit in a multi-commit push and both
 owners of a renamed path. Shared build and CI inputs still select the broad

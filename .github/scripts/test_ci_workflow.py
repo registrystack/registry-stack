@@ -199,7 +199,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_a_changed_job_runs_in_review_with_everything_it_covers(self) -> None:
         # GitHub never runs these on a pull request, whatever is selected.
-        event_only = {"platform-coverage-upload", "typescript-live"}
+        event_only = {"compile-cache", "platform-coverage-upload", "typescript-live"}
         nothing = classify(self.workspace, (), pull_request=True)
         for job in WORKFLOW.routed():
             with self.subTest(job=job.name):

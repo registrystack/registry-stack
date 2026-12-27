@@ -332,6 +332,9 @@ jobs:
       - name: Test CI event routing
         run: python3 .github/scripts/test_ci_event_routing.py
 
+      - name: Test the compile cache
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_compile_cache.py
+
       - name: Test the CI workflow reader
         run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_ci_workflow.py
 
@@ -1075,6 +1078,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Format
         run: cargo fmt --check
 
@@ -1086,6 +1092,12 @@ jobs:
         run: |
           df -h /
           du -sh target 2>/dev/null || true
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   rust-tests:
     name: Rust tests (${{ matrix.name }})
@@ -1116,6 +1128,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       # The rstack dev_run tests drive the development hosts built beside
       # rstack, and fail with this command when they are missing.
@@ -1208,6 +1223,12 @@ jobs:
           df -h /
           du -sh target 2>/dev/null || true
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   evidence-contracts:
     name: Evidence contracts and source neutrality
     needs: changes
@@ -1227,6 +1248,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Test bounded FHIR example transport
         run: python3 products/evidence/examples/fhir/test_source.py
@@ -1275,6 +1299,12 @@ jobs:
       - name: Enforce Evidence configuration reference parity
         run: uv run --no-project --with PyYAML==6.0.2 products/evidence/scripts/check-config-key-paths.sh
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   evidence-doctor:
     name: Evidence runtime doctor
     needs: [changes, rust-policy]
@@ -1295,6 +1325,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Verify Evidence doctor preserves diagnostics from the runtime
         shell: bash
         env:
@@ -1306,6 +1339,12 @@ jobs:
             --ignored --exact doctor_preserves_real_posture_and_audit_diagnostics_without_opening_a_writer \
             | tee "${RUNNER_TEMP}/evidence-doctor.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-doctor.log"
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   evidence-postgres:
     name: Evidence PostgreSQL status ledger and store
@@ -1344,6 +1383,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Verify credential status against PostgreSQL
         env:
           EVIDENCE_STATUS_TEST_DATABASE_URL: postgresql://evidence:evidence_test@localhost:${{ job.services.postgres.ports['5432'] }}/evidence
@@ -1352,6 +1394,12 @@ jobs:
         env:
           EVIDENCE_OID4VCI_TEST_DATABASE_URL: postgresql://evidence:evidence_test@localhost:${{ job.services.postgres.ports['5432'] }}/evidence
         run: cargo test --locked -p registry-evidence-oid4vci --features postgres-test --test store_contract
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   discovery-contracts:
     name: Registry Discovery product contracts
@@ -1384,6 +1432,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -1423,6 +1474,12 @@ jobs:
         # The page serves on 127.0.0.1:38080 and 38090, which nothing on this
         # runner holds, so the replay runs on the ports a reader gets.
         run: node docs/site/scripts/run-tutorial.mjs --gate discovery
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   casework-postgres:
     name: Casework PostgreSQL transactions (${{ matrix.part }})
@@ -1467,6 +1524,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Build the offline authoring tools
         if: matrix.part == 'offline'
         run: cargo build --locked -p registry-caseworkctl -p registry-bregctl
@@ -1579,6 +1639,12 @@ jobs:
               | tee "${RUNNER_TEMP}/casework-task-approval.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/casework-task-approval.log" || { echo "::error::expected exactly one passing test for approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid"; exit 1; }
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   scheduling-contracts:
     name: Scheduling product contracts
     needs: changes
@@ -1601,6 +1667,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -1611,6 +1680,12 @@ jobs:
 
       - name: Check Scheduling schemas against their generators
         run: products/scheduling/scripts/check-schemas.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   scheduling-postgres:
     name: Scheduling PostgreSQL transactions
@@ -1648,6 +1723,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -1716,6 +1794,12 @@ jobs:
             -- --ignored \
             | tee "${RUNNER_TEMP}/platform-hooks-postgres.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' "${RUNNER_TEMP}/platform-hooks-postgres.log" || { echo "::error::expected at least one passing PostgreSQL test for registry-platform-hooks"; exit 1; }
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   messaging-contracts:
     name: Messaging product contracts and vendor neutrality
@@ -1792,6 +1876,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -1848,6 +1935,12 @@ jobs:
           MESSAGING_BIN: ${{ github.workspace }}/target/debug/messaging
           MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
         run: products/messaging/scripts/test-dev.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   documents-contracts:
     name: Document Store product contracts
@@ -1908,6 +2001,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -1943,6 +2039,12 @@ jobs:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
         run: cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   adapter-contracts:
     name: Registry Adapter product contracts (${{ matrix.lane }})
     needs: changes
@@ -1975,6 +2077,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -1990,6 +2095,12 @@ jobs:
       - name: Registry Adapter facade recovery runner
         if: matrix.lane == 'contracts'
         run: products/adapter/scripts/test-facade-recovery-runner.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   adapter-job-postgres:
     name: Registry Adapter ingestion-job PostgreSQL recovery (${{ matrix.part }})
@@ -2021,10 +2132,19 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Registry Adapter ingestion-job PostgreSQL recovery
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: products/adapter/scripts/test-job-postgres.sh "--${{ matrix.part }}"
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   adapter-live-postgres:
     name: Registry Adapter live PostgreSQL suites
@@ -2048,10 +2168,19 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Registry Adapter live PostgreSQL suites
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: products/adapter/scripts/test-postgres.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   adapter-native-boundaries:
     name: Registry Adapter native boundary suites
@@ -2091,6 +2220,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -2143,6 +2275,12 @@ jobs:
             --scratch-parent "${RUNNER_TEMP}" \
             --production-checks adapter
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   adapter-native-payment:
     name: Registry Adapter native payment acceptance
     needs: changes
@@ -2182,6 +2320,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -2201,6 +2342,12 @@ jobs:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: products/adapter/scripts/test-payment-native-ci.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   adapter-openbao:
     name: Registry Adapter OpenBao Transit signing
@@ -2227,11 +2374,20 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Registry Adapter OpenBao Transit signing proof
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           OPENBAO_PULL: "true"
         run: products/adapter/scripts/test-payments-openbao.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   coordinator-postgres:
     name: Coordinator PostgreSQL (${{ matrix.part }})
@@ -2277,6 +2433,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       # The suites compose with real Messaging, Scheduling and Casework
       # runtimes, which each need a database of their own beside the
@@ -2366,6 +2525,12 @@ jobs:
           COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
         run: products/coordinator/scripts/test-postgres.sh --rest
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   session-gateway:
     name: Registry Session gateway filters
     needs: [changes, rust-policy]
@@ -2402,6 +2567,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install Lua 5.4
         # The tests look for lua5.4 first, the name Ubuntu's package installs.
@@ -2442,6 +2610,12 @@ jobs:
           SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: cargo test --locked -p registry-session --all-features -- --include-ignored
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   messaging-smtp:
     name: Messaging SMTP provider
     needs: [changes, rust-policy]
@@ -2471,11 +2645,20 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Verify the SMTP provider against a real relay
         env:
           MESSAGING_SMTP_TEST_MAILPIT_SMTP: 127.0.0.1:${{ job.services.mailpit.ports['1025'] }}
           MESSAGING_SMTP_TEST_MAILPIT_API: http://127.0.0.1:${{ job.services.mailpit.ports['8025'] }}
         run: cargo test --locked -p registry-messaging --features smtp-test --test smtp_mailpit
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   breg-contracts:
     name: Base Registry Engine product contracts (${{ matrix.lane }})
@@ -2541,6 +2724,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -2963,6 +3149,12 @@ jobs:
           [[ "${label}" == true ]]
           docker rm --force "${CONTAINER_ID}"
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   breg-postgres-18:
     name: Base Registry Engine PostgreSQL 18 portability
     needs: changes
@@ -3052,6 +3244,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Verify cross-major schema fingerprint and collation
         env:
           BREG_TEST_DATABASE_URL: postgresql://breg:breg_test@localhost:${{ steps.postgres.outputs.port }}/breg
@@ -3088,6 +3283,12 @@ jobs:
           [[ "${label}" == true ]]
           docker rm --force "${CONTAINER_ID}"
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   identifiers:
     name: Public identifier catalog
     needs:
@@ -3110,11 +3311,20 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Check public identifier catalog
         run: products/identifiers/scripts/check.sh
 
       - name: Check Registry Record profile artifacts
         run: products/registry-record/scripts/check.sh
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   config-conformance:
     name: Runtime configuration conformance
@@ -3136,6 +3346,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Test runtime configuration conformance gate
         run: python3 -m unittest products/platform/scripts/test_check_config_conformance.py
@@ -3170,6 +3383,12 @@ jobs:
       - name: Run configuration conformance corpus
         run: products/platform/scripts/run-config-conformance.sh --strict --bin-dir target/debug
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   config-schemas:
     name: Runtime configuration schemas and conventions
     needs: [changes, rust-policy]
@@ -3193,6 +3412,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Check Coordinator configuration schemas
         run: products/coordinator/scripts/check-schemas.sh
@@ -3259,6 +3481,12 @@ jobs:
 
       - name: Test configuration conformance corpus runner
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   rust-result:
     name: Rust workspace
@@ -3680,6 +3908,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install docs dependencies
         working-directory: docs/site
         # The tutorial runner needs only pure-JS packages. Skipping install
@@ -3889,6 +4120,12 @@ jobs:
           EVIDENCE_OID4VCI_INTEROP_TEST_BIN: ${{ github.workspace }}/target/debug/inji-oid4vci-interop-test
         run: node docs/site/scripts/run-tutorial.mjs --gate evidence
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   breg-tutorial:
     name: Base Registry Engine tutorial from source (${{ matrix.shard }})
     needs: changes
@@ -3922,6 +4159,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -4021,6 +4261,12 @@ jobs:
           # container of its own, which the runner stops when the journey ends.
           node docs/site/scripts/run-tutorial.mjs --gate breg --shard "$BREG_TUTORIAL_SHARD"
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   casework-tutorial:
     name: Registry Casework native review journeys
     needs: changes
@@ -4053,6 +4299,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Execute the canonical Casework developer journey
         # The maintained submitted-review journey owns its disposable Docker
         # database and verifies public binaries plus Rust/Node/Python facades.
@@ -4073,6 +4322,12 @@ jobs:
       - name: Check tutorial command drift
         working-directory: docs/site
         run: npm run check:tutorial:casework:dry-run
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   casework-development:
     # `rstack dev` and the Casework tutorials with the shared journey binaries.
@@ -4240,6 +4495,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Test the tutorial gate helpers
         working-directory: docs/site
         run: npm run test:tutorial:messaging
@@ -4269,6 +4527,12 @@ jobs:
           # Docker runner rather than inside a clean read-only container.
           bash docs/site/scripts/check-messaging-tutorial.sh
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   documents-tutorial:
     name: Document Store tutorial from source
     needs:
@@ -4297,6 +4561,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install docs dependencies
         working-directory: docs/site
@@ -4329,6 +4596,12 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
           npm run check:tutorial:documents
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   render-tutorial:
     name: Registry Render tutorial from source
     needs:
@@ -4357,6 +4630,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install docs dependencies
         working-directory: docs/site
@@ -4389,6 +4665,12 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
           npm run check:tutorial:render
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   scheduling-tutorial:
     name: Registry Scheduling tutorial from source
     needs:
@@ -4417,6 +4699,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Install docs dependencies
         working-directory: docs/site
@@ -4451,6 +4736,12 @@ jobs:
           # container.
           npm run check:tutorial:scheduling
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   breg-evidence-composition:
     # The offline proof that a BReg evidence-source export composes into an
     # Evidence project and that a later export updates it. It drives three
@@ -4479,6 +4770,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -4502,6 +4796,12 @@ jobs:
             --evidencectl "$GITHUB_WORKSPACE/target/debug/evidencectl" \
             --evidence "$GITHUB_WORKSPACE/target/debug/evidence"
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   journey-binaries:
     # Builds once the binaries that the acceptance journeys and the development
     # runs of the Casework example start, with one Cargo selection. The
@@ -4524,6 +4824,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       # Every package and feature in the journeys' product column, and rstack.
       - name: Build the journey binaries
@@ -4571,6 +4874,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   acceptance-journeys:
     # The first-hour journeys of products/platform/journeys/ in ratchet mode:
@@ -4938,6 +5247,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Build and test Node bindings
         if: matrix.suite == 'source'
         shell: bash
@@ -5016,6 +5328,12 @@ jobs:
         if: matrix.suite == 'installed'
         working-directory: products/coordinator/examples/reviewed-notice
         run: uv run --locked python -m unittest discover -s tests -v
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   release-linux-node-clients:
     name: Release Linux native clients (${{ matrix.asset }})
@@ -5195,6 +5513,9 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -5300,6 +5621,12 @@ jobs:
           cargo test --locked -p registry-rstack-dev \
             browser::session_test::public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway \
             -- --ignored --exact
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   # Run each group on its own Docker host. Pair the short failure cases with
   # the multi-project tests so they can run alongside the Session probes.
@@ -5475,6 +5802,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
       - name: Build the product binaries from source
         run: >-
           cargo build --locked --bins --features registry-breg/runtime
@@ -5519,6 +5849,12 @@ jobs:
             --output "${RUNNER_TEMP}/reviewed-evidence-journey" \
             --runtime-source-revision "${GITHUB_SHA}"
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   ci-binaries:
     name: Shared CI-profile binaries
     needs: changes
@@ -5542,6 +5878,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Build the shared CI-profile binaries
         run: |
@@ -5569,6 +5908,12 @@ jobs:
           # Every consumer waits for this upload, and it lives for one run.
           compression-level: 1
 
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
+
   ci-image-binaries:
     name: Shared image binaries
     needs: changes
@@ -5591,6 +5936,9 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
 
       - name: Build the serving image executable in isolation
         run: |
@@ -5615,6 +5963,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   reference-host-smoke:
     name: Reference host smoke (${{ matrix.profile }})
@@ -5989,6 +6343,87 @@ jobs:
           name: chart-cluster-receipt
           path: ${{ runner.temp }}/chart-cluster-receipt.json
           if-no-files-found: error
+
+  compile-cache:
+    name: Compile cache for later runs
+    # Not part of any verdict: it only makes later runs faster.
+    needs:
+      - rust-quality
+      - rust-tests
+      - evidence-contracts
+      - evidence-doctor
+      - evidence-postgres
+      - discovery-contracts
+      - casework-postgres
+      - scheduling-contracts
+      - scheduling-postgres
+      - messaging-postgres
+      - documents-postgres
+      - adapter-contracts
+      - adapter-job-postgres
+      - adapter-live-postgres
+      - adapter-native-boundaries
+      - adapter-native-payment
+      - adapter-openbao
+      - coordinator-postgres
+      - session-gateway
+      - messaging-smtp
+      - breg-contracts
+      - breg-postgres-18
+      - identifiers
+      - config-conformance
+      - config-schemas
+      - evidence-tutorials
+      - breg-tutorial
+      - casework-tutorial
+      - messaging-tutorial
+      - documents-tutorial
+      - render-tutorial
+      - scheduling-tutorial
+      - breg-evidence-composition
+      - journey-binaries
+      - client-bindings
+      - typescript-clients
+      - typescript-live
+      - ci-binaries
+      - ci-image-binaries
+    if: >-
+      always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule'
+      || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
+      - name: Download which crates each job used
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: compile-cache-uses-*
+          path: ${{ runner.temp }}/compile-cache-uses
+
+      - name: Keep the most used crates
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: python3 .github/scripts/compile_cache.py merge --uses "${RUNNER_TEMP}/compile-cache-uses"
+
+      - name: Publish the compile cache
+        if: steps.merge.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/registry-compile-cache
+          key: compile-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   ci-result:
     name: CI result
