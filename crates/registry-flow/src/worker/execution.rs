@@ -654,7 +654,8 @@ impl Flow {
             attempts=attempts+CASE WHEN $5 THEN 1 ELSE 0 END,
             phase=CASE WHEN $5 THEN 'reserved' ELSE phase END,
             first_handed_at=CASE WHEN $5 THEN coalesce(first_handed_at,clock_timestamp()) ELSE first_handed_at END,
-            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed]).await?;
+            reason=CASE WHEN $6 AND reason IN ('authority-denied','owner-unavailable') THEN NULL ELSE reason END,
+            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&recheck]).await?;
         tx.execute(
             "UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",
             &[&run],
