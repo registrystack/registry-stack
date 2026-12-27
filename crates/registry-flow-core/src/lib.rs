@@ -5,6 +5,13 @@
 //! and authoritative replies for this run. Neither timers nor an empty response
 //! imply an outcome. The caller owns identity, persistence and dispatch.
 mod check;
+mod composition;
+mod limits;
+pub use composition::{
+    Callable, Composition, ExampleEvent, ExampleV2, Import, PrivateSource, ProcessV2, ProjectV2,
+    Return, ReturnField,
+};
+pub use limits::Bounds;
 mod decision;
 mod execute;
 pub mod export;
@@ -25,7 +32,8 @@ pub use decision::{Decision, Rule};
 pub use execute::{Progress, TestReport};
 pub use model::*;
 pub use native::{
-    load, load_sources, verify_provider, Project, EXAMPLE_FORMAT, PROJECT_FORMAT, PROVIDER_FORMAT,
+    load, load_sources, verify_provider, Project, EXAMPLE_FORMAT, EXAMPLE_V2_FORMAT,
+    PROJECT_FORMAT, PROJECT_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
 };
 pub use package::verify;
 pub use review::Review;

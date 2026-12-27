@@ -21,13 +21,16 @@ use std::{
 
 macro_rules! format_spec {
     ($kind:literal,$name:literal) => {
+        format_spec!($kind, $name, "/v1alpha1")
+    };
+    ($kind:literal,$name:literal,$version:literal) => {
         FormatSpec {
             kind: $kind,
             envelope: EnvelopeRule::ApiVersionKind {
                 api_versions: &[ApiVersion::current(concat!(
                     "id.registrystack.org/formats/flow/",
                     $name,
-                    "/v1alpha1"
+                    $version
                 ))],
                 retired_api_versions: &[],
             },
@@ -39,6 +42,9 @@ pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project");
 pub const EXAMPLE_FORMAT: FormatSpec = format_spec!("FlowExample", "example");
 pub const MAPPING_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping");
 pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
+pub const PROJECT_V2_FORMAT: FormatSpec = format_spec!("FlowProject", "project", "/v1alpha2");
+pub const EXAMPLE_V2_FORMAT: FormatSpec = format_spec!("FlowExample", "example", "/v1alpha2");
+pub const PROVIDER_V2_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider", "/v1alpha2");
 pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
     envelope: EnvelopeRule::Exempt {
@@ -52,6 +58,7 @@ const ROOT: &str = "flow.yaml";
 pub struct Project {
     pub plan: Plan,
     pub examples: Index<FlowExample>,
+    pub(crate) timelines: Index<crate::composition::Timeline>,
     pub(crate) sources: Index<Vec<u8>>,
     // Disk location for build output checks only. Never part of the plan or digest.
     pub(crate) source_root: Option<PathBuf>,
@@ -325,7 +332,18 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     {
         return Err(fail());
     }
-    let decoded = project_manifest(&files)?;
+    let root = files.get(ROOT).ok_or_else(fail)?;
+    let (decoded, composition) = match project_manifest(&files) {
+        Ok(d) => (d, None),
+        Err(e) if e.len() == 1 && e[0].code == "config.unsupported-api-version" => {
+            let Decoded { value, document } =
+                decode::<crate::ProjectV2>(ROOT, root, &PROJECT_V2_FORMAT)?;
+            let (value, c) = value.split().map_err(|d| vec![d.at(ROOT)])?;
+            (Decoded { value, document }, Some(c))
+        }
+        Err(e) => return Err(e),
+    };
+    let v2 = composition.is_some();
     let manifest = decoded.value;
     if manifest.project.version.is_empty()
         || manifest.project.version.len() > 128
@@ -356,7 +374,12 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
         capability_version: manifest.capability_version,
-        profile: "registry-flow/v1alpha1",
+        composition,
+        profile: if v2 {
+            "registry-flow/v1alpha2"
+        } else {
+            "registry-flow/v1alpha1"
+        },
         project: manifest.project,
         processes: Index::new(),
         decisions: Index::new(),
@@ -370,9 +393,19 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             .collect(),
     };
     let mut examples = Index::new();
+    let mut timelines = Index::new();
     for (name, bytes) in &files {
         if named(name, "examples/", ".json") {
-            let e = decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value;
+            let e = if v2 {
+                let (e, timeline) = decode::<crate::ExampleV2>(name, bytes, &EXAMPLE_V2_FORMAT)?
+                    .value
+                    .split()
+                    .map_err(|d| vec![d.at(name)])?;
+                timelines.insert(name.clone(), timeline);
+                e
+            } else {
+                decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value
+            };
             if !manifest.processes.contains_key(&e.process) {
                 return Err(vec![file_error(name)]);
             }
@@ -392,7 +425,16 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
-        let contract = read_provider(&name, bytes, &provider)?;
+        let contract = if v2 {
+            let mut export = decode::<FlowProvider>(&name, bytes, &PROVIDER_V2_FORMAT)?.value;
+            if export.provider != provider || export.version.is_empty() {
+                return Err(vec![file_error(&name)]);
+            }
+            export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
+            export
+        } else {
+            read_provider(&name, bytes, &provider)?
+        };
         if let Err(d) = check_provider(&contract) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
@@ -449,7 +491,12 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             return Err(fail());
         }
         consumed.insert(name.clone());
-        let d = decision::read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
+        let read = if v2 {
+            decision::read_v2
+        } else {
+            decision::read
+        };
+        let d = read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
         if plan.decisions.insert(d.id.clone(), d).is_some() {
             return Err(vec![file_error(&name)]);
         }
@@ -475,7 +522,15 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
                 .map(|(name, _)| name.clone())
                 .collect()
         };
-        let mut p = match xml::process(text(&files, &decl.file)?, &decl) {
+        let source = text(&files, &decl.file)?;
+        let parsed = if let Some(c) = &mut plan.composition {
+            c.definitions
+                .insert(key.to_string(), sha256_uri(source.as_bytes()));
+            xml::process_v2(source, &decl, c.interfaces.contains_key(key.as_str()))
+        } else {
+            xml::process(source, &decl)
+        };
+        let mut p = match parsed {
             Ok(p) => p,
             Err(error) => {
                 let mut d = error.at(&decl.file);
@@ -519,7 +574,11 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         {
             used.insert(step.reference.clone());
         }
-        if let Err(mut d) = plan.check_process(&mut p) {
+        if let Err(mut d) = if v2 {
+            Ok(())
+        } else {
+            plan.check_process(&mut p)
+        } {
             if d.file.is_empty() {
                 d = d.at(&decl.file)
             }
@@ -535,6 +594,15 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    if v2 {
+        plan.prepare_composition().map_err(|d| {
+            let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
+            vec![match source {
+                Some(t) if d.file.ends_with(".bpmn") => xml::locate(d, t),
+                _ => d,
+            }]
+        })?;
     }
     if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
         let finding = problem(
@@ -558,6 +626,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     Ok(Project {
         plan,
         examples,
+        timelines,
         sources: files,
         source_root: None,
     })

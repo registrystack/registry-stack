@@ -563,11 +563,12 @@ impl Plan {
         let op = self.operation(step).ok_or_else(|| missing(id))?;
         let alias = step.reference.split_once('.').unwrap().0;
         if op.activity.human() != (step.kind == Kind::User)
-            || !p
-                .definition
-                .as_service
-                .as_ref()
-                .is_some_and(|s| s.products.iter().any(|v| v.as_str() == alias))
+            || self.callable(&p.id).is_none()
+                && !p
+                    .definition
+                    .as_service
+                    .as_ref()
+                    .is_some_and(|s| s.products.iter().any(|v| v.as_str() == alias))
         {
             return Err(missing(id));
         }
@@ -904,18 +905,22 @@ impl Plan {
     }
 
     pub(crate) fn check_process(&self, p: &mut Process) -> Checked<()> {
-        p.input = self.trigger(p)?;
+        p.input = match self.callable(&p.id) {
+            Some(c) => c.inputs.clone(),
+            None => self.trigger(p)?,
+        };
         if let Some(s) = &p.definition.as_service {
             if s.products.is_empty()
                 || s.products.iter().any(|a| {
                     !self.contracts.contains_key(a.as_str())
-                        || !p.steps.values().any(|step| {
-                            matches!(step.kind, Kind::Service | Kind::User)
-                                && step
-                                    .reference
-                                    .split_once('.')
-                                    .is_some_and(|(alias, _)| alias == a.as_str())
-                        })
+                        || self.composition.is_none()
+                            && !p.steps.values().any(|step| {
+                                matches!(step.kind, Kind::Service | Kind::User)
+                                    && step
+                                        .reference
+                                        .split_once('.')
+                                        .is_some_and(|(alias, _)| alias == a.as_str())
+                            })
                 })
             {
                 return Err(missing(&p.id));
@@ -940,7 +945,9 @@ impl Plan {
             let incoming = step.incoming.len();
             let outgoing = step.outgoing.len();
             let valid = match step.kind {
-                Kind::Event | Kind::Request | Kind::Timer => incoming == 0 && outgoing == 1,
+                Kind::Callable | Kind::Event | Kind::Request | Kind::Timer => {
+                    incoming == 0 && outgoing == 1
+                }
                 Kind::Split => incoming == 1 && outgoing >= 2,
                 Kind::Merge => incoming >= 2 && outgoing == 1,
                 Kind::End => incoming == 1 && outgoing == 0,
@@ -953,7 +960,12 @@ impl Plan {
             let mut evidence = Vec::new();
             let mut roles = Index::new();
             let outputs = match step.kind {
-                Kind::Event | Kind::Request => p.input.clone(),
+                Kind::Callable | Kind::Event | Kind::Request => p.input.clone(),
+                Kind::Call => self.call_outputs(step, &state)?,
+                Kind::Wait => {
+                    self.check_wait(step, &state)?;
+                    Fields::new()
+                }
                 Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
                 Kind::Local => crate::local::check(self, p, step, &state)?,
                 Kind::Decide => self.check_decision(step, &state)?,
@@ -993,9 +1005,9 @@ impl Plan {
                             return Err(invalid(&format!("{id}.{name}")));
                         }
                     }
-                    Fields::new()
+                    self.check_end(p, step, &state)?
                 }
-                _ => Fields::new(),
+                Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
             };
             if self.capability_version.is_some() {
                 let mut cost = costs.remove(&id).unwrap_or_default();
@@ -1012,13 +1024,18 @@ impl Plan {
                 }
             }
             let eligible_inputs = self.eligible(p, step, &state, &mut eligibility_budget)?;
-            let local_outputs = if step.kind == Kind::Local {
+            let local_outputs = if matches!(step.kind, Kind::Local | Kind::End) {
                 outputs.clone()
             } else {
                 Fields::new()
             };
             for (name, f) in outputs {
-                state.insert(format!("{id}.{name}"), f);
+                let prefix = if step.kind == Kind::Callable {
+                    "start"
+                } else {
+                    &id
+                };
+                state.insert(format!("{prefix}.{name}"), f);
             }
             if state.len() > 1024 {
                 return Err(graph(&id));
@@ -1068,7 +1085,10 @@ impl Plan {
 pub(crate) fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {
     let field = state.get(key)?;
     if !field.on.is_empty() {
-        let status = state.get(&format!("{}.status", key.split_once('.')?.0))?;
+        let producer = key.split_once('.')?.0;
+        let status = state
+            .get(&format!("{producer}.outcome"))
+            .or_else(|| state.get(&format!("{producer}.status")))?;
         if !status.codes.iter().all(|code| field.on.contains(code)) {
             return None;
         }

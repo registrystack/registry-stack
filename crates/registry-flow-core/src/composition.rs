@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Versioned project declarations. Service grants belong to roots, never to
+//! an imported definition. A projection and a private receipt are independent.
+use crate::{
+    check::available, fields::field_name, problem, Basis, Callers, Checked, CopyOrigin, Diagnostic,
+    Expectation, Field, Fields, FlowExample, FlowProject, Index, Kind, Mapping, Plan, Process,
+    ProcessFile, Service, Step, Type, Wait,
+};
+use registry_platform_yaml::{BoundedU32, Digest, LocalId, ProjectIdentity, UniqueList};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectV2 {
+    pub project: ProjectIdentity,
+    pub processes: BTreeMap<LocalId, ProcessV2>,
+    #[serde(default)]
+    pub decisions: UniqueList<String>,
+    #[serde(default)]
+    pub connections: BTreeMap<LocalId, String>,
+    #[serde(default)]
+    pub copies: BTreeMap<LocalId, CopyOrigin>,
+    #[serde(default)]
+    pub imports: BTreeMap<LocalId, Import>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessV2 {
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callers: Option<Callers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_service: Option<Service>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callable: Option<Callable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_deadline_days: Option<BoundedU32<1, 3650>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    pub file: String,
+    pub process: LocalId,
+    pub digest: Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Callable {
+    pub inputs: Fields,
+    pub returns: BTreeMap<LocalId, Return>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Return {
+    #[serde(default)]
+    pub fields: Index<ReturnField>,
+    #[serde(default)]
+    pub sources: BTreeMap<LocalId, PrivateSource>,
+}
+
+// Field closes the remaining keys after 'from' is removed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReturnField {
+    pub from: String,
+    #[serde(flatten)]
+    pub shape: Field,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PrivateSource {
+    pub step: LocalId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<LocalId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExampleV2 {
+    pub process: LocalId,
+    pub input: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<String>,
+    pub events: Vec<ExampleEvent>,
+    pub expect: Expectation,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExampleEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advance_seconds: Option<BoundedU32<1, 315360000>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Timeline {
+    pub start: i64,
+    pub events: Vec<ExampleEvent>,
+}
+
+pub(crate) fn instant(text: &str) -> Option<i64> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    let t = OffsetDateTime::parse(text, &Rfc3339)
+        .ok()?
+        .unix_timestamp_nanos();
+    // Never make a sub-millisecond instant eligible early.
+    i64::try_from(-(-t).div_euclid(1_000_000)).ok()
+}
+
+impl ExampleV2 {
+    pub(crate) fn split(self) -> Checked<(FlowExample, Timeline)> {
+        let invalid = || {
+            problem("example.event","events","A v2 event or starting instant is invalid.",
+            "Set startAt with an explicit UTC offset. Supply one step and response or one positive advanceSeconds per event.")
+        };
+        let start = match self.start_at {
+            None => 0,
+            Some(t) => instant(&t).ok_or_else(invalid)?,
+        };
+        if self.events.len() > 10000
+            || self.events.iter().any(|e| {
+                !matches!(
+                    (&e.step, &e.response, &e.advance_seconds),
+                    (None, None, Some(_)) | (Some(_), Some(Value::Object(_)), None)
+                )
+            })
+        {
+            return Err(invalid());
+        }
+        Ok((
+            FlowExample {
+                process: self.process,
+                input: self.input,
+                expect: self.expect,
+                clock: Vec::new(),
+                responses: Index::new(),
+            },
+            Timeline {
+                start,
+                events: self.events,
+            },
+        ))
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Composition {
+    pub interfaces: Index<Callable>,
+    pub imports: Index<Import>,
+    pub deadlines_days: Index<u32>,
+    pub definitions: Index<String>,
+    pub products: Index<BTreeSet<String>>,
+    pub returns: Index<Fields>,
+    pub bounds: Index<crate::limits::Bounds>,
+}
+
+fn invalid(id: &str) -> Diagnostic {
+    problem("call.contract",id, "The procedure declaration, inputs or returned data do not match this call.",
+        "Use an unprivileged callable with a typed input for each argument and one compatible return per end. Export only available fields and verified sources.")
+}
+
+impl ProjectV2 {
+    pub(crate) fn split(self) -> Checked<(FlowProject, Composition)> {
+        let mut c = Composition::default();
+        let mut processes = BTreeMap::new();
+        for (key, p) in self.processes {
+            if let Some(interface) = p.callable {
+                if p.callers.is_some()
+                    || p.as_service.is_some()
+                    || p.run_deadline_days.is_some()
+                    || interface.returns.is_empty()
+                    || interface.returns.len() > 128
+                    || interface.inputs.len() > 128
+                    || interface.inputs.iter().any(|(name, f)| {
+                        !field_name(name)
+                            || !f.well_formed()
+                            || !f.on.is_empty()
+                            || f.basis == Basis::Unclassified
+                            || f.constant && f.basis == Basis::Confirmed
+                    })
+                {
+                    return Err(invalid(&key));
+                }
+                c.interfaces.insert(key.to_string(), interface);
+            }
+            if let Some(days) = p.run_deadline_days {
+                c.deadlines_days.insert(key.to_string(), days.get());
+            }
+            processes.insert(
+                key,
+                ProcessFile {
+                    file: p.file,
+                    callers: p.callers,
+                    as_service: p.as_service,
+                },
+            );
+        }
+        for (alias, import) in self.imports {
+            if processes.contains_key(&alias) {
+                return Err(invalid(&alias));
+            }
+            c.imports.insert(alias.to_string(), import);
+        }
+        Ok((
+            FlowProject {
+                capability_version: Some(BoundedU32::new(2).unwrap()),
+                project: self.project,
+                processes,
+                decisions: self.decisions,
+                connections: self.connections,
+                copies: self.copies,
+            },
+            c,
+        ))
+    }
+}
+
+impl Plan {
+    pub fn callable(&self, id: &str) -> Option<&Callable> {
+        self.composition.as_ref()?.interfaces.get(id)
+    }
+
+    pub(crate) fn call_outputs(&self, step: &Step, state: &Fields) -> Checked<Fields> {
+        let error = || invalid(&step.id);
+        let c = self.callable(&step.reference).ok_or_else(error)?;
+        for (key, field) in &c.inputs {
+            let valid = match step.inputs.get(key) {
+                None => field.optional,
+                Some(Mapping::From(k)) => available(state, k)
+                    .is_some_and(|v| field.accepts_type(v) && (!field.publish || v.publish)),
+                Some(Mapping::Value(v)) => field.literal(v).is_some(),
+            };
+            if !valid {
+                return Err(invalid(&format!("{}.{key}", step.id)));
+            }
+        }
+        if step.inputs.keys().any(|k| !c.inputs.contains_key(k)) {
+            return Err(error());
+        }
+        self.composition
+            .as_ref()
+            .and_then(|c| c.returns.get(&step.reference))
+            .cloned()
+            .ok_or_else(error)
+    }
+
+    pub(crate) fn check_end(&self, p: &Process, step: &Step, state: &Fields) -> Checked<Fields> {
+        let Some(c) = self.callable(&p.id) else {
+            return Ok(Fields::new());
+        };
+        let fail = || invalid(&step.id);
+        let ret = c
+            .returns
+            .iter()
+            .find(|(k, _)| k.as_str() == step.id)
+            .map(|(_, v)| v)
+            .ok_or_else(fail)?;
+        if !step.inputs.is_empty() || ret.fields.len() > 128 || ret.sources.len() > 128 {
+            return Err(fail());
+        }
+        let mut fields = Fields::new();
+        for (name, f) in &ret.fields {
+            let at = || invalid(&format!("{}.{name}", step.id));
+            let original = available(state, &f.from).ok_or_else(at)?;
+            let mut field = f.shape.clone();
+            if field.basis == Basis::Unclassified {
+                field.basis = original.basis;
+            }
+            if !field_name(name)
+                || name == "outcome"
+                || field.optional
+                || field.constant
+                || !field.on.is_empty()
+                || !field.well_formed()
+                || !field.accepts_type(original)
+                || field.publish && !original.publish
+            {
+                return Err(at());
+            }
+            fields.insert(name.clone(), field);
+        }
+        for source in ret.sources.values() {
+            let producer = p.steps.get(source.step.as_str()).ok_or_else(fail)?;
+            match (&source.source, producer.kind) {
+                (None, Kind::User | Kind::Service)
+                    if available(state, &format!("{}.status", source.step)).is_some() => {}
+                (Some(name), Kind::Call) => {
+                    let f =
+                        available(state, &format!("{}.outcome", source.step)).ok_or_else(fail)?;
+                    let nested = self.callable(&producer.reference).ok_or_else(fail)?;
+                    if f.codes.iter().any(|code| {
+                        nested
+                            .returns
+                            .get(code)
+                            .is_none_or(|r| !r.sources.contains_key(name))
+                    }) {
+                        return Err(fail());
+                    }
+                }
+                _ => return Err(fail()),
+            }
+        }
+        Ok(fields)
+    }
+
+    pub(crate) fn check_wait(&self, step: &Step, state: &Fields) -> Checked<()> {
+        match &step.wait {
+            Some(Wait::Delay(_)|Wait::Instant(_))=>Ok(()),
+            Some(Wait::Field(k)) if available(state,k).is_some_and(|f| f.kind==Type::Instant
+                && f.basis==Basis::Confirmed && !f.optional)=>Ok(()),
+            _=>Err(problem("wait.instant",&step.id,"A wait requires a guaranteed, confirmed instant.",
+                "Select a non-optional confirmed instant on every route or supply a fixed duration or instant."))
+        }
+    }
+
+    /// Check children before callers. Each checked body is charged every time
+    /// it is called. No expansion of the process graph into copied activities.
+    pub(crate) fn prepare_composition(&mut self) -> Checked<()> {
+        let mut pending = std::mem::take(&mut self.processes);
+        while !pending.is_empty() {
+            let resolvable = pending
+                .iter()
+                .find(|(_, p)| {
+                    p.steps.values().all(|s| {
+                        s.kind != Kind::Call
+                            || self.callable(&s.reference).is_some()
+                                && self.processes.contains_key(&s.reference)
+                    })
+                })
+                .map(|(key, _)| key.clone());
+            let Some(key) = resolvable else {
+                let p = pending.values().next().unwrap();
+                let step = p
+                    .steps
+                    .values()
+                    .find(|s| {
+                        s.kind == Kind::Call
+                            && (self.callable(&s.reference).is_none()
+                                || !self.processes.contains_key(&s.reference))
+                    })
+                    .unwrap();
+                return Err(problem(
+                    "call.graph",
+                    &step.id,
+                    "The call is unresolved, recursive or names an independently admitted process.",
+                    "Select a declared, acyclic callable or a verified local import.",
+                )
+                .at(&p.definition.file));
+            };
+            let mut p = pending.remove(&key).unwrap();
+            let file = p.definition.file.clone();
+            self.check_process(&mut p).map_err(|d| d.at(&file))?;
+            let mut products = BTreeSet::new();
+            for s in p.steps.values() {
+                match s.kind {
+                    Kind::User | Kind::Service => {
+                        products.insert(s.reference.split_once('.').unwrap().0.to_owned());
+                    }
+                    Kind::Call => products.extend(
+                        self.composition.as_ref().unwrap().products[&s.reference]
+                            .iter()
+                            .cloned(),
+                    ),
+                    Kind::Event
+                    | Kind::Request
+                    | Kind::Callable
+                    | Kind::Decide
+                    | Kind::Local
+                    | Kind::Merge
+                    | Kind::Split
+                    | Kind::Timer
+                    | Kind::Wait
+                    | Kind::End => {}
+                }
+            }
+            let mut outputs = Fields::new();
+            if let Some(c) = self.callable(&key) {
+                let ends: Vec<_> = p.steps.values().filter(|s| s.kind == Kind::End).collect();
+                if ends.len() != c.returns.len() {
+                    return Err(invalid(&key).at("flow.yaml"));
+                }
+                let mut on: Index<Vec<LocalId>> = Index::new();
+                for end in &ends {
+                    for (field, shape) in &end.local_outputs {
+                        let prev = outputs.insert(field.clone(), shape.clone());
+                        if prev.is_some_and(|prev| {
+                            !shape.accepts_type(&prev)
+                                || !prev.accepts_type(shape)
+                                || shape.publish != prev.publish
+                        }) {
+                            return Err(invalid(&end.id).at(&file));
+                        }
+                        on.entry(field.clone())
+                            .or_default()
+                            .push(LocalId::new(&end.id).map_err(|_| invalid(&end.id))?);
+                    }
+                }
+                for (field, codes) in on {
+                    if codes.len() != ends.len() {
+                        outputs.get_mut(&field).unwrap().on = UniqueList::new(codes).unwrap();
+                    }
+                }
+                outputs.insert(
+                    "outcome".into(),
+                    Field {
+                        kind: Type::Code,
+                        basis: Basis::Derived,
+                        codes: UniqueList::new(c.returns.keys().cloned().collect()).unwrap(),
+                        ..Field::default()
+                    },
+                );
+            } else {
+                let grants: BTreeSet<_> = p
+                    .definition
+                    .as_service
+                    .iter()
+                    .flat_map(|s| s.products.iter().map(|a| a.to_string()))
+                    .collect();
+                if products != grants {
+                    return Err(problem("call.grant",&key,
+                    "The service role does not cover exactly the reachable operation providers.",
+                    "Grant the products used by this service and every called procedure.").at("flow.yaml"));
+                }
+            }
+            let bounds = self.bounds_for(&p).map_err(|d| d.at(&file))?;
+            let c = self.composition.as_mut().unwrap();
+            c.bounds.insert(key.clone(), bounds);
+            c.products.insert(key.clone(), products);
+            c.returns.insert(key.clone(), outputs);
+            self.processes.insert(key, p);
+        }
+        Ok(())
+    }
+}

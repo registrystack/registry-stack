@@ -412,6 +412,9 @@ pub struct Call {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub composition: Option<crate::Composition>,
     /// Omit for the original scalar capability set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_version: Option<BoundedU32<2, 2>>,

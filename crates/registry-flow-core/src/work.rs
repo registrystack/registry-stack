@@ -116,7 +116,7 @@ fn value_bound(f: &Field) -> u64 {
     }
 }
 
-fn object_bound(fields: &Index<Field>) -> u64 {
+pub(crate) fn object_bound(fields: &Index<Field>) -> u64 {
     // Field names are closed ASCII identifiers. Reserve quotes and a
     // colon for each, and a comma between adjacent fields.
     2 + fields.len().saturating_sub(1) as u64
