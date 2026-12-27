@@ -541,7 +541,7 @@ fn eligible(
                         trial
                     };
                     if step.kind == Kind::Call {
-                        plan.call_outputs(trial, state).is_ok()
+                        plan.call_outputs(p, trial, state).is_ok()
                     } else {
                         plan.check_call(p, trial, state).is_ok()
                     }

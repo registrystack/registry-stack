@@ -205,7 +205,7 @@ pub struct Origin {
 
 /// A provider may constrain start fields to the declared trigger, even if a
 /// second installed source offers an identical projection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TriggerOrigin {
@@ -524,12 +524,21 @@ impl Step {
 }
 
 impl Process {
+    /// The argument scope of a callable is always named start. Its
+    /// BPMN none start need not have that XML ID.
+    pub(crate) fn source_step(&self, id: &str) -> Option<&Step> {
+        if id == "start" && self.steps.get(&self.start)?.kind == Kind::Callable {
+            return self.steps.get(&self.start);
+        }
+        self.steps.get(id)
+    }
+
     /// Return the original field after zero or more one-to-one projections.
     /// Filters, aggregates, decisions and iterations remain distinct producers.
     pub fn direct_source<'a>(&'a self, mut path: &'a str) -> Option<&'a str> {
         for _ in 0..=self.steps.len() {
             let (id, key) = path.split_once('.')?;
-            let step = self.steps.get(id)?;
+            let step = self.source_step(id)?;
             let Some(crate::local::Local::Prepare(ops)) = &step.local else {
                 return Some(path);
             };
@@ -551,7 +560,7 @@ impl Process {
             for source in step.sources() {
                 let (name, _) = source.split_once('.')?;
                 if seen.insert(name) {
-                    let producer = self.steps.get(name)?;
+                    let producer = self.source_step(name)?;
                     if matches!(producer.kind, Kind::Service | Kind::User) {
                         sources.insert(name, producer);
                     }

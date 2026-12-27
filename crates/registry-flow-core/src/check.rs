@@ -467,7 +467,7 @@ impl Plan {
         let error = || origin_error(at);
         let actual = p.direct_source(actual).ok_or_else(error)?;
         let (id, field) = actual.split_once('.').ok_or_else(error)?;
-        let producer = p.steps.get(id).ok_or_else(error)?;
+        let producer = p.source_step(id).ok_or_else(error)?;
         let matches = match (
             &required.provider,
             &required.operation,
@@ -475,23 +475,29 @@ impl Plan {
             required.start,
         ) {
             (None, None, None, true) => {
-                p.start == id
-                    && required.trigger.as_ref().is_none_or(|pin| {
-                        let Some((alias, key)) = producer.reference.split_once('.') else {
-                            return false;
-                        };
-                        let Some(contract) = self.contracts.get(alias) else {
-                            return false;
-                        };
-                        let (name, triggers) = match producer.kind {
-                            Kind::Event => (&pin.event, &contract.events),
-                            Kind::Request => (&pin.request, &contract.requests),
-                            _ => return false,
-                        };
-                        contract.provider == pin.provider
-                            && name.as_deref() == Some(key)
-                            && triggers.get(key).is_some_and(|t| t.version == pin.version)
-                    })
+                // A verified-start constraint on a child argument must
+                // also be satisfied by every caller, back to admission.
+                if producer.kind == Kind::Callable {
+                    id == "start"
+                } else {
+                    p.start == id
+                        && required.trigger.as_ref().is_none_or(|pin| {
+                            let Some((alias, key)) = producer.reference.split_once('.') else {
+                                return false;
+                            };
+                            let Some(contract) = self.contracts.get(alias) else {
+                                return false;
+                            };
+                            let (name, triggers) = match producer.kind {
+                                Kind::Event => (&pin.event, &contract.events),
+                                Kind::Request => (&pin.request, &contract.requests),
+                                _ => return false,
+                            };
+                            contract.provider == pin.provider
+                                && name.as_deref() == Some(key)
+                                && triggers.get(key).is_some_and(|t| t.version == pin.version)
+                        })
+                }
             }
             (None, None, Some(d), false) => {
                 producer.kind == Kind::Decide && producer.reference == d.as_str()
@@ -664,7 +670,7 @@ impl Plan {
                     .sources
                     .get(required.group.as_str())
                     .is_some_and(|id| id != producer)
-                    || p.steps.get(producer)?.kind == Kind::Local
+                    || p.source_step(producer)?.kind == Kind::Local
                     || field != required.field
                 {
                     return None;
@@ -687,7 +693,7 @@ impl Plan {
             // of identical policy names, returned fields or status codes.
             let producer = &chosen[required.group.as_str()];
             if self
-                .operation(&p.steps[producer])
+                .operation(p.source_step(producer).ok_or_else(|| origin_error(&at))?)
                 .is_some_and(|source| source.activity == Activity::AskAnOffice)
                 && answer_roles
                     .insert(producer.clone(), &required.group)
@@ -833,7 +839,7 @@ impl Plan {
             let mut roles = Index::new();
             let outputs = match step.kind {
                 Kind::Callable | Kind::Event | Kind::Request => p.input.clone(),
-                Kind::Call => self.call_outputs(step, &state)?,
+                Kind::Call => self.call_outputs(p, step, &state)?,
                 Kind::Wait => {
                     self.check_wait(step, &state)?;
                     Fields::new()

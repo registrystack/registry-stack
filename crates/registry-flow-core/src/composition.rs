@@ -193,6 +193,10 @@ pub struct Composition {
     pub products: Index<BTreeSet<String>>,
     pub returns: Index<Fields>,
     pub bounds: Index<crate::limits::Bounds>,
+    // Rebuilt from checked operations, including transitive calls. A
+    // service cannot discharge these constraints with its own literals.
+    #[serde(skip)]
+    pub(crate) start_inputs: Index<Index<crate::Origin>>,
 }
 
 fn invalid(id: &str) -> Diagnostic {
@@ -261,7 +265,12 @@ impl Plan {
         self.composition.as_ref()?.interfaces.get(id)
     }
 
-    pub(crate) fn call_outputs(&self, step: &Step, state: &Fields) -> Checked<Fields> {
+    pub(crate) fn call_outputs(
+        &self,
+        parent: &Process,
+        step: &Step,
+        state: &Fields,
+    ) -> Checked<Fields> {
         let error = || invalid(&step.id);
         let c = self.callable(&step.reference).ok_or_else(error)?;
         for (key, field) in &c.inputs {
@@ -274,6 +283,20 @@ impl Plan {
             if !valid {
                 return Err(invalid(&format!("{}.{key}", step.id)));
             }
+        }
+        let origins = self
+            .composition
+            .as_ref()
+            .and_then(|c| c.start_inputs.get(&step.reference))
+            .ok_or_else(error)?;
+        for (field, origin) in origins {
+            let at = format!("{}.{field}", step.id);
+            let source = step
+                .inputs
+                .get(field)
+                .and_then(Mapping::source)
+                .ok_or_else(|| invalid(&at))?;
+            self.origin(parent, state, &mut Index::new(), origin, source, &at)?;
         }
         if step.inputs.keys().any(|k| !c.inputs.contains_key(k)) {
             return Err(error());
@@ -375,6 +398,57 @@ impl Plan {
             p = &self.processes[&step.reference];
         }
         path.join("/")
+    }
+
+    /// Resolve the start constraints once for each reachable field,
+    /// without expanding a tree of repeated identical call sites.
+    fn start_inputs(&self, p: &Process) -> Checked<Index<crate::Origin>> {
+        fn add(
+            inputs: &mut Index<crate::Origin>,
+            origin: &crate::Origin,
+            site: &str,
+        ) -> Checked<()> {
+            if origin.start {
+                if let Some(old) = inputs.get(&origin.field) {
+                    if origin.trigger.is_none() || origin.trigger == old.trigger {
+                        return Ok(());
+                    }
+                    if old.trigger.is_some() {
+                        return Err(invalid(site));
+                    }
+                }
+                let mut pin = origin.clone();
+                // A code narrowed inside the child need not hold on entry.
+                pin.code = None;
+                inputs.insert(pin.field.clone(), pin);
+            }
+            for nested in origin.inputs.values() {
+                add(inputs, nested, site)?
+            }
+            Ok(())
+        }
+        let mut inputs = Index::new();
+        for step in p.steps.values() {
+            if step.kind == Kind::Call {
+                for origin in
+                    self.composition.as_ref().unwrap().start_inputs[&step.reference].values()
+                {
+                    add(&mut inputs, origin, &step.id)?;
+                }
+            } else if matches!(step.kind, Kind::User | Kind::Service) {
+                let op = self.operation(step).ok_or_else(|| invalid(&step.id))?;
+                for origin in step
+                    .inputs
+                    .keys()
+                    .filter_map(|k| op.origins.get(k))
+                    .chain(&op.requires)
+                    .chain(&op.initiator)
+                {
+                    add(&mut inputs, origin, &step.id)?;
+                }
+            }
+        }
+        Ok(inputs)
     }
 
     /// Check children before callers. Each checked body is charged every time
@@ -503,7 +577,9 @@ impl Plan {
             }
             let bounds = self.bounds_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
+            let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
             let c = self.composition.as_mut().unwrap();
+            c.start_inputs.insert(key.clone(), start_inputs);
             c.requirements.insert(key.clone(), requirements);
             c.bounds.insert(key.clone(), bounds);
             c.products.insert(key.clone(), products);
