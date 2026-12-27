@@ -675,6 +675,33 @@ class CatalogGeneratorTest(unittest.TestCase):
             self.build()
 
 
+class WhoBringsVocabularyTest(unittest.TestCase):
+    """The file and the catalog say the same about each value."""
+
+    def test_each_value_is_an_active_term_with_the_same_words(self) -> None:
+        records = generate.read_json(generate.SOURCE_CONFIG)["records"]
+        base = "https://id.registrystack.org/vocab/who-brings/"
+        found = {
+            record["uri"]: record for record in records if record["uri"].startswith(base)
+        }
+        self.assertIn(base, found)
+        source = generate.REPO_ROOT / found[base]["sourcePath"]
+        scheme, *concepts = generate.read_json(source)["@graph"]
+        self.assertEqual(scheme["@id"], base)
+        self.assertEqual(
+            {concept["@id"] for concept in concepts},
+            {f"{base}person", f"{base}office", f"{base}either"},
+        )
+        self.assertEqual(set(found), {base, *(concept["@id"] for concept in concepts)})
+        for concept in concepts:
+            record = found[concept["@id"]]
+            self.assertEqual(record["kind"], "vocabulary-term")
+            self.assertEqual(record["title"], concept["prefLabel"]["en"])
+            self.assertEqual(record["description"], concept["definition"]["en"])
+            self.assertEqual(record["sourcePath"], found[base]["sourcePath"])
+            self.assertEqual(concept["inScheme"], base)
+
+
 class RepositoryCatalogSourceTest(unittest.TestCase):
     """The repository's own catalog source, read as it is committed."""
 

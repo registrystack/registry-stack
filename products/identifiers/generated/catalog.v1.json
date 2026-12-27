@@ -9048,6 +9048,58 @@
         "path": "products/registry-record/context/registry-record-v1.jsonld",
         "sha256": "4cdefb5bebb9660fa90ac9410c1729525ce12164a4a32e5845e48c0d460bdbce"
       }
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/",
+      "kind": "vocabulary",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "Who brings the evidence",
+      "description": "States for one requirement of a public service who brings its evidence. Use it as the value of dct:type on a cv:Requirement in a CPSV-AP description.",
+      "source": {
+        "path": "products/identifiers/vocabularies/who-brings.jsonld",
+        "sha256": "8898d84896bb2b6ffd9e5d7b52c5568b3c4d3d1e2f522c0fe1fdb080f3aef47c"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/either",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The office looks it up, or else the person brings it",
+      "description": "The office looks the evidence up itself where it can. Where it cannot, the person brings it.",
+      "source": {
+        "path": "products/identifiers/vocabularies/who-brings.jsonld",
+        "sha256": "8898d84896bb2b6ffd9e5d7b52c5568b3c4d3d1e2f522c0fe1fdb080f3aef47c"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/office",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The office looks it up",
+      "description": "The office that provides the service looks the evidence up itself. The person does not bring it.",
+      "source": {
+        "path": "products/identifiers/vocabularies/who-brings.jsonld",
+        "sha256": "8898d84896bb2b6ffd9e5d7b52c5568b3c4d3d1e2f522c0fe1fdb080f3aef47c"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/person",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The person brings it",
+      "description": "The person who asks for the service brings the evidence.",
+      "source": {
+        "path": "products/identifiers/vocabularies/who-brings.jsonld",
+        "sha256": "8898d84896bb2b6ffd9e5d7b52c5568b3c4d3d1e2f522c0fe1fdb080f3aef47c"
+      }
     }
   ]
 }

@@ -1130,6 +1130,46 @@
       "title": "Registry Manifest v1 namespace",
       "description": "JSON-LD namespace for Registry Manifest terms.",
       "sourcePath": "crates/registry-manifest-core/src/lib.rs"
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/",
+      "kind": "vocabulary",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "Who brings the evidence",
+      "description": "States for one requirement of a public service who brings its evidence. Use it as the value of dct:type on a cv:Requirement in a CPSV-AP description.",
+      "sourcePath": "products/identifiers/vocabularies/who-brings.jsonld"
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/person",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The person brings it",
+      "description": "The person who asks for the service brings the evidence.",
+      "sourcePath": "products/identifiers/vocabularies/who-brings.jsonld"
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/office",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The office looks it up",
+      "description": "The office that provides the service looks the evidence up itself. The person does not bring it.",
+      "sourcePath": "products/identifiers/vocabularies/who-brings.jsonld"
+    },
+    {
+      "uri": "https://id.registrystack.org/vocab/who-brings/either",
+      "kind": "vocabulary-term",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "The office looks it up, or else the person brings it",
+      "description": "The office looks the evidence up itself where it can. Where it cannot, the person brings it.",
+      "sourcePath": "products/identifiers/vocabularies/who-brings.jsonld"
     }
   ]
 }
