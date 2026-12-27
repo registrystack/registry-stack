@@ -122,8 +122,7 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
         Action::Procedure { action } => procedure(action, body),
         Action::Summary { project, against } => {
             body["apiVersion"] = json!(ID_V2);
-            let p = load(project)?;
-            let prior = against.map(load).transpose()?;
+            let (p, prior) = guidance::comparison(&project, against.as_deref(), body)?;
             body["summary"] = json!(p.plan.owner_summary(prior.as_ref().map(|p| &p.plan)));
             Ok(Vec::new())
         }
@@ -188,16 +187,7 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
             Ok(Vec::new())
         }
         Action::Review { project, against } => {
-            let p = load(project)?;
-            let previous = against
-                .map(|p| {
-                    if guidance::unavailable(&p) {
-                        Err(vec![guidance::read_error()])
-                    } else {
-                        load(p)
-                    }
-                })
-                .transpose()?;
+            let (p, previous) = guidance::comparison(&project, against.as_deref(), body)?;
             body["review"] = guidance::review(&p, previous.as_ref())?;
             Ok(p.test().diagnostics)
         }

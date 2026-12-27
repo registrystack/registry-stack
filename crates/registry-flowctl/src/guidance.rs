@@ -22,23 +22,33 @@ pub(super) fn operational(d: &Diagnostic) -> bool {
     )
 }
 
-pub(super) fn unavailable(path: &Path) -> bool {
-    let manifest = if path.file_name().is_some_and(|s| s == "flow.yaml") {
-        path.to_path_buf()
-    } else {
-        path.join("flow.yaml")
-    };
-    !manifest.is_file() || std::fs::File::open(manifest).is_err()
-}
-
-pub(super) fn read_error() -> Diagnostic {
-    Finding::error(
-        "flow.io.read",
-        "",
-        "The requested project could not be opened.",
-        "Select a readable project directory containing flow.yaml.",
-    )
-    .into()
+// A requested comparison never falls back to a first version. Read both
+// inputs with the native loader so a missing baseline cannot mask a source
+// error or turn into an ordinary validation refusal.
+pub(super) fn comparison(
+    project: &Path,
+    against: Option<&Path>,
+    body: &mut Value,
+) -> Result<(Project, Option<Project>), Errors> {
+    let checked = registry_flow_core::load(project);
+    body["projectStatus"] = json!(match &checked {
+        Ok(_) => "valid",
+        Err(errors) if errors.iter().any(operational) => "unknown",
+        Err(_) => "invalid",
+    });
+    let baseline = against.map(registry_flow_core::load).transpose();
+    match (checked, baseline) {
+        (Ok(current), Ok(prior)) => Ok((current, prior)),
+        (current, Err(mut issues)) => {
+            let mut errors = current.err().unwrap_or_default();
+            for issue in &mut issues {
+                issue.finding.message = format!("Requested baseline. {}", issue.finding.message);
+            }
+            errors.extend(issues);
+            Err(errors)
+        }
+        (Err(errors), Ok(_)) => Err(errors),
+    }
 }
 
 pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors {
