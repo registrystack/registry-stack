@@ -29,6 +29,7 @@ mod package;
 mod requirements;
 pub use requirements::Requirements;
 mod review;
+pub mod scaffold;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod simulation;
