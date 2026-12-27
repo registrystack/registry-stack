@@ -4,8 +4,8 @@
 //! reconstructs the binding from the locked row before it can commit.
 use super::*;
 use registry_review_protocol::{
-    submission_digest, timed_submission_digest, PolicyBinding, ReviewAcceptance, ReviewContext,
-    ReviewCreateRequest, ReviewResultStatus, TimedReviewCreateRequest, TimedReviewResult,
+    PolicyBinding, ReviewAcceptance, ReviewContext, ReviewCreateRequest, ReviewResultStatus,
+    TimedReviewResult,
 };
 
 impl Approval {
@@ -223,25 +223,15 @@ impl Approval {
             .map_err(crate::invalid_review)?;
         let producer = self.producer.as_str();
         let namespace = host.config.source.as_str();
-        let (body, digest) = if let Some(binding) = receipt.timed_binding() {
-            let timed: TimedReviewCreateRequest = serde_json::from_value(raw.clone())?;
-            require(serde_json::to_value(&timed)? == *raw)?;
-            binding
-                .check_duration(timed.expires_after_seconds)
-                .map_err(crate::invalid_review)?;
+        let envelope = crate::human::Body::prior(prior)?;
+        envelope.check_time(&receipt)?;
+        let digest = envelope.submission_digest(producer, namespace)?;
+        let body = envelope.request().clone();
+        if let Some(binding) = receipt.timed_binding() {
             result
                 .check_for_with_approval_form(&binding, form.as_ref())
-                .map_err(crate::invalid_review)?;
-            let digest = timed_submission_digest(producer, namespace, &timed)
-                .map_err(crate::invalid_review)?;
-            (timed.request, digest)
-        } else {
-            let direct: ReviewCreateRequest = serde_json::from_value(raw.clone())?;
-            require(serde_json::to_value(&direct)? == *raw)?;
-            let digest =
-                submission_digest(producer, namespace, &direct).map_err(crate::invalid_review)?;
-            (direct, digest)
-        };
+                .map_err(|_| Error::Invalid)?;
+        }
         let expected = &receipt.accepted;
         require(
             accepted.created_at == receipt.created_at

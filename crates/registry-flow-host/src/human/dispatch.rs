@@ -32,13 +32,16 @@ impl Office {
     async fn live(&self) -> Result<ReviewPolicyClosure> {
         let bearer = self.bearer().await?;
         let id = self.config.policy.id.as_str();
-        let response = if self.deadline.is_some() {
-            self.client
-                .timed_review_policy(self.auth(&bearer), id)
-                .await
-        } else {
-            self.client.review_policy(self.auth(&bearer), id).await
-        };
+        let response =
+            if self.operation.recovery.settlement == Some(registry_flow_core::Settlement::ByKey) {
+                self.client.work_review_policy(self.auth(&bearer), id).await
+            } else if self.deadline.is_some() {
+                self.client
+                    .timed_review_policy(self.auth(&bearer), id)
+                    .await
+            } else {
+                self.client.review_policy(self.auth(&bearer), id).await
+            };
         let policy = response.map_err(owner_error)?.value;
         self.check_policy(&policy)?;
         Ok(policy)
@@ -66,7 +69,7 @@ impl Office {
     ) -> Result<Acceptance> {
         body.check(&self.config, receipt)?;
         Ok(Acceptance {
-            binding: json!({"receipt":receipt,"scope":digest(r)?}),
+            binding: json!({"receipt":body.stable_receipt(receipt),"scope":digest(r)?}),
             created_at: receipt.created_at,
             due_at: receipt.due_at,
             available_until: receipt.recovery_deadline,
@@ -93,6 +96,11 @@ impl Office {
         let digest = body.digest(&self.config)?;
         if mode == Mode::Lookup {
             let response = match body {
+                Body::Work(create) => {
+                    self.client
+                        .lookup_review_work_acceptance(auth, key, create, &digest)
+                        .await
+                }
                 Body::Ordinary(create) => {
                     self.client
                         .lookup_review_acceptance(auth, key, create, &digest)
@@ -117,6 +125,20 @@ impl Office {
         }
         require(mode == Mode::Dispatch)?;
         let created = match body {
+            Body::Work(create) => {
+                let receipt = match self
+                    .client
+                    .create_or_recover_review_work(auth, key, create, &digest)
+                    .await
+                {
+                    Ok(r) => r.value,
+                    Err(CaseworkClientError::Transport {
+                        kind: TransportKind::Connect,
+                    }) => return Ok(Observation::NotDispatched),
+                    Err(error) => return Err(owner_error(error)),
+                };
+                return Ok(Observation::Accepted(self.acceptance(r, body, &receipt)?));
+            }
             Body::Ordinary(create) => self
                 .client
                 .create_or_recover_review_request(auth, key, create, &digest)
@@ -166,7 +188,18 @@ impl Office {
             ReviewResultResponse::ConcealedOrUnknown { .. } => return Err(Error::Denied),
             ReviewResultResponse::Expired { .. } => return Err(Error::Invalid),
         };
-        verify_release(policy, receipt, &result)?;
+        self.project_result(r, body, receipt, &result, policy)
+    }
+
+    fn project_result<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
+        &self,
+        r: &Invocation,
+        body: &Body,
+        receipt: &ReviewAcceptance,
+        result: &ReviewResult<S>,
+        policy: &ReviewPolicyClosure,
+    ) -> Result<Observation> {
+        verify_release(policy, receipt, result)?;
         let evidence = json!({"request":body,"result":result});
         if result.status.into() == TimedReviewResultStatus::Expired {
             return Ok(Observation::Expired {
@@ -174,7 +207,7 @@ impl Office {
                 expired_at: result.completed_at,
             });
         }
-        let mut output = self.config.project(&result, &self.operation.outputs)?;
+        let mut output = self.config.project(result, &self.operation.outputs)?;
         for (out, input) in &self.operation.correlates {
             output[out] = r.call["values"].get(input).ok_or(Error::Invalid)?.clone();
         }
@@ -229,6 +262,74 @@ impl Office {
         }
     }
 
+    async fn close_work(
+        &self,
+        r: &Invocation,
+        body: &Body,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        let Body::Work(work) = body else {
+            return Err(Error::Invalid);
+        };
+        // Reject corrupt local evidence before attempting a remote close.
+        if let Some(saved) = accepted {
+            let original: ReviewAcceptance =
+                serde_json::from_value(saved.binding["receipt"].clone())?;
+            require(self.acceptance(r, body, &original)? == *saved)?;
+        }
+        let policy = self.live().await?;
+        self.validate_display(&policy, body)?;
+        let bearer = self.bearer().await?;
+        let closure = self
+            .client
+            .close_review_work(
+                self.auth(&bearer),
+                self.config.producer_id.as_str(),
+                &r.operation_key,
+                work,
+                &body.digest(&self.config)?,
+            )
+            .await
+            .map_err(owner_error)?
+            .value;
+        // The client has checked the owner response against the original
+        // producer, creation key, work digest, subject, policy and timer.
+        let (receipt, result) = match closure {
+            ReviewSubmissionClosure::Prevented {
+                key_digest,
+                submission_digest,
+            } => {
+                require(accepted.is_none())?;
+                return Ok(Observation::Closed {
+                    evidence: json!({"prevented":true,
+                    "keyDigest":key_digest,"submissionDigest":submission_digest}),
+                });
+            }
+            ReviewSubmissionClosure::Cancelled {
+                acceptance, result, ..
+            }
+            | ReviewSubmissionClosure::AlreadyTerminal {
+                acceptance, result, ..
+            } => (acceptance, result),
+        };
+        let observed = self.acceptance(r, body, &receipt)?;
+        verify_release(&policy, &receipt, &result)?;
+        if let Some(saved) = accepted {
+            require(&observed == saved)?;
+        } else {
+            // Recover admission first. A repeated close is an observation of
+            // this same settlement, never a new request.
+            return Ok(Observation::Accepted(observed));
+        }
+        if result.status == ReviewResultStatus::Cancelled {
+            return Ok(Observation::Closed {
+                evidence: json!({"request":body,"result":result}),
+            });
+        }
+        // A decision or an owner-clock expiry may have won the race.
+        self.project_result(r, body, &receipt, &result, &policy)
+    }
+
     async fn attempt(
         &self,
         r: &Invocation,
@@ -237,6 +338,9 @@ impl Office {
     ) -> Result<Observation> {
         require(mode != Mode::ResumeUpload)?;
         let body = self.submission(r)?;
+        if mode == Mode::Close && matches!(body, Body::Work(_)) {
+            return self.close_work(r, &body, accepted).await;
+        }
         let receipt = if let Some(accepted) = accepted {
             let receipt: ReviewAcceptance =
                 serde_json::from_value(accepted.binding["receipt"].clone())?;
