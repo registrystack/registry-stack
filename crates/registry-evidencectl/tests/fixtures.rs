@@ -1722,6 +1722,7 @@ fn junit_is_refused_outside_fixture_runs() {
     let project = write_project(dir.path(), &["fixtures/a.yaml"]);
     for arguments in [
         vec!["--format", "junit", "check"],
+        vec!["check", "--format", "junit"],
         vec!["--format", "junit", "fixtures", "run", "--json"],
     ] {
         let output = evidencectl()

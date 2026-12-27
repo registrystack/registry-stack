@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{
-    builder::{PossibleValuesParser, TypedValueParser as _},
+    builder::{PossibleValue, PossibleValuesParser, TypedValueParser as _},
     ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches as _, Parser, Subcommand, ValueEnum,
 };
 use registry_platform_config::{
@@ -379,6 +379,52 @@ const HUMAN_ONLY_COMMANDS: &[&[&str]] = &[
     &["verify"],
 ];
 
+/// The fixture runs, the only commands that render JUnit.
+const JUNIT_COMMANDS: &[&[&str]] = &[&["test"], &["fixtures", "run"]];
+
+/// Stop help from offering `junit` below `command` where it is refused. The
+/// value still parses, so dispatch can name the command that refused it.
+fn hide_refused_junit(command: clap::Command, path: &mut Vec<String>) -> clap::Command {
+    let names = command
+        .get_subcommands()
+        .map(|subcommand| subcommand.get_name().to_owned())
+        .collect::<Vec<_>>();
+    names.into_iter().fold(command, |command, name| {
+        path.push(name.clone());
+        let command = command.mut_subcommand(name, |subcommand| {
+            let subcommand = hide_refused_junit(subcommand, path);
+            // A group that holds such a command keeps the global argument, or
+            // it would not reach the command.
+            let renders_junit = JUNIT_COMMANDS
+                .iter()
+                .any(|junit| junit.iter().zip(path.iter()).all(|(a, b)| a == b));
+            let own_format = subcommand
+                .get_arguments()
+                .any(|argument| argument.get_id() == "output_format");
+            if renders_junit || own_format {
+                return subcommand;
+            }
+            subcommand.arg(
+                clap::Arg::new("output_format")
+                    .long("format")
+                    .value_name("FORMAT")
+                    .default_value("human")
+                    .help("Emit the selected command's report in this format")
+                    .value_parser(
+                        PossibleValuesParser::new([
+                            PossibleValue::new("human"),
+                            PossibleValue::new("json"),
+                            PossibleValue::new("junit").hide(true),
+                        ])
+                        .try_map(|value| CliFormat::from_str(&value, false)),
+                    ),
+            )
+        });
+        path.pop();
+        command
+    })
+}
+
 /// The command tree with each human-only command's `--format` narrowed to the
 /// output it renders. A subcommand that defines the `output_format` argument
 /// itself does not receive the global one.
@@ -386,7 +432,7 @@ fn cli_command() -> clap::Command {
     let command = HUMAN_ONLY_COMMANDS
         .iter()
         .fold(Cli::command(), |command, path| narrow_format(command, path));
-    command
+    let command = command
         .mut_subcommand("provision", |subcommand| {
             subcommand.mut_arg("runtime_config", |argument| {
                 argument.help("Runtime configuration file for Evidence store provisioning")
@@ -401,7 +447,8 @@ fn cli_command() -> clap::Command {
                     .hide(true)
                     .value_parser(clap::builder::EnumValueParser::<CliFormat>::new()),
             )
-        })
+        });
+    hide_refused_junit(command, &mut Vec::new())
 }
 
 fn narrow_format(command: clap::Command, path: &[&str]) -> clap::Command {

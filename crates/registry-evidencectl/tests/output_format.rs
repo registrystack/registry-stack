@@ -138,11 +138,31 @@ fn human_only_command_help_offers_only_human_output() {
             "{command} help offers JSON: {help}"
         );
     }
-    let help = help_text(&["source", "suggest", "--help"]);
-    assert!(
-        help.contains("[possible values: human, json, junit]"),
-        "a migrated command lost its JSON output: {help}"
-    );
+}
+
+/// JUnit is a fixture-run format; every other command refuses it, so its help
+/// does not offer it.
+#[test]
+fn help_offers_junit_only_for_fixture_runs() {
+    for command in [
+        &["source", "suggest"][..],
+        &["check"],
+        &["fixtures", "record-facts"],
+        &["provision"],
+    ] {
+        let help = help_text(&[command, &["--help"]].concat());
+        assert!(
+            help.contains("[possible values: human, json]"),
+            "{command:?}: {help}"
+        );
+    }
+    for command in [&["test"][..], &["fixtures", "run"]] {
+        let help = help_text(&[command, &["--help"]].concat());
+        assert!(
+            help.contains("[possible values: human, json, junit]"),
+            "{command:?}: {help}"
+        );
+    }
 }
 
 fn help_text(arguments: &[&str]) -> String {
