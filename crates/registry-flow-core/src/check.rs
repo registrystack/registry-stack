@@ -895,6 +895,7 @@ impl Plan {
                         .merge(cost);
                 }
             }
+            query.checked_point(self, p, step, &state);
             let local_outputs = if matches!(step.kind, Kind::Local | Kind::End) {
                 outputs.clone()
             } else {

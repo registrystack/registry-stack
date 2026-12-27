@@ -399,8 +399,11 @@ impl Point {
             unavailable,
             current,
             eligible_inputs: Index::new(),
-            complete: true,
-            blocker: None,
+            complete: p.routes.contains_key(id),
+            blocker: (!p.routes.contains_key(id)).then(|| {
+                "The checker reached this node but could not verify its operation or inputs."
+                    .to_owned()
+            }),
         }
     }
 }
@@ -460,24 +463,19 @@ impl Scopes {
         }
     }
     pub(crate) fn finish(self, query: &mut Query, plan: &Plan, p: &mut Process) {
-        let mut budget = TRIALS;
+        let mut budget = query.remaining(p);
         let mut incomplete = self.truncated;
         if let Some(at) = query
             .facts
             .at
-            .as_mut()
+            .as_ref()
             .filter(|a| a.process == p.id && !a.edge)
         {
-            let mut state = at.references.clone();
-            state.extend(at.unavailable.clone());
-            let (choices, complete) = eligible(plan, p, &p.steps[&at.id], &state, &mut budget);
-            at.eligible_inputs = choices.clone();
-            at.complete = complete;
-            if !complete {
-                at.blocker = Some(NARROW.into());
-                incomplete = true;
-            }
-            p.steps.get_mut(&at.id).unwrap().eligible_inputs = choices;
+            p.steps
+                .get_mut(&at.id)
+                .unwrap()
+                .eligible_inputs
+                .clone_from(&at.eligible_inputs);
         }
         for (id, (_, state)) in self.sites {
             let (choices, complete) = eligible(plan, p, &p.steps[&id], &state, &mut budget);
@@ -564,6 +562,42 @@ impl Query {
             .is_some_and(|(proc, node)| proc == &p.id && node == id)
     }
 
+    fn remaining(&self, p: &Process) -> usize {
+        TRIALS.saturating_sub(self.facts.trials.get(&p.id).copied().unwrap_or_default())
+    }
+
+    // Only the requested point is evaluated before the rest of the graph.
+    // A later rejection must not turn its checked incoming choices into a
+    // purportedly complete empty list. Charge all attempts to one budget.
+    pub(crate) fn checked_point(&mut self, plan: &Plan, p: &Process, step: &Step, state: &Fields) {
+        if self.selected(p, &step.id) {
+            self.choices(plan, p, step, state);
+        }
+    }
+
+    fn choices(
+        &mut self,
+        plan: &Plan,
+        p: &Process,
+        step: &Step,
+        state: &Fields,
+    ) -> (Index<Vec<String>>, bool) {
+        let mut budget = self.remaining(p);
+        let (choices, exhaustive) = eligible(plan, p, step, state, &mut budget);
+        self.facts.trials.insert(p.id.clone(), TRIALS - budget);
+        if !exhaustive {
+            self.facts.blocker = Some(NARROW.to_owned());
+        }
+        if self.selected(p, &step.id) {
+            if let Some(point) = &mut self.facts.at {
+                point.eligible_inputs.clone_from(&choices);
+                point.complete = exhaustive;
+                point.blocker = (!exhaustive).then(|| NARROW.to_owned());
+            }
+        }
+        (choices, exhaustive)
+    }
+
     pub(crate) fn failed(
         &mut self,
         plan: &Plan,
@@ -645,18 +679,7 @@ impl Query {
         if implicated.is_empty() {
             return original;
         }
-        let mut budget = TRIALS;
-        let (choices, exhaustive) = eligible(plan, p, step, state, &mut budget);
-        self.facts.trials.insert(p.id.clone(), TRIALS - budget);
-        if self.selected(p, &step.id) {
-            if let Some(point) = &mut self.facts.at {
-                point.eligible_inputs = choices.clone();
-                point.complete = exhaustive;
-                if !exhaustive {
-                    point.blocker = Some(NARROW.into());
-                }
-            }
-        }
+        let (choices, exhaustive) = self.choices(plan, p, step, state);
         let multiple = implicated.len() > 1;
         let mut results = Vec::new();
         let mut implicated: Vec<_> = implicated.into_iter().collect();
