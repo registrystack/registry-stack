@@ -1,0 +1,32 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "opening",
+  "input": {
+    "district": "central",
+    "period": "am"
+  },
+  "events": [
+    {
+      "step": "lookup",
+      "response": {
+        "status": "found",
+        "open": false
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "lookup",
+        "operation": "directory.hours",
+        "values": {
+          "district": "central",
+          "period": "am"
+        }
+      }
+    ],
+    "end": "listed",
+    "output": {}
+  }
+}
