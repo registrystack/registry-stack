@@ -32,6 +32,7 @@ mod review;
 #[cfg(feature = "schema")]
 pub mod schema;
 mod summary;
+pub mod target;
 pub use summary::{OwnerSummary, ProcessSummary};
 mod work;
 mod xml;
