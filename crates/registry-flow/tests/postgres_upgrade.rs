@@ -125,8 +125,14 @@ async fn approval_race(db: &Database, candidate: &Runtime, digest: &str, extra: 
         .unwrap();
         gate.commit().await.unwrap();
     };
+    let apply = candidate.apply(db, digest, "operator");
+    tokio::pin!(apply);
     let result = timeout(Duration::from_secs(15), async {
-        tokio::join!(candidate.apply(db, digest, "operator"), release).0
+        tokio::select! {
+            biased;
+            () = release => apply.await,
+            early = &mut apply => panic!("activation returned before the admission fence: {early:?}"),
+        }
     })
     .await
     .expect("activation did not wait for the admission fence");
@@ -170,6 +176,8 @@ async fn reviewed_upgrade_isolates_the_exact_open_work_set() {
     let unknown = admit("unknown").await.unwrap().run;
     let skew = admit("unknown-engine").await.unwrap().run;
     let good = admit("untouched").await.unwrap().run;
+    // Apply takes exclusive ownership of the same audit stream.
+    drop(prior);
     let conn = db.protected_session().await.unwrap();
     conn.execute("UPDATE flow_runs SET input='{}' WHERE run_id=$1", &[&bad])
         .await
@@ -291,6 +299,9 @@ async fn changed_prior(root: &Path, db: &Database, old: &Flow, user: &Principal)
     let original = runtime(root).plan;
     let path = root.join("runtime.yaml");
     let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Keep the superseded API open against its own audit stream so we
+    // can verify that the ledger rejects its recovery command.
+    doc["auditFile"] = json!(root.join("replacement.jsonl"));
     doc["sweepSeconds"] = json!(2);
     fs::write(&path, doc.to_string()).unwrap();
     let candidate = runtime(root);
@@ -312,6 +323,7 @@ async fn changed_prior(root: &Path, db: &Database, old: &Flow, user: &Principal)
             Err(Error::Incompatible)
         ));
     }
+    drop(api);
     let prior = runtime(root).api(db.clone(), vec![original]).await.unwrap();
     let recovered = prior.flow.command(user, run, &command).await.unwrap();
     assert_eq!(recovered.state, "running");
@@ -377,6 +389,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         .await
         .unwrap()
         .run;
+    drop(writer);
     let path = root.join("runtime.yaml");
     let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     doc["sweepSeconds"] = json!(3);
@@ -459,6 +472,7 @@ async fn pending_effect(root: &Path, db: &Database, user: &Principal) {
         )
         .await
         .unwrap();
+    drop(api);
     let api = runtime(root).api(db.clone(), vec![]).await.unwrap();
     let blocked = api.flow.status(user, skew).await.unwrap();
     assert_eq!(blocked.reason.as_deref(), Some("unsupported-history"));
@@ -472,6 +486,7 @@ async fn pending_effect(root: &Path, db: &Database, user: &Principal) {
         .await
         .unwrap()
         .run;
+    drop(api);
     let c = db.protected_session().await.unwrap();
     c.execute("INSERT INTO flow_effects(run_id,step,operation_key,request_digest,request,kind,phase,recovery_until)
         VALUES ($1,'lost','earlier-key','damaged-proof','{}','notification','unknown',
