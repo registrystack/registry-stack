@@ -34,7 +34,7 @@ const carrying = callId => Object.fromEntries(Object.entries(journals()).map(([p
 
 // A journal entry can land after the answer, so retry briefly before naming the gap.
 async function joined(callId) {
-  for (const deadline = Date.now() + 5000; ;) {
+  for (const deadline = Date.now() + 60_000; ;) {
     try {
       const counts = traceJoin(callId, journals())
       assert.deepEqual(callSwaps(callId, journals().session), ['breg caller', 'casework service intake'],

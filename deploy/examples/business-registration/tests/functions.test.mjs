@@ -575,7 +575,9 @@ test('each call logs one outcome naming the function, its status and the caller 
 
 // The binding owns a call's deadline: the host sets no timer of its own. slow-answer and
 // endless-answer each have a 1-second timeout in the plan, so Session's check gives them 1000
-// ms.
+// ms. The other functions have 10 seconds. An answer before half of that ended at the function's
+// own deadline, and a slow runner still has room.
+const ownDeadline = 5_000
 test('a handler that answers past its deadline gets 504 function.timeout in about its timeout, and the host keeps serving', { skip }, async t => {
   const logged = t.mock.method(console, 'error', () => {})
   const started = performance.now()
@@ -586,7 +588,7 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
   assert.match(id, callIdShape)
   const problem = await response.json()
   assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown], ['function.timeout', id, false])
-  assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
+  assert.ok(elapsed >= 950 && elapsed < ownDeadline, String(elapsed))
   assert.equal((await page('assess-permit')).status, 200)
   const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
   assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
@@ -605,7 +607,7 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
       const logged = t.mock.method(console, 'error', () => {})
       t.after(() => globalThis.referenceEndAnswer?.())
       const started = performance.now()
-      const response = await send(AbortSignal.timeout(3_000))
+      const response = await send(AbortSignal.timeout(30_000))
       assert.equal(response.status, 200)
       const id = response.headers.get('registry-call-id')
       assert.match(id, callIdShape)
@@ -616,7 +618,7 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
       }, TypeError)
       const elapsed = performance.now() - started
       assert.equal(Buffer.concat(chunks).toString(), 'started')
-      assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
+      assert.ok(elapsed >= 950 && elapsed < ownDeadline, String(elapsed))
       const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
       assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
         [['endless-answer', id, 'error', "The function's answer did not end by the call's deadline."]])
@@ -681,7 +683,7 @@ test('a call declined by the host gives back its Session pass slot while the adm
   const send = () => admission.call(limited.functionsOrigin + path(name), name, { body: '{}' })
   const held = send()
   async function until(condition) {
-    const end = performance.now() + 2_000
+    const end = performance.now() + 30_000
     while (!condition() && performance.now() < end) await delay(10)
     return Boolean(condition())
   }

@@ -777,7 +777,7 @@ phase 'smoke through the gateway'
 session_deployment="deployment/$release-registry-stack-session"
 kubectl -n "$namespace" port-forward --address 127.0.0.1 "$session_deployment" 8443:8080 >"$scratch/port-forward.log" 2>&1 &
 forward_pid=$!
-deadline=$((SECONDS + 30))
+deadline=$((SECONDS + 120))
 until curl --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem" --max-time 2 \
   --output /dev/null https://127.0.0.1:8443/session/me; do
   kill -0 "$forward_pid" 2>/dev/null || refuse 'The port-forward stopped.'
@@ -896,7 +896,7 @@ phase 'check the review door'
 review_proposal=$(jq -er '.review.proposalId | select(test("^[a-f0-9-]{36}$"))' "$scratch/browser.json")
 # shellcheck disable=SC2016 # Bash in Casework expands the validated proposal ID.
 kubectl -n "$namespace" exec "deployment/$release-registry-stack-casework" -c casework -- \
-  timeout 5s bash -ec '
+  timeout 30s bash -ec '
     exec 3<>/dev/tcp/127.0.0.1/8601
     printf "GET /source/v1/proposals/%s/review-context?accessProfile=reviewer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" "$1" >&3
     cat <&3

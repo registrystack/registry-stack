@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { closeSync, openSync, readFileSync, statfsSync, unlinkSync, writeSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
+import { connect } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { json, origin } from './reference-browser.mjs'
@@ -21,14 +22,53 @@ function records(folder) {
   })
 }
 
-export async function eventually(check, detail, milliseconds = 5000) {
+// The bound only ends a wait for an event that never comes. A slow runner must not reach it.
+export async function eventually(check, detail, milliseconds = 60_000) {
   const deadline = Date.now() + milliseconds
   do {
     const result = await check()
     if (result) return result
     await pause(100)
   } while (Date.now() < deadline)
-  assert.fail(detail)
+  assert.fail(typeof detail === 'function' ? detail() : detail)
+}
+
+function accepts(socketPath) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(socketPath)
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', error => {
+      if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(error.code)) resolve(false)
+      else reject(new Error(`Could not reach the function host's socket (${error.code}).`))
+    })
+  })
+}
+
+function problemCode(answer) {
+  try {
+    return json(answer).code
+  } catch {
+    return undefined
+  }
+}
+
+// The first answer of a function host that starts. Session gives each call it admits one of the
+// session's sixteen pass slots, and a call that never reaches the host keeps its slot until the
+// function's deadline. A wait that calls through the gateway from the start therefore fills the
+// slots within about two seconds, and is then refused as busy after the host serves. So wait on
+// the host's own socket first, and call only once it accepts.
+export async function servedAnswer({ socket, call, detail,
+  accept = answer => problemCode(answer) !== 'function.not-started', milliseconds }) {
+  await eventually(() => accepts(socket), `${detail} It does not accept a connection.`, milliseconds)
+  let last
+  return eventually(async () => {
+    last = await call()
+    return accept(last) ? last : undefined
+  }, () => `${detail} It accepts connections, and its last answer was ${last.status} ${problemCode(last) ?? 'without a problem code'}.`,
+  milliseconds)
 }
 
 function assertProblem(response, status, code, outcomeUnknown) {
@@ -128,28 +168,42 @@ export async function proveCommittedTimeout({ register, read, correlate, interru
   return proof
 }
 
-export async function proveHostFailure({ browser, route, compose, journal }) {
+export async function proveHostFailure({ browser, route, compose, journal, socket }) {
   const registration = () => browser.app(route, {
     method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
     body: { legalName: 'Synthetic host interruption proof', registrationNumber: 'HOST-' + randomUUID().slice(0, 8) },
   })
-  const start = async () => {
-    compose('start', 'application')
-    await eventually(async () => (await browser.app(route)).status === 405, 'The restarted function host did not answer.')
+  // Start the host again whatever happened, and report the first failure.
+  const thenStart = async (action, restore = () => {}) => {
+    let failure
+    try {
+      await action()
+    } catch (error) {
+      failure = error
+    }
+    try {
+      restore()
+      compose('start', 'application')
+      await servedAnswer({
+        socket, call: () => browser.app(route), accept: answer => answer.status === 405,
+        detail: 'The restarted function host did not answer.',
+      })
+    } catch (error) {
+      failure ??= error
+    }
+    if (failure) throw failure
   }
 
   compose('stop', 'application')
-  try {
+  await thenStart(async () => {
     const stopped = await registration()
     assertProblem(stopped, 503, 'function.not-started', false)
     assert.equal(stopped.headers['retry-after'], '1')
-  } finally {
-    await start()
-  }
+  })
 
   const before = records(journal).length
   compose('pause', 'breg')
-  try {
+  await thenStart(async () => {
     const flight = registration().catch(error => error)
     await eventually(() => records(journal).slice(before)
       .some(record => record.action === 'function-swap' && record.outcome === 'ok'),
@@ -158,10 +212,7 @@ export async function proveHostFailure({ browser, route, compose, journal }) {
     const interrupted = await flight
     if (interrupted instanceof Error) throw interrupted
     assertProblem(interrupted, 502, 'function.upstream-failed', true)
-  } finally {
-    compose('unpause', 'breg')
-    await start()
-  }
+  }, () => compose('unpause', 'breg'))
   return { stopped: '503 function.not-started', interrupted: '502 function.upstream-failed' }
 }
 
@@ -190,7 +241,8 @@ export async function proveJournalRecovery({ admit, swap, journal, sessionStart 
     // the writer tries to allocate a new block, the audited read must stop.
     await eventually(async () => {
       const answer = await swap()
-      assert.ok(['200', '503 session.unavailable'].includes(answer), 'Unexpected reply during journal exhaustion.')
+      assert.ok(['200', '503 session.unavailable'].includes(answer),
+        `Unexpected reply during journal exhaustion: ${answer || 'no status'}.`)
       return answer === '503 session.unavailable'
     }, 'A full journal must refuse product swaps.')
     assertProblem(await admit(), 503, 'session.unavailable')

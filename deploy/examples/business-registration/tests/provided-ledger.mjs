@@ -7,11 +7,14 @@ import { isDeepStrictEqual } from 'node:util'
 import { parseManifestConnections } from '../migrations.mjs'
 import { appendLedgerPassword, checkLedgerOutput } from './ledger-logs.mjs'
 
+// A liveness bound on one Docker or tool call. A busy runner can hold one for many seconds.
+const commandMilliseconds = 60_000
+
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 function ledgerDocker(passwords) {
   return (args, input) => {
-    const result = childProcess.spawnSync('docker', args, { input, encoding: 'utf8', timeout: 10000 })
+    const result = childProcess.spawnSync('docker', args, { input, encoding: 'utf8', timeout: commandMilliseconds })
     checkLedgerOutput(passwords, result)
     return result.stdout.trim()
   }
@@ -208,7 +211,7 @@ export function stageLedgerRollout({ config, composeArgs, bundle, rolloutDigest,
 function renderLedger(config, bundle, mapping) {
   return childProcess.spawnSync('python3', ['-B', fileURLToPath(new URL('../render-connections.py', import.meta.url)),
     '--manifest', join(bundle, 'manifest.json'), '--mapping', mapping,
-    '--credential-directory', join(config, 'connection-credentials')], { encoding: 'utf8', timeout: 10000 })
+    '--credential-directory', join(config, 'connection-credentials')], { encoding: 'utf8', timeout: commandMilliseconds })
 }
 
 function ledgerPassword(path, role) {
@@ -345,7 +348,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 function ledgerArchive(passwords) {
   return (command, ...args) => {
-    const result = childProcess.spawnSync(command, args, { encoding: 'utf8', timeout: 60000, maxBuffer: 16 << 20 })
+    const result = childProcess.spawnSync(command, args, { encoding: 'utf8', timeout: commandMilliseconds, maxBuffer: 16 << 20 })
     checkLedgerOutput(passwords, result)
     return result.stdout
   }
@@ -638,9 +641,8 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
   }
 
   function requireStopped(project) {
-    if (docker(['ps', '--quiet', '--filter', 'label=com.docker.compose.project=' + project])) {
-      throw new Error('Ledger containers still running.')
-    }
+    const running = docker(['ps', '--quiet', '--filter', 'label=com.docker.compose.project=' + project])
+    if (running) throw new Error(`${running.split('\n').length} still running`)
   }
 
   // Even a partial stop or startup can emit logs. Preserve the first failure.
@@ -860,21 +862,34 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
     })
   }
 
+  // The refusal names the step that failed and never an error's text: a parser, a file
+  // access or Docker can repeat an input. The two details it adds are shapes made here.
   function stopRestored(compose) {
     if (!restoredConfig) return
+    let step
     try {
+      step = 'read the ownership snapshot'
       const pins = teardownPins(dirname(restoredConfig))
+      step = 'clear the ownership snapshot'
       pinTeardown(restoredConfig)
+      step = 'name the project'
       const project = activeProject(restoredConfig)
+      step = 'match the restored volumes'
       if (!isDeepStrictEqual(pins?.created, volumeBackup.recreated)) throw new Error('Changed ledger volumes.')
+      step = 'verify the containers and volumes'
       const containers = verifyTeardown(docker, project, composeFiles, pins)
       // EXIT may retry ordinary cleanup only after ownership is established.
+      step = 'write the ownership snapshot'
       pinTeardown(restoredConfig, volumeBackup.recreated)
-      stopProject(compose)
+      step = 'run Compose stop'
+      compose('stop')
+      step = 'confirm that no container runs'
       requireStopped(project)
       return containers
-    } catch {
-      throw new Error('Could not stop the ledger fixture.')
+    } catch (error) {
+      const detail = /^\d+ still running$/u.exec(error?.message)?.[0]
+        ?? /^Ledger probe command failed: (exit \d+|[A-Z0-9]+)\.$/u.exec(error?.message)?.[1]
+      throw new Error(`Could not stop the ledger fixture. Failed to ${step}${detail ? ` (${detail})` : ''}.`)
     }
   }
 

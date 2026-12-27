@@ -24,6 +24,17 @@ remove_project() {
   )
   if (("${#found[@]}")); then docker network rm "${found[@]}" >/dev/null; fi
 }
+# Wait until a container's log holds a line. The limit only ends a wait for a line that never comes.
+wait_for_line() {
+  local container=$1 line=$2 deadline=$((SECONDS + 60))
+  until docker logs "$container" 2>&1 | awk -v line="$line" 'index($0, line) {found=1} END {exit !found}'; do
+    if ((SECONDS >= deadline)); then
+      printf 'The %s container did not become ready.\n' "${container#"$name-"}" >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+}
 cleanup() {
   local status=$?
   if ((status != 0)); then
@@ -128,15 +139,14 @@ docker create --name "$name-postgres" --network "$name-private" --ip 10.205.14.2
   ' >/dev/null
 containers+=("$name-postgres")
 docker start "$name-postgres" >/dev/null
-ready=false
-for _ in {1..30}; do
-  if docker exec "$name-postgres" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
-    ready=true
-    break
+deadline=$((SECONDS + 60))
+until docker exec "$name-postgres" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; do
+  if ((SECONDS >= deadline)); then
+    printf 'The postgres container did not become ready.\n' >&2
+    exit 1
   fi
   sleep 0.5
 done
-"$ready"
 
 docker create --name "$name-other" --network "$name-private" --ip 10.205.14.20 \
   --network-alias blocked.private.test "$node_image" node -e \
@@ -158,17 +168,8 @@ docker create --name "$name-tcp" --network "$name-front" --ip "$tcp_ip" --networ
 containers+=("$name-tcp")
 docker network connect "$name-private" "$name-tcp"
 docker start "$name-tcp" >/dev/null
-for marker in "$name-tcp:starting main dispatch loop" "$name-proxy:Accepting HTTP Socket connections"; do
-  ready=false
-  for _ in {1..20}; do
-    if docker logs "${marker%%:*}" 2>&1 | awk -v marker="${marker#*:}" 'index($0, marker) {ready=1} END {exit !ready}'; then
-      ready=true
-      break
-    fi
-    sleep 0.25
-  done
-  "$ready"
-done
+wait_for_line "$name-tcp" 'starting main dispatch loop'
+wait_for_line "$name-proxy" 'Accepting HTTP Socket connections'
 docker run --rm --name "$name-client" --network "$name-front" --ip 172.30.51.3 \
   --cap-drop ALL --security-opt no-new-privileges \
   -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \

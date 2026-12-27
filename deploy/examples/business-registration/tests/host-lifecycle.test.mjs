@@ -3,7 +3,7 @@ import { fork } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { request } from 'node:http'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -13,8 +13,10 @@ import { bundleDigest } from '../host.mjs'
 
 const executable = fileURLToPath(new URL('../host.mjs', import.meta.url))
 const entry = 'functions/check.mjs'
+// Bounds a host that hangs. Every wait below ends on an event of the host.
+const stuck = 60_000
 
-test('stopping a pinned host during import releases its Unix socket for restart', { timeout: 10_000 }, async t => {
+test('stopping a pinned host during import releases its Unix socket for restart', { timeout: stuck }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'life-'))
   t.after(() => rm(root, { recursive: true }))
   const socketPath = join(root, 'host.sock')
@@ -56,7 +58,7 @@ test('stopping a pinned host during import releases its Unix socket for restart'
 })
 
 for (const fault of ['throw', 'reject']) {
-  test(`an unhandled ${fault} drains the host and exits nonzero`, { timeout: 10_000 }, async t => {
+  test(`an unhandled ${fault} drains the host and exits nonzero`, { timeout: stuck }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'life-'))
     const socketPath = root + '.sock'
     t.after(() => Promise.all([rm(root, { recursive: true }), rm(socketPath, { force: true })]))
@@ -117,14 +119,21 @@ for (const fault of ['throw', 'reject']) {
       sent.on('error', reject)
       sent.end(body)
     })
-    for (let attempt = 0;; attempt += 1) {
-      try {
-        assert.deepEqual(await call('ready'), [200, undefined, 'finished'])
+    // The host does not announce that it serves. Until it answers, its socket is absent, bound but not
+    // yet listening (ECONNREFUSED), or answers 503 while the page listener starts. A host that ends
+    // instead fails here with its own message.
+    let ended = false
+    child.once('close', () => { ended = true })
+    for (;;) {
+      const answer = await call('ready').catch(error => {
+        if (!['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(error.code)) throw error
+      })
+      assert.ok(!ended, `The host ended before it served: ${errors.join(' ')}`)
+      if (answer && answer[0] !== 503) {
+        assert.deepEqual(answer, [200, undefined, 'finished'])
         break
-      } catch (error) {
-        if (error.code !== 'ENOENT' || attempt === 100) throw error
-        await new Promise(resolve => setTimeout(resolve, 20))
       }
+      await new Promise(resolve => setTimeout(resolve, 20))
     }
     const entered = once(child, 'message')
     const inFlight = call('hold').catch(error => error)
@@ -140,7 +149,7 @@ for (const fault of ['throw', 'reject']) {
   })
 }
 
-test('a declared store with no mapping stops the host before it listens and exits nonzero', { timeout: 10_000 }, async t => {
+test('a declared store with no mapping stops the host before it listens and exits nonzero', { timeout: stuck }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'life-store-'))
   const mounts = await mkdtemp(join(tmpdir(), 'life-store-mounts-'))
   const socketPath = root + '.sock'
@@ -173,5 +182,48 @@ test('a declared store with no mapping stops the host before it listens and exit
   createInterface({ input: child.stderr }).on('line', line => errors.push(line))
   assert.deepEqual(await closed, [1, null])
   assert.deepEqual(errors, ['The service store is missing a valid mapping file.'])
+  await assert.rejects(access(socketPath), { code: 'ENOENT' })
+})
+
+test('a host that cannot open its page listener ends, whatever its imported functions still hold', { timeout: stuck }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'life-pages-'))
+  const socketPath = root + '.sock'
+  t.after(() => Promise.all([rm(root, { recursive: true }), rm(socketPath, { force: true })]))
+  const pages = createServer()
+  await new Promise((resolve, reject) => {
+    // The port is taken either way, by this test or by another program.
+    pages.once('error', error => error.code === 'EADDRINUSE' ? resolve() : reject(error))
+    pages.listen(8200, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise(resolve => pages.close(resolve)))
+  await mkdir(join(root, 'functions'))
+  await mkdir(join(root, 'web'))
+  await writeFile(join(root, 'web/index.html'), 'page')
+  await writeFile(join(root, 'manifest.json'), JSON.stringify({
+    declarationDigest: 'a'.repeat(64), serviceId: 'lifecycle-proof', preview: { page: '/' }, staticOutput: 'web',
+    functions: [{
+      id: 'check', entry, secrets: [], timeoutSeconds: 5, bodyBytes: 1024, concurrency: { perCaller: 2, total: 2 },
+    }],
+  }))
+  await writeFile(join(root, entry), `
+    setInterval(() => {}, 60_000)
+    export default { name: 'check', handle: () => new Response(null), notStarted: () => new Response(null) }
+  `)
+  const child = fork(executable, [], {
+    silent: true, execArgv: [],
+    env: {
+      TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
+      REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: 'https://apply.example.test',
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: '127.0.0.1:8130', REGISTRY_FUNCTIONS_LISTEN: 'unix:' + socketPath,
+    },
+  })
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  const closed = once(child, 'close')
+  const errors = []
+  createInterface({ input: child.stderr }).on('line', line => errors.push(line))
+  assert.deepEqual(await closed, [1, null])
+  assert.deepEqual(errors, [
+    'The reference host could not load its checked bundle or start its private listeners. (EADDRINUSE)',
+  ])
   await assert.rejects(access(socketPath), { code: 'ENOENT' })
 })

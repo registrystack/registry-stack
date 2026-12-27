@@ -92,7 +92,7 @@ check('casework-refuses-signed-in-person-without-casework-role', {
 const reviewer = new Browser()
 await reviewer.signIn('/review/', 'reference-reviewer', password('REVIEWER_PASSWORD'))
 let task
-for (const deadline = Date.now() + 60_000; !task; await pause(1000)) {
+for (const deadline = Date.now() + 120_000; !task; await pause(1000)) {
   const listed = await reviewer.app('/casework/v1/review-tasks?queue=reviews&accessProfile=staff')
   assert.equal(listed.status, 200, 'The reviewer could not list the queue: HTTP ' + listed.status)
   task = json(listed).items.find(item => item.subject?.id === proposalId)
@@ -151,7 +151,7 @@ const decisionPath = `/casework/v1/review-tasks/${task.taskId}/decisions?accessP
 let calls = []
 const reached = (method, path) =>
   calls.filter(call => call.method === method && call.path === path.replace(/^\/casework/, ''))
-for (const deadline = Date.now() + 30_000; !reached('POST', decisionPath).length; await pause(1000)) {
+for (const deadline = Date.now() + 120_000; !reached('POST', decisionPath).length; await pause(1000)) {
   assert.ok(Date.now() < deadline, 'Casework\'s relay did not record the decision.')
   calls = caseworkCalls()
 }

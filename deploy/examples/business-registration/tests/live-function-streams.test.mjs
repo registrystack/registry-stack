@@ -432,7 +432,7 @@ test('a short answer from the host fails separately from a caller timeout', asyn
 })
 
 for (const stall of ['before headers', 'during the body']) {
-  test(`the absolute caller deadline closes a request stalled ${stall}`, { timeout: 3000 }, async t => {
+  test(`the absolute caller deadline closes a request stalled ${stall}`, { timeout: 60_000 }, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const started = Promise.withResolvers()
     const options = await gateway(t, (_, response) => {

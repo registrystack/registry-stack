@@ -248,7 +248,7 @@ test('Node NO_PROXY host:port matching bypasses only the exact port for fetch an
       REGISTRY_FUNCTIONS_PRODUCTS_URL: `127.0.0.1:${exemptedPort}`,
     },
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 60_000,
   })
   assert.equal(stderr, '')
   assert.equal(exemptedHits, 2)
@@ -401,7 +401,7 @@ test('startHost exempts mapped connection relays alongside the products door and
       REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
     },
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 60_000,
   })
   assertChildOutput(tcpResult, {
     status: 403, body: 'proxy-denied', noProxy: tcpExpectedNoProxy,
@@ -421,7 +421,7 @@ test('startHost exempts mapped connection relays alongside the products door and
       REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
     },
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 60_000,
   })
   assertChildOutput(doorCall, {
     status: 200, body: 'tcp-door', noProxy: tcpExpectedNoProxy,
@@ -441,7 +441,7 @@ test('startHost exempts mapped connection relays alongside the products door and
       REGISTRY_FUNCTIONS_PRODUCTS_URL: 'unix:/run/door.sock',
     },
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 60_000,
   })
   assertChildOutput(unixResult, {
     status: 403, body: 'proxy-denied', noProxy: unixExpectedNoProxy,

@@ -30,7 +30,7 @@ function checkStoppedLogs(container, product) {
   const failure = 'Could not collect the stopped ' + product + ' logs.'
   let result
   try {
-    result = spawnSync('docker', ['logs', container], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 10_000 })
+    result = spawnSync('docker', ['logs', container], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 60_000 })
   } catch {
     throw new Error(failure)
   }
