@@ -335,20 +335,46 @@ export function npmEnvironment(registry, cache) {
   return env;
 }
 
-function runStep(description, command, args, options) {
-  console.log(`# ${description}`);
-  const result = spawnSync(command, args, { stdio: ['ignore', 'inherit', 'inherit'], ...options });
-  if (result.error) throw new ToolsetError(`building the client packages failed: ${description}: ${result.error.message}`);
-  if (result.status !== 0) throw new ToolsetError(`building the client packages failed: ${description}`);
+// Run steps one after another. A step is a description and what spawn takes.
+// With a log file, the output of the steps goes there.
+async function runSteps(steps, log) {
+  const file = log === undefined ? undefined : openSync(log, 'a');
+  try {
+    for (const [description, command, args, options] of steps) {
+      if (file === undefined) console.log(`# ${description}`);
+      else writeFileSync(file, `# ${description}\n`);
+      await new Promise((resolvePromise, reject) => {
+        const child = spawn(command, args, { stdio: ['ignore', file ?? 'inherit', file ?? 'inherit'], ...options });
+        child.once('error', (error) => reject(new ToolsetError(`building the client packages failed: ${description}: ${error.message}`)));
+        child.once('close', (code) => {
+          if (code === 0) resolvePromise();
+          else reject(new ToolsetError(`building the client packages failed: ${description}`));
+        });
+      });
+    }
+  } finally {
+    if (file !== undefined) closeSync(file);
+  }
+}
+
+// Run two lists of steps at once. The second one writes to the log file, which
+// is printed once both have ended, so their lines do not mix. A failure waits
+// for the other list, so no build outlives this call.
+export async function runTogether(shown, logged, log) {
+  const results = await Promise.allSettled([runSteps(shown), runSteps(logged, log)]);
+  process.stdout.write(readFileSync(log));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed !== undefined) throw failed.reason;
 }
 
 // Build and assemble the client packages from this checkout into a directory
 // removed when the runner exits. The Node bindings and the Python wheels
 // build in separate Cargo target directories, because the macOS assembly
 // takes the one AWS-LC FIPS dylib each target directory holds, and the two
-// profiles build it differently.
+// profiles build it differently. They share nothing else, so they build at
+// once.
 let assembled;
-function assembleClientPackages(repoRoot) {
+async function assembleClientPackages(repoRoot) {
   if (assembled !== undefined) return assembled;
   const targetRoot = join(repoRoot, 'target', 'breg-tutorial-client');
   const nodeTarget = join(targetRoot, 'node');
@@ -361,18 +387,6 @@ function assembleClientPackages(repoRoot) {
   // assembly checks.
   const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: '11.0' };
   const darwin = process.platform === 'darwin';
-  for (const product of CLIENT_PRODUCTS) {
-    const binding = join(repoRoot, 'crates', `registry-${product}-client-node`);
-    runStep(`install the ${product} Node binding's build tools`, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: binding, env });
-    runStep(`build the ${product} Node binding`, 'npm', ['run', 'build:debug'], { cwd: binding, env: { ...env, CARGO_TARGET_DIR: nodeTarget } });
-  }
-  runStep('make the maturin environment', 'uv', ['venv', '--allow-existing', '--quiet', maturinEnv], { cwd: repoRoot, env });
-  runStep(
-    'install the pinned maturin',
-    'uv',
-    ['pip', 'install', '--quiet', '--python', maturinPython, '--require-hashes', '--requirement', join(repoRoot, 'release', 'requirements', 'maturin-1.9.6.txt')],
-    { cwd: repoRoot, env },
-  );
   const assemble = (artifacts, target, args) => [
     join(repoRoot, ASSEMBLE),
     '--artifacts',
@@ -387,24 +401,41 @@ function assembleClientPackages(repoRoot) {
     ...(darwin ? ['--macos-library-root', target] : []),
     ...args,
   ];
-  runStep('assemble the Node packages', 'python3', assemble('node', nodeTarget, []), { cwd: repoRoot, env });
-  runStep(
-    'build and assemble the Python wheel',
-    'python3',
-    assemble('python', pythonTarget, [
-      '--python-profile',
-      'ci',
-      '--maturin',
-      join(maturinEnv, 'bin', 'maturin'),
-      ...(darwin ? [] : ['--zig-python', maturinPython]),
-    ]),
-    { cwd: repoRoot, env: { ...env, CARGO_TARGET_DIR: pythonTarget } },
-  );
+  const node = CLIENT_PRODUCTS.flatMap((product) => {
+    const binding = join(repoRoot, 'crates', `registry-${product}-client-node`);
+    return [
+      [`install the ${product} Node binding's build tools`, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: binding, env }],
+      [`build the ${product} Node binding`, 'npm', ['run', 'build:debug'], { cwd: binding, env: { ...env, CARGO_TARGET_DIR: nodeTarget } }],
+    ];
+  });
+  node.push(['assemble the Node packages', 'python3', assemble('node', nodeTarget, []), { cwd: repoRoot, env }]);
+  const python = [
+    ['make the maturin environment', 'uv', ['venv', '--allow-existing', '--quiet', maturinEnv], { cwd: repoRoot, env }],
+    [
+      'install the pinned maturin',
+      'uv',
+      ['pip', 'install', '--quiet', '--python', maturinPython, '--require-hashes', '--requirement', join(repoRoot, 'release', 'requirements', 'maturin-1.9.6.txt')],
+      { cwd: repoRoot, env },
+    ],
+    [
+      'build and assemble the Python wheel',
+      'python3',
+      assemble('python', pythonTarget, [
+        '--python-profile',
+        'ci',
+        '--maturin',
+        join(maturinEnv, 'bin', 'maturin'),
+        ...(darwin ? [] : ['--zig-python', maturinPython]),
+      ]),
+      { cwd: repoRoot, env: { ...env, CARGO_TARGET_DIR: pythonTarget } },
+    ],
+  ];
+  await runTogether(node, python, join(output, 'python.log'));
   assembled = output;
   return assembled;
 }
 
-function clientPackages(repoRoot) {
+async function clientPackages(repoRoot) {
   const given = process.env.REGISTRY_CLIENT_PACKAGES_DIR || undefined;
   if (given === undefined) return assembleClientPackages(repoRoot);
   if (!isAbsolute(given)) throw new ToolsetError(`REGISTRY_CLIENT_PACKAGES_DIR must be an absolute path: ${given}`);
@@ -423,7 +454,7 @@ const CLIENT_INSTALLS = /registry-stack-client[=@\s"']|@registrystack\/client(?:
 export async function clientEnvironment(steps, repoRoot, workRoot) {
   const installsClients = steps.some((step) => step.kind === 'run' && CLIENT_INSTALLS.test(step.code));
   if (!installsClients) return { env: {}, close: async () => {} };
-  const packages = clientPackages(repoRoot);
+  const packages = await clientPackages(repoRoot);
   const registry = await serveNpmPackages(packages);
   return {
     env: {
@@ -564,7 +595,7 @@ const coordinator = {
 
   async prepare(context) {
     const devEnv = await coordinatorProduct.prepare(context);
-    const packages = clientPackages(context.repoRoot);
+    const packages = await clientPackages(context.repoRoot);
     return {
       ...devEnv,
       COORDINATOR_TUTORIAL_BIN_DIR: context.binDir,
