@@ -387,6 +387,7 @@ fn approval_reference_tracks_the_configured_settlement_only() {
 fn independent_work_uses_the_frozen_id_and_allows_neither_a_legacy_nor_a_sibling_receipt() {
     let c = configuration();
     let (values, mut proof) = filing();
+    let legacy = proof.clone();
     proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"sample"});
     proof["round"] = json!(1);
     let submit = |proof: &Value| c.body("sample", "owner-key", Some(60), &values, proof, "source");
@@ -406,7 +407,6 @@ fn independent_work_uses_the_frozen_id_and_allows_neither_a_legacy_nor_a_sibling
     let mut second = proof.clone();
     second["workId"] = json!(Uuid::new_v4());
     assert!(submit(&second).unwrap().check(&c, &accepted).is_err());
-    let (_, legacy) = filing();
     assert!(submit(&legacy).unwrap().check(&c, &accepted).is_err());
     proof["round"] = json!(2);
     assert!(submit(&proof).is_err());
