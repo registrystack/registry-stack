@@ -28,6 +28,9 @@
   event hook delivery is blocked or its payload is about to expire. `registry-compact`
   and `registry-mcp` log when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.
+- `rstack <product> --help` prints the usage line, the arguments, the
+  descriptions, the defaults and the allowed values of a command. Before, it
+  listed only names.
 - `rstack dev start` says how to keep the data when a change of a BReg project
   needs a reviewed migration. Before, it named only `--clean`, which deletes it.
 - Fixed: when a product tool refuses, `rstack dev` names its errors. Before, it
