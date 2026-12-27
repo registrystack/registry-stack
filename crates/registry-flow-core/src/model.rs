@@ -221,6 +221,12 @@ pub struct TriggerOrigin {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recovery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub settlement: Option<Settlement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub reconciliation_interval_seconds: Option<BoundedU32<1, 31536000>>,
     pub method: Method,
     pub protection: Protection,
     pub maximum_attempts: BoundedU32<1, 100>,
@@ -628,4 +634,13 @@ impl Mapping {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Settlement {
+    ByKey,
+    AfterCutoff,
+    Manual,
 }

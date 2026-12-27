@@ -253,7 +253,13 @@ fn named(file: &str, folder: &str, suffix: &str) -> bool {
 
 fn read_provider(file: &str, bytes: &[u8], provider: &str) -> Result<FlowProvider, Errors> {
     let contract = decode::<FlowProvider>(file, bytes, &PROVIDER_FORMAT)?.value;
-    if contract.provider != provider || contract.version.is_empty() {
+    if contract.provider != provider
+        || contract.version.is_empty()
+        || contract.operations.values().flatten().any(|op| {
+            op.recovery.settlement.is_some()
+                || op.recovery.reconciliation_interval_seconds.is_some()
+        })
+    {
         return Err(vec![file_error(file)]);
     }
     Ok(contract)
@@ -436,6 +442,37 @@ pub(crate) fn load_nested(
             let mut export = decode::<FlowProvider>(&name, bytes, &PROVIDER_V2_FORMAT)?.value;
             if export.provider != provider || export.version.is_empty() {
                 return Err(vec![file_error(&name)]);
+            }
+            for (operation, variants) in &export.operations {
+                for op in variants {
+                    let r = &op.recovery;
+                    let valid = match (op.activity, r.settlement) {
+                        (crate::Activity::ReadRecord, None) => {
+                            r.reconciliation_interval_seconds.is_none()
+                        }
+                        (
+                            crate::Activity::RequestDecision | crate::Activity::AskAnOffice,
+                            Some(crate::Settlement::ByKey),
+                        ) => r
+                            .reconciliation_interval_seconds
+                            .is_some_and(|t| t <= r.window_seconds),
+                        (
+                            crate::Activity::RunRegistryAction
+                            | crate::Activity::NotifyASystem
+                            | crate::Activity::RenderDocument
+                            | crate::Activity::StoreDocument
+                            | crate::Activity::GrantDocumentAccess
+                            | crate::Activity::SendMessage,
+                            Some(crate::Settlement::ByKey),
+                        ) => true,
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(vec![problem("operation.settlement",operation,
+                        "The selected operation has no supported safe exit.",
+                        "Leave settlement off pure reads. For an owner action provide by-key settlement and a positive reconciliationIntervalSeconds for waiting tasks.").at(&name)]);
+                    }
+                }
             }
             export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
             export

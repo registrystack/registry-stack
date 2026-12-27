@@ -586,10 +586,11 @@ impl Execution {
         };
         let mut producers = scope.causes(step);
         let mut roles = Index::new();
-        for (role, producer) in step.roles.iter().chain(&step.sources) {
+        for (role, address) in step.roles.iter().chain(&step.sources) {
+            let producer = address.split_once('.').map_or(address.as_str(), |(s, _)| s);
             let name = step.source_names.get(role).map_or("", String::as_str);
             let Some(references) = scope.private.get(producer).and_then(|r| r.get(name)) else {
-                if producer == &p.start || producer == "start" {
+                if producer == p.start || producer == "start" {
                     continue;
                 }
                 return Err(error());
