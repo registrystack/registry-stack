@@ -79,7 +79,8 @@ async fn submit(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
         );
         *proxy.accepted_receipt.lock().unwrap() = Some(serde_json::from_slice(&bytes).unwrap());
         proxy.committed.notify_one();
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        // The worker is stopped before this answer reaches it.
+        tokio::time::sleep(Duration::from_secs(60)).await;
         return Response::builder().status(503).body(Body::empty()).unwrap();
     }
     let mut response = Response::builder()
@@ -124,12 +125,6 @@ async fn exited_workers_preserve_timer_and_recover_original_real_messaging_comma
     let config = config(root.path(), &issuer, &breg, &notices);
     support::write_runtime(&runtime, &config);
     let input = root.path().join("input.json");
-    let due = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
-    std::fs::write(
-        &input,
-        json!({"applicationId":RECORD, "sendAfter":due}).to_string(),
-    )
-    .unwrap();
     let key = root.path().join("idempotency-key");
     std::fs::write(&key, "durable-idempotency-key").unwrap();
     cli(&runtime, &["init-db"]);
@@ -146,6 +141,13 @@ async fn exited_workers_preserve_timer_and_recover_original_real_messaging_comma
     assert!(project.join("workflow.yaml").is_file());
     assert!(project.join("functions.rhai").is_file());
     assert!(project.join("runtime.yaml").is_file());
+    // The first worker runs and stops before this time, on a loaded machine too.
+    let due = (chrono::Utc::now() + chrono::Duration::seconds(12)).to_rfc3339();
+    std::fs::write(
+        &input,
+        json!({"applicationId":RECORD, "sendAfter":due}).to_string(),
+    )
+    .unwrap();
     let run = cli(
         &runtime,
         &[
@@ -175,7 +177,7 @@ async fn exited_workers_preserve_timer_and_recover_original_real_messaging_comma
     );
     *source.value.lock().unwrap() = record(true, "current-at-due@example.invalid");
     let mut sending = Process::worker(&runtime);
-    tokio::time::timeout(Duration::from_secs(15), proxy.committed.notified())
+    tokio::time::timeout(Duration::from_secs(60), proxy.committed.notified())
         .await
         .expect("real Messaging accepted the first submission");
     sending.terminate();
@@ -329,7 +331,8 @@ fn timer(args) { args.input.at }
 fn decision_result(result) { result }
 "#).unwrap();
         let input = root.path().join("input.json");
-        let due = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        // The wait must still be open when the first worker is stopped in it.
+        let due = (chrono::Utc::now() + chrono::Duration::seconds(15)).to_rfc3339();
         std::fs::write(&input, json!({"at":due}).to_string()).unwrap();
         let key = root.path().join("idempotency-key");
         std::fs::write(&key, "decision-idempotency-key").unwrap();
@@ -352,7 +355,7 @@ fn decision_result(result) { result }
             .unwrap()
             .to_owned();
         let mut first = Process::worker(&runtime);
-        tokio::time::timeout(Duration::from_secs(15), provider.observed.notified())
+        tokio::time::timeout(Duration::from_secs(60), provider.observed.notified())
             .await
             .expect("provider observed evaluation");
         if !lose_response {

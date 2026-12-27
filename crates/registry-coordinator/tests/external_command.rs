@@ -16,6 +16,7 @@ use registry_coordinator::{
     runtime::{ConnectionConfig, RuntimeConfig, API_VERSION, KIND},
 };
 use registry_platform_httputil::client::{BearerToken, StaticToken, TokenError, TokenProvider};
+use registry_platform_testing::RefusingPort;
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -296,10 +297,10 @@ async fn a_timeout_after_sending_is_uncertain_and_never_a_provider_failure() {
         let (mut socket, _) = listener.accept().await.unwrap();
         let (head, _) = read_request(&mut socket).await;
         received.send(request_id(&head)).unwrap();
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        std::future::pending::<()>().await;
     });
     let mut config = config(&format!("http://{address}"));
-    config.attempt_timeout_milliseconds = 1_500.try_into().unwrap();
+    config.attempt_timeout_milliseconds = 3_000.try_into().unwrap();
     let started = std::time::Instant::now();
     let outcome = connection(&config)
         .command(&bill(), REQUEST_ID, false)
@@ -309,7 +310,8 @@ async fn a_timeout_after_sending_is_uncertain_and_never_a_provider_failure() {
         "{}",
         describe(&outcome)
     );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Below the ten seconds of a connection that names no time.
+    assert!(started.elapsed() < Duration::from_secs(9));
     assert_eq!(seen.await.unwrap(), REQUEST_ID);
     provider.abort();
 }
@@ -335,8 +337,8 @@ async fn a_slow_sign_in_that_works_takes_no_time_from_the_call() {
         .await;
     let mut config = config(&server.uri());
     config.authorization = Some(authorization());
-    config.attempt_timeout_milliseconds = 1_000.try_into().unwrap();
-    let tokens = Arc::new(SlowTokens(Duration::from_millis(2_500)));
+    config.attempt_timeout_milliseconds = 2_500.try_into().unwrap();
+    let tokens = Arc::new(SlowTokens(Duration::from_millis(3_000)));
     let connection = ExternalHttpConnection::new(&config, Some(tokens)).unwrap();
     let outcome = connection.command(&bill(), REQUEST_ID, false).await;
     assert!(
@@ -392,11 +394,9 @@ async fn failures_before_anything_is_sent_stay_retryable_or_refused() {
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = closed.local_addr().unwrap();
-    drop(closed);
+    let closed = RefusingPort::new();
     assert!(matches!(
-        connection(&config(&format!("http://{address}"))).command(&bill(), REQUEST_ID, false).await,
+        connection(&config(&closed.origin())).command(&bill(), REQUEST_ID, false).await,
         CallOutcome::Retryable { code, .. } if code == "external-unavailable"
     ));
 

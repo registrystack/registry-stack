@@ -12,7 +12,7 @@ use std::{
 };
 
 use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig, StaticToken};
-use registry_platform_testing::TestAuthorizationServer;
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer};
 use serde_json::{json, Value};
 
 fn binary(variable: &str) -> PathBuf {
@@ -92,6 +92,8 @@ pub struct Breg {
     databases: [String; 2],
     roles: [String; 2],
     child: Option<Child>,
+    port: ReservedPort,
+    metrics_port: ReservedPort,
     metrics: Option<std::net::SocketAddr>,
     /// The runtime files of the packages that were active, the current one last.
     served: Vec<PathBuf>,
@@ -159,6 +161,8 @@ impl Breg {
                 format!("coord_breg_runtime_{suffix}"),
             ],
             child: None,
+            port: ReservedPort::new(),
+            metrics_port: ReservedPort::new(),
             metrics: None,
             served: Vec::new(),
         };
@@ -359,10 +363,8 @@ impl Breg {
             b"synthetic-cursor-key-of-at-least-32-bytes",
         );
         std::fs::create_dir(service.root.join("empty-package")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let metrics_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let metrics = metrics_listener.local_addr().unwrap();
+        let address = service.port.address();
+        let metrics = service.metrics_port.address();
         service.metrics = event_origin.map(|_| metrics);
         let runtime = |database: usize, package: &Path| {
             let mut config = json!({
@@ -476,7 +478,6 @@ impl Breg {
             ],
             &service.root.join("provision-live.log"),
         );
-        drop((listener, metrics_listener));
         operator(
             &ctl,
             &[
@@ -490,7 +491,7 @@ impl Breg {
             &service.root.join("apply.log"),
         );
         crate::support::private_file(&service.root.join("service.log"), b"");
-        service.base_url = format!("http://{address}");
+        service.base_url = service.port.origin();
         service.serve(&live).await;
         service
     }

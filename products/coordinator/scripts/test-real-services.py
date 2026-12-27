@@ -620,13 +620,28 @@ class JwksFixture:
         self.thread.join(timeout=5)
 
 
-def free_ports(count):
+# Kept until this process ends, so that nothing else is given these ports.
+_RESERVED_PORTS = []
+
+
+def free_ports(count, published=False):
+    """Choose loopback ports for listeners that start later.
+
+    On Linux a bound socket that never listens keeps a port from every other
+    process, and the products may still listen on it because both sides set
+    SO_REUSEADDR. Other systems refuse that second bind. A port that Docker
+    publishes is given back, because Docker checks that it is free.
+    """
     listeners = [socket.socket() for _ in range(count)]
     for listener in listeners:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 0))
     ports = [listener.getsockname()[1] for listener in listeners]
-    for listener in listeners:
-        listener.close()
+    if sys.platform == "linux" and not published:
+        _RESERVED_PORTS.extend(listeners)
+    else:
+        for listener in listeners:
+            listener.close()
     return ports
 
 
@@ -1147,12 +1162,8 @@ class Journey:
         self.env["RSTACK_BREG_BIN"] = str(self.bin / "breg")
         if (self.bin / "caseworkctl").is_file():
             self.env["RSTACK_CASEWORKCTL_BIN"] = str(self.bin / "caseworkctl")
-        listeners = [socket.socket() for _ in range(6)]
-        for listener in listeners:
-            listener.bind(("127.0.0.1", 0))
-        self.ports = dict(zip(["breg", "issuer", "bregdb", "casework", "caseworkdb", "jwks"], [s.getsockname()[1] for s in listeners]))
-        for listener in listeners:
-            listener.close()
+        self.ports = dict(zip(["casework", "jwks"], free_ports(2)))
+        self.ports.update(zip(["breg", "issuer", "bregdb", "caseworkdb"], free_ports(4, published=True)))
         self.urls = {key: f"http://127.0.0.1:{port}" for key, port in self.ports.items()}
 
     def settled_launches(self):
@@ -2171,10 +2182,7 @@ class Journey:
         private(secrets / "database", self.isolated_database("COORDINATOR_MESSAGING_TEST_DATABASE_URL", "coordinator_scheduling_"))
         private(secrets / "audit-key", uuid.uuid4().hex + uuid.uuid4().hex)
         private(secrets / "jwks", http("GET", self.urls["issuer"] + "/oauth2/jwks"))
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        listener.close()
+        port, = free_ports(1)
         url = f"http://127.0.0.1:{port}"
         runtime = self.root / "scheduling-runtime.yaml"
         private(runtime, {
@@ -2552,7 +2560,7 @@ class Journey:
         openssl("x509", "-req", "-in", tls / "server.csr", "-CA", tls / "root.pem", "-CAkey", tls / "root.key",
                 "-set_serial", "0x" + secrets.token_hex(16), "-days", "2",
                 "-extfile", tls / "openssl.cnf", "-extensions", "server", "-out", tls / "server.pem")
-        port, = free_ports(1)
+        port, = free_ports(1, published=True)
         postgres_password = secrets.token_hex(32)
         private(tls / "postgres.env", "POSTGRES_USER=postgres\nPOSTGRES_PASSWORD="
                 + postgres_password + "\nPOSTGRES_DB=postgres\n")
@@ -2599,7 +2607,7 @@ class Journey:
 
     def mailpit(self):
         """Start the pinned local SMTP sink and return its SMTP port and API."""
-        smtp_port, api_port = free_ports(2)
+        smtp_port, api_port = free_ports(2, published=True)
         container = self.create_container("mailpit", "--publish", f"127.0.0.1:{smtp_port}:1025",
                                           "--publish", f"127.0.0.1:{api_port}:8025", MAILPIT_IMAGE)
         self.docker("start", container)

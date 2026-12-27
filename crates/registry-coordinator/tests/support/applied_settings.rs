@@ -22,6 +22,7 @@ struct File {
     runtime: Arc<RuntimeConfig>,
     workflows: Arc<deployment::Workflows>,
     origin: String,
+    _port: ReservedPort,
 }
 
 /// A deployment that sends each case to one outside service. A file can name
@@ -62,8 +63,8 @@ impl Site {
     }
 
     fn file(&mut self, name: &str) -> File {
-        let port = next_service_port();
-        self.f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+        let port = ReservedPort::new();
+        self.f.doc["deployment"]["listener"]["bind"] = json!(port.address());
         self.f.doc["deployment"]["auditFile"] =
             json!(self.f.root_path.join(format!("{name}-audit.jsonl")));
         let (path, runtime, workflows) = self
@@ -73,7 +74,8 @@ impl Site {
             path,
             runtime,
             workflows,
-            origin: format!("http://127.0.0.1:{port}"),
+            origin: port.origin(),
+            _port: port,
         }
     }
 
@@ -112,8 +114,7 @@ impl Site {
             assert_eq!(status, 200, "{body}");
             runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
         }
-        router.abort();
-        let _ = router.await;
+        router.stop().await;
         runs
     }
 
@@ -293,7 +294,7 @@ async fn a_process_with_other_settings_never_claims_and_ends_no_case() {
     );
     let ready = site.http.get(format!("{origin}/ready")).send().await;
     assert_eq!(ready.unwrap().status(), 503);
-    router.abort();
+    router.stop().await;
     site.assert_untouched(&runs).await;
 
     let process = Process::serving(&applied, &[]).await;

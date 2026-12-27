@@ -14,7 +14,7 @@ use chrono::Utc;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
 use registry_platform_hooks::{EnvelopeLimits, HookEnvelope};
-use registry_platform_testing::fixtures;
+use registry_platform_testing::{fixtures, ReservedPort};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::NoTls;
@@ -22,9 +22,9 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    private_file, require_env, reserve_loopback_port, EphemeralRoot, LocalDistrictIssuer,
-    COORDINATOR_AUDIENCE, COORDINATOR_OPERATOR_CLIENT, COORDINATOR_OPERATOR_SUBJECT,
-    COORDINATOR_RECOVERY_CLIENT, COORDINATOR_RECOVERY_SUBJECT, EVENT_SIGNING_KEY, EVENT_SOURCE_ID,
+    private_file, require_env, EphemeralRoot, LocalDistrictIssuer, COORDINATOR_AUDIENCE,
+    COORDINATOR_OPERATOR_CLIENT, COORDINATOR_OPERATOR_SUBJECT, COORDINATOR_RECOVERY_CLIENT,
+    COORDINATOR_RECOVERY_SUBJECT, EVENT_SIGNING_KEY, EVENT_SOURCE_ID,
 };
 
 #[derive(Clone, Debug)]
@@ -134,6 +134,8 @@ pub struct NativeCoordinator {
     client: reqwest::Client,
     // Drop order: terminate process before dropping schema/role, then clean temp root.
     process: Option<CoordinatorProcess>,
+    // Reserved until the process has stopped for good, restarts included.
+    _port: ReservedPort,
     owned: OwnedCoordinator,
     root: EphemeralRoot,
 }
@@ -230,8 +232,8 @@ impl NativeCoordinator {
             private_file(&root.path().join(name), bytes);
         }
 
-        let reserved_port = reserve_loopback_port().await;
-        let address = reserved_port.addr();
+        let reserved_port = ReservedPort::new();
+        let address = reserved_port.address();
         let origin = format!("http://{address}");
         let runtime = json!({
             "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1",
@@ -339,7 +341,6 @@ impl NativeCoordinator {
             .build()
             .expect("build loopback Coordinator reqwest client");
 
-        reserved_port.release();
         let process =
             spawn_and_wait_ready(&client, &origin, &runtime_config_path, &service_log_path).await;
 
@@ -371,6 +372,7 @@ impl NativeCoordinator {
             recovery_token,
             client,
             process: Some(process),
+            _port: reserved_port,
             owned,
             root,
         }

@@ -3,7 +3,7 @@
 //! command whose result is unknown goes out again by itself, with the same key
 //! and the same content, until the time that the service recognises the key is
 //! nearly over. After that, and without the word, a person decides.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::RangeInclusive};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_coordinator::{
@@ -100,6 +100,8 @@ struct Case {
     h: Harness,
     run: Uuid,
     script: Arc<Script>,
+    /// When the worker last began to look for work.
+    looked: Mutex<DateTime<Utc>>,
 }
 
 impl Case {
@@ -112,11 +114,18 @@ impl Case {
             sent: Mutex::default(),
             caller: Mutex::default(),
         });
-        Self { h, run, script }
+        let looked = Mutex::new(Utc::now());
+        Self {
+            h,
+            run,
+            script,
+            looked,
+        }
     }
 
     /// Let the worker take what is due now.
     async fn work(&self) {
+        *self.looked.lock().unwrap() = Utc::now();
         let worker = Worker::new(self.h.store.clone(), self.script.clone());
         self.h.drain(&worker).await;
     }
@@ -135,13 +144,16 @@ impl Case {
         serde_json::to_value(self.h.store.inspect(self.run, BINDING).await.unwrap()).unwrap()
     }
 
-    /// The step waits for its next attempt, in doubt. The answer is the pause.
-    async fn assert_goes_on(&self) -> f64 {
+    /// The step waits for its next attempt, in doubt. The pause began after the
+    /// worker looked for work and before now, so the answer is its shortest and
+    /// its longest possible length in seconds.
+    async fn assert_goes_on(&self) -> RangeInclusive<f64> {
         let run = self.inspect().await["run"].clone();
         assert_eq!(run["state"], "running", "{run}");
         assert_eq!(run["uncertain"], true, "{run}");
         let due: DateTime<Utc> = serde_json::from_value(run["nextDueAt"].clone()).unwrap();
-        (due - Utc::now()).as_seconds_f64()
+        let looked = *self.looked.lock().unwrap();
+        (due - Utc::now()).as_seconds_f64()..=(due - looked).as_seconds_f64()
     }
 
     async fn assert_held(&self, code: &str) {
@@ -198,6 +210,11 @@ impl Case {
     }
 }
 
+/// Whether a pause between these two lengths can be one of the allowed lengths.
+fn allowed(pause: &RangeInclusive<f64>, lengths: RangeInclusive<f64>) -> bool {
+    pause.start() <= lengths.end() && pause.end() >= lengths.start()
+}
+
 /// Serve with this word on the connection from now on, as after a restart.
 fn declare(h: &mut Harness, hours: Option<u32>) {
     let mut connection = json!({
@@ -230,10 +247,10 @@ async fn a_command_without_a_result_goes_again_by_itself() {
         let case = Case::new(Some(24), vec![unclear(), unclear(), billed()]).await;
         case.work().await;
         let first = case.assert_goes_on().await;
-        assert!((28.0..=30.5).contains(&first), "{name}: {first}");
+        assert!(allowed(&first, 28.0..=30.5), "{name}: {first:?}");
         case.next().await;
         let second = case.assert_goes_on().await;
-        assert!((28.0..=60.5).contains(&second), "{name}: {second}");
+        assert!(allowed(&second, 28.0..=60.5), "{name}: {second:?}");
         case.next().await;
         case.assert_billed(3).await;
     }
@@ -253,7 +270,7 @@ async fn without_the_word_only_a_busy_service_is_asked_again() {
     let case = Case::new(None, vec![busy(), billed()]).await;
     case.work().await;
     let pause = case.assert_goes_on().await;
-    assert!(pause <= 1.5, "{pause}");
+    assert!(allowed(&pause, 0.0..=1.5), "{pause:?}");
     assert!(case.record().await.get("recognized").is_none());
     case.next().await;
     case.assert_billed(2).await;
@@ -437,7 +454,7 @@ async fn a_kill_after_the_send_leaves_only_a_declared_command_to_itself() {
         }
         // The pause is at least half of 30 seconds, and the lease came before.
         let pause = case.assert_goes_on().await;
-        assert!((13.0..=30.5).contains(&pause), "{pause}");
+        assert!(allowed(&pause, 13.0..=30.5), "{pause:?}");
         case.next().await;
         case.assert_billed(2).await;
         let told = case

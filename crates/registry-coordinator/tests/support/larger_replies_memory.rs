@@ -164,9 +164,9 @@ async fn five_large_replies_at_once_stay_within_the_memory_of_the_service() {
     let project = f.root_path.join("large-reports-project");
     write_project(&project);
     let pin = f.pin(&project, FLOW);
-    let port = next_service_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let reserved = ReservedPort::new();
+    let origin = reserved.origin();
+    f.doc["deployment"]["listener"]["bind"] = json!(reserved.address());
     let (path, _, _) = f.runtime("large-reports.yaml", json!([pin]));
     local_cli(&path, "apply", true);
 

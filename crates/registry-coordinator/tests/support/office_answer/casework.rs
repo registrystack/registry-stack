@@ -22,11 +22,12 @@ use registry_casework_client::{
     ReviewTaskDraftInput, ReviewTaskOwnership, ReviewTaskState, SupervisoryReviewTask,
     SupervisoryReviewTaskQuery, Uuid,
 };
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use url::Url;
 
 use super::{
-    private_file, require_env, reserve_loopback_port, EphemeralRoot, LocalDistrictIssuer,
+    private_file, require_env, EphemeralRoot, LocalDistrictIssuer,
     CASEWORK_ACCESSIBILITY_STAFF_SUBJECT, CASEWORK_ADMIN_CLIENT, CASEWORK_ADMIN_SUBJECT,
     CASEWORK_AUDIENCE, CASEWORK_POLICY_ACCESSIBILITY_ID, CASEWORK_POLICY_ACCESSIBILITY_VERSION,
     CASEWORK_POLICY_REGIONAL_ID, CASEWORK_POLICY_REGIONAL_VERSION, CASEWORK_PRODUCER_CLIENT,
@@ -297,6 +298,8 @@ pub struct NativeCasework {
     // Drop order: stop the process first, then drop its isolated schema, then
     // clean up ephemeral fixture files on normal exit.
     process: Option<ServiceProcess>,
+    // Reserved until the process has stopped for good, restarts included.
+    _port: ReservedPort,
     _owned_schema: OwnedCaseworkSchema,
     root: EphemeralRoot,
 }
@@ -399,8 +402,8 @@ impl NativeCasework {
             private_file(&root.path().join(name), bytes);
         }
 
-        let reserved_port = reserve_loopback_port().await;
-        let address = reserved_port.addr();
+        let reserved_port = ReservedPort::new();
+        let address = reserved_port.address();
         let origin = format!("http://{address}");
         let runtime_config_path = root.path().join("runtime.yaml");
         write_json_document(
@@ -472,7 +475,6 @@ impl NativeCasework {
         );
 
         private_file(&root.path().join("service.log"), b"");
-        reserved_port.release();
         let process = serve(&service_binary, root.path(), &origin).await;
 
         let base_url = Url::parse(&format!("{origin}/")).expect("parse Casework base URL");
@@ -557,6 +559,7 @@ impl NativeCasework {
             staff_tokens,
             producer_token,
             process: Some(process),
+            _port: reserved_port,
             _owned_schema: owned_schema,
             root,
         }

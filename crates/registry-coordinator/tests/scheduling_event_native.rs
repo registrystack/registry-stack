@@ -14,6 +14,7 @@ use registry_coordinator::{
 };
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
+use registry_platform_testing::ReservedPort;
 use registry_scheduling_client::{
     AdmissionRequest, CancelAppointmentRequest, CreateAppointmentRequest, ProblemCode,
     RescheduleAppointmentRequest, SchedulingClientError,
@@ -109,6 +110,7 @@ struct OwnedCoordinator {
     database: String,
     namespace: String,
     role: String,
+    _port: ReservedPort,
 }
 
 impl OwnedCoordinator {
@@ -376,8 +378,8 @@ async fn coordinator(
             )
         })
         .collect();
-    let (address, _reservation) = support::reserve_loopback_port();
-    let origin = format!("http://{address}");
+    let port = ReservedPort::new();
+    let origin = port.origin();
     let mut runtime = support::config(root, issuer, "http://127.0.0.1:1", &messaging.base_url)
         .document()
         .unwrap();
@@ -401,7 +403,7 @@ async fn coordinator(
             "operatorProfiles":["lifecycle-operator"],
             "recoveryProfiles":[]
         }},
-        "listener":{"bind":address.to_string(),"tlsTermination":"loopback-plaintext"},
+        "listener":{"bind":port.address().to_string(),"tlsTermination":"loopback-plaintext"},
         "authentication":{"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:scheduling-lifecycle",
             "scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},
             "accessProfiles":{"lifecycle-operator":{"actsAs":"operator","requesterClients":["lifecycle-operator"],"subjects":["operations-lead"],"requiredScopes":["coordinator:operate"]}}},
@@ -415,6 +417,7 @@ async fn coordinator(
         database: database.clone(),
         namespace: runtime["namespace"].as_str().unwrap().to_owned(),
         role: role.clone(),
+        _port: port,
     };
     let config = root.join("runtime.yaml");
     std::fs::write(&config, serde_norway::to_string(&runtime).unwrap()).unwrap();

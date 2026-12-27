@@ -185,16 +185,24 @@ async fn harness() -> Harness {
     harness_for(project()).await
 }
 
+/// One tick is one attempt here, so an attempt that a stalled database uses up
+/// before the read is sent would show as a missing request. No test of this
+/// file is about the length of an attempt.
+async fn connect(url: &str, namespace: &str) -> Arc<Store> {
+    let store = Store::connect(url, namespace)
+        .await
+        .expect("local disposable connection");
+    let longest = Duration::from_secs(120);
+    let longest = ["applications", "notices"].map(|name| (name.to_owned(), longest));
+    Arc::new(store.with_attempt_timeouts(longest.into_iter()))
+}
+
 async fn harness_for(workflow: Value) -> Harness {
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
         "COORDINATOR_TEST_DATABASE_URL must name a disposable synthetic PostgreSQL 17+ database",
     );
     let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
-    let store = Arc::new(
-        Store::connect(&url, &namespace)
-            .await
-            .expect("local disposable connection"),
-    );
+    let store = connect(&url, &namespace).await;
     store.migrate().await.expect("isolated migration");
     let project = tempfile::tempdir().expect("project");
     std::fs::write(project.path().join("workflow.yaml"), workflow.to_string()).expect("workflow");
@@ -640,7 +648,17 @@ impl ProposalRun {
         }
         assert!(self.worker.tick().await.expect("leased read"));
         let requests = self.server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), if expect_proposal { 2 } else { 1 });
+        if requests.len() != if expect_proposal { 2 } else { 1 } {
+            let after = self.inspect().await;
+            let job = job_at(&after, step);
+            panic!(
+                "{step} attempt {attempt} sent {} requests; its job is {} after {} attempts, and the run failed with {:?}",
+                requests.len(),
+                job.state,
+                job.attempt,
+                after.run.failure_code
+            );
+        }
         self.assert_get(&requests[0], METADATA, None);
         if expect_proposal {
             self.assert_get(
@@ -1014,11 +1032,7 @@ impl ProposalRun {
     }
 
     async fn restart(&mut self) {
-        let store = Arc::new(
-            Store::connect(&self.h.url, &self.h.namespace)
-                .await
-                .unwrap(),
-        );
+        let store = connect(&self.h.url, &self.h.namespace).await;
         let worker = Worker::new(
             store.clone(),
             Arc::new(HttpAdapters::new(&self.runtime).unwrap()),

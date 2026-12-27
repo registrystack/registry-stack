@@ -1041,7 +1041,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
                     .count(),
                 2
             );
-            server.abort();
+            server.stop().await;
             drop((migration, store));
             f.stop().await;
             return;
@@ -1072,7 +1072,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
                     .count(),
                 2
             );
-            server.abort();
+            server.stop().await;
             drop((migration, store));
             f.stop().await;
             return;
@@ -1130,7 +1130,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
                 resolve(&readonly, "receipt-42").await.unwrap().status(),
                 409
             );
-            server.abort();
+            server.stop().await;
             drop((worker, migration, store));
             f.stop().await;
             return;
@@ -1381,7 +1381,7 @@ async fn rehearse(stop_days: i64, office: &str, late: Option<&str>) {
             if is_rejected { 2 } else { 3 }
         );
     }
-    server.abort();
+    server.stop().await;
     drop((migration, store));
     f.stop().await;
 }

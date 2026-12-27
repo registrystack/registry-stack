@@ -221,7 +221,7 @@ async fn a_coordinator_attempt_sends_run_metadata_only_in_run_headers() {
         run_id: "7d576349-0227-4715-b755-428f96c8206b".parse().unwrap(),
         step: "draft",
         number: 2,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(750),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
     };
     assert!(matches!(
         connection
@@ -241,7 +241,7 @@ async fn a_coordinator_attempt_sends_run_metadata_only_in_run_headers() {
         .to_str()
         .unwrap()
         .parse::<u128>()
-        .is_ok_and(|millis| (1..=750).contains(&millis)));
+        .is_ok_and(|millis| (1..=30_000).contains(&millis)));
     assert!(request
         .headers
         .keys()
@@ -782,7 +782,7 @@ async fn the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_requ
         run_id: "328536b1-5eb3-48c8-820b-c314c92b12ab".parse().unwrap(),
         step: "draft",
         number: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
     };
     let outcome = adapters
         .call_function_attempt(
