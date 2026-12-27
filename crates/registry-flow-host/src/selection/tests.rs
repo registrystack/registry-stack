@@ -135,3 +135,56 @@ fn occurrence_selection_requires_the_frozen_filing_in_the_same_scope() {
     forged.protected["procedure"] = json!("other");
     assert!(select(&plan, &forged).is_err());
 }
+
+#[path = "../../../registry-flow-core/tests/support/call_origin.rs"]
+mod nested;
+
+#[test]
+fn an_answer_in_a_child_selects_only_the_exact_ancestor_filing() {
+    let (files, example) = nested::example();
+    let plan = load_sources(files).unwrap().plan;
+    let run = Uuid::new_v4();
+    let state = plan
+        .begin(&run.to_string(), "enquiry", &example["input"], 0)
+        .unwrap();
+    let first = plan.decide(&state, 0, Stimulus::Wake).unwrap();
+    let read = &first.intents[0];
+    let load = request(&plan, run, read, json!({}));
+    let output = example["responses"]["read"].clone();
+    let next = plan
+        .decide(
+            &first.state,
+            1,
+            Stimulus::Verified {
+                key: load.step.clone(),
+                output: output.clone(),
+                receipt: "filed".into(),
+            },
+        )
+        .unwrap();
+    let mut call = request(
+        &plan,
+        run,
+        &next.intents[0],
+        json!({(&load.step):{
+            "output":output,"operation":load.operation,"operationKey":load.operation_key,"evidence":{"verified":true},
+            "occurrence":read.occurrence,"procedure":read.process
+        }}),
+    );
+    call.protected["process"] = json!("enquiry");
+    let selected = select(&plan, &call)
+        .expect("child must resolve the root filing, not search by provider name");
+    assert_eq!(
+        selected.protected["ancestorProofs"]["filing"]["output"],
+        output
+    );
+    assert_eq!(selected.protected["process"], "inspect_record");
+    assert_eq!(selected.protected["steps"], json!({}));
+    let mut wrong = call.clone();
+    wrong.protected["roles"]["filing"] = json!([call.step]);
+    assert!(select(&plan, &wrong).is_err());
+    let mut sibling = call;
+    sibling.protected["steps"][&load.step]["occurrence"]["scope"] =
+        json!(next.intents[0].occurrence.scope);
+    assert!(select(&plan, &sibling).is_err());
+}
