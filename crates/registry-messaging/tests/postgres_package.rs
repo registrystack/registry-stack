@@ -12,7 +12,6 @@
 //! required: without it every test in this file fails on the spot.
 
 use std::cell::Cell;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,6 +25,7 @@ use registry_messaging::runtime::{
 use registry_messaging::store::PostgresStore;
 use registry_messaging_core::{Package, TemplatePreviewRequest};
 use registry_platform_audit::AuditDestination;
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -127,11 +127,6 @@ impl Isolated {
     }
 }
 
-fn free_port() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().expect("the bound address")
-}
-
 /// A public P-256 key (RFC 7517, appendix A.1); nothing here signs a token.
 fn static_jwks() -> String {
     json!({"keys": [{
@@ -160,6 +155,7 @@ fn copy_tree(from: &Path, to: &Path) {
 /// A deployment over a copy of the published starter package.
 struct Deployment {
     root: tempfile::TempDir,
+    listener: ReservedPort,
     reference: String,
     migration_reference: String,
     package_generation: Cell<u32>,
@@ -188,6 +184,7 @@ impl Deployment {
         copy_tree(&starter.join("providers"), &project.join("providers"));
         let deployment = Self {
             root,
+            listener: ReservedPort::new(),
             reference: reference.to_owned(),
             migration_reference: migration_reference.to_owned(),
             package_generation: Cell::new(0),
@@ -234,7 +231,7 @@ impl Deployment {
             "kind": registry_messaging_core::MESSAGING_RUNTIME_KIND,
         "identity": {"databaseId": "messaging-test"},
             "package": package,
-            "listener": {"bind": free_port().to_string(), "tlsTermination": "development-loopback"},
+            "listener": {"bind": self.listener.address().to_string(), "tlsTermination": "development-loopback"},
             "secretProviders": {"environment": {}},
             "database": {
                 "runtimeUrlRef": self.reference,

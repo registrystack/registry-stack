@@ -38,6 +38,7 @@ use registry_messaging::store::PostgresStore;
 use registry_messaging_core::{AccessProfile, AccessProfiles, Package, IDEMPOTENCY_KEY_HEADER};
 use registry_platform_audit::{AuditKeyHasher, AuditProfile, AuditWriter};
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -162,6 +163,34 @@ pub struct Isolated {
     pub admin: tokio_postgres::Client,
 }
 
+impl Isolated {
+    /// Return once `count` sessions wait for a lock the admin session holds,
+    /// directly or behind one that does.
+    pub async fn sessions_behind_admin(&self, count: i64) {
+        loop {
+            let waiting: i64 = self
+                .admin
+                .query_one(
+                    "WITH RECURSIVE waiting(pid) AS ( \
+                         SELECT pg_backend_pid() \
+                       UNION \
+                         SELECT lock.pid FROM pg_locks AS lock, waiting \
+                          WHERE NOT lock.granted \
+                            AND waiting.pid = ANY(pg_blocking_pids(lock.pid))) \
+                     SELECT count(*) - 1 FROM waiting",
+                    &[],
+                )
+                .await
+                .expect("count the waiting sessions")
+                .get(0);
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
+
 pub async fn isolated_schema() -> Isolated {
     let base = std::env::var("MESSAGING_TEST_DATABASE_URL")
         .expect("MESSAGING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
@@ -183,11 +212,6 @@ pub async fn isolated_schema() -> Isolated {
         reference: format!("secret:env/{secret_name}"),
         admin,
     }
-}
-
-fn free_port() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().expect("the bound address")
 }
 
 /// A public P-256 key (RFC 7517, appendix A.1); nothing here signs a token
@@ -242,6 +266,8 @@ pub fn unmetered_limits(package: &Package) -> CallerLimits {
 /// pieces the message routes and the worker run on.
 pub struct Harness {
     root: tempfile::TempDir,
+    /// Keeps the port the runtime configuration names for a served runtime.
+    _listener: ReservedPort,
     pub isolated: Isolated,
     pub config: RuntimeConfig,
     pub package: Arc<Package>,
@@ -283,8 +309,14 @@ impl Harness {
         let package_root = root.path().join("package");
         let inputs = package_inputs(&project_root).expect("the starter package inputs");
         write_package_inputs(&package_root, &inputs, None).expect("the installed starter package");
-        let runtime_path =
-            write_runtime(root.path(), &package_root, &isolated.reference, providers);
+        let listener = ReservedPort::new();
+        let runtime_path = write_runtime(
+            root.path(),
+            &package_root,
+            listener.address(),
+            &isolated.reference,
+            providers,
+        );
         let config =
             RuntimeConfig::load(&runtime_path, registry_messaging::config::DEFAULT_POSTURE)
                 .expect("the runtime configuration");
@@ -364,6 +396,7 @@ impl Harness {
         });
         Self {
             root,
+            _listener: listener,
             isolated,
             config,
             package,
@@ -699,7 +732,13 @@ pub async fn send_app(app: Router, request: Request<Body>) -> (StatusCode, Value
     send(app, request).await
 }
 
-fn write_runtime(root: &Path, package: &Path, database: &str, providers: Value) -> PathBuf {
+fn write_runtime(
+    root: &Path,
+    package: &Path,
+    listener: SocketAddr,
+    database: &str,
+    providers: Value,
+) -> PathBuf {
     let jwks_name = format!("MESSAGING_JWKS_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
     let audit_name = format!("MESSAGING_AUDIT_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
     std::env::set_var(&jwks_name, static_jwks());
@@ -709,7 +748,7 @@ fn write_runtime(root: &Path, package: &Path, database: &str, providers: Value) 
         "kind": registry_messaging_core::MESSAGING_RUNTIME_KIND,
         "identity": {"databaseId": "messaging-test"},
         "package": {"root": package},
-        "listener": {"bind": free_port().to_string(), "tlsTermination": "development-loopback"},
+        "listener": {"bind": listener.to_string(), "tlsTermination": "development-loopback"},
         "secretProviders": {"environment": {}},
         "database": {
             "runtimeUrlRef": database,

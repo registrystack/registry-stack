@@ -156,12 +156,8 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     let (code, report) = ctl(&["package", &project, "--output", package.to_str().unwrap()]);
     assert_eq!(code, 0, "{report:#}");
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let bind = format!("127.0.0.1:{port}");
+    let listener = registry_platform_testing::ReservedPort::new();
+    let bind = listener.address().to_string();
     deployment.write_runtime(&package, &bind);
     let runtime = deployment.runtime();
 

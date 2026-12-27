@@ -10,16 +10,44 @@ if [[ ! -x "$fixture" ]]; then
   registry_cargo_build "$dev_repo_root" --locked -p registry-thunderid-tooling --features session --example journey-issuer
 fi
 issuer_root=
+port_holder=
 clean_issuer() {
   local status=$?
   if [[ -n "$issuer_root" && -f "$issuer_root/fixture.json" ]]; then
     "$fixture" stop "$issuer_root" || :
   fi
+  [[ -z "$port_holder" ]] || kill "$port_holder" 2>/dev/null || :
   dev_cleanup "$status"
 }
 trap clean_issuer EXIT HUP INT TERM
 
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+# Keep a loopback port for a process that listens on it later. A bound socket
+# that never listens refuses callers and keeps every other program off the
+# port. On Linux the listeners used here set SO_REUSEADDR and may share it.
+hold_port() {
+  python3 - "$1" "$$" <<'PY' &
+import os, socket, sys, time
+output, owner = sys.argv[1], int(sys.argv[2])
+held = socket.socket()
+held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+held.bind(("127.0.0.1", 0))
+port = held.getsockname()[1]
+if sys.platform != "linux":
+    held.close()
+with open(output + ".new", "w", encoding="ascii") as file:
+    file.write(f"{port}\n")
+os.rename(output + ".new", output)
+while os.getppid() == owner:
+    time.sleep(1)
+PY
+  port_holder=$!
+  until [[ -s "$1" ]]; do
+    kill -0 "$port_holder" 2>/dev/null || exit 1
+    sleep 0.1
+  done
+}
+hold_port "$dev_work/issuer-port"
+port=$(<"$dev_work/issuer-port")
 issuer="http://127.0.0.1:$port"
 resource=urn:example:messaging
 other=urn:example:other

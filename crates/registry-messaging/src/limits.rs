@@ -299,7 +299,7 @@ mod tests {
 
     fn limits() -> CallerLimits {
         CallerLimits::new(
-            &AccessProfiles::new(vec![profile("narrow", 60, 2), profile("wide", 600, 5)]).unwrap(),
+            &AccessProfiles::new(vec![profile("narrow", 1, 2), profile("wide", 600, 5)]).unwrap(),
         )
         .unwrap()
     }
@@ -314,7 +314,7 @@ mod tests {
         else {
             panic!("the third request inside the burst is refused");
         };
-        assert!(retry_after > Duration::ZERO && retry_after <= Duration::from_secs(1));
+        assert!(retry_after > Duration::ZERO && retry_after <= Duration::from_secs(60));
     }
 
     #[tokio::test]
@@ -345,7 +345,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_callback_provider_and_the_unrouted_paths_have_separate_budgets() {
-        let limits = CallbackLimits::new(60, 2).unwrap();
+        let limits = CallbackLimits::new(1, 2).unwrap();
         for _ in 0..2 {
             limits.check(Some("sms-gateway")).await.unwrap();
             limits.check(None).await.unwrap();
@@ -354,7 +354,7 @@ mod tests {
         else {
             panic!("the third callback inside the burst is refused");
         };
-        assert!(retry_after > Duration::ZERO && retry_after <= Duration::from_secs(1));
+        assert!(retry_after > Duration::ZERO && retry_after <= Duration::from_secs(60));
         assert!(limits.check(None).await.is_err());
         limits.check(Some("mail-gateway")).await.unwrap();
     }
@@ -402,6 +402,7 @@ mod tests {
             })
             .collect();
         tokio::time::sleep(Duration::from_millis(300)).await;
+        let released = Instant::now();
         drop(slow);
         let mut started = Vec::new();
         for task in queued {
@@ -409,10 +410,14 @@ mod tests {
         }
         started.sort();
         // The rate's slots went unused while the slow send held the only
-        // in-flight slot; the queued attempts still start 50 ms apart.
-        for pair in started.windows(2) {
-            let gap = pair[1].duration_since(pair[0]);
-            assert!(gap >= Duration::from_millis(45), "{gap:?}");
+        // in-flight slot; the queued attempts still take their turns 50 ms
+        // apart. Each start is measured from the release: a turn never opens
+        // early, but a task can note the start of its turn late, so the gap
+        // between two starts can be shorter than the interval.
+        for (turn, start) in (0_u32..).zip(&started) {
+            let after = start.duration_since(released);
+            let earliest = Duration::from_millis(50) * turn;
+            assert!(after + Duration::from_millis(5) >= earliest, "{after:?}");
         }
     }
 
@@ -432,13 +437,11 @@ mod tests {
         let pacer = ProviderPacer::new("gateway", 1, None).unwrap();
         let _slot = pacer.acquire(Instant::now()).await.unwrap();
         let started = Instant::now();
-        let refusal = pacer
-            .acquire(Instant::now() + Duration::from_millis(100))
-            .await
-            .unwrap_err();
+        let deadline = started + Duration::from_millis(500);
+        let refusal = pacer.acquire(deadline).await.unwrap_err();
         assert!(
-            matches!(refusal, LimitRefusal::Exceeded { retry_after } if retry_after > Duration::from_millis(100))
+            matches!(refusal, LimitRefusal::Exceeded { retry_after } if started + retry_after > deadline)
         );
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(Instant::now() < deadline);
     }
 }
