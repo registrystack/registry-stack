@@ -1,0 +1,69 @@
+{
+  "@context": {
+    "skos": "http://www.w3.org/2004/02/skos/core#",
+    "prefLabel": {
+      "@id": "skos:prefLabel",
+      "@container": "@language"
+    },
+    "definition": {
+      "@id": "skos:definition",
+      "@container": "@language"
+    },
+    "inScheme": {
+      "@id": "skos:inScheme",
+      "@type": "@id"
+    },
+    "topConceptOf": {
+      "@id": "skos:topConceptOf",
+      "@type": "@id"
+    }
+  },
+  "@graph": [
+    {
+      "@id": "https://id.registrystack.org/vocab/who-brings/",
+      "@type": "skos:ConceptScheme",
+      "prefLabel": {
+        "en": "Who brings the evidence"
+      },
+      "definition": {
+        "en": "States for one requirement of a public service who brings its evidence. Use it as the value of dct:type on a cv:Requirement in a CPSV-AP description."
+      }
+    },
+    {
+      "@id": "https://id.registrystack.org/vocab/who-brings/person",
+      "@type": "skos:Concept",
+      "prefLabel": {
+        "en": "The person brings it"
+      },
+      "definition": {
+        "en": "The person who asks for the service brings the evidence."
+      },
+      "inScheme": "https://id.registrystack.org/vocab/who-brings/",
+      "topConceptOf": "https://id.registrystack.org/vocab/who-brings/"
+    },
+    {
+      "@id": "https://id.registrystack.org/vocab/who-brings/office",
+      "@type": "skos:Concept",
+      "prefLabel": {
+        "en": "The office looks it up"
+      },
+      "definition": {
+        "en": "The office that provides the service looks the evidence up itself. The person does not bring it."
+      },
+      "inScheme": "https://id.registrystack.org/vocab/who-brings/",
+      "topConceptOf": "https://id.registrystack.org/vocab/who-brings/"
+    },
+    {
+      "@id": "https://id.registrystack.org/vocab/who-brings/either",
+      "@type": "skos:Concept",
+      "prefLabel": {
+        "en": "The office looks it up, or else the person brings it"
+      },
+      "definition": {
+        "en": "The office looks the evidence up itself where it can. Where it cannot, the person brings it."
+      },
+      "inScheme": "https://id.registrystack.org/vocab/who-brings/",
+      "topConceptOf": "https://id.registrystack.org/vocab/who-brings/"
+    }
+  ]
+}
