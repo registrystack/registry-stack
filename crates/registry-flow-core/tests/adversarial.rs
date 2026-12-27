@@ -1406,3 +1406,40 @@ fn an_alternative_render_binding_is_an_exact_tuple() {
         "flow.mapping.origin"
     );
 }
+
+#[test]
+fn installer_uses_the_declared_version_to_require_settlement_on_every_variant() {
+    use registry_flow_core::verify_provider;
+    use registry_platform_config::sha256_uri;
+    let source = starter("renewal");
+    let owner = "casework.licensing";
+    let check = |doc: &Value| {
+        let bytes = serde_json::to_vec(doc).unwrap();
+        verify_provider(&bytes, owner, &sha256_uri(&bytes))
+    };
+    let mut doc: Value =
+        serde_json::from_slice(&source.sources()["contracts/providers/casework.licensing.json"])
+            .unwrap();
+    let legacy = doc["apiVersion"].clone();
+    assert!(check(&doc).is_ok());
+    doc.as_object_mut().unwrap().remove("capabilityVersion");
+    doc["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+    assert!(check(&doc).is_err());
+    let recovery = &mut doc["operations"]["review"][0]["recovery"];
+    recovery["settlement"] = json!("by-key");
+    recovery["reconciliationIntervalSeconds"] = json!(30);
+    let imported = check(&doc).expect("a bound v2 export is usable without a project");
+    assert!(imported.operations["review"][0]
+        .recovery
+        .settlement
+        .is_some());
+    let mut changed = doc.clone();
+    changed["operations"]["review"][0]["recovery"]["reconciliationIntervalSeconds"] = json!(0);
+    assert!(check(&changed).is_err());
+    changed = doc.clone();
+    changed["operations"]["review"][0]["recovery"]["settlement"] = json!("by-key-if-possible");
+    assert!(check(&changed).is_err());
+    doc["apiVersion"] = legacy;
+    doc["capabilityVersion"] = json!(2);
+    assert!(check(&doc).is_err());
+}
