@@ -290,6 +290,7 @@ fn closed_schema_tracks_the_reader_and_fixed_envelope() {
         target::API_VERSION
     );
     assert_eq!(doc["properties"]["kind"]["const"], target::KIND);
+    assert_eq!(doc["x-registry-maximum-bytes"], target::MAXIMUM_BYTES);
     assert_eq!(doc["additionalProperties"], false);
     assert_eq!(
         doc["$defs"]["Variant"]["properties"]["settings"]["additionalProperties"],
@@ -304,4 +305,78 @@ fn closed_schema_tracks_the_reader_and_fixed_envelope() {
         16
     );
     assert_eq!(target::schema().unwrap(), bytes);
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn report_type_and_explanations_are_specific_to_target() {
+    let schema = schemars::schema_for!(target::Comparison);
+    assert_eq!(schema.get("title").unwrap(), "TargetComparison");
+}
+
+#[test]
+fn mismatch_includes_both_revisions_and_limits_and_safe_grant_remedy() {
+    let plan = load("../../products/flow/examples/permit").unwrap().plan;
+    let mut doc = reviewed(&plan);
+    let another = registry_platform_config::sha256_uri(b"revised");
+    doc["providers"]["offices"]["expectedDigest"] = json!(another);
+    doc["providers"]["offices"]["operations"] = json!({});
+    doc["providers"]["register"]["operations"]["read"]["variants"][0]["maximumRecoverySeconds"] =
+        json!(1);
+    let report = check(&plan, &doc);
+    let grant = report
+        .findings
+        .iter()
+        .find(|f| f.requirement == Requirement::Operation && f.step.is_some())
+        .unwrap();
+    assert_eq!(
+        grant.remedy,
+        "Not offered to this service. Ask the operator to check the grant and installed support."
+    );
+    let revision = report
+        .findings
+        .iter()
+        .find(|f| f.requirement == Requirement::ProviderDigest)
+        .unwrap();
+    let value = serde_json::to_value(revision).unwrap();
+    assert_eq!(value["revision"], another);
+    assert_eq!(value["requiredRevision"], plan.provider_digests["offices"]);
+    let ceiling = report
+        .findings
+        .iter()
+        .find(|f| f.field == "maximumRecoverySeconds")
+        .unwrap();
+    let value = serde_json::to_value(ceiling).unwrap();
+    assert_eq!(value["limit"], 1);
+    assert_eq!(
+        value["requiredLimit"],
+        plan.contracts["register"].operations["read"][0]
+            .recovery
+            .window_seconds
+            .get()
+    );
+}
+
+#[test]
+fn controls_are_checked_individually_in_child_processes() {
+    let plan = load("../../products/flow/examples/waiting-room")
+        .unwrap()
+        .plan;
+    let mut doc = target::example();
+    doc["projectVersions"] = json!(["v1alpha2"]);
+    doc["callerRoles"] = json!(["intake"]);
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX));
+    doc["providers"]["office"] = json!({"provider":"desk.incoming","expectedDigest":plan.provider_digests["office"],"operations":{}});
+    let controls = doc["capabilities"]["controls"]
+        .as_array_mut()
+        .expect("installed control capabilities");
+    assert!(controls.contains(&json!("wait")));
+    assert!(controls.contains(&json!("call")));
+    controls.retain(|v| v != "wait");
+    let report = check(&plan, &doc);
+    assert_eq!(report.status, Status::Mismatch);
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.field == "capabilities.controls.wait" && f.step.is_some()));
 }

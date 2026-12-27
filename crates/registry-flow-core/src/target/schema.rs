@@ -5,6 +5,7 @@ use super::*;
 pub fn schema() -> serde_json::Result<Vec<u8>> {
     let mut doc = serde_json::to_value(schemars::schema_for!(Target))?;
     doc["title"] = json!(KIND);
+    doc["x-registry-maximum-bytes"] = json!(MAXIMUM_BYTES);
     doc["$id"] =
         json!("https://id.registrystack.org/schemas/flow/target/target.v1alpha1.schema.json");
     for (key, value) in [("apiVersion", API_VERSION), ("kind", KIND)] {
@@ -29,6 +30,8 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         map["maxProperties"] = json!(count);
     }
     let defs = &mut doc["$defs"];
+    defs["Capabilities"]["properties"]["controls"]["maxItems"] =
+        json!(Control::installed(true).len());
     defs["Provider"]["properties"]["provider"] =
         json!({"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}[.][a-z][a-z0-9_-]{0,63}$"});
     let variants = &mut defs["Grant"]["properties"]["variants"];

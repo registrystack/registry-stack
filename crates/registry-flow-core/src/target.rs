@@ -86,12 +86,61 @@ enum ProjectVersion {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Capabilities {
     capability_version: BoundedU32<1, 2>,
+    controls: UniqueList<Control>,
     /// Omission grants no work budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     work: Option<WorkLimits>,
     /// Omission grants no composed execution.
     #[serde(skip_serializing_if = "Option::is_none")]
     execution: Option<ExecutionLimits>,
+}
+
+/// The interpreter's local controls. Installed remote operations are described
+/// separately, using the provider's exact checked selections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+enum Control {
+    Decide,
+    Split,
+    Merge,
+    OwnerExpiry,
+    Prepare,
+    EachLocal,
+    Call,
+    Wait,
+}
+
+impl Control {
+    fn required(step: &crate::Step) -> Option<Self> {
+        use crate::Kind;
+        match step.kind {
+            Kind::Decide => Some(Self::Decide),
+            Kind::Split => Some(Self::Split),
+            Kind::Merge => Some(Self::Merge),
+            Kind::Timer => Some(Self::OwnerExpiry),
+            Kind::Call => Some(Self::Call),
+            Kind::Wait => Some(Self::Wait),
+            Kind::Local => match step.local.as_ref()? {
+                crate::local::Local::Prepare(_) => Some(Self::Prepare),
+                crate::local::Local::Each { .. } => Some(Self::EachLocal),
+            },
+            Kind::Callable
+            | Kind::Request
+            | Kind::Event
+            | Kind::End
+            | Kind::Service
+            | Kind::User => None,
+        }
+    }
+
+    fn installed(extended: bool) -> Vec<Self> {
+        let mut controls = vec![Self::Decide, Self::Split, Self::Merge, Self::OwnerExpiry];
+        if extended {
+            controls.extend([Self::Prepare, Self::EachLocal, Self::Call, Self::Wait]);
+        }
+        controls
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,7 +172,7 @@ struct ExecutionLimits {
 /// Project the interpreter's actual per-run bounds and any smaller
 /// installation work budget. The value must pass `read` before comparison.
 pub fn capabilities(version: Option<BoundedU32<2, 2>>, work: Option<Work>) -> Value {
-    let mut value = json!({"capabilityVersion":version.map_or(1, |v| v.get())});
+    let mut value = json!({"capabilityVersion":version.map_or(1, |v| v.get()),"controls": Control::installed(version.is_some())});
     if let Some(w) = work {
         value["work"] = json!({
             "maximumRows":w.rows, "maximumPredicates":w.predicates,
@@ -212,7 +261,7 @@ struct Hook {
     fields: UniqueList<ExternalId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Requirement {
@@ -221,6 +270,7 @@ pub enum Requirement {
     Build,
     ProjectVersion,
     CapabilityVersion,
+    Control,
     Provider,
     ProviderDigest,
     CallerRole,

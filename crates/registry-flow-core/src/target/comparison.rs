@@ -27,12 +27,17 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<BoundedU32<0, 315360000>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_limit: Option<BoundedU32<0, 315360000>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_revision: Option<Digest>,
     pub remedy: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "TargetComparison"))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Comparison {
     pub status: Status,
@@ -45,7 +50,7 @@ pub struct Comparison {
 }
 
 const ASK: &str =
-    "Ask the operator to confirm support and grant the required selection for this service.";
+    "Not offered to this service. Ask the operator to check the grant and installed support.";
 const REFRESH: &str = "Ask the operator for a current target and compare again.";
 const LIMIT: &str =
     "Reduce the required work or ask the operator to review the installation ceiling.";
@@ -114,6 +119,14 @@ pub fn compare(plan: Option<&Plan>, target: Option<&Target>, requested: bool) ->
     if let Some(plan) = plan {
         result.check(plan, target);
     }
+    result.findings.sort_by(|a, b| {
+        (&a.process, &a.step, &a.field, a.requirement).cmp(&(
+            &b.process,
+            &b.step,
+            &b.field,
+            b.requirement,
+        ))
+    });
     result
 }
 
@@ -136,7 +149,9 @@ impl Comparison {
             step: step.map(str::to_owned),
             field: field.to_owned(),
             limit: None,
+            required_limit: None,
             revision: None,
+            required_revision: None,
             remedy,
         });
     }
@@ -157,7 +172,9 @@ impl Comparison {
             step: step.map(str::to_owned),
             field: field.to_owned(),
             limit: None,
+            required_limit: None,
             revision: None,
+            required_revision: None,
             remedy,
         });
         self.findings.last_mut().expect("finding just inserted")
@@ -217,14 +234,18 @@ impl Comparison {
             if plan.provider_digests.get(alias).map(String::as_str)
                 != Some(provider.expected_digest.as_str())
             {
-                self.mismatch(
+                let finding = self.mismatch(
                     Requirement::ProviderDigest,
                     None,
                     None,
                     &format!("providers.{alias}.expectedDigest"),
                     "Review the current export and pin its exact bytes before comparing again.",
-                )
-                .revision = Some(provider.expected_digest.clone());
+                );
+                finding.revision = Some(provider.expected_digest.clone());
+                finding.required_revision = plan
+                    .provider_digests
+                    .get(alias)
+                    .and_then(|d| Digest::new(d).ok());
             }
         }
         let mut selected = BTreeSet::new();
@@ -274,6 +295,23 @@ impl Comparison {
             for child in plan.processes.values().filter(|p| {
                 p.id == process.id || reachable.is_some_and(|r| r.processes.contains(&p.id))
             }) {
+                for step in child.steps.values() {
+                    if let Some(control) = Control::required(step)
+                        .filter(|control| !target.capabilities.controls.contains(control))
+                    {
+                        let name = json!(control);
+                        self.mismatch(
+                            Requirement::Control,
+                            Some(&child.id),
+                            Some(&step.id),
+                            &format!(
+                                "capabilities.controls.{}",
+                                name.as_str().expect("control name")
+                            ),
+                            ASK,
+                        );
+                    }
+                }
                 let mut reviewed = BTreeMap::new();
                 for step in child
                     .steps
@@ -435,8 +473,11 @@ impl Comparison {
     fn limits(&mut self, plan: &Plan, p: &Process, c: &Capabilities) {
         let mut ceiling = |requirement, field: &str, value: u64, max: u32| {
             if value > u64::from(max) {
-                self.mismatch(requirement, Some(&p.id), None, field, LIMIT)
-                    .limit = BoundedU32::new(max).ok();
+                let finding = self.mismatch(requirement, Some(&p.id), None, field, LIMIT);
+                finding.limit = BoundedU32::new(max).ok();
+                finding.required_limit = u32::try_from(value)
+                    .ok()
+                    .and_then(|v| BoundedU32::new(v).ok());
             }
         };
         if let Some(cost) = p.work {
@@ -521,37 +562,37 @@ impl Comparison {
         let attempts = u64::from(r.maximum_attempts.get());
         let required = attempts * u64::from(grant.attempt_timeout_milliseconds.get())
             + (attempts - 1) * 1000 * u64::from(r.retry_delay_seconds.get());
-        for (field, violated, limit) in [
-            (
-                "maximumAttempts",
-                attempts > u64::from(v.maximum_attempts.get()),
-                v.maximum_attempts.get(),
-            ),
+        let required_window = required.div_ceil(1000);
+        for (field, need, offered) in [
+            ("maximumAttempts", attempts, v.maximum_attempts.get()),
             (
                 "maximumRecoverySeconds",
-                r.window_seconds > v.maximum_recovery_seconds,
+                u64::from(r.window_seconds.get()),
                 v.maximum_recovery_seconds.get(),
             ),
             (
                 "evidenceSeconds",
-                r.evidence_seconds > v.evidence_seconds,
+                u64::from(r.evidence_seconds.get()),
                 v.evidence_seconds.get(),
             ),
             (
-                "attemptTimeoutMilliseconds",
-                required > u64::from(r.window_seconds.get()) * 1000,
-                grant.attempt_timeout_milliseconds.get(),
+                "attemptWindowSeconds",
+                required_window,
+                r.window_seconds.get(),
             ),
         ] {
-            if violated {
-                self.mismatch(
+            if need > u64::from(offered) {
+                let finding = self.mismatch(
                     Requirement::Recovery,
                     Some(&p.id),
                     Some(&s.id),
                     field,
                     LIMIT,
-                )
-                .limit = BoundedU32::new(limit).ok();
+                );
+                finding.limit = BoundedU32::new(offered).ok();
+                finding.required_limit = u32::try_from(need)
+                    .ok()
+                    .and_then(|v| BoundedU32::new(v).ok());
             }
         }
         if p.timers.get(&s.id).is_some_and(|t| {
