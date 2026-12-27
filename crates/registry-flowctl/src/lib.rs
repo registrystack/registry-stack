@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The offline Flow command tree, also consumed by the CLI catalog.
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{builder::PossibleValuesParser, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_platform_buildinfo::DISPLAY_VERSION;
 use std::path::PathBuf;
+
+pub const STARTERS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/starters.rs"));
+
+fn templates() -> PossibleValuesParser {
+    PossibleValuesParser::new(
+        STARTERS
+            .iter()
+            .filter_map(|(file, _)| file.strip_suffix("/flow.yaml")),
+    )
+}
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub enum Format {
@@ -28,26 +38,30 @@ pub enum Action {
         /// New or empty project directory.
         directory: PathBuf,
         /// Name of the starter to copy.
-        #[arg(long, default_value = "blank")]
+        #[arg(long, default_value = "blank", value_parser = templates())]
         template: String,
     },
     /// Check the native model, contracts and examples.
     Check {
+        /// Project directory or flow.yaml file to check.
         #[arg(default_value = ".")]
         project: PathBuf,
     },
     /// Inspect checked operations, eligible inputs, recipients and consumers.
     Inspect {
+        /// Project directory or flow.yaml file to inspect.
         #[arg(default_value = ".")]
         project: PathBuf,
     },
     /// Compare simulated decisions, calls and endings with invented examples.
     Test {
+        /// Project directory or flow.yaml file to simulate.
         #[arg(default_value = ".")]
         project: PathBuf,
     },
     /// Compare behaviour with another project on disk.
     Review {
+        /// Draft project directory or flow.yaml file.
         #[arg(default_value = ".")]
         project: PathBuf,
         /// Previous project to compare with this draft.
@@ -56,14 +70,16 @@ pub enum Action {
     },
     /// Write a checked package and report its approval digest.
     Build {
+        /// Project directory or flow.yaml file to package.
         #[arg(default_value = ".")]
         project: PathBuf,
-        /// New directory for the package.
+        /// New directory for the package outside the source project.
         #[arg(long, value_name = "DIRECTORY")]
         output: PathBuf,
     },
     /// Check a package against the independently approved digest.
     Verify {
+        /// Package directory written by flow build.
         directory: PathBuf,
         /// Approved sha256 digest with its prefix.
         #[arg(long)]

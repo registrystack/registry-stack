@@ -254,6 +254,9 @@ impl RequestSchema {
         }
         let mut fields = Fields::new();
         for (k, v) in self.properties {
+            if !field_name(&k) {
+                return Err(invalid());
+            }
             let kind = match (v.kind.as_str(), v.format.as_deref(), v.codes.is_empty()) {
                 ("string", None, true) => Type::String,
                 ("string", None, false) => Type::Code,
@@ -263,6 +266,18 @@ impl RequestSchema {
                 ("string", Some("date-time"), true) => Type::Instant,
                 _ => return Err(invalid()),
             };
+            if kind == Type::Integer {
+                for (bound, value) in [("minimum", v.minimum), ("maximum", v.maximum)] {
+                    if value.is_none() {
+                        return Err(problem(
+                            "request.schema",
+                            &format!("properties.{k}.{bound}"),
+                            &format!("The integer property {k} is missing its {bound}."),
+                            &format!("Supply an integer {bound} in the request schema."),
+                        ));
+                    }
+                }
+            }
             let field = Field {
                 kind,
                 minimum: v.minimum,
@@ -273,10 +288,7 @@ impl RequestSchema {
                 codes: v.codes,
                 ..Default::default()
             };
-            if !field_name(&k)
-                || !field.well_formed()
-                || kind != Type::String && v.min_length.is_some()
-            {
+            if !field.well_formed() || kind != Type::String && v.min_length.is_some() {
                 return Err(invalid());
             }
             fields.insert(k, field);

@@ -90,16 +90,18 @@ impl Diagnostic {
                 column: None,
             })
             .file = file.into();
-        self.finding.artifact = Some(
-            match file.rsplit('.').next() {
-                Some("bpmn") => "BPMN",
-                Some("dmn") => "DMN",
-                Some("json") if file.starts_with("examples/") => "FlowExample",
-                Some("json") => "FlowProvider",
-                _ => "FlowProject",
+        self.finding.artifact = match file.rsplit('.').next() {
+            Some("bpmn") => Some("BPMN"),
+            Some("dmn") => Some("DMN"),
+            Some("json") if file.starts_with("examples/") => Some(EXAMPLE_FORMAT.kind),
+            Some("json") if file.starts_with("contracts/requests/") => {
+                Some(native::JSON_SCHEMA.kind)
             }
-            .into(),
-        );
+            Some("json") if file.starts_with("contracts/providers/") => Some(PROVIDER_FORMAT.kind),
+            _ if file == "flow.yaml" => Some(PROJECT_FORMAT.kind),
+            _ => None,
+        }
+        .map(String::from);
         self
     }
 }

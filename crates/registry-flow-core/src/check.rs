@@ -601,10 +601,14 @@ impl Plan {
     }
 
     fn check_decision(&self, step: &Step, fields: &Fields) -> Checked<Fields> {
-        let d = self
-            .decisions
-            .get(&step.reference)
-            .ok_or_else(|| missing(&step.id))?;
+        let d = self.decisions.get(&step.reference).ok_or_else(|| {
+            problem(
+                "decision.unknown",
+                &step.id,
+                &format!("No declared decision named {}.", step.reference),
+                "Check the decision ID in the process and the decisions list in flow.yaml.",
+            )
+        })?;
         let mut inputs = Fields::new();
         for (name, ty) in &d.inputs {
             let fail = || invalid(&format!("{}.{name}", step.id));

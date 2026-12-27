@@ -2,10 +2,12 @@
 use crate::{load_sources, native::read_files, problem, Diagnostic, Errors, Index, Project};
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{
-    plan_package, verify_package, write_package, PackageLimits,
+    plan_package, verify_package, write_package, PackageErrorKind, PackageLimits,
 };
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
+const OUTPUT_FIX: &str =
+    "Choose a new directory outside the project. From the project directory, try --output ../reviewed.";
 const FIX:&str="Rebuild the approved Flow project with flow build and verify its independently approved digest.";
 fn error() -> Diagnostic {
     problem(
@@ -24,6 +26,38 @@ fn limits() -> PackageLimits {
         max_path_bytes: 256,
     }
 }
+
+// The package writer can create missing parents. Resolve the nearest existing
+// ancestor before it runs. A missing component before `..` makes this ambiguous.
+fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
+    let invalid = || {
+        vec![problem(
+            "package.output",
+            "",
+            "Cannot resolve the package destination.",
+            OUTPUT_FIX,
+        )]
+    };
+    let mut path = std::path::absolute(output).map_err(|_| invalid())?;
+    loop {
+        match path.canonicalize() {
+            Ok(existing) if existing.starts_with(root) => {
+                return Err(vec![problem(
+                    "package.inside-project",
+                    "",
+                    "The package would be inside the source project.",
+                    OUTPUT_FIX,
+                )]);
+            }
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound && path.file_name().is_some() => {
+                path.pop();
+            }
+            Err(_) => return Err(invalid()),
+        }
+    }
+}
+
 impl Project {
     fn files(&self) -> Result<Index<Vec<u8>>, Errors> {
         let mut files = self.sources.clone();
@@ -49,14 +83,26 @@ impl Project {
         if !failures.is_empty() {
             return Err(failures);
         }
+        let directory = directory.as_ref();
+        if let Some(root) = &self.source_root {
+            check_output(root, directory)?;
+        }
         let result = write_package(
-            directory.as_ref(),
+            directory,
             &self.files()?,
             Some(&self.plan.project.version),
             &limits(),
             FIX,
         )
-        .map_err(|_| vec![error()])?;
+        .map_err(|e| match e.kind() {
+            PackageErrorKind::OutputExists => vec![problem(
+                "package.output-exists",
+                "",
+                "The package destination already exists.",
+                OUTPUT_FIX,
+            )],
+            _ => vec![error()],
+        })?;
         Ok(result.digest().into())
     }
 }

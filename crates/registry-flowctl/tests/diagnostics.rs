@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: Apache-2.0
+use serde_json::{json, Value};
+use std::{fs, path::Path, process::Command};
+
+fn flow(dir: &Path, args: &[&str], exit: i32) -> (String, String) {
+    let r = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .env_clear()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(exit), "{args:?} {r:?}");
+    (
+        String::from_utf8(r.stdout).unwrap(),
+        String::from_utf8(r.stderr).unwrap(),
+    )
+}
+
+fn report(dir: &Path, args: &[&str], exit: i32) -> Value {
+    let args = &[args, &["--format", "json"]].concat();
+    let (out, err) = flow(dir, args, exit);
+    assert!(err.is_empty());
+    serde_json::from_str(&out).unwrap()
+}
+
+fn starter(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    flow(dir.path(), &["init", "draft", "--template", name], 0);
+    dir
+}
+
+fn edit(dir: &Path, file: &str, before: &str, after: &str) {
+    let path = dir.join("draft").join(file);
+    let source = fs::read_to_string(&path).unwrap();
+    assert!(source.contains(before));
+    fs::write(path, source.replace(before, after)).unwrap();
+}
+
+#[test]
+fn nested_package_is_refused_before_even_creating_parents() {
+    let dir = starter("quote");
+    let root = dir.path();
+    for (project, output) in [
+        ("draft", "draft/dist"),
+        ("draft/flow.yaml", "./draft/../draft/out/package"),
+        ("draft", "draft"),
+    ] {
+        let r = report(root, &["build", project, "--output", output], 1);
+        let d = &r["diagnostics"][0];
+        assert_eq!(d["code"], "flow.package.inside-project");
+        assert!(d["suggestedAction"].as_str().unwrap().contains("outside"));
+        assert!(!root.join("draft/dist").exists());
+        assert!(!root.join("draft/out").exists());
+        flow(root, &["check", "draft"], 0);
+    }
+}
+
+#[test]
+fn sibling_package_is_preserved_on_conflict() {
+    let dir = starter("quote");
+    let root = dir.path();
+    let args = ["build", "draft", "--output", "draft-package"];
+    let built = report(root, &args, 0);
+    let conflict = report(root, &args, 1);
+    assert_eq!(
+        conflict["diagnostics"][0]["code"],
+        "flow.package.output-exists"
+    );
+    flow(
+        root,
+        &[
+            "verify",
+            "draft-package",
+            "--digest",
+            built["digest"].as_str().unwrap(),
+        ],
+        0,
+    );
+    flow(root, &["check", "draft"], 0);
+}
+
+const REQUEST: &str = "contracts/requests/quote.schema.json";
+
+#[test]
+fn missing_integer_bound_identifies_local_request_and_property() {
+    for (bound, fragment) in [
+        ("maximum", r#", "maximum": 99"#),
+        ("minimum", r#", "minimum": 0"#),
+    ] {
+        let dir = starter("quote");
+        edit(dir.path(), REQUEST, fragment, "");
+        let r = report(dir.path(), &["check", "draft"], 1);
+        let d = &r["diagnostics"][0];
+        assert_eq!(d["code"], "flow.request.schema");
+        assert_eq!(d["artifact"], "JSONSchema");
+        assert_eq!(d["objectId"], "quote");
+        assert_eq!(d["path"], format!("/properties/level/{bound}"));
+        assert_eq!(d["source"]["file"], format!("draft/{REQUEST}"));
+        assert_eq!(d["source"]["line"], 4);
+        assert_eq!(d["source"]["column"], 18);
+        assert_eq!(d["examples"].as_array().unwrap().len(), 2);
+        let (_, err) = flow(dir.path(), &["check", "draft"], 1);
+        assert!(err.contains(bound) && err.contains("integer"), "{err}");
+    }
+}
+
+#[test]
+fn local_decision_typos_point_to_the_manifest_and_the_consuming_step() {
+    for (file, before, after, id) in [
+        ("processes/quote.bpmn", "fee_band", "fee_bnd", "fee_bnd"),
+        ("flow.yaml", "[decisions/fee_band.dmn]", "[]", "fee_band"),
+    ] {
+        let dir = starter("quote");
+        edit(dir.path(), file, before, after);
+        let r = report(dir.path(), &["check", "draft"], 1);
+        let d = &r["diagnostics"][0];
+        assert_eq!(d["code"], "flow.decision.unknown");
+        assert_eq!(d["file"], "processes/quote.bpmn");
+        assert_eq!(d["objectId"], "fee");
+        let (_, err) = flow(dir.path(), &["check", "draft"], 1);
+        for word in [id, "decisions", "flow.yaml"] {
+            assert!(err.contains(word), "{err}");
+        }
+        assert!(!err.contains("install") && !err.contains("role"));
+    }
+}
+
+#[test]
+fn unused_project_files_remain_errors_at_their_own_paths() {
+    for name in ["README.md", "contracts/requests/spare.schema.json"] {
+        let dir = starter("quote");
+        let draft = dir.path().join("draft");
+        fs::copy(draft.join(REQUEST), draft.join(name)).unwrap();
+        let r = report(dir.path(), &["check", "draft"], 1);
+        let d = &r["diagnostics"][0];
+        assert_eq!(d["code"], "flow.project.unreferenced");
+        assert_eq!(d["file"], name);
+        assert_eq!(d["source"]["file"], format!("draft/{name}"));
+        assert!(d["suggestedAction"].as_str().unwrap().contains("outside"));
+    }
+    let dir = starter("shared");
+    edit(
+        dir.path(),
+        "processes/exception.bpmn",
+        "frozen_fee",
+        "fee_band",
+    );
+    let r = report(dir.path(), &["check", "draft"], 1);
+    let d = &r["diagnostics"][0];
+    assert_eq!(d["code"], "flow.decision.unused");
+    assert_eq!(d["source"]["file"], "draft/decisions/frozen_fee.dmn");
+    assert_eq!(d["source"]["line"], 3);
+}
+
+#[test]
+fn decision_witnesses_name_each_consumer_and_matching_rules_in_text() {
+    for (starter_id, range, level, rules, steps) in [
+        (
+            "shared",
+            "[4..5]",
+            3,
+            json!([]),
+            &["amendment.fee", "issuance.fee"][..],
+        ),
+        (
+            "quote",
+            "[2..5]",
+            2,
+            json!(["reduced", "standard"]),
+            &["quote.fee"][..],
+        ),
+    ] {
+        let dir = starter(starter_id);
+        edit(dir.path(), "decisions/fee_band.dmn", "[3..5]", range);
+        let r = report(dir.path(), &["check", "draft"], 1);
+        let errors = r["diagnostics"].as_array().unwrap();
+        assert_eq!(errors.len(), steps.len());
+        for d in errors {
+            assert_eq!(
+                d["counterexample"],
+                json!({"inputs":{"level":level},"rules":rules})
+            );
+        }
+        let (_, err) = flow(dir.path(), &["check", "draft"], 1);
+        assert_eq!(
+            err.matches(&format!("level={level}")).count(),
+            steps.len(),
+            "{err}"
+        );
+        for step in steps {
+            assert!(err.contains(step), "{err}");
+        }
+        for rule in rules.as_array().unwrap() {
+            assert!(err.contains(rule.as_str().unwrap()), "{err}");
+        }
+        assert!(!err.contains("exception"));
+    }
+}
+
+#[test]
+fn init_lists_bundled_templates_and_suggests_the_closest_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (help, _) = flow(dir.path(), &["init", "--help"], 0);
+    for name in [
+        "blank",
+        "quote",
+        "permit",
+        "permit-timed",
+        "shared",
+        "office",
+        "notify",
+        "documents",
+    ] {
+        assert!(help.contains(name), "{help}");
+    }
+    let args = ["init", "draft", "--template", "qoute"];
+    let (_, err) = flow(dir.path(), &args, 2);
+    assert!(
+        err.contains("similar value") && err.contains("quote") && !err.contains("flow.yaml"),
+        "{err}"
+    );
+    assert_eq!(report(dir.path(), &args, 2)["status"], "usage-error");
+    assert!(!dir.path().join("draft").exists());
+}
+
+#[test]
+fn machine_help_publishes_starter_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = report(dir.path(), &["init", "--help"], 0);
+    assert_eq!(catalog, report(dir.path(), &["help"], 0));
+    let init = catalog["binaries"][0]["subcommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "init")
+        .unwrap();
+    let template = init["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|opt| opt["display"] == "--template <TEMPLATE>")
+        .unwrap();
+    let names = template["possible_values"].as_array().unwrap();
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&json!("quote")));
+}
