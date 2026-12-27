@@ -41,8 +41,3 @@ cd /workspace
 git diff --binary "${DOCS_SOURCE_SHA}" -- \
   docs/site/src/data/docsets.yaml docs/site/src/data/repo-docs.yaml \
   docs/site/src/data/archive-lock.yaml > /output/documentation.patch
-git diff --name-only -z "${DOCS_SOURCE_SHA}" -- \
-  docs/site/src/data/docsets.yaml docs/site/src/data/repo-docs.yaml \
-  docs/site/src/data/archive-lock.yaml | python3 -c \
-  'import json,sys; print(json.dumps([p for p in sys.stdin.read().split("\0") if p]))' \
-  > /output/changed-paths.json
