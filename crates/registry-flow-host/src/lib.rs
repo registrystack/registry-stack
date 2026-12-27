@@ -9,6 +9,7 @@ use std::sync::Arc;
 mod binding;
 mod components;
 mod delivery;
+pub mod external;
 mod human;
 mod owner;
 mod register;
