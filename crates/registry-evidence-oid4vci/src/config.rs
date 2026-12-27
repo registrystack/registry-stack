@@ -804,8 +804,9 @@ impl AuditDocument {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListenerDocument {
-    /// `bind`: the socket address the listener binds, with a non-zero port
-    /// because the published origin names it.
+    /// `bind`: the socket address the listener binds, with a fixed non-zero
+    /// port: the published origin's port when the process serves it directly,
+    /// or the private port the TLS proxy forwards to.
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/listener"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub address: registry_platform_config::ListenerConfig,
@@ -1740,10 +1741,14 @@ fn credential_issuer_findings(issuer: &str, findings: &mut Vec<Finding>) {
 /// The exposure key a wildcard metrics refusal names.
 const METRICS_NETWORK_EXPOSURE_KEY: &str = "metricsListener.networkExposure";
 
+/// The repair for a zero delivery port. A process behind a TLS proxy must not
+/// bind the origin's own port, which the proxy holds.
+const LISTENER_PORT_ACTION: &str = "Bind the listener to a fixed non-zero port: the origin's port when the process serves it directly, or the private port the TLS proxy forwards to.";
+
 /// The rules the delivery and metrics listener bindings follow.
 ///
 /// An ephemeral delivery port leaves the service running and reachable by
-/// nobody, because the origin it published names a port it is not on. The
+/// nobody, because neither the published origin nor a proxy can name it. The
 /// metrics listener is a distinct private binding.
 fn binding_findings(
     listener: SocketAddr,
@@ -1754,8 +1759,8 @@ fn binding_findings(
         findings.push(Finding::error(
             "evidence.oid4vci.listener-port",
             "/listener/bind",
-            "the listener port must be non-zero, because the published origin names it",
-            "Bind the listener to the port the credential issuer origin names.",
+            "the listener port must be fixed and non-zero, because wallets reach it through the published origin",
+            LISTENER_PORT_ACTION,
         ));
     }
     let Some((metrics, exposure)) = metrics else {
@@ -3264,6 +3269,8 @@ store:
         // because the origin it published names a port it is not on.
         let text = VALID.replace("bind: 127.0.0.1:8090", "bind: 127.0.0.1:0");
         assert_eq!(refused(&text), ["evidence.oid4vci.listener-port"]);
+        // The origin's own port belongs to a TLS proxy when one is in front.
+        assert!(LISTENER_PORT_ACTION.contains("the private port the TLS proxy forwards to"));
     }
 
     #[test]
