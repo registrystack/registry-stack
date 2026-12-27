@@ -187,10 +187,6 @@ fn describe_analysis(v: &mut Value) {
                 "additionalProperties":{"type":"object","additionalProperties":false,"required":["mode","passed","diagnostics"],
                 "properties":{"mode":mode,"passed":{"type":"boolean"},"diagnostics":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}}}}
     });
-    v["properties"]["target"] = json!({"type":"object","additionalProperties":false,
-        "required":["status","findings","liveChecks"],"properties":{
-        "status":{"type":"string","enum":["not-checked","unresolved"]},
-        "findings":{"type":"array","items":{"type":"string"}},"liveChecks":{"type":"array","items":{"type":"string"}}}});
 }
 
 fn document<T: JsonSchema>(
@@ -228,6 +224,7 @@ fn document<T: JsonSchema>(
         );
         v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
         v["properties"]["summary"] = json!(generator.subschema_for::<crate::OwnerSummary>());
+        v["properties"]["target"] = json!(generator.subschema_for::<crate::target::Comparison>());
         v["properties"]["authoring"] =
             json!(generator.subschema_for::<crate::authoring::Authoring>());
         v["$defs"]["Diagnostic"]["properties"]["mapping"] =
@@ -377,6 +374,7 @@ pub fn documents() -> Result<Index<Vec<u8>>, serde_json::Error> {
             "report.schema.json".into(),
             document::<FlowReport>("report", "FlowReport", V1)?,
         ),
+        ("target.schema.json".into(), crate::target::schema()?),
         (
             format!("project.{V2}.schema.json"),
             document::<crate::ProjectV2>("project", "FlowProject", V2)?,

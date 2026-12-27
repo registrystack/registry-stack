@@ -902,6 +902,54 @@
       ],
       "type": "object"
     },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 315360000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "process": {
+          "type": "string"
+        },
+        "remedy": {
+          "type": "string"
+        },
+        "required": {
+          "format": "uint32",
+          "maximum": 315360000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requiredRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "requirement": {
+          "$ref": "#/$defs/Requirement"
+        },
+        "revision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requirement",
+        "status",
+        "field",
+        "remedy"
+      ],
+      "type": "object"
+    },
     "FlowProvider": {
       "additionalProperties": false,
       "properties": {
@@ -2192,6 +2240,32 @@
       ],
       "type": "object"
     },
+    "Requirement": {
+      "enum": [
+        "plan",
+        "target",
+        "build",
+        "project-version",
+        "capability-version",
+        "control",
+        "provider",
+        "provider-digest",
+        "caller-role",
+        "service-role",
+        "operation",
+        "handler",
+        "settings",
+        "trigger",
+        "projection",
+        "sequence",
+        "work",
+        "execution",
+        "recovery",
+        "expiry",
+        "owner-profile"
+      ],
+      "type": "string"
+    },
     "Requirements": {
       "additionalProperties": false,
       "properties": {
@@ -2614,6 +2688,15 @@
       ],
       "type": "object"
     },
+    "Status": {
+      "enum": [
+        "not-checked",
+        "match",
+        "mismatch",
+        "unresolved"
+      ],
+      "type": "string"
+    },
     "Step": {
       "additionalProperties": false,
       "properties": {
@@ -2708,6 +2791,38 @@
         "inputs",
         "outgoing",
         "incoming"
+      ],
+      "type": "object"
+    },
+    "TargetComparison": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "type": "array"
+        },
+        "installationRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "liveChecks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "status",
+        "findings",
+        "liveChecks"
       ],
       "type": "object"
     },
@@ -3155,34 +3270,7 @@
       "$ref": "#/$defs/OwnerSummary"
     },
     "target": {
-      "additionalProperties": false,
-      "properties": {
-        "findings": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "liveChecks": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "status": {
-          "enum": [
-            "not-checked",
-            "unresolved"
-          ],
-          "type": "string"
-        }
-      },
-      "required": [
-        "status",
-        "findings",
-        "liveChecks"
-      ],
-      "type": "object"
+      "$ref": "#/$defs/TargetComparison"
     },
     "trace": {
       "additionalProperties": {

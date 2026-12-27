@@ -3271,6 +3271,45 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
+  - id: flow/target
+    product: flow
+    title: Flow service compatibility snapshot
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/target/v1alpha1
+      kind: FlowTarget
+      checkedBy:
+        file: crates/registry-flow-core/src/target.rs
+        symbol: FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/flow/target/v1alpha1
+      kind: FlowTarget
+    schema:
+      path: products/flow/generated/authoring/target.schema.json
+      id: https://id.registrystack.org/schemas/flow/target/target.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/target/check.rs
+      function: read
+      type: Target
+    emittedBy:
+      file: crates/registry-flow-host/src/installation/target.rs
+      symbol: write_new
+    check: flow check {project} --target {file}
+    example: products/flow/examples/target/quote.json
+    conformance:
+      requiredText: /build
+      optionalText: none
+      integer: /capabilities/capabilityVersion
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
   - id: flow/report
     product: flow
     title: Flow command report
