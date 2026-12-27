@@ -454,8 +454,14 @@ fn status_class(status: StatusCode) -> &'static str {
         "5xx"
     } else if status.is_client_error() {
         "4xx"
-    } else {
+    } else if status.is_redirection() {
+        "3xx"
+    } else if status.is_success() {
         "2xx"
+    } else if status.is_informational() {
+        "1xx"
+    } else {
+        "other"
     }
 }
 
@@ -545,6 +551,20 @@ mod tests {
         ));
         assert!(text.contains("method=\"other\""));
         assert!(text.contains("messaging_authentication_refusals_total{reason=\"unavailable\"} 1"));
+    }
+
+    #[test]
+    fn only_a_successful_answer_counts_as_2xx() {
+        for (status, class) in [
+            (StatusCode::SWITCHING_PROTOCOLS, "1xx"),
+            (StatusCode::ACCEPTED, "2xx"),
+            (StatusCode::NOT_MODIFIED, "3xx"),
+            (StatusCode::CONFLICT, "4xx"),
+            (StatusCode::SERVICE_UNAVAILABLE, "5xx"),
+            (StatusCode::from_u16(799).unwrap(), "other"),
+        ] {
+            assert_eq!(status_class(status), class);
+        }
     }
 
     /// The full scrape for a representative state, byte for byte.
