@@ -704,3 +704,30 @@ fn unsupported_hook_modes_fail_before_publication() {
     assert_eq!(err.diagnostic.path, "/hooks/renewal/projection/recordId");
     assert!(!format!("{err:?}").contains("CANARY"));
 }
+
+#[test]
+fn the_approved_fixed_read_matches_without_disclosing_the_route() {
+    let dir = temp();
+    let path = dir.join("target.json");
+    let response = std::process::Command::new(env!("CARGO_BIN_EXE_flow-host"))
+        .env_clear()
+        .env("HOURS_EXPORT", include_str!("../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"))
+        .args(["--posture", "development", "--installation",
+               "../../products/flow/examples/installation-v2/installation.yaml",
+               "catalogue", "--service", "../../products/flow/examples/installation-v2/service.yaml",
+               "--for-check"]).arg(&path).output().unwrap();
+    assert!(
+        response.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response.stderr)
+    );
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let target = read(&bytes).unwrap();
+    for field in ["172.29.183.3", "HOURS_EXPORT", "allowedPrivateCidrs"] {
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains(field));
+    }
+    let project = load("../../products/flow/examples/district-hours").unwrap();
+    let report = compare(Some(&project.plan), Some(&target), true);
+    assert_eq!(report.status, Status::Match, "{report:?}");
+}

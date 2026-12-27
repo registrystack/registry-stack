@@ -387,3 +387,13 @@ fn controls_are_checked_individually_in_child_processes() {
         .iter()
         .any(|f| f.field == "capabilities.controls.wait" && f.step.is_some()));
 }
+
+#[cfg(feature = "schema")]
+#[test]
+fn the_target_schema_includes_fixed_read_grants() {
+    let doc: Value = serde_json::from_slice(&target::schema().unwrap()).unwrap();
+    assert!(doc["$defs"]["Activity"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("call-external")));
+}
