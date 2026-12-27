@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+#![cfg(feature = "schema")]
+
+use serde_json::{json, Value};
+
+fn profile() -> Value {
+    serde_json::from_slice(&registry_flow_host::installation::schema_v2().unwrap()).unwrap()
+}
+
+#[test]
+fn component_maps_preserve_the_readers_identifier_types() {
+    let doc = profile();
+    let defs = &doc["$defs"];
+    for (owner, key, fields) in [
+        ("HumanConfig", "LocalId", &["answers", "outcomes"][..]),
+        (
+            "HumanConfig",
+            "ExternalId",
+            &["display", "fileVersions", "results", "shownFiles"],
+        ),
+        ("RegisterAction", "LocalId", &["effects"]),
+        ("RegisterAction", "ExternalId", &["inputs", "targets"]),
+        ("RegisterApproval", "LocalId", &["answers"]),
+        ("RegisterCollection", "ExternalId", &["fields"]),
+        ("RegisterRead", "ExternalId", &["fields"]),
+        ("Variant", "ExternalId", &["settings"]),
+    ] {
+        for field in fields {
+            assert_eq!(
+                defs[owner]["properties"][*field]["propertyNames"]["$ref"],
+                format!("#/$defs/{key}"),
+                "{owner}.{field}"
+            );
+        }
+    }
+    for (owner, kind, field) in [
+        ("DeliveryConfig", "render", "data"),
+        ("DeliveryConfig", "message", "data"),
+        ("RegisterCollectionRequest", "query", "equals"),
+        ("RegisterProposalRequest", "current", "fields"),
+    ] {
+        let branch = defs[owner]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["properties"]["kind"]["const"] == kind)
+            .unwrap();
+        assert_eq!(
+            branch["properties"][field]["propertyNames"]["$ref"], "#/$defs/ExternalId",
+            "{owner}.{kind}.{field}"
+        );
+    }
+}
+
+#[test]
+fn selecting_a_handler_or_register_operation_requires_its_closed_non_null_schema() {
+    let doc = profile();
+    let defs = &doc["$defs"];
+    for owner in ["Variant", "RegisterConfig"] {
+        let choices = defs[owner]["oneOf"].as_array().unwrap();
+        for choice in choices {
+            let key = choice["required"][0].as_str().unwrap();
+            if key == "external" {
+                assert_eq!(
+                    defs[owner]["properties"][key]["$ref"],
+                    "#/$defs/ExternalRead"
+                );
+                continue;
+            }
+            let selection = &choice["properties"][key];
+            assert!(selection["$ref"].is_string(), "{owner}.{key}");
+            assert!(defs[owner]["properties"][key]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(selection));
+        }
+    }
+}
+
+#[test]
+fn versioned_grants_require_variants_for_product_and_external_operations() {
+    use registry_flow_host::installation::Installation;
+    use registry_platform_config::sha256_uri;
+    let profile = profile();
+    let grant = &profile["$defs"]["Grant"];
+    assert!(grant["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("variants")));
+    assert_eq!(grant["properties"]["variants"]["minItems"], 1);
+    assert_eq!(grant["properties"]["variants"]["maxItems"], 128);
+
+    let register = include_bytes!(
+        "../../../products/flow/examples/directory-check/contracts/providers/breg.branches.json"
+    );
+    let peer = include_bytes!(
+        "../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"
+    );
+    let export: Value = serde_json::from_slice(register).unwrap();
+    let revision = &export["operations"]["read"][0]["native"]["revision"];
+    let doc = json!({
+        "capabilityVersion":2, "secretProviders":{"environment":{}}, "hooks":{},
+        "providers":{
+            "branches":{"provider":"breg.branches","contractRef":"secret:env/BRANCHES",
+                "expectedDigest":sha256_uri(register),"endpoint":"http://127.0.0.1:8809",
+                "operations":{"read":{"role":"reader","profile":"branches","tokenRef":"secret:env/READ",
+                    "attemptTimeoutMilliseconds":12000,"variants":[{"settings":{"projection":"zone"},
+                        "register":{"source":"branches","registryRevision":revision,"read":{
+                            "recordType":"branch","route":"branches","dataset":"branches",
+                            "recordId":"recordId","fields":{"zone":"district"}}}}]}}},
+            "directory":{"provider":"partner.hours","contractRef":"secret:env/HOURS",
+                "expectedDigest":sha256_uri(peer),"endpoint":"http://10.2.3.4",
+                "operations":{"hours":{"role":"reader","profile":"hours","attemptTimeoutMilliseconds":3000,
+                    "variants":[{"settings":{"version":"1"},"external":{
+                        "allowedPrivateCidrs":["10.2.3.4/32"],"maximumResponseBytes":4096}}]}}}
+        }
+    });
+    for (provider, operation, bytes) in [
+        ("branches", "read", register.as_slice()),
+        ("directory", "hours", peer.as_slice()),
+    ] {
+        let operation_id = format!("{provider}.{operation}");
+        let installed: Installation = serde_json::from_value(doc.clone()).unwrap();
+        assert!(
+            installed.binding(&operation_id, bytes).is_ok(),
+            "{operation_id}"
+        );
+        let mut missing = doc.clone();
+        missing["providers"][provider]["operations"][operation]
+            .as_object_mut()
+            .unwrap()
+            .remove("variants");
+        let missing: Installation = serde_json::from_value(missing).unwrap();
+        assert!(
+            missing.binding(&operation_id, bytes).is_err(),
+            "{operation_id}"
+        );
+    }
+}

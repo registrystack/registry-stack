@@ -570,8 +570,73 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
             "properties":{"variants":{"items":{"required":["external"]}},
             "attemptTimeoutMilliseconds":{"maximum":10000}}});
         grant["else"] = json!({"required":["tokenRef"]});
+        component_schemas(&mut doc["$defs"]);
     }
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+#[cfg(feature = "schema")]
+fn component_schemas(defs: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    // Schemars keeps the key type's pattern on these maps. Reference the
+    // original type as well so each key has the reader's full length bounds.
+    let identifiers = ["LocalId", "ExternalId"].map(|id| {
+        let pattern = defs[id]["pattern"].as_str().unwrap().to_owned();
+        (pattern, json!({"$ref":format!("#/$defs/{id}")}))
+    });
+    let type_maps = |config: &mut Value| {
+        for field in config["properties"].as_object_mut().unwrap().values_mut() {
+            if let Some((_, schema)) = identifiers
+                .iter()
+                .find(|(pattern, _)| field["patternProperties"].get(pattern).is_some())
+            {
+                field["propertyNames"] = schema.clone();
+            }
+        }
+    };
+    for owner in [
+        "HumanConfig",
+        "RegisterRead",
+        "RegisterAction",
+        "RegisterApproval",
+        "RegisterCollection",
+    ] {
+        type_maps(&mut defs[owner]);
+    }
+    for owner in [
+        "DeliveryConfig",
+        "RegisterCollectionRequest",
+        "RegisterProposalRequest",
+    ] {
+        for choice in defs[owner]["oneOf"].as_array_mut().unwrap() {
+            type_maps(choice);
+        }
+    }
+    // Settings name the provider's exported members, including camelCase keys.
+    defs["Variant"]["properties"]["settings"]["propertyNames"] =
+        json!({"$ref":"#/$defs/ExternalId"});
+
+    // Optional selectors allow omission. A selected member must match the
+    // concrete, closed component, never the null branch of its declaration.
+    for owner in ["Variant", "RegisterConfig"] {
+        let mut choices = defs[owner]["oneOf"].take();
+        for choice in choices.as_array_mut().unwrap() {
+            let Some(fields) = choice.get_mut("properties") else {
+                continue;
+            };
+            for (name, selection) in fields.as_object_mut().unwrap() {
+                *selection = defs[owner]["properties"][name]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|schema| schema.get("$ref").is_some())
+                    .expect("component reference")
+                    .clone();
+            }
+        }
+        defs[owner]["oneOf"] = choices;
+    }
 }
