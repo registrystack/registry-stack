@@ -52,6 +52,8 @@
   configuration error before it sends anything. It sent placeholder text as the access token, and the 401 looked like
   a wrong key. Use `request`, or build the client with its token and trusted
   keys.
+- The Evidence OID4VCI refusal of a zero listener port says which port to bind
+  when a TLS proxy serves the published origin.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
