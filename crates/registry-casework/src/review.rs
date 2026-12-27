@@ -6,6 +6,7 @@ mod expiry;
 use expiry::{expire_review, owner_time};
 pub(crate) mod files;
 mod followups;
+pub(crate) mod group;
 mod inbox;
 mod maintenance;
 pub(crate) mod operator;
@@ -378,6 +379,7 @@ struct ReviewRequestRecord {
     result_constraints: Option<Value>,
     context: Option<registry_casework_core::ReviewContext>,
     answer_references: required_answers::References,
+    group: Option<group::Stored>,
 }
 
 static SUBMITTED_CONTEXT: ReviewContextPolicy = ReviewContextPolicy::Submitted;
@@ -693,8 +695,12 @@ impl CaseworkService {
             ReviewRecovery::Recovered(recovered) => return Ok(*recovered),
             ReviewRecovery::Fresh(audit) => *audit,
         };
+        // A replay never depends on the reader being available. Keep any
+        // fresh refusal until after the transaction's second receipt check.
+        let group = group::prepare(self, producer, &request, work_id).await;
         self.store
             .create_review(
+                group,
                 producer,
                 actor,
                 request,
@@ -1542,7 +1548,13 @@ impl CaseworkService {
         } else {
             None
         };
+        let findings = if delegated.is_none() && final_task.held_by_caller {
+            group::reviewer_findings(self, actor, task_id, &record).await?
+        } else {
+            Default::default()
+        };
         Ok(ReviewTaskContext {
+            findings,
             signed_form,
             task_id,
             request_id: record.request_id,
@@ -1915,8 +1927,10 @@ impl CaseworkService {
             .decision
             .check_input()
             .map_err(ReviewRuntimeError::Validation)?;
-        self.preflight_review_source(actor, task_id, false, source_profile_id, token)
+        let record = self
+            .preflight_review_source(actor, task_id, false, source_profile_id, token)
             .await?;
+        let group = group::recheck(self, actor, &record, task_id, &request.decision).await;
         let file = self
             .check_named_file(actor, task_id, &request.decision)
             .await?;
@@ -1926,6 +1940,7 @@ impl CaseworkService {
                 task_id,
                 request.decision,
                 file,
+                group,
                 expected_revision,
                 idempotency_key,
             )
@@ -1939,7 +1954,7 @@ impl CaseworkService {
         supervisory_assign: bool,
         source_profile_id: Option<&str>,
         token: &str,
-    ) -> Result<(), ReviewRuntimeError> {
+    ) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
         let record = self.store.review_request_for_task(task_id).await?;
         if !record.submitted {
             self.store
@@ -1952,7 +1967,8 @@ impl CaseworkService {
         }
         ensure_review_result_retained(&record)?;
         self.preflight_review_record_source(&record, source_profile_id, token)
-            .await
+            .await?;
+        Ok(record)
     }
 
     /// A terminal task read releases only Casework-owned retained state.
@@ -3192,6 +3208,7 @@ impl PostgresStore {
     #[allow(clippy::too_many_arguments)]
     async fn create_review(
         &self,
+        group: Result<Option<group::Admission>, ReviewRuntimeError>,
         producer: &registry_casework_core::ReviewProducerPolicy,
         actor: &ActorContext,
         request: ReviewCreateRequest,
@@ -3311,7 +3328,8 @@ impl PostgresStore {
         }
         // Legacy proof selection and predecessor rules have no work ID.
         // Do not admit an initial opaque request through either contract.
-        if !snapshot.answer_roles.is_empty()
+        let group = group?;
+        if (!snapshot.answer_roles.is_empty() && group.is_none())
             || (work_id.is_some() && !supports_review_work(&snapshot))
         {
             return Err(ReviewRuntimeError::Invalid);
@@ -3414,7 +3432,9 @@ impl PostgresStore {
                     snapshot: submitted,
                 },
             ) => {
-                let display = if snapshot.required_answers.is_empty() {
+                let display = if let Some(admission) = &group {
+                    &admission.sealed.snapshot.display
+                } else if snapshot.required_answers.is_empty() {
                     submitted
                 } else {
                     &evidence
@@ -3725,7 +3745,21 @@ impl PostgresStore {
                 .await?;
         }
 
-        let answers_until = if let Some(proof) = &evidence {
+        let answers_until = if let Some(admission) = &group {
+            Some(
+                admission
+                    .reserve(
+                        &transaction,
+                        producer,
+                        &request,
+                        initiator
+                            .as_ref()
+                            .ok_or(ReviewRuntimeError::InitiatorRequired)?,
+                        &digest,
+                    )
+                    .await?,
+            )
+        } else if let Some(proof) = &evidence {
             let check = required_answers::Evidence {
                 policy: &policy,
                 producer,
@@ -3752,6 +3786,9 @@ impl PostgresStore {
         let expires_at =
             expires_after_seconds.map(|seconds| now + TimeDelta::seconds(i64::from(seconds)));
         let first_submitted_at = first_submission(request.first_submitted_at, now);
+        if group.is_some() && first_submitted_at != request.first_submitted_at {
+            return Err(ReviewRuntimeError::Invalid);
+        }
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
             registry_casework_core::ReviewContext::Submitted { snapshot } => {
@@ -3783,10 +3820,10 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round,expires_at,work_id)
+                    work_procedure,work_step,work_round,expires_at,work_id,group_binding)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30,$31,$32)",
+                        $28,$29,$30,$31,$32,$33)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3820,6 +3857,7 @@ impl PostgresStore {
                     &work_round,
                     &expires_at,
                     &work_id.unwrap_or(Uuid::nil()),
+                    &group.as_ref().map(|g| g.sealed.binding.as_str()),
                 ],
             )
             .await?;
@@ -5626,12 +5664,14 @@ impl PostgresStore {
         Ok(task)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn decide_review_task(
         &self,
         actor: &ActorContext,
         task_id: Uuid,
         decision_kind: DecisionKind,
         file: files::NamedFile,
+        group: Result<Option<ContentDigest>, ReviewRuntimeError>,
         expected_revision: i64,
         idempotency_key: &str,
     ) -> Result<ReviewTransition, ReviewRuntimeError> {
@@ -5796,7 +5836,15 @@ impl PostgresStore {
             file,
         )
         .await?;
-        let validity = if matches!(
+        let validity = if record.group.is_some()
+            && matches!(
+                decision.decision,
+                DecisionKind::Answer { .. }
+                    | DecisionKind::Approve { .. }
+                    | DecisionKind::ApproveForm { .. }
+            ) {
+            group::before_signature(&transaction, configuration.project, &record, group).await
+        } else if matches!(
             decision.decision,
             DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. }
         ) && !policy.required_answers.is_empty()
@@ -6816,7 +6864,7 @@ fn request_query(predicate: &str) -> String {
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
                 result_erased_at,producer_issuer,producer_subject,title,source_namespace,
-                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round
+                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round,group_binding
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6845,10 +6893,23 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
     // Split protected correlation once at the storage boundary, even when a
     // future policy format can only be listed, inspected and cancelled.
     let mut answer_references = required_answers::References::new();
+    let mut group = None;
+    let group_binding: Option<String> = row.get("group_binding");
     let context = if context_erased {
         None
     } else {
         match context_strategy.as_str() {
+            "submitted" if group_binding.is_some() => {
+                let proof = group::Stored::read(
+                    &context_value,
+                    group_binding
+                        .as_deref()
+                        .ok_or(ReviewRuntimeError::Corrupt)?,
+                )?;
+                let snapshot = proof.snapshot.display.clone();
+                group = Some(proof);
+                Some(ReviewContext::Submitted { snapshot })
+            }
             "submitted" if policy.document.requires_answers() => {
                 let proof = required_answers::submitted(&context_value)
                     .map_err(|_invalid_stored_answers| ReviewRuntimeError::Corrupt)?;
@@ -6908,6 +6969,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
         },
         result_constraints: row.get(17),
         answer_references,
+        group,
         context,
     })
 }

@@ -809,8 +809,8 @@ impl CaseworkClient {
         .await
     }
 
-    /// Verify that this service binds the policy to authoritative membership
-    /// and final findings as well as work IDs, close and elapsed deadlines.
+    /// Require the owner to verify group membership and earlier answer
+    /// evidence on this policy. The caller must also check its reviewed pin.
     pub async fn group_review_policy(
         &self,
         auth: CaseworkAuth<'_>,
@@ -820,10 +820,10 @@ impl CaseworkClient {
             auth,
             policy_id,
             &[
+                (crate::REVIEW_GROUP_HEADER, crate::REVIEW_GROUP_CONTRACT),
                 (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
                 (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
                 (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
-                (crate::REVIEW_GROUP_HEADER, crate::REVIEW_GROUP_CONTRACT),
             ],
         )
         .await
@@ -3073,8 +3073,20 @@ impl ReviewTaskTransition {
 /// closure, and only its submitted snapshot can still be shown.
 fn review_task_context_matches_policy(value: &ReviewTaskContext) -> bool {
     let Some(policy) = &value.policy_closure else {
-        return matches!(value.context, ReviewTaskContextData::Submitted { .. });
+        return value.findings.is_empty()
+            && matches!(value.context, ReviewTaskContextData::Submitted { .. });
     };
+    if !value.findings.is_empty()
+        && (value.findings.len() != policy.answer_roles.len()
+            || !policy.answer_roles.iter().all(|(name, role)| {
+                value
+                    .findings
+                    .get(name)
+                    .is_some_and(|entries| role.validates_findings(entries))
+            }))
+    {
+        return false;
+    }
     match (&value.context, &policy.context) {
         (ReviewTaskContextData::Submitted { snapshot }, ReviewContextPolicy::Submitted) => {
             policy.validate_display(snapshot).is_ok()

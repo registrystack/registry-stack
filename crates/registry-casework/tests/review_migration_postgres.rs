@@ -350,7 +350,7 @@ async fn plan_against_an_empty_database_writes_nothing() {
     assert_eq!(plan.schema_version, None);
     assert_eq!(
         plan.pending_schema_versions,
-        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214]
+        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215]
     );
     assert!(plan.changes_pending, "{:?}", plan.refusals);
     assert!(!plan.applies_unattended);
@@ -508,7 +508,7 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
     assert_eq!(
         applied.schema_versions_applied,
-        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214]
+        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215]
     );
     fixture
         .apply(&candidate(&project, &second, &[]))
@@ -2696,4 +2696,62 @@ async fn private_network_plaintext_connection_requires_a_development_witness() {
         PostgresStore::connect_runtime(&config, &secrets(), development.development.as_ref())
             .expect("development permits the private-network transport");
     assert_eq!(store.current_user().await.unwrap(), fixture.runtime_user);
+}
+
+#[tokio::test]
+async fn group_storage_rejects_duplicate_passes_predecessors_and_decisions() {
+    let fixture = Fixture::single("group_ledger").await;
+    fixture.migration.migrate().await.unwrap();
+    let db = &fixture.client;
+    let insert = "INSERT INTO casework_review_group_work(group_digest,binding_digest,slot_digest,
+        pass_number,submission_digest,predecessor_digest,decision) VALUES ($1,$2,$3,$4,$5,$6,$7)";
+    let group = digest('a');
+    let binding = digest('b');
+    for (slot, pass, proof, previous, decision, ok) in [
+        ('c', 1, 'd', None, false, true),
+        ('c', 1, 'e', None, false, false),
+        ('c', 2, 'e', Some('d'), false, true),
+        ('c', 3, 'f', Some('d'), false, false),
+        ('c', 3, 'f', Some('1'), false, false),
+        ('c', 3, 'f', None, false, false),
+        ('c', 3, 'f', Some('e'), false, true),
+        ('1', 1, '2', None, true, true),
+        ('3', 1, '4', None, true, false),
+    ] {
+        let result = db
+            .execute(
+                insert,
+                &[
+                    &group,
+                    &binding,
+                    &digest(slot),
+                    &pass,
+                    &digest(proof),
+                    &previous.map(digest),
+                    &decision,
+                ],
+            )
+            .await;
+        assert_eq!(
+            result.is_ok(),
+            ok,
+            "slot {slot}, pass {pass}, proof {proof}"
+        );
+    }
+    let row = db
+        .query_one(
+            "SELECT count(*),count(predecessor_digest),count(*) FILTER(WHERE decision)
+                          FROM casework_review_group_work",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, i64>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, i64>(2)
+        ),
+        (4, 2, 1)
+    );
 }

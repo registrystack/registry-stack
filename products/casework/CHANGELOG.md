@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A submitted approval can use `answerRoles` with exact answer policy pins,
+  relationship membership and bounded revisits. Apply migration 0215 and
+  configure the independent `groupSources` reader before using the capability.
+  Existing closures keep their original format and digest.
+
 - The new work submission route accepts independent first rounds on the
   same case and policy. Apply migration 0214 and allow time to rebuild the
   subject and reservation indexes. Work IDs and their original creation

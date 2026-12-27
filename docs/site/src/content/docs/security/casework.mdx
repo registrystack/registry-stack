@@ -93,6 +93,15 @@ reason. Check delivery separately even if the command succeeds.
   The submission digest covers the display and the protected references. Reviewers see only the declared display.
   Casework checks each distinct answer against the producer, initiator, subject revision, first filing time and displayed values on admission and before each approval.
   Keep the answers available through the decision. A superseded or unavailable answer blocks approval (`CASEWORK-SEC-62`, `CASEWORK-SEC-65`).
+- **Grouped findings** require an independent BReg reader for each decision policy (`CASEWORK-SEC-68`).
+  Give that profile access to every active member of the intended relationship and only the fields needed to check the filing.
+  A filtered grant could omit a member while returning a complete page. Pin the registry revision and review the grant with the register operator.
+  Casework checks the filing, initiator, original submission time and exact member versions on admission and before each signature.
+  A revisit consumes the latest eligible answer once and counts toward the policy limit.
+  Only the holder receives the selected final findings. Raw answer proofs stay out of task displays and grants.
+  Keep final answers available until signing. The register must recheck membership at commit because membership can change after the last signature.
+  Casework retains digests and pass numbers after erasure so delayed requests cannot reopen a slot or issue a second successor.
+  {/* Evidence: crates/registry-casework/src/review/group.rs, before_signature, reserve, reviewer_findings. */}
 - **Follow-up questions** let the current holder request a supplement while the review remains open (`CASEWORK-SEC-64`).
   With `x-registry-office`, pin the question to its stage and bind the direct initiator through `initiatorProfile`.
   Casework checks the original and current authority. The initiator can decline only an optional question.

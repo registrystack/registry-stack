@@ -131,8 +131,8 @@ read the exact result by request ID. A 410 reports lost evidence.
 ### Ask for independent reviews of the same filing
 
 Use `CaseworkClient::work_review_policy` to check the pinned policy and its
-`Registry-Review-Work: registry.review.work.v1` capability. A policy that
-requires earlier answers or formal corrections cannot accept this contract.
+`Registry-Review-Work: registry.review.work.v1` capability. A policy with
+legacy `requiredAnswers` or formal corrections cannot accept this contract.
 
 Create a `ReviewWorkSubmission` for each request. Keep the official filing
 in the subject and supply the actual procedure and step with round 1. Choose
@@ -150,6 +150,51 @@ redelivery. Use `close_review_work` with the original producer and inputs to
 withdraw. The same key and work ID stay reserved after erasure, so do not
 put personal data in either one. Apply migration 0214 and upgrade every
 replica before submitting independent work.
+
+### Decide from a complete set of findings
+
+An approval can depend on a single finding and a finding for every member
+of a relationship. Apply migration 0215 and restart all replicas. Use
+`CaseworkClient::group_review_policy` to check for
+`Registry-Review-Group` with value `registry.review.group.v1` on each
+authenticated policy response.
+
+1. Add `answerRoles` to a submitted approval. Give each role a pinned
+   `policy` with the exact `id`, `version` and `digest` from
+   `caseworkctl check`, a distinct `procedure` and `step`, and the set of
+   final `outcomes`. Exclude the initiator at every stage. Use
+   `cardinality: one` for one answer. For `cardinality: each`, set
+   `relationship` to the BReg read path ID and `maximumItems` to the
+   maximum number of active members, from 1 to 64.
+2. Map required answer display fields to approval display fields in
+   `question`. Casework checks those values for equality. In `result`, map
+   only the required fields a decision holder may see under the role's
+   `findings`. Keep that name out of the submitted display. The owner
+   supplies the outcome and member key and version separately for each item.
+3. In the runtime file, configure `groupSources` under the approval policy ID.
+   Set `baseUrl`, `tokenRef`, `profile`, `source`, `registryRevision` and
+   `recordType` for the register. Pin the approval's `procedure` and `step`.
+   Use the same `subjectFields`, `issuerField`, `claimField`, `subjectField`
+   and `firstSubmittedAt` as the trusted filing. Give the profile complete
+   access to the intended membership through each read path, with one
+   non-sensitive readable scalar on its target. Casework uses the record
+   IDs and revisions. It refuses an empty, unordered or paginated answer.
+4. Send a `ReviewGroupSnapshot` as the work request's submitted snapshot.
+   Include `display`, the pinned `decisionPolicy` and `work`. For an
+   `answer`, name the role and supply an `item` with its exact `key` and
+   `version` for an each role. For a `decision`, supply `answers` by role.
+   Include the relationship for each role that has one and the exact
+   `entries` in ascending member key order. Each entry holds the same
+   item and the final `proof` containing the work ID, round, request ID,
+   result ID and submission digest.
+
+A role can also allow a `revisit`. Set its `outcome` separately from the
+final outcomes and set `maximumPasses` from 2 to 64, including the first
+pass. Only the latest eligible result can authorize one successor. Put
+that exact proof in `previous` and use a fresh work ID and creation key
+with round 1. Recover a lost reply using the original submission. An
+unavailable answer or changed membership blocks approval. The register
+must recheck the membership at commit because it can change after signing.
 
 ### Stop a submission whose acceptance may be lost
 

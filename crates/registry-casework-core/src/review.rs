@@ -2119,6 +2119,9 @@ impl SignedReviewForm {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewTaskContext {
+    /// Owner-checked findings by role, only for the current decision holder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub findings: BTreeMap<String, Vec<ReviewFinding>>,
     /// Only the active task holder in this stage receives the exact form
     /// already signed. Neither the prior reviewer's identity nor private
     /// notes are part of this value.

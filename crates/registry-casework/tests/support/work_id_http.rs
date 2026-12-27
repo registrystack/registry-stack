@@ -140,6 +140,11 @@ async fn verified_work_admission_lookup_and_close_bind_each_original_id_and_dead
             .unwrap()
             .value
     );
+    // A work ID alone does not certify owner-checked group evidence.
+    assert!(matches!(
+        client.group_review_policy(auth(), "street_event").await,
+        Err(CaseworkClientError::Protocol { status: 200, .. })
+    ));
     for (key, interval) in [("untimed", None), ("timed", Some(3600))] {
         let work = independent_work(&idp, interval);
         let digest = work_submission_digest("registry", "events", &work).unwrap();
@@ -349,9 +354,11 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
         .unwrap()
         .get::<_, Uuid>(0);
     // Rebuild the 0212 shape in this test's schema, preserving a live v1
-    // request, then apply both pending migrations as one upgrade.
+    // request, then apply every pending migration as one upgrade.
     db.batch_execute(concat!(
         "BEGIN;
+         DROP TABLE casework_review_group_work;
+         ALTER TABLE casework_review_requests DROP COLUMN group_binding;
          DROP TABLE casework_review_submission_closures;
          DROP TABLE casework_review_work_keys;
          DROP INDEX casework_review_create_receipt_key;
@@ -365,6 +372,7 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
              policy_id,work_procedure,work_step,work_round);",
         include_str!("../../migrations/0213_review_submission_closures.sql"),
         include_str!("../../migrations/0214_review_work_ids.sql"),
+        include_str!("../../migrations/0215_review_groups.sql"),
         "COMMIT;"
     ))
     .await

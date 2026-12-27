@@ -1024,7 +1024,14 @@ async fn review_policy_description(
         REVIEW_CLOSE_HEADER,
         HeaderValue::from_static(REVIEW_CLOSE_CONTRACT),
     );
-    if crate::review::supports_review_work(&policy) {
+    let grouped = crate::review::group::supports(&state.service, &policy);
+    if grouped {
+        headers.insert(
+            REVIEW_GROUP_HEADER,
+            HeaderValue::from_static(REVIEW_GROUP_CONTRACT),
+        );
+    }
+    if crate::review::supports_review_work(&policy) && (policy.answer_roles.is_empty() || grouped) {
         headers.insert(
             REVIEW_WORK_HEADER,
             HeaderValue::from_static(REVIEW_WORK_CONTRACT),

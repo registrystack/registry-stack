@@ -118,7 +118,9 @@ impl ReviewAnswerRole {
             )
             && self.result.keys().all(|name| {
                 policy.result_schema.as_ref().is_some_and(|schema| {
-                    schema["properties"].get(name.as_str()).is_some()
+                    schema["properties"]
+                        .get(name.as_str())
+                        .is_some_and(|field| first_file_marker(field).is_none())
                         && schema["required"]
                             .as_array()
                             .is_some_and(|items| items.iter().any(|value| value == name.as_str()))
@@ -203,5 +205,45 @@ impl ReviewPolicy {
                 );
             }
         }
+    }
+}
+
+/// A signer can see the reviewed outcome and selected result values. The
+/// underlying work, producer receipts and private reasons are never disclosed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewFinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<registry_review_protocol::ReviewMember>,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub result: BTreeMap<String, Value>,
+}
+
+impl ReviewAnswerRole {
+    pub fn validates_findings(&self, entries: &[ReviewFinding]) -> bool {
+        let each = self.cardinality == ReviewCardinality::Each;
+        let mut previous = None;
+        !entries.is_empty()
+            && entries.len() <= self.maximum_items.map_or(1, |n| n.get() as usize)
+            && entries.iter().all(|finding| {
+                let bound = finding.item.is_some() == each
+                    && finding.item.is_none_or(|item| {
+                        let ordered = previous.is_none_or(|key| key < item.key);
+                        previous = Some(item.key);
+                        ordered
+                            && !item.key.is_nil()
+                            && (1..=registry_review_protocol::MAXIMUM_PORTABLE_JSON_INTEGER)
+                                .contains(&item.version)
+                    });
+                bound
+                    && self.accepts(&finding.outcome)
+                    && self.result.len() == finding.result.len()
+                    && self
+                        .result
+                        .values()
+                        .all(|target| finding.result.contains_key(target.as_str()))
+            })
     }
 }

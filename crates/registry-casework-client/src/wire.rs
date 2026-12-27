@@ -1344,6 +1344,8 @@ enum ReviewTaskContextDataWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewTaskContextWire {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    findings: BTreeMap<String, Vec<registry_casework_core::ReviewFinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_form: Option<registry_casework_core::SignedReviewForm>,
     task_id: uuid::Uuid,
