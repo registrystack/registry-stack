@@ -254,7 +254,7 @@ fn both_administrator_flags_are_refused() {
         ),
         (
             vec!["provision", "--runtime-config", &runtime],
-            "missing required argument --admin-url-file, --admin-url-env",
+            "missing required argument --admin-url-file <ADMIN_URL_FILE>, --admin-url-env <ADMIN_URL_ENV>",
         ),
     ] {
         let output = ctl(&arguments);

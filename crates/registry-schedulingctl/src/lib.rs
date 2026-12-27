@@ -353,7 +353,7 @@ where
         .windows(2)
         .any(|pair| pair[0] == OsStr::new("--format") && pair[1] == OsStr::new("json"))
         || args.iter().any(|arg| arg == OsStr::new("--format=json"));
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -365,7 +365,7 @@ where
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let message = report::usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 if write_failure(
                     &usage_failure(message, USAGE_ACTION),
@@ -1678,10 +1678,12 @@ mod tests {
             None,
             Some(sentinel),
         );
+        // The option records its value only as a hash, so an unknown token on
+        // the same command line is not named.
         assert_usage_refusal(
             "unknown-flag",
             &["check", "project", &unknown],
-            "--operator-reference",
+            "unexpected argument",
             None,
             Some(sentinel),
         );

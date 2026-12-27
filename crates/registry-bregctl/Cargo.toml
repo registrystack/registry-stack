@@ -45,7 +45,7 @@ schema = [
 ]
 
 [dependencies]
-registry-cli-report.workspace = true
+registry-cli-report = { workspace = true, features = ["usage"] }
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true

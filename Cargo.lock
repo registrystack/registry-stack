@@ -6439,6 +6439,7 @@ dependencies = [
 name = "registry-cli-report"
 version = "0.63.0"
 dependencies = [
+ "clap",
  "registry-platform-config",
  "registry-platform-posture",
  "serde",

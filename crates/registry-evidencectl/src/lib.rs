@@ -551,7 +551,10 @@ fn run_entry() -> ExitCode {
                     return ExitCode::from(report::USAGE_EXIT);
                 }
             }
-            write_usage_failure(requested_format);
+            write_usage_failure(
+                &registry_cli_report::usage_message(&error, &cli_command(), &arguments),
+                requested_format,
+            );
             return ExitCode::from(report::USAGE_EXIT);
         }
     };
@@ -600,7 +603,7 @@ fn run_entry() -> ExitCode {
                         .is_some_and(|value| value.starts_with("--format="))
             });
         if supplied && !args.is_check() {
-            write_usage_failure(format);
+            write_usage_failure("--format is not supported by this oid4vci command", format);
             return ExitCode::from(report::USAGE_EXIT);
         }
     }
@@ -1172,9 +1175,9 @@ fn unsupported_json_format_failure(command: &str) -> serde_json::Value {
     )
 }
 
-/// The usage refusal. Clap's own message is not echoed because it quotes the
-/// rejected argument, which may carry an operator value.
-fn usage_failure_json() -> serde_json::Value {
+/// The usage refusal. `message` never repeats an argument the operator typed,
+/// which may carry a value.
+fn usage_failure_json(message: &str) -> serde_json::Value {
     report::failure(
         "usage",
         report::USAGE_EXIT,
@@ -1183,7 +1186,7 @@ fn usage_failure_json() -> serde_json::Value {
             "code": "evidencectl.usage",
             "artifact": "command line",
             "path": "$",
-            "message": "The Evidence command line is incomplete or contains conflicting or unsupported arguments.",
+            "message": message,
             "suggestedAction": "Run evidencectl --help or the selected command with --help, then retry using the documented arguments."
         })],
     )
@@ -1230,8 +1233,8 @@ fn command_path(matches: &ArgMatches) -> String {
     path.join(" ")
 }
 
-fn usage_failure_human() -> String {
-    let diagnostic = &usage_failure_json()["diagnostics"][0];
+fn usage_failure_human(message: &str) -> String {
+    let diagnostic = &usage_failure_json(message)["diagnostics"][0];
     format!(
         "{}[{}] {} {}: {}\n  next: {}\n",
         diagnostic["severity"].as_str().unwrap_or("error"),
@@ -1256,10 +1259,10 @@ fn unsupported_junit_failure_human(command: &str) -> String {
     )
 }
 
-fn write_usage_failure(format: OutputFormat) {
+fn write_usage_failure(message: &str, format: OutputFormat) {
     match format {
-        OutputFormat::Human => eprint!("{}", usage_failure_human()),
-        OutputFormat::Json => print_report(&usage_failure_json()),
+        OutputFormat::Human => eprint!("{}", usage_failure_human(message)),
+        OutputFormat::Json => print_report(&usage_failure_json(message)),
     }
 }
 
@@ -2586,9 +2589,10 @@ mod tests {
             .collect(),
         );
         assert_eq!(requested_output_format(&arguments), OutputFormat::Json);
-        assert!(Cli::try_parse_from(arguments).is_err());
-        let json = usage_failure_json();
-        let human = usage_failure_human();
+        let error = Cli::try_parse_from(&arguments).err().unwrap();
+        let message = registry_cli_report::usage_message(&error, &cli_command(), &arguments);
+        let json = usage_failure_json(&message);
+        let human = usage_failure_human(&message);
         assert!(!json.to_string().contains(CANARY));
         assert!(!human.contains(CANARY));
         let diagnostic = &json["diagnostics"][0];

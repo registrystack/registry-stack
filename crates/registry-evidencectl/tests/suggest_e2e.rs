@@ -2176,10 +2176,20 @@ fn stderr_of(output: &Output) -> String {
 fn assert_safe_usage_failure(output: &Output) {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        stderr_of(output),
-        "error[evidencectl.usage] command line $: The Evidence command line is incomplete or contains conflicting or unsupported arguments.\n  next: Run evidencectl --help or the selected command with --help, then retry using the documented arguments.\n"
+    let text = stderr_of(output);
+    assert!(
+        text.starts_with("error[evidencectl.usage] command line $: "),
+        "{text}"
     );
+    assert!(text.contains("\n\nUsage: evidencectl "), "{text}");
+    assert!(
+        text.ends_with("\n  next: Run evidencectl --help or the selected command with --help, then retry using the documented arguments.\n"),
+        "{text}"
+    );
+    // The refusal never repeats a value, such as a path the operator typed.
+    // new-code: allow(shared-temp-path): only the path is compared, and nothing is written there
+    let temporary = std::env::temp_dir();
+    assert!(!text.contains(temporary.to_str().unwrap()), "{text}");
 }
 
 /// `--list-pointers` prints exactly the set `--select` accepts for the

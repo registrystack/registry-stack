@@ -530,7 +530,8 @@ fn retired_mint_compatibility_option_is_not_accepted() {
         );
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains("error[evidencectl.usage]") && stderr.contains("unsupported arguments"),
+            stderr.contains("error[evidencectl.usage]")
+                && stderr.contains("unexpected argument --mint-config"),
             "retired Mint compatibility option was not refused by the parser"
         );
         assert!(

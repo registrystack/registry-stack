@@ -37,7 +37,7 @@ workspace = true
 [dependencies]
 registry-rstack-dev.workspace = true
 clap.workspace = true
-registry-cli-report.workspace = true
+registry-cli-report = { workspace = true, features = ["usage"] }
 registry-documents.workspace = true
 registry-documents-client.workspace = true
 registry-documents-core.workspace = true

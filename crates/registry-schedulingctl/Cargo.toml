@@ -20,7 +20,7 @@ workspace = true
 
 [dependencies]
 registry-rstack-dev.workspace = true
-registry-cli-report.workspace = true
+registry-cli-report = { workspace = true, features = ["usage"] }
 anyhow.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true

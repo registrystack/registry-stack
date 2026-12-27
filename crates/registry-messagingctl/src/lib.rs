@@ -811,7 +811,7 @@ where
             };
         }
         Err(error) => {
-            let message = report::usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 let outcome = Outcome::refused(USAGE_EXIT, "usage.invalid", "arguments", message);
                 return finish(&outcome, "usage", OutputFormat::Json, stdout, stderr);
@@ -3336,9 +3336,13 @@ audit:
         assert_eq!(report["status"], "usage-error");
         let (exit, _, stderr) = run(&[OsStr::new("send")]);
         assert_eq!(exit, ExitCode::from(USAGE_EXIT));
-        assert_eq!(
-            stderr,
-            format!("error: unrecognized subcommand\n  next: {USAGE_ACTION}\n")
+        assert!(
+            stderr.starts_with("error: unrecognized subcommand\n\nUsage: messagingctl "),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with(&format!("\n  next: {USAGE_ACTION}\n")),
+            "{stderr}"
         );
     }
 

@@ -21,6 +21,13 @@
 - An ingestion job reports an SFTP server that stops answering as
   `adapter.job.read-timeout`. Before, it often gave up as much as one second
   early and reported a different code, such as `adapter.job.sftp-malformed`.
+- Usage errors of `adapterctl` are consistent with those of the other operator
+  CLIs. They name the declared argument that is wrong with its value name,
+  list the accepted values or the range where these are declared, show the
+  usage except when only a value was refused, and point to `--help`. They do
+  not repeat what was typed as a value. An extra positional argument is now
+  reported as `unexpected argument`, before as `unexpected positional
+  argument`.
 
 ## 0.62.0
 

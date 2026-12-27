@@ -56,6 +56,12 @@
 
   Do not restore an older status database instead: it can show a revoked
   credential as valid.
+- Usage errors of `evidencectl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value. Before, every mistake gave the same
+  sentence.
 
 ## 0.61.0
 
