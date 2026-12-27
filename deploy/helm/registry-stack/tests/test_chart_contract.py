@@ -4509,8 +4509,11 @@ class OperatorCommandTest(OperatorValues):
         if command == "template":
             return run(args, input=data)
         if command == "upgrade":
-            self.assertEqual(args[6:10], ["--install", RELEASE, str(CHART), "-f"])
-            rendered = run([HELM, "template", RELEASE, str(CHART), "--namespace", NAMESPACE, "-f", "-"], input=data)
+            # stop applies the chart it was given; install applies its own copy.
+            chart = args[8]
+            self.assertEqual(args[6:10], ["--install", RELEASE, chart, "-f"])
+            self.assertEqual(chart == str(CHART), self.action == "stop")
+            rendered = run([HELM, "template", RELEASE, chart, "--namespace", NAMESPACE, "-f", "-"], input=data)
             if rendered.returncode == 0:
                 self.release = json.loads(data)
                 self.applied.append(tuple(
@@ -4627,6 +4630,7 @@ class OperatorCommandTest(OperatorValues):
                 raise self.operator.CommandFailed(f"{label} failed: {result.stderr.strip()}", result.stderr)
             return result.stdout
 
+        self.action = command[0]
         argv = [
             "stack_operator.py", "--kube-context", "contract", "--namespace", NAMESPACE, "--release", RELEASE,
             "--database-id", self.DATABASE_ID, "--values", str(self.args.values), "--chart", str(CHART),

@@ -1761,20 +1761,22 @@ class Installation:
 
     def apply(self):
         self.require_no_ordinary_coordinator(self.target)
-        if self.args.action == "upgrade":
-            # Use the same chart bytes for the plan, activation and Helm apply.
-            with tempfile.TemporaryDirectory(prefix="registry-stack-chart-") as directory:
-                if self.chart.is_dir():
-                    staged = Path(directory) / "chart"
-                    shutil.copytree(self.chart, staged)
-                else:
-                    staged = Path(directory) / "chart.tgz"
-                    shutil.copyfile(self.chart, staged)
-                self.chart = staged
-                try:
-                    return self.upgrade()
-                finally:
-                    self.chart = self.args.chart
+        # Use the same chart bytes for the plan, activation and Helm apply.
+        with tempfile.TemporaryDirectory(prefix="registry-stack-chart-") as directory:
+            source = self.chart
+            if source.is_dir():
+                staged = Path(directory) / "chart"
+                shutil.copytree(source, staged)
+            else:
+                staged = Path(directory) / "chart.tgz"
+                shutil.copyfile(source, staged)
+            self.chart = staged
+            try:
+                return self.upgrade() if self.args.action == "upgrade" else self.install()
+            finally:
+                self.chart = source
+
+    def install(self):
         self.require_no_upgrade_record()
         self.check_serving_render()
         existing = self.releases()

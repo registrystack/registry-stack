@@ -123,6 +123,9 @@
   that waited in the backup are settled. Messaging sends the ones that still
   wait. Set `messaging.serve: false`, adopt the copy, mark the messages with
   `messagingctl messages park-restored` and settle them. Then turn Messaging on.
+- `install` of the Stack Kubernetes operator reads the chart once, as `upgrade`
+  does. A chart that somebody edits while the command runs no longer changes a
+  later step of the same command.
 
 ## 0.62.0
 

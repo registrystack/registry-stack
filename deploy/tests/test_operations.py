@@ -264,9 +264,12 @@ class InstallReferenceTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         values = Path(temporary.name) / "values.json"
         values.write_text(json.dumps(self.target))
+        chart = Path(temporary.name) / "chart"
+        chart.mkdir()
+        (chart / "Chart.yaml").write_text("reviewed chart")
         args = SimpleNamespace(
             namespace="pilot", release="directory", database_id="registry-test-db",
-            kube_context="test-only", kubectl_bin="kubectl", helm_bin="helm", chart=Path("chart"),
+            kube_context="test-only", kubectl_bin="kubectl", helm_bin="helm", chart=chart,
             values=values, timeout=5, action="install", operator_reference=reference,
         )
         installation = Installation(args)
@@ -300,6 +303,28 @@ class InstallReferenceTest(unittest.TestCase):
         installation.stop.assert_not_called()
         installation.apply_release.assert_called_once_with(serve=True)
         self.assertNotIn("apply-initial", [call.args[0] for call in installation.job.call_args_list])
+
+    def test_every_step_uses_the_chart_bytes_read_at_the_start(self):
+        installation = self.installation(None, None, reference="CHANGE-42")
+        source = installation.args.chart
+        installation.verify_ready = Mock(return_value=self.status)
+        job = installation.job.side_effect
+        used = []
+
+        def edit_source_between_steps(kind, digest, overrides=None):
+            used.append((kind, (installation.chart / "Chart.yaml").read_text()))
+            (source / "Chart.yaml").write_text(f"edited after {kind}")
+            return job(kind, digest, overrides)
+
+        installation.job.side_effect = edit_source_between_steps
+        installation.apply_release.side_effect = lambda serve: used.append(
+            ("serve" if serve else "stopped", (installation.chart / "Chart.yaml").read_text())
+        )
+        installation.apply()
+        self.assertEqual(used, [
+            (step, "reviewed chart") for step in ("plan", "stopped", "apply-initial", "serve")
+        ])
+        self.assertEqual(installation.chart, source)
 
     def test_ordinary_install_accepts_enabled_coordinator_held_stopped(self):
         coordinator = {"enabled": True, "serve": False}
@@ -343,7 +368,6 @@ class InstallReferenceTest(unittest.TestCase):
                 installation.args.bundle_review = installation.args.values.parent
                 installation.args.bundle_manifest_sha256 = "7" * 64
                 installation.chart = installation.args.bundle_review / "chart"
-                installation.chart.mkdir()
                 (installation.chart / "Chart.yaml").write_text('{"apiVersion": "v2", "name": "example", "version": "1.0.0"}')
                 (installation.args.bundle_review / "workloads.yaml").write_text("the reviewed workload\n")
                 installation.releases.return_value = [{"revision": "2"}]
@@ -383,7 +407,6 @@ class InstallReferenceTest(unittest.TestCase):
         installation.args.bundle_review = review
         installation.args.bundle_manifest_sha256 = "7" * 64
         chart = review / "chart"
-        chart.mkdir()
         installation.chart = chart
         (chart / "Chart.yaml").write_text('{"apiVersion": "v2", "name": "example", "version": "1.0.0"}')
         (chart / "templates").mkdir()
