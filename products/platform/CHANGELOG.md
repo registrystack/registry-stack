@@ -134,6 +134,11 @@
   member has no value or belongs to another deployment. It now accepts spaces at
   the end of a line, and a comment after a list, a quoted value or a key whose
   items follow.
+- The Helm chart sizes and places the function egress proxy on its own, with
+  `application.egressProxy.resources`, `nodeSelector`, `tolerations` and
+  `affinity`. The defaults render as before. `application.relay.resources` no
+  longer sizes the proxy: if you raised it for the proxy, set
+  `application.egressProxy.resources` too.
 
 ## 0.62.0
 

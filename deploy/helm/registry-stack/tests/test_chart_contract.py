@@ -2654,6 +2654,34 @@ class OneHostTest(ChartTest):
         self.assertEqual(proxy["image"], f"registry.example:5000/mirror/squid@{DIGEST_A}")
         self.assertEqual(proxy["imagePullPolicy"], "Always")
 
+    def test_proxy_takes_its_own_placement_and_resources(self):
+        default = {"requests": {"cpu": "25m", "memory": "32Mi"}, "limits": {"cpu": "250m", "memory": "128Mi"}}
+        proxy = named(self.docs, "Deployment", self.PROXY)
+        self.assertEqual(container(proxy, "proxy")["resources"], default)
+        self.assertFalse({"nodeSelector", "affinity", "tolerations"} & set(pod_spec(proxy)))
+
+        # A restricted node pool: a label to select, a taint to tolerate and an affinity rule.
+        pool = {
+            "nodeSelector": {"pool": "restricted"},
+            "tolerations": [{"key": "pool", "operator": "Equal", "value": "restricted", "effect": "NoSchedule"}],
+            "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                {"matchExpressions": [{"key": "zone", "operator": "In", "values": ["a"]}]}]}}},
+        }
+        resources = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}
+        docs = render_one_host(
+            ["--set-json", f"application.egressProxy.resources={json.dumps(resources)}"]
+            + [arg for key, value in pool.items()
+               for arg in ("--set-json", f"application.egressProxy.{key}={json.dumps(value)}")])
+        placed = named(docs, "Deployment", self.PROXY)
+        self.assertEqual({key: pod_spec(placed)[key] for key in pool}, pool)
+        self.assertEqual(container(placed, "proxy")["resources"], resources)
+        # Nothing else in the release changes.
+        self.assertEqual([d for d in docs if d != placed], [d for d in self.docs if d != proxy])
+
+        docs = render_one_host(["--set-json", f"application.relay.resources={json.dumps(resources)}"])
+        self.assertEqual(container(named(docs, "Deployment", self.PROXY), "proxy")["resources"], default)
+        self.assertEqual(container(named(docs, "Deployment", self.APPLICATION), "relay")["resources"], resources)
+
     def test_proxy_image_refuses_tags_and_unpinned_digests(self):
         for override in ("repository=registry.example/mirror/squid:latest", "digest=latest", "digest="):
             with self.subTest(override=override):
