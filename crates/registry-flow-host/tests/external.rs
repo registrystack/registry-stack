@@ -336,17 +336,17 @@ async fn one_real_request_per_observation() {
     pkg.bindings.insert(operation.into(), binding);
     install.operation = operation.into();
     request.operation = operation.into();
-    request.operation_key = idempotency_key(
-        b"flow-operation-v1",
-        &[
-            b"city",
-            b"supply",
-            request.run.to_string().as_bytes(),
-            b"check",
-            operation.as_bytes(),
-            b"outside",
-        ],
-    );
+    let occurrence: Occurrence =
+        serde_json::from_value(request.protected["occurrence"].clone()).unwrap();
+    request.operation_key = occurrence
+        .effect(
+            &pkg.institution,
+            &pkg.project,
+            operation,
+            "outside",
+            "business",
+        )
+        .unwrap();
     request.binding_revision = pkg.binding_revision().unwrap();
     request.call["operation"] = json!(operation);
     request.call["values"] = json!({"year":2026,"region":"a+b","confirmed":true});
