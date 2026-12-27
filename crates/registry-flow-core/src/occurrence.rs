@@ -15,6 +15,10 @@ use std::collections::BTreeSet;
 
 const QUANTUM: usize = 32;
 
+fn duration(seconds: u64) -> String {
+    format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Frame {
@@ -317,7 +321,7 @@ impl Plan {
                 key,
                 output,
                 receipt,
-            } => state.observe(self, &key, output, receipt)?,
+            } => state.observe(self, &key, output, receipt, &mut trace)?,
         }
         for _ in 0..QUANTUM {
             let Some(i) = state.ready() else { break };
@@ -376,6 +380,7 @@ impl Execution {
         edge: Option<String>,
         output: Value,
         receipt: Option<String>,
+        trace: &mut Vec<String>,
     ) -> Checked<()> {
         let occurrence = scope.occurrence(&self.run);
         let key = occurrence.key()?;
@@ -389,6 +394,11 @@ impl Execution {
                 .ok_or_else(|| invalid(name))?
                 .target
                 .clone();
+            trace.push(format!(
+                "{} follows {name} to {}.",
+                occurrence.example_path(),
+                scope.occurrence(&self.run).example_path()
+            ));
         }
         self.completed.insert(
             key,
@@ -405,7 +415,14 @@ impl Execution {
         Ok(())
     }
 
-    fn observe(&mut self, plan: &Plan, key: &str, output: Value, receipt: String) -> Checked<()> {
+    fn observe(
+        &mut self,
+        plan: &Plan,
+        key: &str,
+        output: Value,
+        receipt: String,
+        trace: &mut Vec<String>,
+    ) -> Checked<()> {
         if let Some(prior) = self.completed.get(key) {
             if prior.receipt.as_ref() != Some(&receipt) || prior.output != output {
                 self.holds
@@ -452,9 +469,14 @@ impl Execution {
             );
             step.outgoing.first().cloned()
         };
-        self.complete(p, &mut scope, edge, output, Some(receipt))?;
+        self.complete(p, &mut scope, edge, output, Some(receipt), trace)?;
         if expired {
             scope.at = p.timers[&step.id].id.clone();
+            trace.push(format!(
+                "The owner reported expiry at {}. Continue to {}.",
+                intent.occurrence.example_path(),
+                scope.occurrence(&self.run).example_path()
+            ));
         }
         if let Some(reasons) = self.holds.get_mut(key) {
             reasons.retain(|reason| {
@@ -474,6 +496,7 @@ impl Execution {
         p: &Process,
         scope: &mut Scope,
         step: &Step,
+        trace: &mut Vec<String>,
     ) -> Checked<()> {
         let error = || invalid(&step.id);
         let mut private = Index::new();
@@ -513,7 +536,7 @@ impl Execution {
         } else {
             json!(project(step, &scope.values, None)?)
         };
-        self.complete(p, scope, None, output.clone(), None)?;
+        self.complete(p, scope, None, output.clone(), None, trace)?;
         if scope.path.is_empty() {
             self.progress.end = Some(step.id.clone());
             self.progress.output = output;
@@ -547,6 +570,7 @@ impl Execution {
             call.outgoing.first().cloned(),
             output,
             None,
+            trace,
         )?;
         self.scopes.insert(index, parent);
         Ok(())
@@ -641,14 +665,18 @@ impl Execution {
         if scope.waiting.is_none() {
             self.steps = self.steps.checked_add(1).ok_or_else(error)?;
             self.progress.route.push(path.clone());
+            trace.push(format!("{path} · {:?}", step.kind));
+            if !step.inputs.is_empty() {
+                trace.push(format!("{path} maps {}.", step.mapped_fields()));
+            }
         }
         let mut edge = step.outgoing.first().cloned();
         let mut output = json!({});
-        trace.push(format!("{}  {path}  {:?}", self.logical_time, step.kind));
         match step.kind {
             Kind::Request | Kind::Event | Kind::Callable | Kind::Timer | Kind::Merge => {}
             Kind::Call => {
                 let child = &plan.processes[&step.reference];
+                trace.push(format!("{path} calls {}.", step.reference));
                 let args = json!(project(step, &scope.values, Some(&child.input))?);
                 let mut frames = scope.path.clone();
                 frames.push(Frame::Call {
@@ -670,12 +698,13 @@ impl Execution {
                 return Ok(true);
             }
             Kind::End => {
-                self.returned(plan, p, scope, step)?;
+                self.returned(plan, p, scope, step, trace)?;
                 return Ok(false);
             }
             Kind::Wait => {
                 if scope.waiting.is_none() {
-                    let due = match step.wait.as_ref().ok_or_else(error)? {
+                    let wait = step.wait.as_ref().ok_or_else(error)?;
+                    let due = match wait {
                         Wait::Delay(seconds) => self.logical_time.checked_add(
                             i64::try_from(*seconds)
                                 .ok()
@@ -692,18 +721,22 @@ impl Execution {
                     .ok_or_else(error)?;
                     if due > self.logical_time {
                         scope.waiting = Some(Waiting::Due(due));
-                        trace.push(format!("Waiting at {path} until {due} ms UTC"));
+                        // Absolute logical time can reveal the value of a
+                        // private field here and in every later transition.
+                        let when = match wait {
+                            Wait::Delay(seconds) => format!("for {}", duration(*seconds)),
+                            Wait::Instant(_) => "until the configured instant".to_owned(),
+                            Wait::Field(field) => format!("until the time in {field}"),
+                        };
+                        trace.push(format!("Waiting at {path} {when}."));
                         return Ok(true);
                     }
                 }
+                trace.push(format!("The wait at {path} is complete."));
             }
             Kind::Service | Kind::User => {
                 let intent = self.send(plan, p, scope, step)?;
-                trace.push(format!(
-                    "{} maps {} and awaits {path}",
-                    step.reference,
-                    step.inputs.keys().cloned().collect::<Vec<_>>().join(", ")
-                ));
+                trace.push(format!("Waiting at {path} for {}.", step.reference));
                 intents.push(intent);
                 return Ok(true);
             }
@@ -746,7 +779,10 @@ impl Execution {
                 let rule = decision.evaluate(&inputs)?;
                 output[&decision.output] = json!(rule.result);
                 self.progress.rule.insert(path.clone(), rule.id.clone());
-                trace.push(format!("{path} matched rule {}", rule.id));
+                trace.push(format!(
+                    "{path} matched rule {} in {}.",
+                    rule.id, step.reference
+                ));
             }
         }
         if edge.is_none() {
@@ -759,7 +795,7 @@ impl Execution {
                 .values
                 .insert(format!("{path}.{k}"), v.clone());
         }
-        self.complete(p, scope, edge, output, None)?;
+        self.complete(p, scope, edge, output, None, trace)?;
         Ok(true)
     }
 }
@@ -772,14 +808,40 @@ impl FlowExample {
         trace: &mut Vec<String>,
     ) -> Checked<Progress> {
         trace.push("Synthetic example. No requests are sent.".into());
-        let mut state = plan.begin("example", &self.process, &self.input, timeline.start)?;
+        let mut state = plan
+            .begin("example", &self.process, &self.input, timeline.start)
+            .map_err(|mut d| {
+                d.finding.path = match d.field.split_once('.') {
+                    Some((_, name)) => format!("/input/{name}"),
+                    None => "/input".into(),
+                };
+                d
+            })?;
         let mut due;
         let mut now = timeline.start;
         let mut stimulus = Stimulus::Wake;
         let mut events = timeline.events.iter().enumerate();
         let mut through = None;
+        let mut reply: Option<(usize, &str, &str)> = None;
         loop {
-            let change = plan.decide(&state, now, stimulus)?;
+            let answered = reply.take();
+            let change = plan.decide(&state, now, stimulus).map_err(|mut d| {
+                if let Some((i, path, operation)) = answered
+                    .filter(|(_, step, _)| step.rsplit('/').next() == Some(d.object_id.as_str()))
+                {
+                    d.finding.path = format!("/events/{i}/response");
+                    if let Some((_, name)) = d.field.split_once('.') {
+                        d.finding.path.push_str(&format!("/{name}"));
+                        d.field = format!("{path}.{name}");
+                    } else {
+                        d.field = path.into();
+                    }
+                    d.object_id = path.into();
+                    d.finding.message =
+                        format!("Invalid response for {operation} at {path}. {}", d.message);
+                }
+                d
+            })?;
             trace.extend(change.trace);
             state = change.state;
             due = change.due;
@@ -795,26 +857,52 @@ impl FlowExample {
                 }
                 now = target;
             }
-            let pending = || {
-                state
-                    .scopes
-                    .iter()
-                    .filter(|s| matches!(s.waiting, Some(Waiting::Owner(_) | Waiting::Due(_))))
-                    .map(|s| s.occurrence(&state.run).example_path())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
             let mismatch = |i: usize| {
-                let names = pending();
-                let message = if state.stopping {
-                    "The run reached its deadline.".into()
-                } else if names.is_empty() {
-                    "No more events are expected.".into()
+                let mut pending = Vec::new();
+                for s in &state.scopes {
+                    let path = s.occurrence(&state.run).example_path();
+                    let step = &plan.processes[&s.process].steps[&s.at];
+                    match &s.waiting {
+                        Some(Waiting::Owner(_)) => {
+                            pending.push(format!("a response for {} at {path}", step.reference))
+                        }
+                        Some(Waiting::Due(_)) => pending.push(match step.wait.as_ref() {
+                            Some(Wait::Delay(t)) => format!("the {t}-second wait at {path}"),
+                            Some(Wait::Field(f)) => format!("the time in {f} at {path}"),
+                            _ => format!("the configured instant at {path}"),
+                        }),
+                        _ => {}
+                    }
+                }
+                let (message, action) = if state.stopping {
+                    (
+                        "The run reached its deadline.".into(),
+                        "Review the example timing against the service deadline.",
+                    )
+                } else if pending.is_empty() {
+                    (
+                        "No more events are expected.".into(),
+                        "Remove events after the simulated end.",
+                    )
                 } else {
-                    format!("Expected an observation or elapsed wait at {names}.")
+                    (format!("Still waiting for {}.", pending.join(" or ")),
+                        "Supply one response for a listed task or advance the clock by enough seconds for the wait.")
                 };
-                problem("example.order",&format!("events.{i}"),&message,
-                    "Use one response for a listed pending task. For a timer advance the clock to its due instant.")
+                // A missing event cannot itself have a source span. Show the
+                // last authored clock change, or the event list if empty.
+                let field = match timeline.events.get(i) {
+                    Some(e) if e.advance_seconds.is_some() => format!("events.{i}.advanceSeconds"),
+                    Some(_) => format!("events.{i}.step"),
+                    None if timeline
+                        .events
+                        .last()
+                        .is_some_and(|e| e.advance_seconds.is_some()) =>
+                    {
+                        format!("events.{}.advanceSeconds", i - 1)
+                    }
+                    None => "events".to_owned(),
+                };
+                problem("example.order", &field, &message, action)
             };
             let Some((i, event)) = events.next() else {
                 if state.progress.end.is_none() {
@@ -826,6 +914,11 @@ impl FlowExample {
                 return Err(mismatch(i));
             }
             if let Some(seconds) = event.advance_seconds {
+                trace.push(format!(
+                    "Event {} advances the example clock by {}.",
+                    i + 1,
+                    duration(seconds.get().into())
+                ));
                 let target = now
                     .checked_add(i64::from(seconds.get()) * 1000)
                     .ok_or_else(|| mismatch(i))?;
@@ -837,13 +930,21 @@ impl FlowExample {
                     .pending
                     .iter()
                     .filter(|(_, job)| job.occurrence.example_path() == step);
-                let Some((key, _)) = candidates.next() else {
+                let Some((key, intent)) = candidates.next() else {
                     return Err(mismatch(i));
                 };
                 if candidates.next().is_some() {
                     return Err(mismatch(i));
                 }
                 let response = event.response.clone().ok_or_else(|| mismatch(i))?;
+                let operation = plan.processes[&intent.process].steps[&intent.occurrence.step]
+                    .reference
+                    .as_str();
+                reply = Some((i, step, operation));
+                trace.push(format!(
+                    "Event {} supplies a response for {operation} at {step}.",
+                    i + 1
+                ));
                 for field in self.expect.values.keys() {
                     if let Some(value) = field
                         .split_once('.')
