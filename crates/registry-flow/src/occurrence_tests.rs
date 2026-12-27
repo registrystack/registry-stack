@@ -580,7 +580,9 @@ async fn reconciliation_is_separate_from_dispatch_and_closure() {
     assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
     assert!(matches!(step(&flow, run, 6, false).await, Turn::Finalize));
     assert!(matches!(step(&flow, run, 7, true).await, Turn::Done(_)));
-    assert_eq!(flow.status(&caller, run).await.unwrap().state, "withdrawn");
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "cancelled");
+    assert_eq!(status.outcome.as_deref(), Some("withdrawn"));
     let calls = owner.calls.lock().unwrap();
     assert_eq!(
         calls.iter().map(|(_, m)| *m).collect::<Vec<_>>(),

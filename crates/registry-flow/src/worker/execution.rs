@@ -476,6 +476,30 @@ impl Flow {
         {
             return block(tx, ticket, "binding-invalid").await;
         }
+        let reconciliation = if matches!(binding.kind, Kind::Review | Kind::Answer) {
+            // A waiting task is already accepted. Its next poll is a separate
+            // owner obligation with a reviewed interval, not a send retry.
+            let compiled = plan.execution().ok_or(Error::Incompatible)?;
+            let procedure = request.protected["procedure"]
+                .as_str()
+                .ok_or(Error::Incompatible)?;
+            let local = request.protected["step"]
+                .as_str()
+                .ok_or(Error::Incompatible)?;
+            let step = compiled
+                .processes
+                .get(procedure)
+                .and_then(|p| p.steps.get(local))
+                .filter(|s| s.reference == request.operation && request.call["step"] == s.id)
+                .ok_or(Error::Incompatible)?;
+            let seconds = compiled
+                .operation(step)
+                .and_then(|o| o.recovery.reconciliation_interval_seconds)
+                .ok_or(Error::Incompatible)?;
+            i64::from(seconds.get())
+        } else {
+            binding.retry_delay_seconds
+        };
         let epoch: i64 = effect.get("lease_epoch");
         let attempts: i16 = effect.get("attempts");
         let first = attempts == 0;
@@ -605,7 +629,8 @@ impl Flow {
             storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(ticket, attempt, observation).await
+        self.record_v2(ticket, attempt, observation, reconciliation)
+            .await
     }
 
     async fn record_v2(
@@ -613,6 +638,7 @@ impl Flow {
         ticket: Ticket,
         a: Attempt,
         observation: Observation,
+        reconciliation: i64,
     ) -> Result<Turn> {
         let run = ticket.run;
         let key = &a.request.step;
@@ -675,7 +701,11 @@ impl Flow {
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
         let mut acceptance = a.acceptance;
-        let mut delay = a.binding.retry_delay_seconds;
+        let mut delay = if acceptance.is_some() || a.mode == Mode::Close {
+            reconciliation
+        } else {
+            a.binding.retry_delay_seconds
+        };
         let mut reason = None;
         let mut terminal = None;
         match observation {
