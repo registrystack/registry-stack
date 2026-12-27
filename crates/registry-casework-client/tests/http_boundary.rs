@@ -301,7 +301,7 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
             "/v1/review-policies/returned-kind",
             get(review_policy_fixture_response),
         )
-        .with_state(serde_json::to_value(snapshot).expect("snapshot JSON"));
+        .with_state(serde_json::to_value(&snapshot).expect("snapshot JSON"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fixture");
@@ -354,6 +354,56 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
         })
     ));
     server.abort();
+    // Ordinary work support cannot certify the decision over a set.
+    for (group, expected) in [
+        (None, false),
+        (Some("unknown"), false),
+        (Some("registry.review.group.v1"), true),
+    ] {
+        let reply = serde_json::to_value(snapshot.clone()).unwrap();
+        let app = Router::new().route(
+            "/v1/review-policies/returned-kind",
+            get(move || async move {
+                use registry_casework_client::{
+                    REVIEW_CLOSE_CONTRACT, REVIEW_CLOSE_HEADER, REVIEW_WORK_CONTRACT,
+                    REVIEW_WORK_HEADER,
+                };
+                let mut response = review_policy_fixture_response(State(reply))
+                    .await
+                    .into_response();
+                let h = response.headers_mut();
+                h.insert(REVIEW_CLOSE_HEADER, REVIEW_CLOSE_CONTRACT.parse().unwrap());
+                h.insert(REVIEW_WORK_HEADER, REVIEW_WORK_CONTRACT.parse().unwrap());
+                h.insert(
+                    "registry-review-expiry",
+                    registry_review_client::REVIEW_EXPIRY_CONTRACT
+                        .parse()
+                        .unwrap(),
+                );
+                if let Some(contract) = group {
+                    h.insert("registry-review-group", contract.parse().unwrap());
+                }
+                response
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let peer = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+            Url::parse(&format!("http://{address}/")).unwrap(),
+        ))
+        .unwrap();
+        peer.work_review_policy(auth(), "returned-kind")
+            .await
+            .unwrap();
+        assert_eq!(
+            peer.group_review_policy(auth(), "returned-kind")
+                .await
+                .is_ok(),
+            expected
+        );
+        server.abort();
+    }
 }
 
 #[tokio::test]
