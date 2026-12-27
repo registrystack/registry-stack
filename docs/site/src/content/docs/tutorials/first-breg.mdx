@@ -87,6 +87,12 @@ Leave the register running to [change a contact's email with an Action](../chang
 
 If you are finished, run `rstack dev stop`.
 Your local data and keys stay on this machine for the next `rstack dev start` in `contacts`.
+To delete them for good, run `rstack dev stop <run-id> --clean` with the run ID that `rstack dev start` printed.
+It removes the local database, its keys and the audit journals, and keeps your project files.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs, DevCommand;
+    crates/registry-rstack-dev/src/lib.rs, stop_with_clean, clean_project. */}
+
 When you are ready to build your own register:
 
 - [Start a facility register](../../configure/breg/) or [derive a register from PublicSchema](../derive-a-registry-from-publicschema/).
