@@ -1628,7 +1628,7 @@ async fn same_key_submissions_racing_for_the_last_daily_place_answer_one_receipt
         })
         .collect();
     let mut waiting = 0;
-    for _ in 0..500 {
+    for _ in 0..3000 {
         waiting = admin
             .query_one(
                 "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",

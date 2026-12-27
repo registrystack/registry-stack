@@ -865,23 +865,30 @@ async fn receipt_resolution_waits_for_a_concurrent_reference_assignment() {
         transports,
         Arc::clone(&deployment.harness.metrics),
     );
-    let mut dispatch = tokio::spawn(async move { dispatcher.dispatch_once(&sender).await });
+    let dispatch = tokio::spawn(async move { dispatcher.dispatch_once(&sender).await });
     attempted.await;
+    // PostgreSQL grants the lock in the order it was asked for, so dispatch
+    // has to be waiting before the callback starts.
+    let isolated = &deployment.harness.isolated;
+    tokio::time::timeout(Duration::from_secs(30), isolated.sessions_behind_admin(1))
+        .await
+        .expect("dispatch waits for the reference lock");
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut dispatch)
-            .await
-            .is_err(),
+        !dispatch.is_finished(),
         "dispatch assigned the reference while its lock was held"
     );
 
     let callback = deployment.report(&reference, "delivered", None);
     tokio::pin!(callback);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), callback.as_mut())
-            .await
-            .is_err(),
-        "receipt resolution did not wait for reference assignment"
-    );
+    tokio::select! {
+        answer = &mut callback => {
+            panic!("receipt resolution did not wait for reference assignment: {answer:?}")
+        }
+        waiting = tokio::time::timeout(
+            Duration::from_secs(30),
+            isolated.sessions_behind_admin(2),
+        ) => waiting.expect("the callback waits for the reference lock"),
+    }
     assert!(admin
         .query_one(
             "SELECT pg_advisory_unlock(hashtext($1), hashtext($2))",

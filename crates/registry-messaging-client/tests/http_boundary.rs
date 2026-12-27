@@ -17,6 +17,7 @@ use registry_messaging_client::{
     HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_RETRY_AFTER_SECONDS, MESSAGES_PATH,
     MESSAGE_CANCEL_PATH, MESSAGE_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
+use registry_platform_testing::RefusingPort;
 use url::Url;
 
 const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
@@ -729,11 +730,9 @@ async fn an_oversized_problem_stays_bounded() {
 
 #[tokio::test]
 async fn an_unreachable_service_is_a_transport_failure() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let address = listener.local_addr().expect("the bound address");
-    drop(listener);
+    let unreachable = RefusingPort::new();
     let client = MessagingClient::new(MessagingClientConfig::new_without_peer_policy(
-        Url::parse(&format!("http://{address}/")).expect("fixture URL"),
+        Url::parse(&unreachable.origin()).expect("fixture URL"),
     ))
     .expect("client");
     assert!(matches!(

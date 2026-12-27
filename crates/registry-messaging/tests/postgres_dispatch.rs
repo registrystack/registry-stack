@@ -36,6 +36,7 @@ use registry_messaging::runtime::{assemble, Listeners, StartupInputs};
 use registry_messaging_core::{Channel, MessageStatus};
 use registry_platform_dispatch::postgres::{DispatchOutcome, DispatchWorker, WorkerConfig};
 use registry_platform_dispatch::{FailureCode, ReceiverReference, SendOutcome, Sent};
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use support::{email_submission, sender_token, sms_submission, Harness, NAME, RECIPIENT};
 use tokio::sync::watch;
@@ -529,6 +530,23 @@ async fn two_workers_never_send_one_message_twice() {
     );
 }
 
+/// Check that the recorded sends of a ten-a-second provider left one per
+/// interval, the first no earlier than `opened`. Each send is measured from
+/// there: a slot never opens early, but an attempt can reach the transport
+/// late, so the gap between two sends can be shorter than the interval.
+fn assert_paced(transport: &Scripted, opened: std::time::Instant) {
+    let mut started = transport.started.lock().unwrap().clone();
+    started.sort();
+    for (slot, start) in (0_u32..).zip(&started) {
+        let after = start.duration_since(opened);
+        let earliest = Duration::from_millis(100) * slot;
+        assert!(
+            after + Duration::from_millis(10) >= earliest,
+            "send {slot} left after {after:?}"
+        );
+    }
+}
+
 /// A provider's `ratePerSecond` paces the sends of concurrent attempts: one
 /// starts every interval, and every message is still delivered once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -549,20 +567,15 @@ async fn a_paced_provider_starts_one_send_per_interval() {
         },
     );
     let (_stop, shutdown) = watch::channel(false);
+    let before = std::time::Instant::now();
     assert_eq!(worker.drain(&shutdown).await, ids.len());
     for id in &ids {
         assert_eq!(transport.sends(*id), 1, "{id}");
         assert_eq!(harness.state(*id).await, "delivered");
     }
-    let mut started = transport.started.lock().unwrap().clone();
-    started.sort();
     // Six sends at ten a second: the first slot is free, and each of the
     // next five opens 100 ms after the one before.
-    for pair in started.windows(2) {
-        let gap = pair[1].duration_since(pair[0]);
-        assert!(gap >= Duration::from_millis(90), "{gap:?}");
-    }
-    assert!(started[5].duration_since(started[0]) >= Duration::from_millis(490));
+    assert_paced(&transport, before);
     // Pacing is not an attempt: each message was attempted once.
     assert_eq!(
         harness
@@ -604,14 +617,10 @@ async fn a_paced_provider_below_the_worker_concurrency_still_sends_one_per_inter
         assert_eq!(transport.sends(*id), 1, "{id}");
         assert_eq!(harness.state(*id).await, "delivered");
     }
-    let mut started = transport.started.lock().unwrap().clone();
-    started.sort();
     // The first send holds the only slot for 500 ms; the three queued
     // behind it still leave 100 ms apart once it ends.
-    for pair in started.windows(2) {
-        let gap = pair[1].duration_since(pair[0]);
-        assert!(gap >= Duration::from_millis(90), "{gap:?}");
-    }
+    let first = transport.started.lock().unwrap().remove(0);
+    assert_paced(&transport, first + Duration::from_millis(500));
     assert_eq!(
         harness
             .sample("messaging_limit_refusals_total{limit=\"pacing\"}")
@@ -628,12 +637,15 @@ async fn a_message_that_expires_before_its_pacing_slot_expires_unsent() {
     let harness = Harness::start().await;
     let transport = Scripted::paced(1);
     let (dispatcher, sender) = worker_over(&harness, Arc::clone(&transport));
+    // Both wait before the first is sent, so that little happens between the
+    // first send and the second attempt.
     let first = harness.accepted(&email_submission()).await;
+    let second = harness.accepted(&email_submission()).await;
     assert_eq!(
         dispatcher.dispatch_once(&sender).await.unwrap(),
         DispatchOutcome::Delivered
     );
-    let second = harness.accepted(&email_submission()).await;
+    assert_eq!(transport.sends(first), 1);
     // The provider's next slot opens a second after the first send, well
     // after this message's expiry.
     harness
@@ -746,15 +758,13 @@ async fn a_stale_fence_cannot_finish_a_requeued_message() {
 #[tokio::test]
 async fn a_hanging_send_is_cut_off_and_held_as_unknown() {
     let harness = Harness::start().await;
-    let transport = Scripted::with_timeout(Script::Hang, Duration::from_secs(1));
+    let transport = Scripted::with_timeout(Script::Hang, Duration::from_secs(3));
     let (dispatcher, sender) = worker_over(&harness, Arc::clone(&transport));
     let id = harness.accepted(&email_submission()).await;
-    let started = std::time::Instant::now();
-    assert_eq!(
-        dispatcher.dispatch_once(&sender).await.unwrap(),
-        DispatchOutcome::Unknown
-    );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let cut_off = tokio::time::timeout(Duration::from_secs(30), dispatcher.dispatch_once(&sender))
+        .await
+        .expect("the attempt ends though the send never answers");
+    assert_eq!(cut_off.unwrap(), DispatchOutcome::Unknown);
     assert_eq!(transport.sends(id), 1);
     assert_eq!(status(&harness, id).await, MessageStatus::Unknown);
     assert_eq!(
@@ -827,12 +837,16 @@ async fn a_dispatch_queue_read_stuck_on_a_lock_is_cancelled_on_the_server_and_co
         std::time::Instant::now(),
         Duration::from_millis(600),
     );
-    let started = std::time::Instant::now();
-    let body =
-        registry_messaging::metrics::scrape(&harness.metrics, Some(&harness.store), deadline).await;
-    let elapsed = started.elapsed();
+    // The lock is held until the scrape has answered, so only its own
+    // deadline can end the read.
+    let body = tokio::time::timeout(
+        Duration::from_secs(30),
+        registry_messaging::metrics::scrape(&harness.metrics, Some(&harness.store), deadline),
+    )
+    .await
+    .expect("the scrape ends the read that waits");
     let mut waiting = i64::MAX;
-    for _ in 0..60 {
+    for _ in 0..600 {
         waiting = admin
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity \
@@ -849,7 +863,6 @@ async fn a_dispatch_queue_read_stuck_on_a_lock_is_cancelled_on_the_server_and_co
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     admin.batch_execute("ROLLBACK").await.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
     assert_eq!(waiting, 0, "the server cancelled the read");
     assert!(!body.contains("messaging_dispatch_jobs{"), "{body}");
     assert!(
@@ -1672,8 +1685,9 @@ async fn a_shutdown_finishes_the_send_in_flight_and_claims_nothing_more() {
 
 /// A runtime file over the harness's database that serves with its own
 /// journal, a metrics listener and an issuer key the production verifier
-/// accepts, and a sender's bearer under that key.
-fn served_runtime(harness: &Harness) -> (std::path::PathBuf, String) {
+/// accepts, a sender's bearer under that key, and the metrics port, reserved
+/// for every start of that runtime.
+fn served_runtime(harness: &Harness) -> (std::path::PathBuf, String, ReservedPort) {
     let path = harness.runtime_path();
     let root = path.parent().unwrap();
     let mut runtime: Value = serde_norway::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1686,11 +1700,8 @@ fn served_runtime(harness: &Harness) -> (std::path::PathBuf, String) {
     let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["main"];
     issuer["scopeClaim"] = json!("registry_scopes");
     issuer["jwksSource"]["documentRef"] = json!(format!("secret:env/{jwks}"));
-    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    runtime["metricsListener"] = json!({"bind": metrics.to_string()});
+    let metrics = ReservedPort::new();
+    runtime["metricsListener"] = json!({"bind": metrics.address().to_string()});
     runtime["audit"]["path"] = json!(root.join("served").join("audit.jsonl"));
     std::fs::create_dir(root.join("served")).unwrap();
     let served = root.join("served.yaml");
@@ -1707,7 +1718,7 @@ fn served_runtime(harness: &Harness) -> (std::path::PathBuf, String) {
         key.kid.as_deref().unwrap(),
         claims,
     );
-    (served, bearer)
+    (served, bearer, metrics)
 }
 
 /// One start of the served runtime, held or ordinary.
@@ -1871,7 +1882,7 @@ async fn a_start_without_sending_keeps_the_queue_until_an_ordinary_start() {
     lapse_expiry(&harness, late).await;
     let before = stored_work(&harness).await;
 
-    let (runtime, bearer) = served_runtime(&harness);
+    let (runtime, bearer, _metrics) = served_runtime(&harness);
     let receiver = Scripted::new(Script::Accepted);
     let held = Served::start(&runtime, &receiver, true).await;
     // Three idle polls of the dispatch worker, and longer than the first

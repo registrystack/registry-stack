@@ -41,6 +41,11 @@ struct Captured {
     body: Bytes,
 }
 
+/// The attempt timeout of a client whose request is never answered. The
+/// request has to reach the stand-in before the timeout ends it, so it leaves
+/// a loaded machine time to connect and send.
+const STALLED_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy)]
 enum Answer {
     /// Holds the request past the client's timeout, so the client cannot
@@ -187,7 +192,7 @@ fn assert_identical_resends(observations: &[Captured]) {
 async fn a_timed_out_submission_is_resent_identically_under_the_same_key() {
     let (address, script, server) =
         serve(&[Answer::Stall, Answer::Json(StatusCode::ACCEPTED, RECEIPT)]).await;
-    let client = client(config(&address).with_attempt_timeout(Duration::from_millis(500)));
+    let client = client(config(&address).with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT));
 
     let accepted = client
         .submit(&token(), IDEMPOTENCY_KEY, &submission())
@@ -352,7 +357,7 @@ async fn zero_retries_disables_the_resend() {
         serve(&[Answer::Stall, Answer::Json(StatusCode::ACCEPTED, RECEIPT)]).await;
     let error = client(
         config(&address)
-            .with_attempt_timeout(Duration::from_millis(500))
+            .with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT)
             .with_maximum_mutation_retries(0),
     )
     .submit(&token(), IDEMPOTENCY_KEY, &submission())
@@ -498,7 +503,7 @@ async fn an_unreadable_4xx_answer_is_unknown_but_never_resent() {
         (Unfinished::Close, TransportKind::Exchange),
     ] {
         let (address, requests, server) = serve_unfinished_conflict(ending).await;
-        let client = client(config(&address).with_attempt_timeout(Duration::from_millis(500)));
+        let client = client(config(&address).with_attempt_timeout(STALLED_ATTEMPT_TIMEOUT));
         let error = client
             .submit(&token(), IDEMPOTENCY_KEY, &submission())
             .await

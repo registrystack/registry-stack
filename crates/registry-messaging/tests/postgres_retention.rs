@@ -243,7 +243,12 @@ async fn a_requeue_committed_while_retention_waits_keeps_the_payload() {
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        harness.isolated.sessions_behind_admin(1),
+    )
+    .await
+    .expect("retention waits for the requeue's lock");
     assert!(!run.is_finished(), "retention waits for the requeue's lock");
     harness
         .isolated

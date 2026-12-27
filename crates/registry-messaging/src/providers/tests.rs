@@ -624,7 +624,7 @@ async fn a_dispatched_http_attempt_classifies_its_own_timeout_before_the_worker_
         &format!("http://127.0.0.1:{port}/v1/"),
         json!({"type": "none"}),
     );
-    gateway["attemptTimeoutMilliseconds"] = json!(1000);
+    gateway["attemptTimeoutMilliseconds"] = json!(3000);
     gateway["maximumConcurrentRequests"] = json!(1);
     let project = project(
         json!({"sms-gateway": gateway}),
@@ -658,7 +658,7 @@ async fn a_dispatched_http_attempt_classifies_its_own_timeout_before_the_worker_
     // before the first attempt's, so the slot never opens in time.
     let short = dispatched(sms(), &gateway);
     let short = OutboundMessage {
-        budget: short.budget - Duration::from_millis(300),
+        budget: short.budget - Duration::from_millis(1500),
         ..short
     };
     let queued = send_within_budget(gateway.as_ref(), &short).await;

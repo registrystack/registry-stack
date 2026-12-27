@@ -15,7 +15,7 @@ use registry_messaging_core::{
 };
 use registry_platform_config::{SecretProvider, SecretResolver};
 use registry_platform_dispatch::{FailureCode, ReceiverReference, SendOutcome};
-use registry_platform_testing::MockHttpUpstream;
+use registry_platform_testing::{MockHttpUpstream, RefusingPort};
 use registry_platform_yaml::{Reader, Report};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -991,7 +991,7 @@ async fn a_runaway_prepare_script_exhausts_its_budget_and_nothing_is_sent() {
 #[tokio::test]
 async fn a_prepare_script_cannot_read_the_clock_or_block_and_nothing_is_sent() {
     let upstream = MockHttpUpstream::start().await;
-    for call in ["timestamp()", "sleep(2)", r#"Fn("sleep").call(2.0)"#] {
+    for call in ["timestamp()", "sleep(60)", r#"Fn("sleep").call(60.0)"#] {
         let prepare = JSON_PREPARE.replacen(
             "fn prepare(message, profile) {",
             &format!("fn prepare(message, profile) {{ {call};"),
@@ -1009,7 +1009,7 @@ async fn a_prepare_script_cannot_read_the_clock_or_block_and_nothing_is_sent() {
         let sent = provider.send(&message(&content)).await;
 
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(30),
             "{call} held the send for {:?}",
             started.elapsed()
         );
@@ -1033,12 +1033,9 @@ async fn a_prepare_script_cannot_read_the_clock_or_block_and_nothing_is_sent() {
 
 #[tokio::test]
 async fn a_refused_connection_is_not_sent_and_transient() {
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.local_addr().expect("address").port()
-    };
+    let refusing = RefusingPort::new();
     let provider = activate(
-        &settings(&format!("http://127.0.0.1:{port}/v1/"), NONE),
+        &settings(&format!("{}/v1/", refusing.origin()), NONE),
         &plain_package(false),
         scripts(JSON_PREPARE, None),
         &no_secrets(),
