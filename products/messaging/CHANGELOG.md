@@ -59,8 +59,8 @@
   as they are. Before the first start that count must be 0.
 - `messagingctl messages list` says when there are more messages than it shows:
   in a last line, and as `more` in the JSON report.
-- `messagingctl check` compares the SMS segments of each rendered `sample.json`
-  with `maximumSegments`. It refuses with
+- BREAKING: `messagingctl check` compares the SMS segments of each rendered
+  `sample.json` with `maximumSegments`. It refuses with
   `messaging.template.sample-too-many-segments`, at the text file, when an access
   profile lists the template and none of its SMS sender profiles allows that many.
   The service would refuse the same message with `content.too-many-segments`.

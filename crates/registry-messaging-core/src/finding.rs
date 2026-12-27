@@ -421,7 +421,8 @@ impl FindingReason {
             }
             Self::SampleTooManySegments => {
                 "Shorten the text or the sample, or raise maximumSegments, up to 10, in an SMS \
-                 sender profile the access profile lists."
+                 sender profile the access profile lists. messagingctl preview shows how many \
+                 segments the text needs."
             }
             Self::ReceiptScriptRequired => {
                 "Add receiptScript, or set capabilities.receipts to none or reconcile."
