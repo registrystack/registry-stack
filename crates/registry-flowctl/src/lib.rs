@@ -72,6 +72,23 @@ pub enum Action {
         /// Project directory or flow.yaml file to simulate.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Explain each step and wait in the v1alpha2 examples.
+        #[arg(long)]
+        trace: bool,
+    },
+    /// Share a reviewed procedure offline or pin a local copy for review.
+    Procedure {
+        #[command(subcommand)]
+        action: Procedure,
+    },
+    /// Explain who can start, act and see information in each service.
+    Summary {
+        /// Checked project directory or flow.yaml file.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Include changes from this explicitly selected earlier project.
+        #[arg(long, value_name = "PROJECT")]
+        against: Option<PathBuf>,
     },
     /// Compare behaviour with another project on disk.
     Review {
@@ -98,6 +115,37 @@ pub enum Action {
         /// Approved sha256 digest with its prefix.
         #[arg(long)]
         digest: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Procedure {
+    /// Write one checked source package for local review.
+    Export {
+        /// Project directory or flow.yaml file containing the procedure.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// New package file outside the source project.
+        #[arg(long, value_name = "FILE.flowpkg")]
+        output: PathBuf,
+    },
+    /// Resolve a local call and save the proposed pin in a new project.
+    Import {
+        /// Calling project directory or flow.yaml file.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Local package from flow procedure export.
+        #[arg(long, value_name = "FILE.flowpkg")]
+        source: PathBuf,
+        /// Callable process ID in the supplier package.
+        #[arg(long, value_name = "ID")]
+        process: String,
+        /// Call target used by the importing project's BPMN.
+        #[arg(long, value_name = "ID")]
+        alias: String,
+        /// New project directory outside the original.
+        #[arg(long, value_name = "DIRECTORY")]
+        output: PathBuf,
     },
 }
 

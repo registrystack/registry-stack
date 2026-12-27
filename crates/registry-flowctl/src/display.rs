@@ -107,9 +107,89 @@ pub(super) fn examples(
     )
 }
 
+pub(super) fn summary(out: &mut impl Write, report: &Value) -> io::Result<()> {
+    for (group, title) in [("services", "Service"), ("procedures", "Procedure")] {
+        for (name, section) in items(&report[group]) {
+            writeln!(out, "{title} {name}")?;
+            for statement in section["statements"].as_array().into_iter().flatten() {
+                writeln!(out, "  {}", label(statement))?;
+            }
+        }
+    }
+    if let Some(changes) = report["changes"].as_array() {
+        if changes.is_empty() {
+            writeln!(out, "No changes to the reviewed processes.")?;
+        } else {
+            writeln!(out, "Changes since the selected project")?;
+            for change in changes {
+                writeln!(out, "  {}", label(change))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
     for (process, plan) in items(&body["plan"]["processes"]) {
         writeln!(out, "Process {process}")?;
+        let composition = &body["plan"]["composition"];
+        if let Some(definition) = composition["definitions"][process].as_str() {
+            writeln!(out, "  Checked definition {definition}")?;
+            if let Some(import) = composition["imports"].get(process) {
+                writeln!(
+                    out,
+                    "  Imported {} from {} at {}",
+                    label(&import["process"]),
+                    label(&import["file"]),
+                    label(&import["digest"])
+                )?;
+            }
+            if let Some(callable) = composition["interfaces"].get(process) {
+                writeln!(
+                    out,
+                    "  Callable only. Inputs {}",
+                    names(&callable["inputs"])
+                )?;
+                for (id, result) in items(&callable["returns"]) {
+                    writeln!(out, "    Returns {id}")?;
+                    for (key, projection) in items(&result["fields"]) {
+                        writeln!(out, "      {key} ← {}", label(&projection["from"]))?;
+                    }
+                    for (key, private) in items(&result["sources"]) {
+                        writeln!(
+                            out,
+                            "      Private source {key} from {}",
+                            label(&private["step"])
+                        )?;
+                    }
+                }
+            }
+            let bounds = &composition["bounds"][process];
+            writeln!(
+                out,
+                "  Per run · maximum requests {} · attempts {} · depth {} · steps {} · waits {}",
+                bounds["requests"],
+                bounds["attempts"],
+                bounds["depth"],
+                bounds["steps"],
+                bounds["waits"]
+            )?;
+            if let Some(days) = composition["deadlinesDays"][process].as_u64() {
+                writeln!(out, "  Deadline after {days} days")?;
+            }
+            for alias in composition["products"][process]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                writeln!(
+                    out,
+                    "  Requires {alias} at {}",
+                    label(&body["plan"]["contracts"][alias]["provider"])
+                )?;
+            }
+        }
         if let Some(role) = plan["definition"]["asService"]["role"].as_str() {
             writeln!(out, "  Runs as {role}")?;
         }
@@ -128,6 +208,23 @@ pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
             )?;
             if let Some(op) = detail["reference"].as_str().filter(|s| !s.is_empty()) {
                 writeln!(out, "    Uses {op}")?;
+            }
+            if let Some(wait) = detail.get("wait") {
+                if let Some(seconds) = wait["waitForSeconds"].as_u64() {
+                    writeln!(out, "    Waits for {seconds} seconds")?;
+                } else if let Some(field) = wait["field"].as_str() {
+                    writeln!(out, "    Waits until the confirmed time in {field}")?;
+                } else if let Some(instant) = wait["instant"].as_str() {
+                    writeln!(out, "    Waits until {instant}")?;
+                }
+            }
+            for (role, source) in items(&detail["sourceNames"]) {
+                writeln!(
+                    out,
+                    "    Requires {role} from {}.{}",
+                    label(&detail["sources"][role]),
+                    label(source)
+                )?;
             }
             if let Some(to) = item["recipient"].as_str() {
                 writeln!(out, "    Sends to {to} for {}", label(&item["purpose"]))?;

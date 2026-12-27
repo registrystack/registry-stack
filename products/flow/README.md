@@ -26,6 +26,8 @@ refusal, a missing input and an unlisted value. They create no permit.
 
 See the [checker guide](../../crates/registry-flow-core/README.md) for a
 blank project, package verification and comparing changes.
+To try a callable and a 14-day wait, follow
+[Review and reuse a procedure](procedures.md).
 
 ## Configure a service
 

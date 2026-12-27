@@ -385,8 +385,21 @@ fn machine_help_publishes_starter_choices() {
         .find(|opt| opt["display"] == "--template <TEMPLATE>")
         .unwrap();
     let names = template["possible_values"].as_array().unwrap();
-    assert_eq!(names.len(), 8);
-    assert!(names.contains(&json!("quote")));
+    assert_eq!(names.len(), 10);
+    for template in [
+        "blank",
+        "classification",
+        "documents",
+        "notify",
+        "office",
+        "permit",
+        "permit-timed",
+        "quote",
+        "shared",
+        "waiting-room",
+    ] {
+        assert!(names.contains(&json!(template)), "{template}");
+    }
 }
 
 #[test]
