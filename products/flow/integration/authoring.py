@@ -133,12 +133,14 @@ class Walkthrough:
                 self.require(case, run["codes"], "refusal without a diagnostic")
         return run, report
 
-    def pair(self, case, command, expected=0, terms=()):
+    def pair(self, case, command, expected=0, terms=(), text_terms=()):
         args = command.split()
         plain, text = self.run(case, args, expected)
         machine, report = self.run(case + "-json", [*args, "--format", "json"], expected)
         self.require(case, plain["exit"] == machine["exit"] and plain["codes"] == machine["codes"],
                      "text and JSON disagree")
+        for phrase in text_terms:
+            self.require(case, phrase in text, "missing human explanation")
         for term in terms:
             self.require(case, term in text and term in json.dumps(report),
                          f"missing shared detail {term}")
@@ -250,10 +252,16 @@ class Walkthrough:
         self.evidence["optional"]["export"] = digest(content)
 
     def target(self, content):
+        revision = document(content).get("installationRevision")
+        if not isinstance(revision, str) or not re.fullmatch("sha256:[0-9a-f]{64}", revision):
+            raise ValueError("Invalid snapshot revision")
         (self.work / "target.json").write_bytes(content)
-        report, _ = self.pair("target", "check permits --target target.json", terms=("match",))
-        target = report.get("target", report.get("comparison"))
-        self.require("target", isinstance(target, dict) and target.get("status") == "match",
+        report, _ = self.pair("target", "check permits --target target.json",
+                              terms=(revision,),
+                              text_terms=("Matches snapshot. Live access still needs checking.",))
+        target = report.get("target")
+        self.require("target", isinstance(target, dict) and target.get("status") == "match"
+                     and target.get("liveChecks"),
                      "expected static permit match")
         self.evidence["optional"]["target"] = digest(content)
 
