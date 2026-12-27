@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("cleanup-release-candidates.py")
@@ -248,6 +252,63 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                         apply=True,
                     )
                 self.assertEqual([], client.deleted)
+
+    def test_refused_package_does_not_stop_the_other_packages(self) -> None:
+        refusal = self.module.GitHubApiError(
+            "DELETE",
+            "https://api.github.com/orgs/registrystack/packages/container/"
+            "breg-mcp-candidate/versions/2",
+            404,
+            json.dumps({"message": "Package not found."}),
+        )
+        client = FakeClient(
+            {
+                "breg-candidate": [version(1, "2026-07-01T00:00:00Z", ["old"])],
+                "breg-mcp-candidate": [
+                    version(2, "2026-07-01T00:00:00Z", ["old"]),
+                    version(3, "2026-07-01T00:00:00Z", ["older"]),
+                ],
+                "casework-candidate": [version(4, "2026-07-01T00:00:00Z", ["old"])],
+            },
+            delete_errors={("breg-mcp-candidate", 2): refusal},
+        )
+        result = self.module.cleanup(
+            client,
+            packages=["breg-candidate", "breg-mcp-candidate", "casework-candidate"],
+            server_now=self.now,
+            apply=True,
+        )
+        self.assertEqual([("breg-candidate", 1), ("casework-candidate", 4)], client.deleted)
+        actions = {item["version_id"]: item for item in result["actions"]}
+        for version_id in (2, 3):
+            self.assertEqual("refused", actions[version_id]["action"])
+            self.assertIn("Package not found.", actions[version_id]["reason"])
+        self.assertEqual(["breg-mcp-candidate"], self.module.refused_packages(result))
+
+    def test_main_reports_a_refused_package_and_fails(self) -> None:
+        refusal = self.module.GitHubApiError("DELETE", "https://api.github.com/x", 404, "{}")
+        client = FakeClient(
+            {
+                "breg-mcp-candidate": [version(2, "2026-07-01T00:00:00Z", ["old"])],
+                "casework-candidate": [version(4, "2026-07-01T00:00:00Z", ["old"])],
+            },
+            delete_errors={("breg-mcp-candidate", 2): refusal},
+        )
+        client.server_now = lambda: self.now
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(self.module, "GitHubClient", lambda _token: client),
+            mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "registrystack/registry-stack"}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            status = self.module.main(
+                ["--apply", "--package", "breg-mcp-candidate", "--package", "casework-candidate"]
+            )
+        self.assertEqual(1, status)
+        self.assertEqual([("casework-candidate", 4)], client.deleted)
+        self.assertIn("breg-mcp-candidate", stderr.getvalue())
+        self.assertNotIn("casework-candidate", stderr.getvalue())
 
     def test_undeletable_high_download_reason_matches_only_documented_case(
         self,

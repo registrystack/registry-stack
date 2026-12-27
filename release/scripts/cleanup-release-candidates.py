@@ -111,6 +111,22 @@ def undeletable_high_download_reason(error: GitHubApiError) -> str | None:
     return None
 
 
+def package_delete_refused(error: GitHubApiError) -> bool:
+    """Tell whether GitHub hides the package from this caller's deletes.
+
+    A token that may list a package but not administer it gets 404 for every
+    delete. One such package must not stop the cleanup of the others.
+    """
+    return error.status == 404
+
+
+def refused_packages(result: dict[str, Any]) -> list[str]:
+    """Return the packages that kept expired versions after a refused delete."""
+    return sorted(
+        {item["package"] for item in result["actions"] if item["action"] == "refused"}
+    )
+
+
 def parse_rfc3339(value: Any, *, field: str) -> datetime:
     if not isinstance(value, str):
         raise CleanupError(f"{field} must be an RFC 3339 timestamp")
@@ -292,10 +308,20 @@ def cleanup(
             }
             actions.append(action)
     if apply:
+        refused: dict[str, str] = {}
         for action in actions:
+            if action["package"] in refused:
+                action["action"] = "refused"
+                action["reason"] = refused[action["package"]]
+                continue
             try:
                 client.delete_package_version(action["package"], action["version_id"])
             except GitHubApiError as error:
+                if package_delete_refused(error):
+                    refused[action["package"]] = str(error)
+                    action["action"] = "refused"
+                    action["reason"] = str(error)
+                    continue
                 reason = undeletable_high_download_reason(error)
                 if reason is None:
                     raise
@@ -354,6 +380,15 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.output, "w", encoding="utf-8") as handle:
             handle.write(rendered)
     print(rendered, end="")
+    refused = refused_packages(result)
+    if refused:
+        print(
+            "release candidate cleanup is incomplete: GitHub refused deletes in "
+            f"{', '.join(refused)}. Give {OWNER}/registry-stack the Admin role in "
+            "each package's Actions access settings, then run the cleanup again.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
