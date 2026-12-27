@@ -23,6 +23,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "grouped_approval.rs"]
+mod grouped_approval;
+
 const RESIDENTS: &[u8] =
     include_bytes!("../../../../products/breg/examples/residents/registry.yaml");
 const EVENTS: &[u8] =

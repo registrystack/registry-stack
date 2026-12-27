@@ -68,6 +68,7 @@ impl LocalAuthority {
             .route("/v1/review-requests", axum::routing::post(create))
             .route("/v1/review-requests/{id}", get(request))
             .route("/v1/review-requests/{id}/result", get(result))
+            .route("/v1/review-requests/{id}/acceptance", get(acceptance))
             .route("/v1/review-results", get(feed))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -106,6 +107,34 @@ impl LocalAuthority {
             task,
         }
     }
+    #[allow(
+        dead_code,
+        reason = "The grouped Action target supplies work. Proposal targets use the create route."
+    )]
+    pub fn approve_work(
+        &self,
+        work: &registry_review_protocol::ReviewWorkSubmission,
+    ) -> ReviewResult {
+        assert!(work.request.policy.matches(&self.state.policy));
+        assert_eq!(work.request.subject.source, self.state.registry_id);
+        assert!(work.expires_after_seconds.is_none());
+        let digest = registry_review_protocol::work_submission_digest(
+            "proposal-producer",
+            &self.state.registry_id,
+            work,
+        )
+        .unwrap();
+        retain_approval(
+            &self.state,
+            ReviewRequestAccepted {
+                request_id: Uuid::new_v4(),
+                subject: work.request.subject.clone(),
+                policy: self.state.policy.clone(),
+                submission_digest: digest,
+            },
+        )
+    }
+
     #[allow(
         dead_code,
         reason = "The reviewed-change target uses this outage control; other targets share the authority."
@@ -195,6 +224,11 @@ async fn create(
         policy: state.policy.clone(),
         submission_digest: digest,
     };
+    retain_approval(&state, accepted.clone());
+    response(StatusCode::CREATED, json!(accepted))
+}
+
+fn retain_approval(state: &StateData, accepted: ReviewRequestAccepted) -> ReviewResult {
     let now = chrono::Utc::now();
     let result = ReviewResult {
         result_id: Uuid::new_v4(),
@@ -209,10 +243,33 @@ async fn create(
         completed_at: now - chrono::Duration::seconds(1),
         available_until: now + chrono::Duration::minutes(30),
     };
-    *state.accepted.lock().unwrap() = Some(accepted.clone());
-    *state.result.lock().unwrap() = Some(result);
-    response(StatusCode::CREATED, json!(accepted))
+    *state.accepted.lock().unwrap() = Some(accepted);
+    *state.result.lock().unwrap() = Some(result.clone());
+    result
 }
+
+async fn acceptance(
+    State(state): State<Arc<StateData>>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    assert!(authenticated(&headers, &query));
+    state.reads.fetch_add(1, Ordering::SeqCst);
+    let accepted = state.accepted.lock().unwrap().clone().unwrap();
+    let result = state.result.lock().unwrap().clone().unwrap();
+    assert_eq!(id, accepted.request_id);
+    let envelope = registry_review_protocol::ReviewAcceptance {
+        accepted,
+        created_at: result.completed_at,
+        due_at: None,
+        recovery_deadline: result.available_until,
+        available_until: Some(result.available_until),
+    };
+    envelope.check().unwrap();
+    response(StatusCode::OK, json!(envelope))
+}
+
 async fn request(
     State(state): State<Arc<StateData>>,
     Path(id): Path<Uuid>,
