@@ -454,8 +454,8 @@ It fetches fresh conditions. If the change succeeded, it will use the new revisi
 For recovery across restarts, save the prepared request before sending it.
 [Recover the saved request](../../reference/breg-client-capabilities/#recovery-after-a-restart) with the original key, inputs and conditions.
 Receipts stay available for 7 days by default.
-`410 idempotency.expired` means an earlier write under that key committed, but its receipt expired.
-`409 idempotency.key-reused` means this key already identifies a different request.
+`410 idempotency.expired` means the key is spent and the reply has expired.
+`409 idempotency.key-reused` means the key conflicts with this request.
 
 Replace `<record-id>` with the identifier your program printed when you added Ada.
 

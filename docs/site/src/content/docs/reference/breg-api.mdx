@@ -218,14 +218,15 @@ Send `Idempotency-Key` (1 to 256 visible ASCII bytes, `0x21` to `0x7E`) on direc
 - Scoped per verified issuer and principal.
 - Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working. For an Action call and a Proposal Start, so does one that only adds an optional field nothing reads. Each replay checks the caller's current access first.
 - An `ETag` in a replayed response belongs to the activation that first returned it. After an activation, read the Record again before a conditional write.
-- Only committed successes spend a key. Fix a refused request and retry with the same key.
-- Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
+- A committed write or [confirmed prevention](#prevent-a-late-first-write) spends a key. A refused first attempt leaves it open.
+- BReg holds the response for `retention.receiptRetentionDays` (default 7 days). After that an exact retry returns `410 idempotency.expired` without executing. If you settled the key, expiry alone cannot tell you whether the Action committed or was prevented.
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), required_idempotency_key();
     crates/registry-breg/src/generated_ddl.rs, record_reference_lifecycle;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
     crates/registry-breg/src/idempotency.rs, MAX_IDEMPOTENCY_KEY_BYTES, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
+    crates/registry-breg/tests/postgres_immediate_actions.rs settle_by_key_serializes_with_invocation_without_creating_an_application();
     crates/registry-breg/tests/postgres_reference_integrity.rs, active_references_refuse_tombstones_and_preserve_retained_links();
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_http_mutations_are_guarded_and_exactly_replayable,
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}
