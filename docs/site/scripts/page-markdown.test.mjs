@@ -105,6 +105,36 @@ test('full output structure: header + title + description + body', () => {
   assert.ok(out.indexOf('Page body.') > out.indexOf('> Summary here.'));
 });
 
+test('body keeps its text and code without MDX comments and imports', () => {
+  const kept = [
+    '## Heading',
+    '',
+    'Import lines matter. Write `{/* a note */}` in MDX.',
+    '',
+    '```mdx',
+    "import Tabs from './Tabs.astro';",
+    '{/* shown to the reader */}',
+    '```',
+    '',
+    '- A list item:',
+    '',
+    '  ```python',
+    '  import os',
+    '  ```',
+  ].join('\n');
+  const body = [
+    "import Tabs from './Tabs.astro';",
+    "import { Card } from '../Card.astro';",
+    '',
+    kept.replace('MDX.\n', 'MDX.{/* inline */}\n\n{/* Evidence: one;\n    two. */}\n{/* TODO[evidence]: three. */}\n'),
+    '',
+    '{/* Evidence: last. */}',
+  ].join('\n');
+  const out = buildPageMarkdown('Title', undefined, body);
+  assert.equal(out.slice(out.indexOf('## Heading')), kept);
+  assert.ok(out.endsWith(`# Title\n\n${kept}`), out);
+});
+
 // ---- entrySlugToOutputPath ----
 
 test('root index maps to "index"', () => {
