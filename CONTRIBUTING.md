@@ -63,7 +63,7 @@ in `.github/scripts/ci_changes.py` holds the grouping. A job runs only the
 packages the change selects, reports each shard apart, and runs the shards that
 follow a failed one.
 
-The workflow tests hold immediate fanout at 55 slots, below the 60 concurrent
+The workflow tests hold immediate fanout at 59 slots, below the 60 concurrent
 jobs the plan allows. The longest jobs decide when a run finishes, so they
 start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the

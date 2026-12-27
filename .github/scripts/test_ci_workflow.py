@@ -70,7 +70,7 @@ class WorkflowReaderTest(unittest.TestCase):
             {
                 "acceptance-journeys": {"acceptance_journeys", "scheduling_managed_journey"},
                 "breg-contracts": {"breg_contracts", "breg_contracts_lanes", "rust_packages"},
-                "ci-binaries": {"ci_binaries", "reference_host_smoke"},
+                "casework-postgres": {"casework_postgres", "rust_packages"},
                 "config-schemas": {"config_conformance"} | baseline,
                 "docs-archives": {"docs_archives"} | baseline,
                 "documents-contracts": {

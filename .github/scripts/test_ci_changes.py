@@ -36,6 +36,7 @@ from ci_changes import (
     BREG_CONTRACTS_LANES,
     BREG_LIBRARY_LANE,
     BREG_POSTGRES_SHARDS,
+    JOURNEY_BINARY_CONSUMERS,
     BREG_REVIEW_LANES,
     BREG_TUTORIAL_INPUTS,
     CASEWORK_TUTORIAL_INPUTS,
@@ -1885,7 +1886,7 @@ class CiChangesTest(unittest.TestCase):
             "casework-tutorial": "casework_tutorial",
             "casework-development": "casework_tutorial",
             "breg-evidence-composition": "breg_evidence_composition",
-            "journey-binaries": "acceptance_journeys",
+            "journey-binaries": "journey_binaries",
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
             "session-gateway": "session_gateway",
@@ -3765,9 +3766,18 @@ class CiChangesTest(unittest.TestCase):
     def test_the_journey_binaries_are_built_once_for_their_consumers(self) -> None:
         job = self.workflow_jobs["journey-binaries"]
         self.assertEqual(
-            "needs.changes.outputs.acceptance_journeys == 'true' || needs.changes.outputs.casework_tutorial == 'true'",
-            job["if"],
+            "needs.changes.outputs.journey_binaries == 'true'", job["if"],
         )
+        # The classifier selects the build exactly when a consumer runs.
+        self.assertEqual(
+            {"acceptance_journeys", "casework_tutorial"}, set(JOURNEY_BINARY_CONSUMERS)
+        )
+        for path in ("products/platform/journeys/lib.sh", "crates/registry-casework/src/lib.rs", "README.md"):
+            for pull_request in (True, False):
+                outputs = classify(self.workspace, (path,), pull_request=pull_request)
+                self.assertEqual(
+                    any(outputs[name] for name in JOURNEY_BINARY_CONSUMERS), outputs["journey_binaries"]
+                )
         downloads = {
             name for name, consumer in self.workflow_jobs.items()
             for step in consumer.get("steps", ()) if step.get("with", {}).get("name") == "journey-binaries"
@@ -3810,7 +3820,7 @@ class CiChangesTest(unittest.TestCase):
         # The package tests that make it true run the same script.
         [schemas] = [step for step in self.workflow_jobs["rust-tests"]["steps"]
                      if step.get("run") == "products/casework/scripts/check-schemas.sh"]
-        self.assertEqual("matrix.name == 'casework'", schemas["if"])
+        self.assertEqual("contains(matrix.shards, 'casework')", schemas["if"])
         self.assertIn("registry-casework", SHARDS["casework"])
         self.assertIn(
             'if [ "${SCHEMAS_CHECKED_SEPARATELY:-false}" != true ]; then\n'
