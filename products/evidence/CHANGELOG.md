@@ -18,6 +18,11 @@
   another session holds a lock on one of its tables. Before, it could wait without
   limit and block every query that came after it. The log names the lock. End the
   other session and start Evidence again. Nothing is changed until then.
+- A failing fixture case names why its acquisition stopped: the header that
+  differs from the recorded request, the pack script that failed, or the schema
+  and member the data does not satisfy. It prints no value.
+- The refusal for a source's undeclared 404 links to
+  [the pack steps that answer `no-match`](https://docs.registrystack.org/configure/adapter-routes/#answer-no-match-for-a-404).
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that

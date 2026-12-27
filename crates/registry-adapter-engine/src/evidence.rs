@@ -96,7 +96,52 @@ impl CheckedEvidenceSchema {
     pub fn validate(&self, value: &Value) -> bool {
         self.validator.is_valid(value)
     }
+
+    /// Where one value breaks this checked schema, as a few sorted JSON
+    /// Pointers.
+    ///
+    /// Only names the schema itself declares are spelled out: a pointer stops
+    /// at the last declared member, so a name a source invented never appears.
+    #[must_use]
+    pub fn fault_locations(&self, value: &Value) -> Vec<String> {
+        let Err(errors) = self.validator.validate(value) else {
+            return Vec::new();
+        };
+        errors
+            .take(MAXIMUM_FAULT_LOCATIONS)
+            .map(|error| {
+                let mut schema = &self.value;
+                let mut location = String::new();
+                let instance = error.instance_path.to_string();
+                for segment in instance.split('/').skip(1) {
+                    let name = segment.replace("~1", "/").replace("~0", "~");
+                    let declared = schema
+                        .get("properties")
+                        .and_then(|members| members.get(&name))
+                        .or_else(|| name.parse::<usize>().ok().and_then(|_| schema.get("items")));
+                    let Some(declared) = declared else {
+                        return location;
+                    };
+                    location.push('/');
+                    location.push_str(segment);
+                    schema = declared;
+                }
+                if let jsonschema::error::ValidationErrorKind::Required { property } = &error.kind {
+                    if let Some(name) = property.as_str() {
+                        location.push('/');
+                        location.push_str(&name.replace('~', "~0").replace('/', "~1"));
+                    }
+                }
+                location
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
+
+/// The most schema faults one refusal reports.
+const MAXIMUM_FAULT_LOCATIONS: usize = 8;
 
 #[derive(Debug)]
 struct NoExternalSchemaResolver;
@@ -618,7 +663,10 @@ pub enum EvidenceExecutionError {
     #[error("the Evidence route did not return a closed lookup result")]
     LookupInvalid,
     #[error("matched Evidence facts do not satisfy the reviewed schema")]
-    FactsInvalid,
+    FactsInvalid {
+        /// The schema's own names for the places that break it, never a value.
+        locations: Vec<String>,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -1580,7 +1628,9 @@ impl EvidenceProgram {
             serde_json::from_value(body).map_err(|_| EvidenceExecutionError::LookupInvalid)?;
         if let EvidenceLookup::Matched { facts } = &lookup {
             if !self.facts_schema.validate(facts) {
-                return Err(EvidenceExecutionError::FactsInvalid);
+                return Err(EvidenceExecutionError::FactsInvalid {
+                    locations: self.facts_schema.fault_locations(facts),
+                });
             }
         }
         Ok(lookup)
@@ -2532,6 +2582,12 @@ impl EvidenceAcquisition {
         }
         self.hooks.before_credentials(intent).await?;
         Ok(())
+    }
+
+    /// The data operations admitted so far. Zero says the route stopped
+    /// before it asked the source anything.
+    pub async fn data_operations(&self) -> u64 {
+        self.state.lock().await.data_operations
     }
 
     pub(crate) async fn remaining_response_bytes(&self) -> usize {

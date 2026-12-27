@@ -341,7 +341,8 @@ async fn current_pack_outcomes_keep_unresolved_distinct_and_refuse_malformed_res
             Some(expected) => assert_eq!(result.unwrap(), expected),
             None => assert!(matches!(
                 result,
-                Err(EvidenceExecutionError::LookupInvalid | EvidenceExecutionError::FactsInvalid)
+                Err(EvidenceExecutionError::LookupInvalid
+                    | EvidenceExecutionError::FactsInvalid { .. })
             )),
         }
     }

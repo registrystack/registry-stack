@@ -1172,7 +1172,7 @@ fn execution_error(error: EvidenceExecutionError) -> PackSourceError {
     match error {
         EvidenceExecutionError::Terminal(error) => terminal(error),
         EvidenceExecutionError::InputsInvalid => PackSourceError::Inputs,
-        EvidenceExecutionError::LookupInvalid | EvidenceExecutionError::FactsInvalid => {
+        EvidenceExecutionError::LookupInvalid | EvidenceExecutionError::FactsInvalid { .. } => {
             PackSourceError::Protocol
         }
         EvidenceExecutionError::Sqlite(fault) => sqlite_category(fault.code()),
