@@ -596,6 +596,45 @@ impl Plan {
     /// Follow the checked return declarations, never a caller-supplied receipt.
     /// Each selected end must resolve to the office policy and producing task
     /// that the decision owner pinned. The owner checks the actual answer again.
+    /// Follow the declared private return through each named call. Both
+    /// checking and dispatch use the same path, never a search by policy.
+    pub fn finding_path<'a>(
+        &'a self,
+        mut call: &'a Step,
+        name: &str,
+        code: &LocalId,
+    ) -> Option<(Vec<crate::Frame>, &'a Process, &'a Step)> {
+        let mut path = Vec::new();
+        let mut source = LocalId::new(name).ok()?;
+        let definitions = &self.composition.as_ref()?.definitions;
+        for _ in 0..self.processes.len() {
+            if call.kind != Kind::Call {
+                return None;
+            }
+            let target = &call.reference;
+            let child = self.processes.get(target)?;
+            let link = self
+                .callable(target)?
+                .returns
+                .get(code)?
+                .sources
+                .get(&source)?;
+            path.push(crate::Frame::Call {
+                site: call.id.clone(),
+                target: target.clone(),
+                digest: definitions.get(target)?.clone(),
+            });
+            let producer = child.steps.get(link.step.as_str())?;
+            if let Some(inner) = &link.source {
+                call = producer;
+                source = inner.clone();
+            } else {
+                return Some((path, child, producer));
+            }
+        }
+        None
+    }
+
     fn findings(
         &self,
         process: &Process,
@@ -630,39 +669,20 @@ impl Plan {
                 return Err(fail());
             }
             for code in &outcomes.codes {
-                let mut target = call.reference.as_str();
-                let mut source = LocalId::new(name).map_err(|_| fail())?;
-                loop {
-                    let child = self.processes.get(target).ok_or_else(fail)?;
-                    let link = self
-                        .callable(target)
-                        .and_then(|c| c.returns.get(code))
-                        .and_then(|end| end.sources.get(&source))
-                        .ok_or_else(fail)?;
-                    let producer = child.steps.get(link.step.as_str()).ok_or_else(fail)?;
-                    if let Some(inner) = &link.source {
-                        if producer.kind != Kind::Call {
-                            return Err(fail());
-                        }
-                        target = &producer.reference;
-                        source = inner.clone();
-                        continue;
-                    }
-                    let op = self.operation(producer).ok_or_else(fail)?;
-                    if op.activity != Activity::AskAnOffice
-                        || rule.procedure.as_str() != child.id
-                        || rule.step.as_str() != producer.id
-                        || op.settings.get("policy").map(String::as_str)
-                            != Some(rule.policy.id.as_str())
-                        || op.settings.get("version").map(String::as_str)
-                            != Some(rule.policy.version.as_str())
-                        || op.native.as_ref().map(|n| &n.revision) != Some(&rule.policy.digest)
-                        || step.reference.split_once('.').map(|(alias, _)| alias)
-                            != producer.reference.split_once('.').map(|(alias, _)| alias)
-                    {
-                        return Err(fail());
-                    }
-                    break;
+                let (_, child, producer) = self.finding_path(call, name, code).ok_or_else(fail)?;
+                let op = self.operation(producer).ok_or_else(fail)?;
+                if op.activity != Activity::AskAnOffice
+                    || rule.procedure.as_str() != child.id
+                    || rule.step.as_str() != producer.id
+                    || op.settings.get("policy").map(String::as_str)
+                        != Some(rule.policy.id.as_str())
+                    || op.settings.get("version").map(String::as_str)
+                        != Some(rule.policy.version.as_str())
+                    || op.native.as_ref().map(|n| &n.revision) != Some(&rule.policy.digest)
+                    || step.reference.split_once('.').map(|(alias, _)| alias)
+                        != producer.reference.split_once('.').map(|(alias, _)| alias)
+                {
+                    return Err(fail());
                 }
             }
         }
