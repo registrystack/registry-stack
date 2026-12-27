@@ -53,9 +53,13 @@ unreachedFormats:
   reason: syntax json; the corpus mutates YAML text
 - format: flow/example
   reason: syntax json; the corpus mutates YAML text
+- format: flow/example@v1alpha2
+  reason: syntax json; the corpus mutates YAML text
 - format: flow/mapping
   reason: syntax json; the corpus mutates YAML text
 - format: flow/provider
+  reason: syntax json; the corpus mutates YAML text
+- format: flow/provider@v1alpha2
   reason: syntax json; the corpus mutates YAML text
 - format: messaging/template-contracts
   reason: syntax json; the corpus mutates YAML text

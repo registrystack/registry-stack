@@ -1,0 +1,1 @@
+{"ok":true,"command":"init","status":"complete","apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","version":"0.63.0-dev","digest":"sha256:1ec0b542887dafb203a88f91d0fb97b2e13709fe255220b0500c21c51c6f59ab","diagnostics":[]}
