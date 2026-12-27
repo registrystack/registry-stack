@@ -137,6 +137,35 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
 const V1: &str = "v1alpha1";
 const V2: &str = "v1alpha2";
 
+// A single step name or a path through calls and qualified item/pass sites.
+// Item keys use the percent encoding in Occurrence::example_path. A checked
+// example must still resolve every path to an actual occurrence in order.
+fn occurrence_paths(schema: &mut Value, result: &str) {
+    let defs = &mut schema["$defs"];
+    let local = defs["LocalId"]["pattern"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('^')
+        .trim_end_matches('$');
+    let segment = format!(r"{local}(?:\[(?:[A-Za-z0-9._~-]|%[A-F0-9]{{2}})+\])?");
+    defs["OccurrencePath"] = json!({
+        "type":"string",
+        "description":"The exact step path shown in an offline example trace.",
+        "pattern":format!("^{segment}(?:/{segment})*$"),
+    });
+    let path = json!({"$ref":"#/$defs/OccurrencePath"});
+    for kind in ["Call", "ExampleEvent"] {
+        if let Some(step) = defs.pointer_mut(&format!("/{kind}/properties/step")) {
+            *step = path.clone();
+        }
+    }
+    let fields = &mut defs[result]["properties"];
+    fields["route"]["items"] = path.clone();
+    for field in ["rule", "disclosures"] {
+        fields[field]["propertyNames"] = json!({"anyOf":[{"$ref":"#/$defs/LocalId"},path]});
+    }
+}
+
 fn document<T: JsonSchema>(
     name: &str,
     kind: &str,
@@ -246,6 +275,10 @@ fn document<T: JsonSchema>(
         process["then"] = json!({"not":{"anyOf":[{"required":["callers"]},{"required":["asService"]},{"required":["runDeadlineDays"]}]}});
     }
     if version == V2 && name == "example" {
+        occurrence_paths(&mut v, "Expectation");
+        v["properties"]["input"]["type"] = json!("object");
+        v["$defs"]["Expectation"]["properties"]["output"]["type"] = json!("object");
+        v["$defs"]["Call"]["properties"]["values"]["type"] = json!("object");
         v["properties"]["events"]["maxItems"] = json!(10000);
         v["properties"]["startAt"]["format"] = json!("date-time");
         let event = &mut v["$defs"]["ExampleEvent"];

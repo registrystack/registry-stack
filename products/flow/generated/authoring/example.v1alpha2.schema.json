@@ -19,9 +19,10 @@
           "type": "string"
         },
         "step": {
-          "type": "string"
+          "$ref": "#/$defs/OccurrencePath"
         },
         "values": {
+          "type": "object",
           "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
         }
       },
@@ -100,7 +101,7 @@
           "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
         },
         "step": {
-          "type": "string"
+          "$ref": "#/$defs/OccurrencePath"
         }
       },
       "then": {
@@ -135,7 +136,14 @@
             "$ref": "#/$defs/Disclosure"
           },
           "propertyNames": {
-            "$ref": "#/$defs/ExternalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "$ref": "#/$defs/OccurrencePath"
+              }
+            ]
           },
           "type": "object"
         },
@@ -143,11 +151,12 @@
           "$ref": "#/$defs/LocalId"
         },
         "output": {
+          "type": "object",
           "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
         },
         "route": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/OccurrencePath"
           },
           "type": "array"
         },
@@ -157,7 +166,14 @@
           },
           "default": {},
           "propertyNames": {
-            "$ref": "#/$defs/LocalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "$ref": "#/$defs/OccurrencePath"
+              }
+            ]
           },
           "type": "object"
         },
@@ -190,6 +206,11 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
+    },
+    "OccurrencePath": {
+      "description": "The exact step path shown in an offline example trace.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}(?:\\[(?:[A-Za-z0-9._~-]|%[A-F0-9]{2})+\\])?(?:/[a-z][a-z0-9_-]{0,63}(?:\\[(?:[A-Za-z0-9._~-]|%[A-F0-9]{2})+\\])?)*$",
+      "type": "string"
     }
   },
   "$id": "https://id.registrystack.org/schemas/flow/example/example.v1alpha2.schema.json",
@@ -211,6 +232,7 @@
       "$ref": "#/$defs/Expectation"
     },
     "input": {
+      "type": "object",
       "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
     },
     "kind": {

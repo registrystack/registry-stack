@@ -189,3 +189,29 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
             .all(|k| k != name));
     }
 }
+
+#[test]
+fn ordered_examples_accept_checked_occurrence_paths_and_require_payload_objects() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let example: Value = serde_json::from_slice(&docs["example.v1alpha2.schema.json"]).unwrap();
+    let defs = &example["$defs"];
+    assert_eq!(example["properties"]["input"]["type"], "object");
+    for name in ["Call", "ExampleEvent"] {
+        assert_eq!(
+            defs[name]["properties"]["step"]["$ref"],
+            "#/$defs/OccurrencePath"
+        );
+    }
+    let expect = &defs["Expectation"]["properties"];
+    assert_eq!(expect["output"]["type"], "object");
+    assert_eq!(expect["route"]["items"]["$ref"], "#/$defs/OccurrencePath");
+    for name in ["rule", "disclosures"] {
+        let keys = &expect[name]["propertyNames"];
+        assert!(keys.to_string().contains("OccurrencePath"), "{keys}");
+    }
+    let v1: Value = serde_json::from_slice(&docs["example.schema.json"]).unwrap();
+    assert_eq!(
+        v1["$defs"]["Expectation"]["properties"]["rule"]["propertyNames"]["$ref"],
+        "#/$defs/LocalId"
+    );
+}
