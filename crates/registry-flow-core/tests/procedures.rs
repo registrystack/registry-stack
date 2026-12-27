@@ -127,3 +127,23 @@ fn call_graph_and_private_data_have_closed_boundaries() {
         );
     }
 }
+
+#[test]
+fn structural_diagnostics_respect_the_declared_project_version() {
+    let mut files = load(OFFICE).unwrap().sources().clone();
+    files
+        .get_mut("flow.yaml")
+        .unwrap()
+        .extend_from_slice(b"connections: {}\n");
+    let errors = load_sources(files).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .all(|d| d.code != "config.unsupported-api-version"),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|d| d.code.contains("duplicate")),
+        "{errors:?}"
+    );
+}
