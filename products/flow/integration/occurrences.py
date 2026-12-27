@@ -236,10 +236,15 @@ def check_records(ledger, db, first, second):
             "FROM casework_review_requests JOIN casework_review_tasks USING(request_id) "
             "WHERE request_id=%s", (accepted["requestId"],)).fetchall() == [
                 (record, key, work, "renewal", "review", 1, lifecycle, task)]
-    assert ledger.execute(
+    # The first close recovers the missed acceptance, the second observes
+    # its immutable settlement. Neither request creates a task. Require one
+    # owner disposition (above), and count each transport separately.
+    actions = ledger.execute(
         "SELECT action FROM registry_flow.flow_audit_intents WHERE run_id=%s AND action IN "
         "('owner-attempt','owner-lookup','owner-close') AND detail->>'operation'='offices.review' "
-        "ORDER BY recorded_at", (second.admission["run"],)).fetchall() == [("owner-attempt",), ("owner-close",)]
+        "ORDER BY recorded_at", (second.admission["run"],)).fetchall()
+    assert actions == [("owner-attempt",), ("owner-close",), ("owner-close",)], actions
+    print("One review send, two by-key close calls, one owner closure row.", flush=True)
 
 
 def exercise(args):
