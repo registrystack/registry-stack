@@ -982,8 +982,8 @@ mod tests {
     use crate::contract::NormalizationStep as Step;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
     use std::sync::Mutex;
+    use tempfile::TempDir;
 
     const REGISTRY_ID: &str = "example-licensing";
     const ENTITY_ID: &str = "professional_licence";
@@ -1405,13 +1405,9 @@ mod tests {
         assert!(!rendered.contains("Zz"), "no data-key bytes in {rendered}");
     }
 
-    fn secret_root(case: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "breg-field-encryption-{case}-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).expect("secret root creates");
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
+    fn secret_root() -> TempDir {
+        let root = tempfile::tempdir().expect("secret root creates");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
             .expect("secret root is owner-only");
         root
     }
@@ -1426,10 +1422,13 @@ mod tests {
 
     #[tokio::test]
     async fn local_file_provider_activates_bound_version_one() {
-        let root = secret_root("activates");
-        let dek_ref = write_local_dek(&root, format!("{}\n", STANDARD.encode(DEK)).as_bytes());
-        let secrets =
-            SecretResolver::new([SecretProvider::File], &root).expect("fixture resolver builds");
+        let root = secret_root();
+        let dek_ref = write_local_dek(
+            root.path(),
+            format!("{}\n", STANDARD.encode(DEK)).as_bytes(),
+        );
+        let secrets = SecretResolver::new([SecretProvider::File], root.path())
+            .expect("fixture resolver builds");
         let store = MemoryKeyStore::new(Vec::new());
         let service = FieldEncryptionService::activate(
             &FieldEncryptionProvider::LocalFile { dek_ref },
@@ -1453,20 +1452,19 @@ mod tests {
                 .as_slice(),
             b"restricted holder name"
         );
-        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
     async fn local_file_provider_refuses_wrong_lengths_and_existing_rows() {
-        let root = secret_root("refuses");
-        let secrets =
-            SecretResolver::new([SecretProvider::File], &root).expect("fixture resolver builds");
+        let root = secret_root();
+        let secrets = SecretResolver::new([SecretProvider::File], root.path())
+            .expect("fixture resolver builds");
         for contents in [
             STANDARD.encode([0x41; 31]),
             STANDARD.encode([0x41; 33]),
             "not base64!".to_owned(),
         ] {
-            let dek_ref = write_local_dek(&root, contents.as_bytes());
+            let dek_ref = write_local_dek(root.path(), contents.as_bytes());
             let result = FieldEncryptionService::activate(
                 &FieldEncryptionProvider::LocalFile { dek_ref },
                 REGISTRY_ID,
@@ -1480,7 +1478,7 @@ mod tests {
                 "a malformed data-key file must never activate"
             );
         }
-        let dek_ref = write_local_dek(&root, STANDARD.encode(DEK).as_bytes());
+        let dek_ref = write_local_dek(root.path(), STANDARD.encode(DEK).as_bytes());
         let conflicting = MemoryKeyStore::new(vec![stored_row(1, TRANSIT_PROVIDER_KIND)]);
         let result = FieldEncryptionService::activate(
             &FieldEncryptionProvider::LocalFile { dek_ref },
@@ -1494,15 +1492,14 @@ mod tests {
             matches!(result, Err(FieldEncryptionError::ProviderMismatch)),
             "stored key rows from another provider must block local-file activation"
         );
-        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
     async fn local_file_provider_binds_restart_to_the_activated_key() {
-        let root = secret_root("restart-key-binding");
-        let dek_ref = write_local_dek(&root, STANDARD.encode(DEK).as_bytes());
-        let secrets =
-            SecretResolver::new([SecretProvider::File], &root).expect("fixture resolver builds");
+        let root = secret_root();
+        let dek_ref = write_local_dek(root.path(), STANDARD.encode(DEK).as_bytes());
+        let secrets = SecretResolver::new([SecretProvider::File], root.path())
+            .expect("fixture resolver builds");
         let store = MemoryKeyStore::new(Vec::new());
 
         FieldEncryptionService::activate(
@@ -1527,7 +1524,7 @@ mod tests {
         .await
         .expect("the unchanged key opens on restart");
 
-        write_local_dek(&root, STANDARD.encode([0x6B; 32]).as_bytes());
+        write_local_dek(root.path(), STANDARD.encode([0x6B; 32]).as_bytes());
         let result = FieldEncryptionService::open_existing(
             &FieldEncryptionProvider::LocalFile { dek_ref },
             REGISTRY_ID,
@@ -1536,7 +1533,6 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(FieldEncryptionError::KeyStateInvalid)));
-        fs::remove_dir_all(&root).ok();
     }
 
     /// A Transit binding whose socket is never reached: the refusals below
@@ -1555,9 +1551,9 @@ mod tests {
 
     #[tokio::test]
     async fn transit_activation_refuses_more_than_one_key_row() {
-        let root = secret_root("refuses-second-row");
-        let secrets =
-            SecretResolver::new([SecretProvider::File], &root).expect("fixture resolver builds");
+        let root = secret_root();
+        let secrets = SecretResolver::new([SecretProvider::File], root.path())
+            .expect("fixture resolver builds");
         let conflicting = MemoryKeyStore::new(vec![
             stored_row(1, TRANSIT_PROVIDER_KIND),
             stored_row(2, TRANSIT_PROVIDER_KIND),
@@ -1574,14 +1570,13 @@ mod tests {
             matches!(result, Err(FieldEncryptionError::KeyStateInvalid)),
             "a second key row must never activate"
         );
-        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
     async fn transit_activation_refuses_a_row_from_another_version() {
-        let root = secret_root("refuses-version-two");
-        let secrets =
-            SecretResolver::new([SecretProvider::File], &root).expect("fixture resolver builds");
+        let root = secret_root();
+        let secrets = SecretResolver::new([SecretProvider::File], root.path())
+            .expect("fixture resolver builds");
         let conflicting = MemoryKeyStore::new(vec![stored_row(2, TRANSIT_PROVIDER_KIND)]);
         let result = FieldEncryptionService::activate(
             &transit_provider_config(),
@@ -1595,6 +1590,5 @@ mod tests {
             matches!(result, Err(FieldEncryptionError::KeyStateInvalid)),
             "a key row from any version but the first must never activate"
         );
-        fs::remove_dir_all(&root).ok();
     }
 }

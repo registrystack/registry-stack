@@ -1275,6 +1275,10 @@ fn transit_client_builder(socket_path: &Path) -> Result<reqwest::ClientBuilder, 
         // for a Unix-domain socket, so the provider is installed first.
         tls::install_default_provider()
             .map_err(|_| transit_error("transit provider configuration is invalid"))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the provider is installed above, and httputil depends on this crate"
+        )]
         Ok(reqwest::Client::builder()
             .no_proxy()
             .unix_socket(socket_path.to_path_buf()))

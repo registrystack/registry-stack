@@ -69,6 +69,10 @@ impl Admin {
         }
         // It offers the hybrid group X25519MLKEM768 first, as the platform
         // provider does. Cargo.toml says why this program does not use that one.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program keeps out the FIPS module of the shared provider"
+        )]
         rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .map_err(|_| refuse("Report a defect: the TLS provider could not be selected."))?;

@@ -10,7 +10,7 @@
 //! audience and the verified, allow-listed who-am-I claims, never a raw ID
 //! token.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -564,8 +564,8 @@ type BearerDigest = [u8; 32];
 
 struct ReviewIndex {
     audience: String,
-    by_bearer: HashMap<BearerDigest, HashMap<Key, Instant>>,
-    by_session: HashMap<Key, HashSet<BearerDigest>>,
+    by_bearer: HashMap<BearerDigest, BTreeMap<Key, Instant>>,
+    by_session: HashMap<Key, BTreeSet<BearerDigest>>,
 }
 
 impl ReviewIndex {

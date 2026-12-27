@@ -80,4 +80,11 @@ disallowed-methods = [
   { path = "serde_yaml_ng::Deserializer::from_str", reason = "read configuration through registry_platform_yaml::Document::decode or RuntimeConfigLoader (CFG-YAML-1)" },
   { path = "serde_yaml_ng::Deserializer::from_slice", reason = "read configuration through registry_platform_yaml::Document::decode or RuntimeConfigLoader (CFG-YAML-1)" },
   { path = "serde_yaml_ng::Deserializer::from_reader", reason = "read configuration through registry_platform_yaml::Document::decode or RuntimeConfigLoader (CFG-YAML-1)" },
+  # One TLS provider. A client that starts before it is installed panics, or
+  # negotiates with another provider.
+  { path = "reqwest::Client::new", reason = "start from registry_platform_httputil::try_reqwest_client_builder, which installs the TLS provider first" },
+  { path = "reqwest::Client::builder", reason = "start from registry_platform_httputil::try_reqwest_client_builder, which installs the TLS provider first" },
+  { path = "rustls::crypto::CryptoProvider::install_default", reason = "install the shared provider with registry_platform_crypto::tls::install_default_provider" },
+  # A usage error must not repeat a refused argument value.
+  { path = "clap::error::Error::render", reason = "clap quotes the refused value, which can be a secret; describe the error by its kind and argument name" },
 ]

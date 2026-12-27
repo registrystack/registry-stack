@@ -398,6 +398,12 @@ jobs:
       - name: Check that written commands exist
         run: python3 .github/scripts/test_check_cli_references.py
 
+      - name: Test the check that every crate applies the workspace lints
+        run: python3 .github/scripts/test_check_crate_lints.py
+
+      - name: Check that every crate applies the workspace lints
+        run: python3 .github/scripts/check_crate_lints.py
+
       - name: Test the script lint
         run: python3 .github/scripts/test_lint_scripts.py
 
@@ -603,11 +609,16 @@ jobs:
           .
 
   platform-quality:
-    name: Platform all-features
+    # The ordinary Clippy run leaves features off, so code behind one was linted
+    # nowhere. That run stays, because only it sees code for an absent feature.
+    name: Clippy with all features
     needs: changes
-    if: needs.changes.outputs.platform == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
+    env:
+      CI_RUST_PACKAGES: ${{ needs.changes.outputs.rust_packages }}
+      CI_RUST_ALL_FEATURES: "true"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -618,11 +629,11 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          key: platform-all-features
+          key: workspace-all-features
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Lint platform crates with all features
-        run: cargo clippy --locked -p 'registry-platform-*' --all-targets --all-features -- -D warnings
+      - name: Clippy affected packages with all features
+        run: python3 .github/scripts/run_cargo_packages.py clippy
 
   platform-coverage:
     name: Platform line coverage
@@ -1100,6 +1111,18 @@ jobs:
 
       - name: Cargo deny
         run: cargo deny check
+
+      # The root run reads the root lockfile only. An advisory that the root
+      # accepts can be absent from a smaller lockfile.
+      - name: Advisories in the standalone lockfiles
+        run: |
+          set -euo pipefail
+          mapfile -t locks < <(git ls-files '*/Cargo.lock')
+          (( ${#locks[@]} > 0 ))
+          for lock in "${locks[@]}"; do
+            cargo deny --manifest-path "$(dirname "${lock}")/Cargo.toml" \
+              check --config deny.toml -A advisory-not-detected advisories
+          done
 
       - name: Standalone Cargo lockfiles
         # Fuzz and SDK workspaces keep their own Cargo.lock, and most

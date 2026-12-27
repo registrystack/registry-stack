@@ -8,6 +8,10 @@ use registry_platform_crypto::tls;
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test installs a provider the crate must refuse"
+)]
 fn a_different_installed_provider_is_refused() {
     CryptoProvider {
         kx_groups: vec![aws_lc_rs::kx_group::X25519],

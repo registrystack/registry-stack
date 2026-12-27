@@ -2848,7 +2848,7 @@ impl Served {
         let task = tokio::spawn(
             inputs
                 .serve_until(async {
-                    stopped.await.ok();
+                    let _ = stopped.await;
                 })
                 .with_subscriber(log.subscriber()),
         );

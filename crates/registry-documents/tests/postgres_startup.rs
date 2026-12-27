@@ -77,7 +77,7 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
     let address = prepared.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(prepared.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
 
     let base = Url::parse(&format!("http://{address}/")).unwrap();
@@ -225,7 +225,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let inputs = StartupInputs::load(&deployment.runtime, support::TEST_POSTURE).unwrap();
     let server = tokio::spawn(inputs.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let http = registry_platform_httputil::reqwest_client();
     let answered = tokio::time::timeout(Duration::from_secs(30), async {
@@ -266,7 +266,7 @@ async fn a_runtime_that_admits_the_package_clients_serves_a_call_from_each() {
     let address = prepared.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(prepared.serve_until(async {
-        stopped.await.ok();
+        let _ = stopped.await;
     }));
     let http = registry_platform_httputil::reqwest_client();
     let policies = format!("http://{address}/v1/document-policies");
@@ -552,7 +552,7 @@ impl Served {
         let task = tokio::spawn(
             inputs
                 .serve_until(async {
-                    stopped.await.ok();
+                    let _ = stopped.await;
                 })
                 .with_subscriber(log.subscriber()),
         );

@@ -9,19 +9,13 @@ feature-depth = 1
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
+# Move a yanked crate with `cargo update -p <crate>`. When the Typst pin holds
+# it back, ignore that one version here, as { crate = "<name>@<version>", reason = "..." }.
+yanked = "deny"
+# Remove an ignore once RustSec withdraws the advisory or the crate has left.
+unused-ignored-advisory = "deny"
 # Advisory ignores must include a scoped rationale and a review trigger.
 ignore = [
-    # RUSTSEC-2026-0249: Rhai 1.27.0 still declares smartstring 1.0.1 as an
-    # unconditional dependency. The workspace enables Rhai's compact_str
-    # feature, so its map keys and ImmutableString use CompactString and the
-    # reported unsound owned-String conversion is outside the compiled Rhai
-    # path. registry-platform-script's backend/Unicode regression pins that
-    # feature choice. This ignore covers the declared unused package, not a
-    # new reachable smartstring use. Owner: Registry Stack maintainers.
-    # Reviewed 2026-10-26. Revisit when Rhai or its selected features change,
-    # when upstream makes smartstring optional/removes it, or when another
-    # dependency introduces a runtime smartstring path.
-    "RUSTSEC-2026-0249",
     # RUSTSEC-2026-0543 (chrono) and RUSTSEC-2026-0555 (chrono-tz): upstream
     # ended maintenance (chronotope/chrono#1768) and RustSec marks every
     # version unmaintained. Neither is a vulnerability report, and no

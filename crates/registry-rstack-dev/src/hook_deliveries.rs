@@ -14,7 +14,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -59,7 +59,7 @@ pub(super) enum Handover {
 
 pub(super) struct HookDeliveries {
     file: fs::File,
-    known: HashMap<(String, Uuid), Entry>,
+    known: BTreeMap<(String, Uuid), Entry>,
 }
 
 impl HookDeliveries {
@@ -73,7 +73,7 @@ impl HookDeliveries {
         };
         // A line without its end was cut off before its event was sent.
         let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
-        let mut known = HashMap::new();
+        let mut known = BTreeMap::new();
         for line in complete.lines() {
             let entry: Entry = serde_json::from_str(line).with_context(unusable)?;
             let key = (entry.destination.clone(), entry.event);

@@ -10,7 +10,7 @@
 //! engine enforces again at the edge; every refusal carries a value-free
 //! `adapter.job.*` code.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use registry_platform_yaml::{Diagnostic, Digest, LocalId};
 use serde::{Deserialize, Serialize};
@@ -1553,7 +1553,7 @@ fn profile_endpoint_checks(job: &AdapterJob, pack: &AdapterPack) -> Vec<Diagnost
     let Some(source) = pack.source_routes.get(job.source.route.as_str()) else {
         return findings;
     };
-    let mut reached = HashSet::new();
+    let mut reached = BTreeSet::new();
     collect_reached_endpoints(
         source.steps.as_slice(),
         pack,
@@ -1907,7 +1907,7 @@ fn collect_reached_endpoints<'a>(
     pack: &'a AdapterPack,
     visiting: &mut HashSet<&'a str>,
     depth: usize,
-    reached: &mut HashSet<String>,
+    reached: &mut BTreeSet<String>,
 ) {
     if depth > crate::checks::MAX_DIRECT_DEPTH {
         return;
@@ -1960,7 +1960,7 @@ fn expand_reached<'a>(
     pack: &'a AdapterPack,
     visiting: &mut HashSet<&'a str>,
     depth: usize,
-    reached: &mut HashSet<String>,
+    reached: &mut BTreeSet<String>,
 ) {
     if !visiting.insert(name) {
         return;

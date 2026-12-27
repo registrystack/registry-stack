@@ -157,6 +157,10 @@ const LOCALHOST_NAME: &str = "localhost";
 pub fn try_reqwest_client_builder(
 ) -> Result<reqwest::ClientBuilder, registry_platform_crypto::tls::TlsProviderConflict> {
     registry_platform_crypto::tls::install_default_provider()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place that starts a client, after the provider"
+    )]
     Ok(reqwest::Client::builder())
 }
 
@@ -323,7 +327,11 @@ impl OutboundClientBuilder {
     /// Fallibly build one hardened client with rustls, redirects and retries disabled,
     /// proxy environment variables ignored, and optional exact CA pinning.
     pub fn try_build(self) -> Result<reqwest::Client, OutboundClientBuildError> {
-        self.try_build_from(reqwest::Client::builder())
+        self.try_build_from(Self::client_builder()?)
+    }
+
+    fn client_builder() -> Result<reqwest::ClientBuilder, OutboundClientBuildError> {
+        try_reqwest_client_builder().map_err(|_conflict| OutboundClientBuildError::TlsProvider)
     }
 
     /// Apply every setting of [`Self::try_build`] to `builder`. Tests pass a
@@ -1035,8 +1043,8 @@ impl ValidatedFetchUrl {
         }
         match self.transport {
             FetchTransport::VerifiedHttps => {
-                let client = builder
-                    .try_build_from(reqwest::Client::builder().https_only(true))
+                let client = OutboundClientBuilder::client_builder()
+                    .and_then(|client| builder.try_build_from(client.https_only(true)))
                     .map_err(FetchUrlError::OutboundClientBuild)?;
                 Ok(client.post(self.url.clone()).timeout(request_timeout))
             }
@@ -1771,7 +1779,7 @@ mod tests {
         };
         let client = OutboundClientBuilder::new()
             .connect_timeout(Duration::from_millis(500))
-            .try_build_from(reqwest::Client::builder().dns_resolver(std::sync::Arc::new(resolver)))
+            .try_build_from(reqwest_client_builder().dns_resolver(std::sync::Arc::new(resolver)))
             .expect("client");
         assert!(
             reaches(&client, &url).await,
