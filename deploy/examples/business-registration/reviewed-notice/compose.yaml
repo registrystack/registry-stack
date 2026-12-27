@@ -38,6 +38,9 @@ services:
   desk:
     <<: *node
     command: [node, /run/reference/desk.mjs]
+    # Without it Node does not end on a stop signal, and each stop takes ten
+    # seconds longer.
+    init: true
     volumes:
       - ./reviewed-notice/desk.mjs:/run/reference/desk.mjs:ro
 

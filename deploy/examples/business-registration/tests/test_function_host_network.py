@@ -12,6 +12,7 @@ import copy
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -441,13 +442,51 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
 
     def test_the_runner_refuses_an_unknown_or_unavailable_recovery_part(self):
         runner = RECIPE / "tests/run-reviewed-notice.sh"
-        for part, image in (("", IMAGE_ID), ("both", IMAGE_ID), ("none", IMAGE_ID), ("online", ""), ("stopped", "")):
+        for part, image in (("", IMAGE_ID), ("both", IMAGE_ID), ("online-all", IMAGE_ID), ("online", ""),
+                            ("online-held", ""), ("online-released", ""), ("stopped", "")):
             with self.subTest(part=part, image=image):
                 environment = {name: value for name, value in os.environ.items() if not name.startswith("REFERENCE_")}
                 environment |= {"REFERENCE_RECOVERY": part} | ({"REFERENCE_COMPACT_IMAGE": image} if image else {})
                 result = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=environment)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Set REFERENCE_RECOVERY to stopped or online", result.stderr)
+                self.assertIn("Set REFERENCE_RECOVERY to stopped, online, online-held or online-released", result.stderr)
+
+    def test_the_two_parts_of_the_online_drill_are_the_whole_drill(self):
+        drill = (RECIPE / "tests/online-backup-restore.sh").read_text()
+        choice = drill[drill.index("drill_part="):drill.index("recipe=$(cd")]
+        # Without a part, everything runs. A part runs its own guards alone.
+        for part, expected in ((None, "held released"), ("held", "held"), ("released", "released"),
+                               ("", None), ("all", "held released"), ("both", None)):
+            with self.subTest(part=part):
+                environment = {name: value for name, value in os.environ.items() if name != "ONLINE_DRILL_PART"}
+                environment |= {} if part is None else {"ONLINE_DRILL_PART": part}
+                result = subprocess.run(
+                    [BASH, "-euc", "refuse() { exit 7; }\n" + choice
+                     + 'ran=(); for one in held released; do if in_part "$one"; then ran+=("$one"); fi; done; echo "${ran[*]}"'],
+                    capture_output=True, text=True, env=environment)
+                self.assertEqual((result.returncode, result.stdout.strip()), (7, "") if expected is None else (0, expected))
+        # Each command is in one part at least. A guard names a part, and has no
+        # other branch. Only the part that ends first may leave the script early.
+        code = [line for line in drill[drill.index("in_part() {"):].splitlines()[1:] if not line.lstrip().startswith("#")]
+        guards = [line for line in code if "in_part" in line]
+        for line in guards:
+            self.assertRegex(line, r"^(if ! in_part released; then|  if in_part held && \[\[ .+; then"
+                                   r"|if in_part (held|released); then( .+; fi)?)$")
+        self.assertIn("if in_part held; then", guards)
+        for line in code:
+            if "drill_part" in line.lower():
+                self.assertRegex(line, "^ *printf 'Online backup and restore drill")
+        self.assertEqual([line for line in code if re.match(r"\s*(exit|return) 0", line)], ["  exit 0"])
+        early = drill[drill.index("if ! in_part released; then"):]
+        self.assertEqual([line.split()[0] for line in early[:early.index("\nfi\n")].splitlines()], ["if", "printf", "exit"])
+        depth = 0
+        for line in code:
+            if re.match(r"if .*; then$", line):
+                depth, guarded = 1, "in_part" in line
+            elif line == "fi":
+                depth = 0
+            elif depth and guarded:
+                self.assertNotRegex(line, r"^(else|elif)\b")
 
     def test_workflow_checks_all_four_runtime_images_before_the_journey_and_after_restore(self):
         self.assert_image_checks("REFERENCE_SERVICE_RUNTIME_IMAGE", NOTICE_PRODUCTS, "service_runtime")
@@ -461,7 +500,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
         restored = runner.index("check_runtime_images\n", runner.index("backup-restore.sh"))
         checks = runner[start:runner.index("phase 'drive the journey'")]
         tail = checks + runner[restored:]
-        parts = checks + runner[runner.index('if [[ "$recovery" != online ]]'):]
+        parts = checks + runner[runner.index('if [[ "$recovery" != online* ]]'):]
         prelude = r'''set -euo pipefail
 started=0
 recovery=${recovery:-both}
@@ -483,13 +522,14 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
             # The restore drill has its own test. Here it only leaves a mark.
             (root / "recipe/tests").mkdir(parents=True)
             (root / "recipe/tests/online-backup-restore.sh").write_text(
-                'touch "$3/drill"\nprintf "Online backup and restore drill passed.\\n"\n')
+                'printf %s "${ONLINE_DRILL_PART-all}" >"$3/drill"\nprintf "Online backup and restore drill passed.\\n"\n')
             # Each mark is one of the two parts of the recovery proof.
             (root / "recipe/tests/backup-restore.sh").write_text('touch "$3/stopped"\n')
             marks = {"stopped": root / "stopped", "online": root / "drill"}
             linux_compact = key == "compact" and sys.platform == "linux"
             for recovery, expected in (("both", {"stopped", "online"} if linux_compact else {"stopped"}),
-                                       *((("stopped", {"stopped"}), ("online", {"online"})) if linux_compact else ())):
+                                       *((("stopped", {"stopped"}), ("online", {"online"}), ("online-held", {"online"}),
+                                          ("online-released", {"online"})) if linux_compact else ())):
                 for mark in marks.values():
                     mark.unlink(missing_ok=True)
                 result = subprocess.run([BASH, "-c", prelude + parts], capture_output=True, text=True,
@@ -497,6 +537,9 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
                                                  recovery=recovery, **{variable: IMAGE_ID}))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual({part for part, mark in marks.items() if mark.exists()}, expected)
+                if "online" in expected:
+                    self.assertEqual(marks["online"].read_text(),
+                                     recovery.partition("-")[2] if "-" in recovery else "all")
             for path in (*marks.values(), root / "proof"):
                 path.unlink(missing_ok=True)
             for wrong in (*containers, ""):
