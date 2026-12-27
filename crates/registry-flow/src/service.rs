@@ -213,7 +213,10 @@ impl Flow {
         tx.execute("INSERT INTO flow_runs (run_id,admission_key,request_digest,admission_receipt,
             activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",&[&run,&scoped,&request,&receipt,&self.active,
-            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&INTERPRETER_VERSION,&input_digest,&producer]).await?;
+            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&current.interpreter_version(),&input_digest,&producer]).await?;
+        if let Some(compiled) = current.execution() {
+            worker::execution::admit(&tx, run, compiled, trigger, &input).await?;
+        }
         intent(&tx, run, "start:1").await?;
         audit(
             &tx,

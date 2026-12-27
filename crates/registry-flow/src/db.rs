@@ -31,7 +31,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -403,6 +403,10 @@ impl Database {
             tx.batch_execute(include_str!("../migrations/005.sql"))
                 .await?;
             ownership::backfill_events(&tx).await?;
+        }
+        if schema.applied.len() < 6 {
+            tx.batch_execute(include_str!("../migrations/006.sql"))
+                .await?;
         }
         for migration in migrations {
             let expected = migration.digest()?;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub(crate) mod execution;
 use crate::{
     db::audit,
     engine::{Ticket, Turn},
@@ -264,7 +265,9 @@ impl Flow {
             tx.commit().await?;
             return Ok(Turn::Fenced);
         }
-        if row.get::<_, String>("state") == "blocked" {
+        if row.get::<_, String>("state") == "blocked"
+            && row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+        {
             return commit(tx, ticket, Turn::Blocked).await;
         }
         let Some(plan) = self.plans.get(&row.get::<_, Uuid>("activation_id")) else {
@@ -272,7 +275,7 @@ impl Flow {
         };
         let p = plan.package();
         if row.get::<_, String>("engine_version") != ENGINE_VERSION
-            || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
+            || row.get::<_, String>("interpreter_version") != plan.interpreter_version()
         {
             return block(tx, ticket, "unsupported-history").await;
         }
@@ -282,6 +285,11 @@ impl Flow {
             &[&run],
         )
         .await?;
+        if plan.execution().is_some() {
+            return self
+                .tick_v2(tx, ticket, &row, plan.as_ref(), finalizing)
+                .await;
+        }
         let stopping: Option<String> = row.get("stopping");
         let input: Value = row.get("input");
         let Ok(producer) = admission::restore(&input, row.get("producer"), row.get("input_digest"))

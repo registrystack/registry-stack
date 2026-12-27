@@ -24,6 +24,7 @@ pub use service::Flow;
 
 pub const ENGINE_VERSION: &str = "duroxide-0.2.1/pg-0.2.0";
 pub const INTERPRETER_VERSION: &str = "1.0.0";
+pub const INTERPRETER_VERSION_V2: &str = "2.0.0";
 mod installed;
 pub use installed::{Deployment, ExclusiveTarget, InstalledPlan, Standalone};
 pub mod cli;
@@ -35,7 +36,7 @@ pub mod schema;
 #[cfg(all(test, feature = "postgres-test"))]
 extern crate self as registry_flow;
 #[cfg(all(test, feature = "postgres-test"))]
+mod occurrence_tests;
+#[cfg(all(test, feature = "postgres-test"))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
-#[cfg(all(test, feature = "postgres-test"))]
-mod occurrence_tests;

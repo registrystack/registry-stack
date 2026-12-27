@@ -162,71 +162,89 @@ impl InstalledPlan {
         let mut destinations = BTreeMap::new();
         let mut operations = BTreeSet::new();
         let mut events = BTreeSet::new();
-        for process in plan.processes.values() {
-            if process.steps[&process.start].kind == core::Kind::Event {
-                if deployment
-                    .event_sources
-                    .get(&process.id)
-                    .is_none_or(String::is_empty)
-                {
-                    return Err(Error::Incompatible);
-                }
-                events.insert(&process.id);
-            }
-            for step in process
-                .steps
+        if plan
+            .processes
+            .values()
+            .all(|p| plan.callable(&p.id).is_some())
+        {
+            return Err(Error::Incompatible);
+        }
+        for root in plan
+            .processes
+            .values()
+            .filter(|p| plan.callable(&p.id).is_none())
+        {
+            let reachable = plan
+                .composition
+                .as_ref()
+                .map(|c| &c.requirements[&root.id].processes);
+            for process in plan
+                .processes
                 .values()
-                .filter(|s| matches!(s.kind, core::Kind::User | core::Kind::Service))
+                .filter(|p| reachable.map_or(p.id == root.id, |r| r.contains(&p.id)))
             {
-                let op = plan.operation(step).ok_or(Error::Incompatible)?;
-                let binding = deployment
-                    .bindings
-                    .get(&step.reference)
-                    .ok_or(Error::Incompatible)?;
-                let service = process
-                    .definition
-                    .as_service
-                    .as_ref()
-                    .ok_or(Error::Denied)?;
-                if service.role.as_str() != binding.role {
-                    return Err(Error::Denied);
-                }
-                check_binding(op, binding, process.timers.contains_key(&step.id))?;
-                if let Some(key) = &op.exclusive_key {
-                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
-                    let owner = &plan.contracts[alias].provider;
-                    let action = op
-                        .settings
-                        .get("action")
-                        .filter(|id| !id.is_empty())
-                        .ok_or(Error::Incompatible)?;
-                    // Two projections can select different checked origins of the
-                    // same native action. Its ownership spans all projections.
-                    let definition = op
-                        .native
-                        .as_ref()
-                        .and_then(|pin| pin.action_revision.as_ref());
-                    let occurrence = (&process.id, &step.reference, definition, key);
-                    let previous = actions.insert((owner, action), occurrence);
-                    let destination =
-                        destinations.insert((&binding.destination, action), occurrence);
-                    if binding.kind != Kind::Exclusive
-                        || previous != destination
-                        || previous.is_some_and(|prior| {
-                            plan.capability_version.is_none() || prior != occurrence
-                        })
+                if process.steps[&process.start].kind == core::Kind::Event {
+                    if deployment
+                        .event_sources
+                        .get(&process.id)
+                        .is_none_or(String::is_empty)
                     {
                         return Err(Error::Incompatible);
                     }
-                    exclusive.insert(ExclusiveTarget {
-                        trigger: process.id.clone(),
-                        provider: owner.clone(),
-                        action: action.clone(),
-                        destination: binding.destination.clone(),
-                        business_key: key.clone(),
-                    });
+                    events.insert(&process.id);
                 }
-                operations.insert(&step.reference);
+                for step in process
+                    .steps
+                    .values()
+                    .filter(|s| matches!(s.kind, core::Kind::User | core::Kind::Service))
+                {
+                    let op = plan.operation(step).ok_or(Error::Incompatible)?;
+                    let binding = deployment
+                        .bindings
+                        .get(&step.reference)
+                        .ok_or(Error::Incompatible)?;
+                    let service = root.definition.as_service.as_ref().ok_or(Error::Denied)?;
+                    if service.role.as_str() != binding.role {
+                        return Err(Error::Denied);
+                    }
+                    check_binding(op, binding, process.timers.contains_key(&step.id))?;
+                    if let Some(key) = &op.exclusive_key {
+                        let (alias, _) =
+                            step.reference.split_once('.').ok_or(Error::Incompatible)?;
+                        let owner = &plan.contracts[alias].provider;
+                        let action = op
+                            .settings
+                            .get("action")
+                            .filter(|id| !id.is_empty())
+                            .ok_or(Error::Incompatible)?;
+                        // Two projections can select different checked origins of the
+                        // same native action. Its ownership spans all projections.
+                        let definition = op
+                            .native
+                            .as_ref()
+                            .and_then(|pin| pin.action_revision.as_ref());
+                        let occurrence = (&root.id, &step.reference, definition, key);
+                        let previous = actions.insert((owner, action), occurrence);
+                        let destination =
+                            destinations.insert((&binding.destination, action), occurrence);
+                        if binding.kind != Kind::Exclusive
+                            || previous != destination
+                            || previous.is_some_and(|prior| {
+                                plan.capability_version.is_none() || prior != occurrence
+                            })
+                        {
+                            return Err(Error::Incompatible);
+                        }
+                        exclusive.insert(ExclusiveTarget {
+                            trigger: root.id.clone(),
+                            provider: owner.clone(),
+                            action: action.clone(),
+                            destination: binding.destination.clone(),
+                            business_key: key.clone(),
+                        });
+                    }
+                    operations.insert(&step.reference);
+                }
             }
         }
         if deployment.bindings.len() != operations.len()
@@ -265,6 +283,16 @@ impl InstalledPlan {
 }
 
 impl Plan for InstalledPlan {
+    fn interpreter_version(&self) -> &'static str {
+        if self.checked.composition.is_some() {
+            INTERPRETER_VERSION_V2
+        } else {
+            INTERPRETER_VERSION
+        }
+    }
+    fn execution(&self) -> Option<&core::Plan> {
+        self.checked.composition.as_ref().map(|_| &self.checked)
+    }
     fn subsequent_business_keys(
         &self,
         trigger: &str,
@@ -272,7 +300,7 @@ impl Plan for InstalledPlan {
         input: &Value,
     ) -> Result<Vec<(String, String)>> {
         let mut identities = Vec::new();
-        if self.checked.capability_version.is_none() {
+        if self.checked.composition.is_some() || self.checked.capability_version.is_none() {
             return Ok(identities);
         }
         let process = self.checked.processes.get(trigger).ok_or(Error::Invalid)?;
@@ -358,6 +386,12 @@ impl Plan for InstalledPlan {
 
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()> {
         self.authorize(trigger, role)?;
+        if let Some(plan) = self.execution() {
+            return plan
+                .begin("admission", trigger, input, 0)
+                .map(|_| ())
+                .map_err(|_| Error::Invalid);
+        }
         self.checked
             .advance(trigger, input, &BTreeMap::new())
             .map_err(invalid_projection)?;

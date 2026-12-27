@@ -200,6 +200,14 @@ pub enum Advance {
 /// Arguments are the exact stored projection and immutable owner results.
 pub trait Plan: Send + Sync {
     fn package(&self) -> &Package;
+    /// Pin admissions to the interpreter selected by this checked definition.
+    fn interpreter_version(&self) -> &'static str {
+        crate::INTERPRETER_VERSION
+    }
+    /// Only a verified v2 installation may supply a scoped execution.
+    fn execution(&self) -> Option<&registry_flow_core::Plan> {
+        None
+    }
     /// Other occurrences of the same exclusive action on the immediate
     /// unconditional route whose keys are already fixed by admission.
     fn subsequent_business_keys(

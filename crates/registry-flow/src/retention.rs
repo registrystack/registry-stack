@@ -34,6 +34,13 @@ impl Database {
         ).await?;
         for row in due {
             let run: Uuid = row.get(0);
+            tx.execute("DELETE FROM flow_execution WHERE run_id=$1", &[&run])
+                .await?;
+            tx.execute(
+                "UPDATE flow_effect_conflicts SET evidence=NULL WHERE run_id=$1",
+                &[&run],
+            )
+            .await?;
             let effects = tx
                 .query(
                     "SELECT step,acceptance,evidence,output FROM flow_effects WHERE run_id=$1",

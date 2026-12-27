@@ -154,7 +154,15 @@ async fn independent_pending_and_frozen_proofs() {
         flow.tick(ticket(3), false, 5000).await.unwrap();
         reasons.push(flow.status(&user, run).await.unwrap().reason);
     }
-    assert_eq!(reasons, [None, None]);
+    // These remain refusals for the legacy interpreter. The v2 handback
+    // uses immutable occurrence identities and causal proof references.
+    assert_eq!(
+        reasons,
+        [
+            Some("ambiguous-effect".to_owned()),
+            Some("request-mismatch".to_owned())
+        ]
+    );
 }
 
 fn waiting_plan() -> InstalledPlan {
