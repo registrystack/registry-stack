@@ -2,12 +2,13 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: test-postgres.sh [--lane all|postgres|postgres:SHARD/OF|immediate-actions]' >&2
-  printf '%s\n' 'A postgres:I/N lane runs shard I of N (N >= 2); plain postgres runs every target.' >&2
+  printf '%s\n' 'Usage: test-postgres.sh [--lane all|runtime|postgres|postgres:SHARD/OF]' >&2
+  printf '%s\n' 'runtime runs the server targets; postgres runs every database target.' >&2
+  printf '%s\n' 'A postgres:I/N lane runs shard I of N (N >= 2) of the database targets.' >&2
 }
 
-# Local runs retain the full suite; CI isolates the complete slow action target
-# and splits the PostgreSQL journeys across parallel postgres:I/N shards.
+# Local runs keep the full suite. CI runs the runtime lane beside its other
+# schema-enabled tests and splits the database targets across postgres:I/N.
 lane=all
 if [[ $# -ne 0 ]]; then
   if [[ $# -ne 2 || $1 != --lane ]]; then
@@ -19,10 +20,10 @@ fi
 shard_index=1
 shard_count=1
 case "$lane" in
-  all | postgres | immediate-actions) ;;
+  all | runtime | postgres) ;;
   postgres:*)
     shard_spec=${lane#postgres:}
-    if [[ ! "$shard_spec" =~ ^([1-9][0-9]*)/([2-9][0-9]*)$ ]]; then
+    if [[ ! "$shard_spec" =~ ^([1-9][0-9]*)/([2-9]|[1-9][0-9]+)$ ]]; then
       usage
       exit 2
     fi
@@ -60,141 +61,144 @@ runtime_targets=(
   startup_ordering
   fixture_tooling
 )
+# Each database target carries its measured seconds on a CI runner. Shards
+# balance on them; a new target needs a rough figure, not an exact one.
 postgres_targets=(
-  database_records
-  database_proposals
-  database_packages
-  postgres_unauthenticated_refusals
-  postgres_history_commit
-  postgres_history_erasure
-  postgres_history_rebaseline
-  postgres_mutation
-  postgres_membership_access
-  postgres_webhook_outbox
-  postgres_webhook_delivery
-  postgres_hook_changes
-  postgres_record_timers
-  postgres_record_timer_native
-  postgres_record_timer_metrics
-  postgres_refactor
-  postgres_proposal
-  postgres_proposal_open_work
-  postgres_native_retention
-  postgres_proposal_review_delivery
-  postgres_proposal_messages
-  postgres_proposal_security
-  postgres_startup
-  postgres_immediate_action_activation
-  postgres_action_handlers
-  postgres_field_encryption
-  postgres_disclosure
-  postgres_statistics_http
-  schema_fingerprint_rehearsal
+  database_records:168
+  database_proposals:297
+  database_packages:351
+  postgres_unauthenticated_refusals:1
+  postgres_history_commit:2
+  postgres_history_erasure:14
+  postgres_history_rebaseline:8
+  postgres_mutation:8
+  postgres_membership_access:273
+  postgres_webhook_outbox:1
+  postgres_webhook_delivery:30
+  postgres_hook_changes:53
+  postgres_record_timers:82
+  postgres_record_timer_native:133
+  postgres_record_timer_metrics:21
+  postgres_refactor:3
+  postgres_proposal:254
+  postgres_proposal_open_work:29
+  postgres_native_retention:18
+  postgres_proposal_review_delivery:169
+  postgres_proposal_messages:10
+  postgres_proposal_security:25
+  postgres_startup:45
+  postgres_immediate_actions:11
+  postgres_immediate_action_activation:21
+  postgres_action_handlers:16
+  postgres_field_encryption:15
+  postgres_disclosure:39
+  postgres_statistics_http:20
+  schema_fingerprint_rehearsal:5
 )
-immediate_action_targets=(
-  postgres_immediate_actions
-)
+# Seconds to build one more test program, added to each target above.
+program_seconds=12
+# The proofs below run on one shard each, and CI adds single-copy steps to the
+# same shards. Their seconds count before the targets are assigned.
+#   first: the bregctl proofs, and the native citizen and staff journeys
+#   second: the library tests, the test-only startup variants and real S3
+#   last: the Evidence proof
+first_shard_seconds=480
+second_shard_seconds=360
+last_shard_seconds=140
+library_shard=$((shard_count < 2 ? 1 : 2))
 
-# Round-robin over each list's order spreads related tests across shards.
-# In CI, each joined database program has its own shard, and the programs that
-# stay separate alternate between shards one and three. Review delivery stays
-# off the membership shard. Each pair of shards shares its feature set.
-run_sharded_targets() {
-  # $1: the feature set; remaining arguments: the owned target list.
-  local features=$1
-  shift
-  local flags=() two_thread_flags=() position=0 selected=0 serial_record_timers=0 target
-  local round_robin_count=$shard_count target_shard
-  if ((shard_count == 4)); then
-    round_robin_count=3
-  fi
-  for target in "$@"; do
-    target_shard=$((position % round_robin_count + 1))
-    # Share shard two's runtime build so the Evidence shard only builds
-    # the PostgreSQL variant. Shard three keeps its schema-enabled tests.
-    if ((shard_count == 4 && target_shard == 1)) && [[ "$features" == runtime,tooling ]]; then
-      target_shard=2
-    fi
-    if ((shard_count == 4)) && [[ "$features" == postgres-test,* ]]; then
-      target_shard=$((position % 2 * 2 + 1))
-    fi
-    case "$shard_count:$target" in
-      4:database_records)
-        target_shard=1
-        ;;
-      # Shard two also runs the native citizen and staff journeys.
-      4:database_packages)
-        target_shard=2
-        ;;
-      # The serial timer suite is long. Shard one also runs the Evidence proof.
-      4:postgres_record_timers)
-        target_shard=3
-        ;;
-      4:database_proposals | 4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_messages)
-        target_shard=4
-        ;;
-    esac
-    if ((target_shard == shard_index)); then
-      selected=1
-      if [[ "$target" == postgres_record_timers ]]; then
-        serial_record_timers=1
-      elif [[ "$target" == postgres_record_timer_native || "$target" == postgres_record_timer_metrics ]]; then
-        two_thread_flags+=("--test" "$target")
-      else
-        flags+=("--test" "$target")
-      fi
-    fi
-    position=$((position + 1))
+# Give each target, longest first, to the least loaded shard, and keep the
+# ones this shard owns. Every shard computes the same assignment.
+select_postgres_targets() {
+  local loads=() ordered=() entry seconds shard lightest
+  for ((shard = 1; shard <= shard_count; shard++)); do
+    loads[shard]=0
   done
-  if ((selected == 0)); then
-    printf '%s\n' "Shard ${shard_index}/${shard_count} has no targets in this list; skipping." >&2
-    return 0
-  fi
+  loads[1]=$((loads[1] + first_shard_seconds))
+  loads[library_shard]=$((loads[library_shard] + second_shard_seconds))
+  loads[shard_count]=$((loads[shard_count] + last_shard_seconds))
+  while IFS= read -r entry; do
+    ordered+=("$entry")
+  done < <(printf '%s\n' "${postgres_targets[@]}" | LC_ALL=C sort -t : -k 2,2nr -k 1,1)
+  selected_targets=()
+  for entry in "${ordered[@]}"; do
+    seconds=${entry#*:}
+    if [[ ! "$entry" =~ ^[a-z0-9_]+:[1-9][0-9]*$ ]]; then
+      printf '%s\n' "The database target $entry needs its measured seconds." >&2
+      exit 2
+    fi
+    lightest=1
+    for ((shard = 2; shard <= shard_count; shard++)); do
+      if ((loads[shard] < loads[lightest])); then
+        lightest=$shard
+      fi
+    done
+    loads[lightest]=$((loads[lightest] + seconds + program_seconds))
+    if ((lightest == shard_index)); then
+      selected_targets+=("${entry%%:*}")
+    fi
+  done
+}
+
+run_postgres_targets() {
+  local flags=() two_thread_flags=() serial_record_timers=0 target
+  for target in "$@"; do
+    if [[ "$target" == postgres_record_timers ]]; then
+      serial_record_timers=1
+    elif [[ "$target" == postgres_record_timer_native || "$target" == postgres_record_timer_metrics ]]; then
+      two_thread_flags+=("--test" "$target")
+    else
+      flags+=("--test" "$target")
+    fi
+  done
   if ((${#flags[@]} != 0)); then
-    cargo test --locked -p registry-breg --features "$features" "${flags[@]}"
+    cargo test --locked -p registry-breg --features postgres-test,tooling "${flags[@]}"
   fi
   if ((serial_record_timers == 1)); then
     # These clock- and lease-sensitive storage journeys share one disposable
     # database. Native replica contention remains in its separate target.
-    cargo test --locked -p registry-breg --features "$features" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_record_timers -- --test-threads=1
   fi
   if ((${#two_thread_flags[@]} != 0)); then
     # Each native timer journey runs up to three breg processes against one
     # shared PostgreSQL server; two at a time keeps them clear of the CI
     # runner's CPU, storage, and connection limits.
-    cargo test --locked -p registry-breg --features "$features" "${two_thread_flags[@]}" -- --test-threads=2
+    cargo test --locked -p registry-breg --features postgres-test,tooling "${two_thread_flags[@]}" -- --test-threads=2
   fi
 }
 
-# Keep registry-breg tests on at most two feature sets per shard so Cargo can reuse
-# the runtime and PostgreSQL builds across target groups.
-# The runtime set leaves out postgres-test because runtime_config and
-# startup_http select different tests when it is on.
-if [[ "$lane" == all || "$lane" == postgres ]]; then
-  # Shards one and two need no schema derives for their selected tests.
-  # Shard three needs schema for runtime_config and the S3 and worker steps.
-  # Shard four shares its build with immediate-actions.
-  schema_feature=,schema
-  if ((shard_count == 4 && shard_index <= 2)); then
-    schema_feature=
+# registry-breg takes minutes to build for each feature set, so each lane
+# keeps to one. The runtime lane needs its own: runtime_config and
+# startup_http select different tests when postgres-test is on, and a test of
+# runtime_config needs schema. No database target has a test behind schema;
+# check_breg_gated_tests.py refuses one that no CI command selects.
+if [[ "$lane" == all || "$lane" == runtime ]]; then
+  # The breg package test job runs these targets without schema, and CI names
+  # it here when it is selected. runtime_config still runs for its schema test.
+  if [[ "${BREG_RUNTIME_TARGETS_RUN_SEPARATELY:-false}" == true ]]; then
+    runtime_targets=(runtime_config)
   fi
-  # The breg package test job runs these targets with the same features, and
-  # CI names it here when it is selected beside this lane.
-  if [[ "${BREG_RUNTIME_TARGETS_RUN_SEPARATELY:-false}" != true ]]; then
-    run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"
-  fi
-  run_sharded_targets "postgres-test,tooling$schema_feature" "${postgres_targets[@]}"
+  runtime_flags=()
+  for target in "${runtime_targets[@]}"; do
+    runtime_flags+=("--test" "$target")
+  done
+  cargo test --locked -p registry-breg --features runtime,tooling,schema "${runtime_flags[@]}"
+fi
 
-  # CI runs every library test after shard three, so this build is shared there.
-  if ((shard_index == (shard_count < 3 ? 1 : 3))); then
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+if [[ "$lane" == all || "$lane" == postgres ]]; then
+  select_postgres_targets
+  if ((${#selected_targets[@]} != 0)); then
+    run_postgres_targets "${selected_targets[@]}"
+  fi
+
+  # CI runs every library test on the same shard, so this build is shared.
+  if ((shard_index == library_shard)); then
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --lib postgres_posture_
   fi
 
-  # The Evidence proof builds the real service once and runs from the first
-  # shard only, so parallel shards do not each rebuild the Evidence tree.
-  # This proof must start the real Evidence service, never silently skip it.
+  # These proofs drive the real bregctl binary, so one shard builds it.
   if ((shard_index == 1)); then
     cargo test --locked -p registry-bregctl --features postgres-test --test cli \
       posture_tests::
@@ -219,21 +223,26 @@ print(binaries[0])
       exit 2
     }
     export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_record_timer_operator
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_action_evidence_retention -- --ignored --exact \
       evidence_retention_previews_then_applies_through_configured_bregctl \
       idempotency_retention_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_external_projection
+  fi
 
+  # The Evidence proof builds the real service once, so parallel shards do not
+  # each rebuild the Evidence tree. It must start the real Evidence service,
+  # never silently skip it.
+  if ((shard_index == shard_count)); then
     # The service and compiler use the same profile and default features.
     # Resolve both paths from Cargo, even when the target directory is set.
     evidence_dir=$(cargo build --locked -p registry-evidence -p registry-evidencectl \
@@ -267,13 +276,9 @@ print(paths[0].parent)
     "$BREG_TEST_PYTHON_BINARY" \
       products/breg/acceptance/farmer-landholding-evidence/evidence/tests/test-provider-pack.py
     # The trio runs as one unit on its owning shard, never split further.
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+    cargo test --locked -p registry-breg --features postgres-test,tooling \
       --test postgres_action_evidence \
       --test postgres_action_evidence_targets \
       --test postgres_action_evidence_retention
   fi
-fi
-
-if [[ "$lane" == all || "$lane" == immediate-actions ]]; then
-  run_sharded_targets postgres-test,tooling,schema "${immediate_action_targets[@]}"
 fi

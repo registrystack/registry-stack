@@ -20,7 +20,7 @@ export CARGO_PROFILE_TEST_DEBUG=0
 # The canonical facility Action proves transactional rollback, current reference
 # refusals, concurrent replay and recovery after a lost response through the
 # native client and real PostgreSQL. The facility dev journey proves CLI usage.
-exec cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+exec cargo test --locked -p registry-breg --features postgres-test,tooling \
   --test postgres_refactor \
   facility_action_is_atomic_checks_references_and_recovers_exactly_once \
   -- --exact --test-threads=1

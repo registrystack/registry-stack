@@ -24,6 +24,13 @@ sys.modules[SPEC.name] = COMPARATOR
 SPEC.loader.exec_module(COMPARATOR)
 
 
+def copy_library_path_helper(root: Path) -> None:
+    """Give a script's copy the shared build helper it reads from the repository."""
+    helper = Path("scripts/cargo-runtime-library-path.sh")
+    (root / helper).parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT_DIR.parents[2] / helper, root / helper)
+
+
 class GeneratedGateTests(unittest.TestCase):
     def test_ordinary_gates_preserve_compiler_wrapper_choice(self) -> None:
         # Stop at the first Cargo invocation: these probes need neither a Rust
@@ -31,7 +38,7 @@ class GeneratedGateTests(unittest.TestCase):
         gates = (
             ("check-generated.sh", []),
             ("check-tool-schemas.sh", []),
-            ("test-postgres.sh", ["--lane", "immediate-actions"]),
+            ("test-postgres.sh", ["--lane", "runtime"]),
         )
         for name, arguments in gates:
             for wrapper in (None, "", "/compiler wrappers/custom-cache"):
@@ -40,6 +47,7 @@ class GeneratedGateTests(unittest.TestCase):
                     script = root / "products/breg/scripts" / name
                     script.parent.mkdir(parents=True)
                     shutil.copy2(SCRIPT_DIR / name, script)
+                    copy_library_path_helper(root)
                     bin_dir = root / "bin"
                     bin_dir.mkdir()
                     cargo = bin_dir / "cargo"
@@ -213,6 +221,7 @@ class GeneratedGateTests(unittest.TestCase):
             scripts_dir.mkdir(parents=True)
             for script_name in ("check-generated.sh", "compare-generated-tree.py"):
                 shutil.copy2(SCRIPT_DIR / script_name, scripts_dir / script_name)
+            copy_library_path_helper(root)
 
             config_source = product / "redocly.yaml"
             if include_redocly_config and config_source.is_file():
@@ -230,7 +239,15 @@ class GeneratedGateTests(unittest.TestCase):
                 "import os, shutil, sys\n"
                 "from pathlib import Path\n"
                 "args = sys.argv[1:]\n"
-                "example = args[args.index('--example') + 1]\n"
+                "examples = Path(os.environ['CARGO_TARGET_DIR']) / 'debug/examples'\n"
+                "if args[0] == 'build':\n"
+                "    # Cargo builds every example at once; each copy then runs by its name.\n"
+                "    examples.mkdir(parents=True)\n"
+                "    for flag, name in zip(args, args[1:]):\n"
+                "        if flag == '--example':\n"
+                "            shutil.copy2(__file__, examples / name)\n"
+                "    raise SystemExit(0)\n"
+                "example = Path(sys.argv[0]).name\n"
                 "output = Path(args[args.index('--output') + 1])\n"
                 "generated = Path(os.environ['STUB_GENERATED_ROOT'])\n"
                 "if example == 'authoring-schema':\n"
@@ -298,6 +315,7 @@ class GeneratedGateTests(unittest.TestCase):
             env.pop("REDOCLY_TELEMETRY", None)
             env.pop("REDOCLY_SUPPRESS_UPDATE_NOTICE", None)
             env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["CARGO_TARGET_DIR"] = str(root / "target")
             env["STUB_GENERATED_ROOT"] = str(generated_root)
             env["STUB_REDOCLY_PROBE"] = str(redocly_probe)
             env["STUB_REDOCLY_EXIT"] = str(redocly_exit)

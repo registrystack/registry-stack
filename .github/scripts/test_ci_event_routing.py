@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 import unittest
 
-from ci_changes import RSTACK_DEV_HOST_PACKAGES, SHARDS, Workspace, classify
+from ci_changes import RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify
 from ci_event_routing import select_event, selection_outputs
 
 
@@ -320,7 +320,8 @@ class EventRoutingTest(unittest.TestCase):
         self.assertEqual(selection.archive_base_ref, "")
         outputs = classify(self.workspace, (), full_sweep=True)
         self.assertTrue(all(value for value in outputs.values() if isinstance(value, bool)))
-        self.assertEqual(len(outputs["rust_matrix"]["include"]), len(SHARDS))
+        shards = [name for row in outputs["rust_matrix"]["include"] for name in row["shards"]]
+        self.assertCountEqual(RUST_TEST_PARTS, shards)
 
     def test_manual_defaults_full_and_can_explicitly_select_branch_diff(self) -> None:
         head = self.commit("crates/registry-breg/src/lib.rs")

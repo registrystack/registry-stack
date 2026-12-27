@@ -57,20 +57,24 @@ runner scheduling time. Record reruns from the original event as well as the
 latest attempt; a fast retry does not erase a failed or slow first attempt.
 Use the longest job and total job minutes to distinguish serial work from
 runner contention. The maintainers own this budget alongside the CI workflow.
-Rust test shards run at most six at a time to reduce competition with the longer
-product integration jobs. The longest suites appear first in the matrix, and
-all selected shards still execute.
+Short Rust test shards share a job, and the longest ones are split, so each Rust
+test job takes about ten minutes and all of them start at once. `RUST_TEST_JOBS`
+in `.github/scripts/ci_changes.py` holds the grouping. A job runs only the
+packages the change selects, reports each shard apart, and runs the shards that
+follow a failed one.
 
-The workflow tests hold immediate fanout at 44 slots, below the 60 concurrent
+The workflow tests hold immediate fanout at 55 slots, below the 60 concurrent
 jobs the plan allows. The longest jobs decide when a run finishes, so they
 start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the
 longer jobs. The Base Registry Engine contracts matrix uses up to
-eight slots. Review runs validation, schema and client checks, adopter
-journeys and provisioning in parallel. The integration tier adds four
-PostgreSQL lanes, including the immediate Action tests. Each job retains
-its path selector. For jobs waiting on the Rust policy check, an
-explicit [`!cancelled()` status check](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)
+13 slots. Review runs validation, schema checks, client checks, adopter
+journeys and two provisioning lanes in parallel. The integration tier adds
+seven PostgreSQL lanes, balanced by the measured seconds that
+`products/breg/scripts/test-postgres.sh` lists beside each test program. Each
+of those lanes tests `registry-breg` with one feature set, because another one
+takes minutes to build. Each job retains its path selector. For jobs waiting on
+the Rust policy check, an explicit [`!cancelled()` status check](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)
 lets selected jobs run after a Rust policy failure or skip while still honoring
 workflow cancellation. The same guard requires successful change
 classification, so a classifier failure cannot release downstream jobs. This
@@ -113,10 +117,11 @@ procedure drafts, and the package tests run the rest. A second part of that
 job runs the office journeys against a built Casework and Messaging, a third
 runs the register journeys against a built Base Registry Engine, and a fourth
 runs the recovery scripts, which need PostgreSQL programs of the server's
-version. The Base Registry Engine PostgreSQL shards leave the server targets to
-the package tests whenever CI selects them. Name every feature that gates an
-integration test in the `required-features` of its target, so jobs without the
-feature skip it instead of linking an empty program.
+version. The Base Registry Engine schema lane leaves most server targets to the
+package tests whenever CI selects them, and the package tests leave the library
+to that lane, which runs every library test with the schema feature on. Name
+every feature that gates an integration test in the `required-features` of its
+target, so jobs without the feature skip it instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one
@@ -174,9 +179,8 @@ the heavy integration tier and the Casework review examples:
 - The heavy integration tier runs on the merge queue, in the nightly sweep and
   in manual runs, each behind its usual changed-path selector. A main push runs
   it only when no merge queue run tested the same push, as described below.
-  The tier covers the Base Registry Engine PostgreSQL and immediate-actions
-  lanes (the contracts lane stays on the pull request), Casework and Scheduling
-  PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
+  The tier covers the Base Registry Engine PostgreSQL lanes (the other lanes
+  stay on the pull request), Casework and Scheduling PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
   and the Base Registry Engine and Evidence composition.
   A pull request labeled `ci:full` runs the tier too. Use the label to see what
   the merge queue will run, not a manual full run of the branch: a manual run

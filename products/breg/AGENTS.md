@@ -117,8 +117,9 @@ Run these from the repository root. In managed worktrees set
 `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and
 `CARGO_PROFILE_TEST_DEBUG=0`, as the root guidance requires.
 
-Any Rust change. CI builds this shard in the default dev and test profiles
-without `--all-features`, per `.github/scripts/run_cargo_packages.py`:
+Any Rust change. CI builds these packages in the default dev and test profiles
+without `--all-features`, per `.github/scripts/run_cargo_packages.py`. It runs
+the `registry-breg` library tests in the `schema` lane of `breg-contracts`:
 
 ```sh
 cargo fmt --check
@@ -150,8 +151,9 @@ BREG_TEST_DATABASE_URL=postgresql://breg:breg_test@localhost:5432/breg \
 ```
 
 CI integration events run the same journeys as parallel `--lane postgres:I/N`
-shard jobs that split the owned target lists; a plain local run keeps the full
-suite.
+shard jobs that split the owned target list by the measured seconds beside each
+target, and the server targets as `--lane runtime`; a plain local run keeps the
+full suite. Give a new target in that list a rough figure in seconds.
 
 `products/breg/scripts/test-postgres-tls.sh` proves the TLS behavior and needs
 the `BREG_TEST_TLS_*` variables the `breg-contracts` job exports. The adopter

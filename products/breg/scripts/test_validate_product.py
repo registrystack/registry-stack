@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import os
 import subprocess
+import tempfile
 import sys
 import tomllib
 import unittest
@@ -32,7 +33,7 @@ def owned_command(test_file: str) -> str:
     program, _ = gate.test_file_owners(crate, manifest)[f"tests/{test_file}.rs"]
     return (
         "cargo test --locked -p registry-breg "
-        f"--features postgres-test,tooling,schema --test {program}"
+        f"--features postgres-test,tooling --test {program}"
     )
 
 
@@ -268,16 +269,16 @@ class BRegProductCatalogTests(unittest.TestCase):
 
     def test_configured_bregctl_history_erasure_proof_is_owned_by_gate(self) -> None:
         normal_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_history_erasure"
         )
         configured_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_history_erasure -- --ignored --exact "
             "history_erase_previews_then_applies_through_configured_bregctl"
         )
         webhook_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_webhook_delivery -- --ignored --exact "
             "production_hook_replays_through_configured_bregctl"
         )
@@ -298,11 +299,11 @@ class BRegProductCatalogTests(unittest.TestCase):
 
     def test_configured_bregctl_proposal_retention_proof_is_owned_by_gate(self) -> None:
         normal_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_native_retention"
         )
         configured_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_native_retention -- --ignored --exact "
             "proposal_retention_erase_previews_then_applies_through_configured_bregctl"
         )
@@ -322,7 +323,7 @@ class BRegProductCatalogTests(unittest.TestCase):
 
     def test_configured_bregctl_external_projection_proof_is_owned_by_gate(self) -> None:
         external_projection_command = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_external_projection"
         )
         self.assertNotIn(
@@ -375,11 +376,11 @@ class BRegProductCatalogTests(unittest.TestCase):
     def test_postgres_webhook_outbox_follows_mutation_in_the_owned_gate(self) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
         immediate_activation = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_immediate_action_activation"
         )
         webhook_outbox = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_webhook_outbox"
         )
         self.assertEqual(
@@ -390,17 +391,17 @@ class BRegProductCatalogTests(unittest.TestCase):
         self,
     ) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        mutation = "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_mutation"
+        mutation = "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_mutation"
         immediate_actions = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_immediate_actions"
         )
         immediate_activation = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_immediate_action_activation"
         )
         webhook_outbox = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_webhook_outbox"
         )
         for file in ("postgres_mutation_logical_names", "postgres_immediate_action_examples"):
@@ -420,11 +421,11 @@ class BRegProductCatalogTests(unittest.TestCase):
     ) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
         webhook_outbox = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_webhook_outbox"
         )
         webhook_delivery = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "cargo test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_webhook_delivery"
         )
         self.assertEqual(
@@ -456,6 +457,26 @@ class BRegProductCatalogTests(unittest.TestCase):
         errors: list[str] = []
         VALIDATOR.validate_postgres_tls_entrypoint(errors)
         self.assertEqual([], errors)
+
+    def test_postgres_tls_entrypoint_refuses_a_lost_test_or_an_unguarded_filter(self) -> None:
+        source = VALIDATOR.POSTGRES_TLS_ENTRYPOINT.read_text(encoding="utf-8")
+        filtered = next(line for line in source.splitlines() if "postgres::cancellation::tests::" in line)
+        for changed in (
+            source.replace(f"{filtered}\n", ""),
+            source.replace("postgres::cancellation::tests:: ", "postgres::renamed:: "),
+            source.replace("--test postgres_tls\n", "--test postgres_tls -- --ignored\n"),
+            # A filter that selects no test still exits 0.
+            source.replace("[1-9][0-9]* passed", "[0-9]* passed"),
+        ):
+            with self.subTest(), tempfile.TemporaryDirectory() as directory:
+                self.assertNotEqual(source, changed)
+                candidate = Path(directory) / "test-postgres-tls.sh"
+                candidate.write_text(changed, encoding="utf-8")
+                candidate.chmod(0o755)
+                errors: list[str] = []
+                with mock.patch.object(VALIDATOR, "POSTGRES_TLS_ENTRYPOINT", candidate):
+                    VALIDATOR.validate_postgres_tls_entrypoint(errors)
+                self.assertEqual(1, len(errors), errors)
 
     def test_planned_invariant_cannot_claim_an_executable_test(self) -> None:
         original = VALIDATOR.load_yaml

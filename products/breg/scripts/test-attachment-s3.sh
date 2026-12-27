@@ -62,5 +62,5 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export OBJECTSTORE_TEST_S3_URL="$BREG_TEST_S3_ENDPOINT"
 cargo test --locked -p registry-platform-objectstore --lib s3 -- --include-ignored
 # These features match the PostgreSQL lane that runs this script.
-cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib \
+cargo test --locked -p registry-breg --features postgres-test,tooling --lib \
   attachment_storage -- --include-ignored

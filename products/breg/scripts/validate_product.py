@@ -99,14 +99,14 @@ POSTGRES_STATUS_EXTRACT_TEST_COMMAND = (
 POSTGRES_FILTERED_COMMANDS = (
     POSTGRES_POSTURE_TEST_COMMAND,
     POSTGRES_STATUS_EXTRACT_TEST_COMMAND,
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib postgres_posture_",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --lib postgres_posture_",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling "
     "--test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "cargo test --locked -p registry-breg --features postgres-test,tooling "
     "--test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "cargo test --locked -p registry-breg --features postgres-test,tooling "
     "--test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "cargo test --locked -p registry-breg --features postgres-test,tooling "
     "--test postgres_action_evidence_retention -- --ignored --exact "
     "evidence_retention_previews_then_applies_through_configured_bregctl "
     "idempotency_retention_previews_then_applies_through_configured_bregctl",
@@ -119,44 +119,48 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test startup_http",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test startup_ordering",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test fixture_tooling",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test database_records",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test database_proposals",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test database_packages",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_unauthenticated_refusals",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_history_commit",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_history_erasure",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_history_rebaseline",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_mutation",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_action_activation",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_webhook_outbox",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_webhook_delivery",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_hook_changes",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_record_timers",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_record_timer_native",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_record_timer_metrics",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_record_timer_operator",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_membership_access",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_handlers",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_evidence",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_evidence_targets",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_evidence_retention",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_refactor",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_open_work",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_native_retention",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_messages",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_review_delivery",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_security",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_field_encryption",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_disclosure",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_http",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test schema_fingerprint_rehearsal",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_startup",
-    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_external_projection",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test database_records",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test database_proposals",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test database_packages",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_unauthenticated_refusals",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_history_commit",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_history_erasure",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_history_rebaseline",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_mutation",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_immediate_actions",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_immediate_action_activation",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_webhook_outbox",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_webhook_delivery",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_hook_changes",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_record_timers",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_record_timer_native",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_record_timer_metrics",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_record_timer_operator",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_membership_access",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_action_handlers",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_action_evidence",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_action_evidence_targets",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_action_evidence_retention",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_refactor",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_proposal",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_proposal_open_work",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_native_retention",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_proposal_messages",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_proposal_review_delivery",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_proposal_security",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_field_encryption",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_disclosure",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_statistics_http",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test schema_fingerprint_rehearsal",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_startup",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling --test postgres_external_projection",
 )
 POSTGRES_TLS_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres-tls.sh"
-POSTGRES_TLS_TEST_COMMAND = "cargo test --locked -p registry-breg --features postgres-tls-test --lib --test postgres_tls"
+POSTGRES_TLS_TEST_COMMANDS = [
+    "cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: "
+    '| tee "$cancellation_log"',
+    "cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls",
+]
 CI_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"
 
 
@@ -463,11 +467,7 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
     if not POSTGRES_ENTRYPOINT.stat().st_mode & 0o111:
         errors.append("PostgreSQL entrypoint: scripts/test-postgres.sh is not executable")
     source = POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
-    # This inventory describes the unsharded entrypoint. The runner tests
-    # compare each CI shard's actual features with the gated-test checker.
-    source = re.sub(r'"((?:runtime|postgres-test),tooling)\$schema_feature"', r'\1,schema', source)
     required_fragments = (
-        "schema_feature=,schema",
         "${BREG_TEST_DATABASE_URL:-}",
         "BREG_TEST_DATABASE_URL must be set for PostgreSQL journeys.",
         "exit 2",
@@ -480,20 +480,25 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
             errors.append(f"PostgreSQL entrypoint: missing required fail-closed setting {fragment!r}")
     # Compare the owned feature/target inventory. The runner holds most targets
     # in owned bash lists and selects from them per lane and shard at runtime,
-    # so each list must run once through run_sharded_targets with its feature
-    # set. Any other Cargo test line is a literal command that counts its own
-    # targets, so a stray or dropped target still fails the comparison below.
+    # so each list must reach Cargo once with its feature set. Any other Cargo
+    # test line is a literal command that counts its own targets, so a stray
+    # or dropped target still fails the comparison below.
     list_prefixes = {
         "runtime_targets": "cargo test --locked -p registry-breg --features runtime,tooling,schema",
-        "postgres_targets": "cargo test --locked -p registry-breg --features postgres-test,tooling,schema",
-        "immediate_action_targets": "cargo test --locked -p registry-breg --features postgres-test,tooling,schema",
+        "postgres_targets": "cargo test --locked -p registry-breg --features postgres-test,tooling",
     }
-    shared_invocation = 'cargo test --locked -p registry-breg --features "$features" "${flags[@]}"'
-    # The native timer targets stay in the owned list and run through this
-    # one two-thread invocation of whichever shard selects them.
-    two_thread_invocation = (
-        'cargo test --locked -p registry-breg --features "$features" '
-        '"${two_thread_flags[@]}" -- --test-threads=2'
+    # The native timer targets stay in the owned list and run through the one
+    # two-thread invocation of whichever shard selects them.
+    list_invocations = (
+        f'{list_prefixes["runtime_targets"]} "${{runtime_flags[@]}}"',
+        f'{list_prefixes["postgres_targets"]} "${{flags[@]}}"',
+        f'{list_prefixes["postgres_targets"]} "${{two_thread_flags[@]}}" -- --test-threads=2',
+    )
+    # How each list reaches the invocations above.
+    list_uses = (
+        'for target in "${runtime_targets[@]}"; do',
+        """done < <(printf '%s\\n' "${postgres_targets[@]}" | LC_ALL=C sort -t : -k 2,2nr -k 1,1)""",
+        'run_postgres_targets "${selected_targets[@]}"',
     )
     serial_record_timers_arguments = [
         "cargo",
@@ -502,7 +507,7 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
         "-p",
         "registry-breg",
         "--features",
-        "$features",
+        "postgres-test,tooling",
         "--test",
         "postgres_record_timers",
         "--",
@@ -511,23 +516,19 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
     literal_prefix = "uv run --no-project --with PyYAML==6.0.2 "
     cargo_commands: list[str] = []
     seen_lists: set[str] = set()
-    sharded_calls: list[str] = []
+    list_lines: Counter[str] = Counter()
     serial_record_timers_invocations = 0
-    two_thread_invocations = 0
     lines = source.replace("\\\n", " ").splitlines()
     index = 0
     while index < len(lines):
         line = lines[index].strip()
         index += 1
-        name = next((n for n in list_prefixes if line.startswith(f"{n}=(")), None)
+        name = next((n for n in list_prefixes if line == f"{n}=("), None)
         if name is None:
-            if line.startswith("run_sharded_targets "):
-                sharded_calls.append(line)
+            if line in list_invocations or line in list_uses:
+                list_lines[line] += 1
                 continue
-            if line == two_thread_invocation:
-                two_thread_invocations += 1
-                continue
-            if line == shared_invocation or line.startswith("#") or not re.search(r"\bcargo test\b", line):
+            if line.startswith("#") or not re.search(r"\bcargo test\b", line):
                 continue
             if line.startswith(literal_prefix):
                 line = line[len(literal_prefix):]
@@ -574,26 +575,24 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
         if not targets:
             errors.append(f"PostgreSQL entrypoint: {name} list is empty")
             continue
+        if name == "postgres_targets":
+            # Each database target carries the measured seconds that place it.
+            if not all(re.fullmatch(r"\w+:[1-9][0-9]*", target) for target in targets):
+                errors.append("PostgreSQL entrypoint: every database target needs its measured seconds")
+                continue
+            targets = [target.split(":")[0] for target in targets]
         cargo_commands.extend(f"{list_prefixes[name]} --test {target}" for target in targets)
     missing = sorted(set(list_prefixes) - seen_lists)
     if missing:
         errors.append(f"PostgreSQL entrypoint: missing owned target lists {missing}")
-    expected_calls = [
-        f'run_sharded_targets {prefix.rsplit(" ", 1)[1]} "${{{name}[@]}}"'
-        for name, prefix in list_prefixes.items()
-    ]
-    if Counter(sharded_calls) != Counter(expected_calls):
+    if list_lines != Counter((*list_invocations, *list_uses)):
         errors.append(
-            "PostgreSQL entrypoint: each owned list must run once through "
-            "run_sharded_targets with its feature set"
+            "PostgreSQL entrypoint: each owned list must reach Cargo once with its feature set, "
+            "and the native record timer targets must run with two test threads"
         )
     if serial_record_timers_invocations != 1:
         errors.append(
             "PostgreSQL entrypoint: postgres_record_timers must run once with one test thread"
-        )
-    if two_thread_invocations != 1:
-        errors.append(
-            "PostgreSQL entrypoint: the native record timer targets must run once with two test threads"
         )
     if Counter(cargo_commands) != Counter(POSTGRES_TEST_COMMANDS):
         errors.append(
@@ -627,6 +626,7 @@ def validate_postgres_tls_entrypoint(errors: list[str]) -> None:
         "export CARGO_PROFILE_DEV_DEBUG=0",
         "export CARGO_PROFILE_TEST_DEBUG=0",
         "export RUSTC_WRAPPER=",
+        r'''grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "$cancellation_log"''',
     )
     for fragment in required_fragments:
         if fragment not in source:
@@ -634,8 +634,8 @@ def validate_postgres_tls_entrypoint(errors: list[str]) -> None:
     if "TMPDIR" in source:
         errors.append("PostgreSQL TLS entrypoint: temporary cleanup must be limited to /tmp")
     cargo_commands = [line.strip() for line in source.splitlines() if line.lstrip().startswith("cargo ")]
-    if cargo_commands != [POSTGRES_TLS_TEST_COMMAND]:
-        errors.append("PostgreSQL TLS entrypoint: must run exactly the locked library and postgres_tls targets")
+    if cargo_commands != POSTGRES_TLS_TEST_COMMANDS:
+        errors.append("PostgreSQL TLS entrypoint: must run exactly the locked cancellation and postgres_tls tests")
     if not CI_WORKFLOW.is_file():
         errors.append("PostgreSQL TLS entrypoint: CI workflow is missing")
         return

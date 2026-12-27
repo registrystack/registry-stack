@@ -358,7 +358,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         # The schema drift tests need no database, so they run in the
         # pull-request test shard rather than in the PostgreSQL job.
         "Casework generated schema drift check",
-        "if: matrix.name == 'casework'\n        run: products/casework/scripts/check-schemas.sh",
+        "if: contains(matrix.shards, 'casework')\n        run: products/casework/scripts/check-schemas.sh",
     ),
     (
         "Casework offline authoring journeys",

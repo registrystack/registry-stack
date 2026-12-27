@@ -151,14 +151,13 @@ class PostgresRunnerTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def inventory(self, calls, *, lane=None):
+    def shard_lanes(self, count=None):
+        count = count or self.load_ci_changes().BREG_POSTGRES_SHARDS
+        return [f"postgres:{index}/{count}" for index in range(1, count + 1)]
+
+    def inventory(self, calls):
         commands = []
         for call in calls:
-            if lane in ("postgres:1/4", "postgres:2/4") and call[:4] == ["test", "--locked", "-p", "registry-breg"]:
-                self.assertIn(call[5], ("runtime,tooling", "postgres-test,tooling"))
-                # Compare with the unsharded inventory after checking the
-                # only permitted difference on these two shards.
-                call = [*call[:5], call[5] + ",schema", *call[6:]]
             if call[0] == "python":
                 self.assertEqual(
                     [
@@ -238,21 +237,36 @@ class PostgresRunnerTests(unittest.TestCase):
         default_result, default = self.run_lane()
         explicit_result, explicit = self.run_lane("--lane", "all")
         ordinary_result, ordinary = self.run_lane("--lane", "postgres")
-        action_result, actions = self.run_lane("--lane", "immediate-actions")
-        for result in (default_result, explicit_result, ordinary_result, action_result):
+        server_result, server = self.run_lane("--lane", "runtime")
+        for result in (default_result, explicit_result, ordinary_result, server_result):
             self.assertEqual(0, result.returncode, result.stderr)
         expected = Counter(VALIDATOR.POSTGRES_TEST_COMMANDS)
         self.assertEqual(expected, self.inventory(default))
         self.assertEqual(default, explicit)
-        self.assertEqual(expected, self.inventory(ordinary) + self.inventory(actions))
-        self.assertFalse(self.inventory(ordinary) & self.inventory(actions))
-        self.assertEqual(17, len(ordinary))
-        self.assertEqual(18, len(default))
+        self.assertEqual(expected, self.inventory(ordinary) + self.inventory(server))
+        self.assertFalse(self.inventory(ordinary) & self.inventory(server))
         self.assertEqual([shlex.split(
-            "test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions"
-        )], actions)
+            "test --locked -p registry-breg --features runtime,tooling,schema "
+            "--test http_auth --test http_read_only --test runtime_config "
+            "--test startup_http --test startup_ordering --test fixture_tooling"
+        )], server)
 
-    def test_real_operator_evidence_compiler_and_python_precede_proofs_and_are_absent_from_action_lane(self):
+    def test_each_lane_builds_the_crate_with_one_feature_set(self):
+        # registry-breg takes minutes to build again for each feature set.
+        for lane in (*self.shard_lanes(), "postgres", "runtime"):
+            with self.subTest(lane=lane):
+                result, calls = self.run_lane("--lane", lane)
+                self.assertEqual(0, result.returncode, result.stderr)
+                features = {
+                    call[call.index("--features") + 1] for call in calls
+                    if call[0] == "test" and call[3] == "registry-breg"
+                }
+                self.assertEqual(
+                    {"runtime,tooling,schema" if lane == "runtime" else "postgres-test,tooling"},
+                    features,
+                )
+
+    def test_real_operator_evidence_compiler_and_python_precede_proofs_and_are_absent_from_runtime_lane(self):
         result, calls = self.run_lane("--lane", "postgres")
         self.assertEqual(0, result.returncode, result.stderr)
         builds = [index for index, call in enumerate(calls) if call[0] == "build"]
@@ -291,39 +305,35 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertLess(fixture_regression, proof)
         self.assertIn("postgres_action_evidence_targets", calls[proof])
         self.assertIn("postgres_action_evidence_retention", calls[proof])
-        result, calls = self.run_lane("--lane", "immediate-actions")
+        result, calls = self.run_lane("--lane", "runtime")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(any(call[0] == "build" for call in calls))
 
     def assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
         self, expected_call: list[str], fail_on: str
     ) -> None:
-        shard_call = expected_call.copy()
-        shard_call[5] = "postgres-test,tooling"
-        for arguments in ((), ("--lane", "all"), ("--lane", "postgres"), ("--lane", "postgres:1/4")):
+        first, *others = self.shard_lanes()
+        for arguments in ((), ("--lane", "all"), ("--lane", "postgres"), ("--lane", first)):
             with self.subTest(selected=arguments):
                 result, calls = self.run_lane(*arguments)
                 self.assertEqual(0, result.returncode, result.stderr)
-                expected = shard_call if arguments == ("--lane", "postgres:1/4") else expected_call
-                self.assertEqual(1, calls.count(expected))
-        for lane in ("postgres:2/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
+                self.assertEqual(1, calls.count(expected_call))
+        for lane in (*others, "runtime"):
             with self.subTest(skipped=lane):
                 result, calls = self.run_lane("--lane", lane)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertNotIn(expected_call, calls)
-                self.assertNotIn(shard_call, calls)
-        for lane in ("postgres", "postgres:1/4"):
+        for lane in ("postgres", first):
             with self.subTest(failed=lane):
                 result, calls = self.run_lane("--lane", lane, fail_on=fail_on)
                 self.assertEqual(17, result.returncode)
-                expected = shard_call if lane == "postgres:1/4" else expected_call
-                self.assertEqual(expected, calls[-1])
+                self.assertEqual(expected_call, calls[-1])
                 self.assertFalse(any("postgres_action_evidence" in call for call in calls))
 
     def test_configured_bregctl_history_erasure_proof_runs_once_on_shard_one_and_propagates_failure(self):
         self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
             shlex.split(
-                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "test --locked -p registry-breg --features postgres-test,tooling "
                 "--test postgres_history_erasure -- --ignored --exact "
                 "history_erase_previews_then_applies_through_configured_bregctl"
             ),
@@ -333,7 +343,7 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_configured_bregctl_proposal_retention_proof_runs_once_on_shard_one_and_propagates_failure(self):
         self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
             shlex.split(
-                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "test --locked -p registry-breg --features postgres-test,tooling "
                 "--test postgres_native_retention -- --ignored --exact "
                 "proposal_retention_erase_previews_then_applies_through_configured_bregctl"
             ),
@@ -343,7 +353,7 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_configured_bregctl_external_projection_proof_runs_once_on_shard_one_and_propagates_failure(self):
         self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
             shlex.split(
-                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "test --locked -p registry-breg --features postgres-test,tooling "
                 "--test postgres_external_projection"
             ),
             "postgres_external_projection",
@@ -363,60 +373,104 @@ class PostgresRunnerTests(unittest.TestCase):
 
     def test_sharded_lanes_partition_every_owned_target_exactly_once(self):
         ci_changes = self.load_ci_changes()
-        shard_lanes = [
+        selected = [
             lane for lane in ci_changes.BREG_CONTRACTS_LANES if lane.startswith("postgres:")
-        ] + [f"postgres:{ci_changes.BREG_POSTGRES_SHARDS}/{ci_changes.BREG_POSTGRES_SHARDS}"]
-        self.assertEqual(ci_changes.BREG_POSTGRES_SHARDS, len(shard_lanes))
+        ]
+        self.assertEqual(self.shard_lanes(), selected)
         full_result, full_calls = self.run_lane("--lane", "postgres")
         self.assertEqual(0, full_result.returncode, full_result.stderr)
         expected = self.inventory(full_calls)
-        union = Counter()
-        inventories = []
-        for lane in shard_lanes:
+        # The runner balances any shard count, so a change of the count keeps
+        # the inventory whole.
+        for count in sorted({2, 3, 5, ci_changes.BREG_POSTGRES_SHARDS, 11}):
+            lanes = self.shard_lanes(count)
+            union = Counter()
+            for index, lane in enumerate(lanes, start=1):
+                with self.subTest(lane=lane):
+                    result, calls = self.run_lane("--lane", lane)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    inventory = self.inventory(calls)
+                    self.assertTrue(inventory)
+                    self.assertFalse(inventory & union)
+                    union += inventory
+                    # The real bregctl build and the proofs that drive it stay
+                    # on the first shard, the library tests on the second, and
+                    # the real Evidence build and its proof on the last.
+                    builds = [call for call in calls if call[0] == "build"]
+                    self.assertEqual(
+                        [index == 1, index == count],
+                        [any(name in call for call in builds) for name in ("registry-bregctl", "registry-evidencectl")],
+                    )
+                    for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
+                        owner = 2 if command.endswith("--lib postgres_posture_") else 1
+                        self.assertEqual(int(index == owner), inventory[command], command)
+                    for target, owner in (
+                        ("postgres_record_timer_operator", 1),
+                        ("postgres_external_projection", 1),
+                        ("postgres_action_evidence", count),
+                        ("postgres_action_evidence_targets", count),
+                        ("postgres_action_evidence_retention", count),
+                    ):
+                        command = (
+                            "cargo test --locked -p registry-breg "
+                            f"--features postgres-test,tooling --test {target}"
+                        )
+                        self.assertEqual(int(index == owner), inventory[command], command)
+            self.assertEqual(expected, union)
+
+    def test_shards_balance_the_measured_seconds_of_their_targets(self):
+        source = RUNNER.read_text(encoding="utf-8")
+        listed = re.search(r"^postgres_targets=\(\n(.*?)^\)$", source, re.MULTILINE | re.DOTALL).group(1)
+        seconds = {
+            name: int(value) for name, value in (entry.strip().split(":") for entry in listed.splitlines())
+        }
+        setting = {
+            name: int(value) for name, value in re.findall(r"^(\w+_seconds)=([0-9]+)$", source, re.MULTILINE)
+        }
+        lanes = self.shard_lanes()
+        loads = []
+        for index, lane in enumerate(lanes, start=1):
             result, calls = self.run_lane("--lane", lane)
             self.assertEqual(0, result.returncode, result.stderr)
-            inventory = self.inventory(calls, lane=lane)
-            self.assertTrue(inventory)
-            inventories.append(inventory)
-            union += inventory
-            # Build the runtime without schema once, alongside the native MCP journeys.
-            runtime_calls = [call for call in calls if "runtime,tooling" in call]
-            self.assertEqual(int(lane == "postgres:2/4"), len(runtime_calls), lane)
-            # The real bregctl and Evidence builds, operator journey, filtered
-            # commands, and three-target Evidence proof stay on the first
-            # shard; the others neither build nor run them.
-            builds = [call for call in calls if call[0] == "build"]
-            evidence = Counter(
-                command for command in inventory
-                if "postgres_action_evidence" in command and command not in VALIDATOR.POSTGRES_FILTERED_COMMANDS
-            )
-            # Shard three shares its library build with the posture tests.
-            for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
-                owner = shard_lanes[2 if command.endswith("--lib postgres_posture_") else 0]
-                self.assertEqual(int(lane == owner), inventory[command], command)
-            if lane == shard_lanes[0]:
-                self.assertEqual(2, len(builds))
-                self.assertEqual(3, sum(evidence.values()))
-                self.assertTrue(any("postgres_record_timer_operator" in command for command in inventory))
-                self.assertTrue(any("postgres_external_projection" in command for command in inventory))
-            else:
-                self.assertEqual([], builds)
-                self.assertFalse(evidence)
-                self.assertFalse(any("postgres_record_timer_operator" in command for command in inventory))
-                self.assertFalse(any("postgres_external_projection" in command for command in inventory))
-        self.assertEqual(expected, union)
-        for index, inventory in enumerate(inventories):
-            for other in inventories[index + 1:]:
-                self.assertFalse(inventory & other)
+            targets = {
+                target for call in calls if "--ignored" not in call and call[0] == "test"
+                for flag, target in zip(call, call[1:]) if flag == "--test" and target in seconds
+            }
+            load = sum(seconds[target] + setting["program_seconds"] for target in targets)
+            load += setting["first_shard_seconds"] if index == 1 else 0
+            load += setting["second_shard_seconds"] if index == 2 else 0
+            load += setting["last_shard_seconds"] if index == len(lanes) else 0
+            loads.append(load)
+        # The longest target is the floor of any split.
+        self.assertLessEqual(max(loads), max(480, 1.15 * sum(loads) / len(loads)), loads)
+
+    def test_a_database_target_without_measured_seconds_is_refused(self):
+        source = RUNNER.read_text(encoding="utf-8")
+        changed = source.replace("  postgres_mutation:8\n", "  postgres_mutation\n")
+        self.assertNotEqual(source, changed)
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory) / "test-postgres.sh"
+            runner.write_text(changed, encoding="utf-8")
+            runner.chmod(0o755)
+            for lane in ("postgres", "postgres:1/3"):
+                with self.subTest(lane=lane):
+                    result, calls = self.run_lane("--lane", lane, runner=runner)
+                    self.assertEqual(2, result.returncode)
+                    self.assertIn("postgres_mutation needs its measured seconds", result.stderr)
+                    self.assertEqual([], calls)
 
     def test_server_targets_run_here_unless_the_breg_test_job_owns_them(self):
-        default_result, default = self.run_lane("--lane", "postgres:2/4")
+        default_result, default = self.run_lane("--lane", "runtime")
         self.assertEqual(0, default_result.returncode, default_result.stderr)
-        server = [call for call in default if "runtime,tooling" in call]
-        self.assertEqual(1, len(server))
-        for value, expected in (("false", default), ("", default), ("true", [c for c in default if c not in server])):
+        self.assertEqual(1, len(default))
+        # One test of runtime_config needs the schema feature, which the other
+        # job leaves off, so that target always runs here.
+        separate = [shlex.split(
+            "test --locked -p registry-breg --features runtime,tooling,schema --test runtime_config"
+        )]
+        for value, expected in (("false", default), ("", default), ("true", separate)):
             with self.subTest(value=value):
-                result, calls = self.run_lane("--lane", "postgres:2/4", runtime_separate=value)
+                result, calls = self.run_lane("--lane", "runtime", runtime_separate=value)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(expected, calls)
 
@@ -427,7 +481,7 @@ class PostgresRunnerTests(unittest.TestCase):
         table = gate.feature_table(SCRIPT_DIR.parents[2] / "crates/registry-breg")
         modeled, _ = gate.source_invocations(RUNNER.read_text(), "runner", table)
         actual = []
-        for lane in ("postgres:1/4", "postgres:2/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
+        for lane in (*self.shard_lanes(), "runtime"):
             result, calls = self.run_lane("--lane", lane)
             self.assertEqual(0, result.returncode, result.stderr)
             for call in calls:
@@ -437,25 +491,9 @@ class PostgresRunnerTests(unittest.TestCase):
                         actual.append(invocation)
 
         def selections(invocations):
-            return Counter((target, call.features) for call in invocations for target in call.tests)
+            return Counter((target, call.features) for call in invocations for target in call.tests or ())
 
         self.assertEqual(selections(actual), selections(modeled))
-
-    def test_long_postgres_harnesses_share_the_work_across_matching_feature_sets(self):
-        result, calls = self.run_lane("--lane", "postgres:4/4")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([shlex.split(
-            "test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test database_proposals --test postgres_membership_access "
-            "--test postgres_hook_changes --test postgres_proposal_messages "
-            "--test postgres_disclosure"
-        )], calls)
-        second, calls = self.run_lane("--lane", "postgres:2/4")
-        self.assertEqual(0, second.returncode, second.stderr)
-        self.assertEqual(1, sum("database_packages" in call for call in calls))
-        third, calls = self.run_lane("--lane", "postgres:3/4")
-        self.assertEqual(0, third.returncode, third.stderr)
-        self.assertEqual(1, sum("postgres_proposal_review_delivery" in call for call in calls))
 
     def test_runner_runs_under_the_bash_3_macos_ships(self):
         # A stock macOS `/usr/bin/env bash` finds bash 3.2, so the documented
@@ -470,7 +508,7 @@ class PostgresRunnerTests(unittest.TestCase):
         ).stdout if stock_bash.exists() else ""
         if version != "3":
             self.skipTest("/bin/bash is not bash 3, so there is no stock macOS shell to run")
-        for lane in ("all", "postgres:1/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
+        for lane in ("all", *self.shard_lanes(), "runtime"):
             with self.subTest(lane=lane):
                 stock, stock_calls = self.run_lane("--lane", lane, shell=stock_bash)
                 current, current_calls = self.run_lane("--lane", lane)
@@ -498,7 +536,8 @@ class PostgresRunnerTests(unittest.TestCase):
             ("--lane", "postgres:"), ("--lane", "postgres:1"), ("--lane", "postgres:1/1"),
             ("--lane", "postgres:0/3"), ("--lane", "postgres:4/3"), ("--lane", "postgres:2/1"),
             ("--lane", "postgres:1/x"), ("--lane", "postgres:x/3"), ("--lane", "postgres:/3"),
-            ("--lane", "postgres:1/0"), ("--lane", "all:1/3"), ("--lane", "immediate-actions:1/3"),
+            ("--lane", "postgres:1/0"), ("--lane", "all:1/3"), ("--lane", "runtime:1/3"),
+            ("--lane", "immediate-actions"),
         ):
             with self.subTest(arguments=arguments):
                 result, calls = self.run_lane(*arguments)
@@ -507,7 +546,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 self.assertEqual([], calls)
 
     def test_each_lane_requires_database_and_propagates_cargo_failure(self):
-        for lane in ("all", "postgres", "postgres:2/4", "postgres:4/4", "immediate-actions"):
+        for lane in ("all", "postgres", *self.shard_lanes()[1:], "runtime"):
             with self.subTest(lane=lane):
                 result, calls = self.run_lane("--lane", lane, database=False)
                 self.assertEqual(2, result.returncode)
@@ -521,7 +560,7 @@ class PostgresRunnerTests(unittest.TestCase):
         result, calls = self.run_lane(runner=ACTION_EXAMPLES_RUNNER)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([shlex.split(
-            "test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "test --locked -p registry-breg --features postgres-test,tooling "
             "--test postgres_refactor "
             "facility_action_is_atomic_checks_references_and_recovers_exactly_once "
             "-- --exact --test-threads=1"
@@ -549,8 +588,13 @@ class PostgresRunnerTests(unittest.TestCase):
 
     def test_inventory_validator_rejects_lost_duplicate_filtered_or_wrong_feature_targets(self):
         source = RUNNER.read_text(encoding="utf-8")
+        runtime_command = (
+            "cargo test --locked -p registry-breg --features runtime,tooling,schema "
+            '"${runtime_flags[@]}"'
+        )
         for index, changed in enumerate((
-            source.replace("schema_feature=,schema", "schema_feature="),
+            source.replace("  postgres_mutation:8\n", "  postgres_mutation\n"),
+            source.replace("  postgres_mutation:8\n", ""),
             source.replace("  http_auth\n", "  missing_http_auth\n"),
             source.replace("  http_auth\n", "  http_auth\n  http_auth\n"),
             source.replace("  http_auth\n", '  "http_auth\n'),
@@ -560,21 +604,17 @@ class PostgresRunnerTests(unittest.TestCase):
             source + "\nFOO=1 cargo test --locked -p registry-breg --features schema --test stray_target\n",
             source + "\ncommand cargo test --locked -p registry-breg --features schema --test stray_target\n",
             source + "\nuv run --with PyYAML==6.0.2 cargo test --locked -p registry-breg"
-            " --features postgres-test,tooling,schema --test stray_target\n",
+            " --features postgres-test,tooling --test stray_target\n",
             source + "\ncargo test --locked -p registry-breg --features schema --test=stray_target\n",
             source.replace("      --test postgres_action_evidence_targets \\\n", ""),
-            source.replace('  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n', ""),
-            source.replace(
-                'run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"',
-                'run_sharded_targets "postgres-test,tooling$schema_feature" "${runtime_targets[@]}"',
-            ),
-            source.replace(
-                '  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n',
-                '  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n' * 2,
-            ),
+            source.replace(f"  {runtime_command}\n", ""),
+            source.replace("--features runtime,tooling,schema", "--features postgres-test,tooling"),
+            source.replace(f"  {runtime_command}\n", f"  {runtime_command}\n" * 2),
+            source.replace('    run_postgres_targets "${selected_targets[@]}"\n', ""),
+            source.replace("${postgres_targets[@]}", "${runtime_targets[@]}"),
             source.replace("      posture_tests::\n", "      posture_tests::other_posture -- --exact\n"),
             source.replace(
-                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling \\\n"
                 "      --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl\n",
                 "",
             ),
@@ -583,7 +623,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 "other_history_erasure_proof",
             ),
             source.replace(
-                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling \\\n"
                 "      --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl\n",
                 "",
             ),
@@ -592,7 +632,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 "other_proposal_retention_proof",
             ),
             source.replace(
-                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling \\\n"
                 "      --test postgres_external_projection\n",
                 "",
             ),
@@ -621,38 +661,37 @@ class PostgresRunnerTests(unittest.TestCase):
         ci_changes = self.load_ci_changes()
         # The PostgreSQL lane runs as parallel shard lanes; the shard count is
         # pinned here so a change is a reviewed decision, not silent drift.
-        self.assertEqual(4, ci_changes.BREG_POSTGRES_SHARDS)
+        self.assertEqual(7, ci_changes.BREG_POSTGRES_SHARDS)
         self.assertEqual(
             (
                 "contracts",
-                "schema-clients",
+                "schema",
+                "clients",
                 "contracts-journeys",
                 "provisioning",
-                "postgres:1/4",
-                "postgres:2/4",
-                "postgres:3/4",
-                "immediate-actions",
+                "provisioning-registries",
+                *self.shard_lanes(7),
             ),
             ci_changes.BREG_CONTRACTS_LANES,
         )
-        self.assertEqual(
-            "${{ (matrix.lane == 'contracts' || matrix.lane == 'schema-clients') && 30 || 55 }}",
-            job["timeout-minutes"],
-        )
+        self.assertEqual(30, job["timeout-minutes"])
         self.assertFalse(job["strategy"]["fail-fast"])
         self.assertIn("postgres", job["services"])
-        # Each single-copy proof is pinned to exactly one shard, balancing
-        # measured wall time: evidence build on the first, the citizen journey
-        # on the second, worker and S3 runs on the third.
+        # Each single-copy proof is pinned to exactly one shard, which counts
+        # its measured time: the citizen and staff journeys on the first, the
+        # worker and S3 runs on the second.
         steps = {step["name"]: step for step in job["steps"]}
-        for name, condition in (
-            ("Base Registry Engine schema-gated tests", "matrix.lane == 'schema-clients'"),
-            ("Native citizen gateway and review authority journey", "matrix.lane == 'postgres:2/4'"),
-            ("Native delegated staff MCP authority journey", "matrix.lane == 'postgres:2/4'"),
-            ("Base Registry Engine PostgreSQL worker and startup tests", "matrix.lane == 'postgres:3/4'"),
-            ("Base Registry Engine real S3 attachment storage", "matrix.lane == 'postgres:3/4'"),
+        first, second = self.shard_lanes()[:2]
+        for name, lane in (
+            ("Base Registry Engine schema-gated tests", "schema"),
+            ("Base Registry Engine server targets", "schema"),
+            ("Public bregctl schema-test lifecycles", "contracts"),
+            ("Native citizen gateway and review authority journey", first),
+            ("Native delegated staff MCP authority journey", first),
+            ("Base Registry Engine PostgreSQL worker and startup tests", second),
+            ("Base Registry Engine real S3 attachment storage", second),
         ):
-            self.assertEqual(condition, steps[name]["if"])
+            self.assertEqual(f"matrix.lane == '{lane}'", steps[name]["if"])
         runs = {step["run"]: step for step in job["steps"] if "run" in step}
         # The validator lane keeps the static contract checks; the adopter
         # journeys and their TLS-only database run in their own parallel lane.
@@ -660,48 +699,69 @@ class PostgresRunnerTests(unittest.TestCase):
             ("contracts", (
                 "uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh",
             )),
-            ("schema-clients", (
+            ("schema", (
+                "products/breg/scripts/test-postgres.sh --lane runtime",
+            )),
+            ("clients", (
                 "products/breg/scripts/check-client-contract.sh",
                 "products/breg/scripts/check-mcp-gateway-boundary.sh",
                 "products/breg/scripts/check-service-dependencies.sh",
+                "products/breg/scripts/test-postgres-tls.sh",
             )),
             ("contracts-journeys", (
-                "products/breg/scripts/test-postgres-tls.sh",
+                "products/breg/scripts/test-statistics-workflow.sh",
                 "products/breg/scripts/test-adopter-workflow.sh",
+                "products/breg/scripts/test-promotion.sh",
+                "products/breg/scripts/test-backup-restore.sh",
                 "products/breg/quickstart/run.sh --smoke",
                 "products/breg/quickstart/run.sh --spatial --smoke",
-                "products/breg/scripts/test-immediate-action-examples.sh",
             )),
         )
         for lane, commands in lane_commands:
             for command in commands:
                 self.assertEqual(f"matrix.lane == '{lane}'", runs[command]["if"])
-        self.assertLess(
-            list(runs).index("products/breg/scripts/test-postgres-tls.sh"),
-            list(runs).index("products/breg/scripts/test-adopter-workflow.sh"),
-        )
-        # The native Action harness uses a plain administrator connection. The
-        # TLS proof changes this shared service to TLS-only for adopter checks.
-        self.assertLess(
-            list(runs).index("products/breg/scripts/test-immediate-action-examples.sh"),
-            list(runs).index("products/breg/scripts/test-postgres-tls.sh"),
-        )
-        uv = next(step for step in job["steps"] if step.get("name") == "Install uv")
-        self.assertEqual("matrix.lane != 'immediate-actions'", uv["if"])
-        postgres = runs['products/breg/scripts/test-postgres.sh --lane "$BREG_POSTGRES_LANE"']
+        order = [step.get("name") for step in job["steps"]]
+        # Both lanes that need a TLS server get one before their journeys.
+        serve = "Serve PostgreSQL over TLS for the bregctl lifecycles and adopter journeys"
         self.assertEqual(
-            "startsWith(matrix.lane, 'postgres:') || matrix.lane == 'immediate-actions'", postgres["if"]
+            "matrix.lane == 'contracts' || matrix.lane == 'contracts-journeys'", steps[serve]["if"]
         )
+        self.assertEqual(
+            "BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh", steps[serve]["run"]
+        )
+        self.assertLess(order.index(serve), order.index("Public bregctl schema-test lifecycles"))
+        # The statistics journey builds rstack, bregctl and breg, and the
+        # journeys after it reuse that build.
+        statistics = runs["products/breg/scripts/test-statistics-workflow.sh"]
+        self.assertLess(order.index(serve), job["steps"].index(statistics))
+        builder = (SCRIPT_DIR / "test-statistics-workflow.sh").read_text(encoding="utf-8")
+        for package in ("registry-rstack", "registry-bregctl", "registry-breg"):
+            self.assertRegex(builder, rf"-p {package}(?=\s)")
+        for script in ("test-adopter-workflow.sh", "test-promotion.sh", "test-backup-restore.sh"):
+            with self.subTest(script=script):
+                step = runs[f"products/breg/scripts/{script}"]
+                self.assertEqual("1", step["env"]["BREG_SKIP_BUILD"])
+                self.assertLess(job["steps"].index(statistics), job["steps"].index(step))
+                self.assertIn("BREG_SKIP_BUILD", (SCRIPT_DIR / script).read_text(encoding="utf-8"))
+        # The PostgreSQL 18 job runs this harness against its own plain server.
+        examples = "bash products/breg/scripts/test-immediate-action-examples.sh"
+        self.assertFalse(any("test-immediate-action-examples.sh" in run for run in runs))
+        portability = [
+            step for step in workflow["jobs"]["breg-postgres-18"]["steps"]
+            if "test-immediate-action-examples.sh" in step.get("run", "")
+        ]
+        self.assertEqual([examples.removeprefix("bash ")], [step["run"].removeprefix("bash ") for step in portability])
+        self.assertIn("BREG_TEST_DATABASE_URL", portability[0]["env"])
+        uv = next(step for step in job["steps"] if step.get("name") == "Install uv")
+        self.assertNotIn("if", uv)
+        postgres = runs['products/breg/scripts/test-postgres.sh --lane "$BREG_POSTGRES_LANE"']
+        self.assertEqual("startsWith(matrix.lane, 'postgres:')", postgres["if"])
         self.assertEqual("${{ matrix.lane }}", postgres["env"]["BREG_POSTGRES_LANE"])
-        final_shard = f"postgres:{ci_changes.BREG_POSTGRES_SHARDS}/{ci_changes.BREG_POSTGRES_SHARDS}"
-        long_journeys = runs[f"products/breg/scripts/test-postgres.sh --lane {final_shard}"]
-        self.assertEqual("matrix.lane == 'immediate-actions'", long_journeys["if"])
-        self.assertLess(job["steps"].index(postgres), job["steps"].index(long_journeys))
         # The step hands the runner exactly the lanes it accepts; a lane added
         # to the classifier cannot reach the runner by matching a negation.
         selected = {
             lane for lane in ci_changes.BREG_CONTRACTS_LANES
-            if lane.startswith("postgres:") or lane == "immediate-actions"
+            if lane.startswith("postgres:")
         }
         accepted = {
             lane for lane in ci_changes.BREG_CONTRACTS_LANES

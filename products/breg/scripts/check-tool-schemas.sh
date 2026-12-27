@@ -7,6 +7,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_root=$(cd -- "$script_dir/../../.." && pwd)
+. "$repository_root/scripts/cargo-runtime-library-path.sh"
 baseline="$repository_root/products/breg/generated/tools"
 temporary_root=""
 
@@ -32,9 +33,11 @@ export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 
 candidate="$temporary_root/tools"
-cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-  -p registry-bregctl --features schema --example tool-schema -- \
-  --output "$candidate"
+# The packages and features match check-generated.sh, so both share one build.
+features=registry-breg/runtime,registry-breg/tooling,registry-breg/schema,registry-bregctl/schema
+registry_cargo_build "$repository_root" --manifest-path "$repository_root/Cargo.toml" --locked \
+  -p registry-breg -p registry-bregctl --features "$features" --example tool-schema
+"${CARGO_TARGET_DIR:-$repository_root/target}/debug/examples/tool-schema" --output "$candidate"
 
 if ! diff -ru "$baseline" "$candidate"; then
   cat >&2 <<'MESSAGE'
@@ -46,4 +49,4 @@ MESSAGE
 fi
 
 cargo test --manifest-path "$repository_root/Cargo.toml" --locked \
-  -p registry-bregctl --features schema --test tool_schema
+  -p registry-breg -p registry-bregctl --features "$features" --test tool_schema
