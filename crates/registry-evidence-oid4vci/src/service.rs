@@ -167,7 +167,7 @@ pub enum ServiceError {
     ClientKey(String),
     #[error("the audit hash key cannot be used: {0}")]
     AuditKey(String),
-    #[error("the audit destination cannot be used")]
+    #[error("the audit destination cannot be used: {0}")]
     Audit(#[from] DeliveryAuditError),
     #[error("the audit destination configuration cannot be used: {0}")]
     AuditDestination(String),

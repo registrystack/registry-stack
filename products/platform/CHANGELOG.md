@@ -9,6 +9,16 @@
 - On Linux, `rstack dev` keeps each loopback port it chose reserved until the
   product or application on it has stopped. Before, another program could take
   the port just before the start, which then failed with `EADDRINUSE`.
+- `registry-platform-audit`: `AuditDestinationError` states each refusal once for every
+  product. Its text names `retentionDays`, as runtime files do, and never a
+  configured value. `member`, `pointer` and `suggested_action` give the member and the
+  fix. `basename_diagnostic` is removed, and so is the `stream` field of
+  `PathNamesReservedCompanion`.
+- Refusals of the `audit` block of `registry-session` and `registry-mcp` state the
+  rule and what to write instead. `registry-mcp` names the member to correct instead
+  of `/audit` alone. For `registry-session`, a missing `retentionDays` is reported at
+  `/audit`, with its line, and a `rotateBytes` out of range, or a file name that
+  cannot be used, at that member instead of `/audit`. The codes stay the same.
 - Fixed: a migration of the Session database stops after 5 seconds when another
   session holds a lock on one of its tables. Before, it could wait without limit
   and block every query that came after it. The error names the lock. End the

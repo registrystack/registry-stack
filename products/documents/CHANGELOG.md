@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: when another process holds the audit file, or the file cannot be opened, the
+  refusal says what to do and no longer prints the configured path.
+- Fixed: a refused audit file name is reported at `/audit/path` with a fix that
+  fits. Before, the fix asked for an absolute path, whatever the fault was. A missing
+  `path` or `retentionDays` is reported at `/audit`, with its line. The codes stay
+  the same.
 - Fixed: `documents` logs at every level when an event hook delivery is blocked or its
   payload is about to expire, and when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.

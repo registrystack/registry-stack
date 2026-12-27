@@ -292,13 +292,14 @@ pub enum AuditDestinationKind {
     Stdout,
 }
 
-/// A configuration error in the shared audit destination shape.
+/// A configuration error in the shared audit destination shape. The text states
+/// the rule under the keys of the runtime file and never a configured value.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum AuditDestinationError {
-    #[error("audit.path is required when audit.destination is file")]
+    #[error("audit.path is required when audit.destination is file or omitted")]
     MissingPath,
-    #[error("audit.retentionDays is required when audit.destination is file")]
+    #[error("audit.retentionDays is required when audit.destination is file or omitted")]
     MissingRetainDays,
     #[error("audit.path must be absolute")]
     RelativePath,
@@ -320,7 +321,7 @@ pub enum AuditDestinationError {
     FileOnlyField { field: &'static str },
     #[error("audit.rotateBytes must be between {minimum} and {maximum}")]
     RotateBytesOutOfRange { minimum: u64, maximum: u64 },
-    #[error("audit.retainDays must be between 1 and {maximum}")]
+    #[error("audit.retentionDays must be between 1 and {maximum}")]
     RetainDaysOutOfRange { maximum: u32 },
     #[error("an audit process role is 1 to 32 lowercase ASCII letters, digits, or hyphens")]
     InvalidProcessRole,
@@ -337,13 +338,10 @@ pub enum AuditDestinationError {
     #[error("audit.path must use a file name that does not end in the reserved suffix `{suffix}`")]
     PathEndsReservedSuffix { suffix: &'static str },
     #[error(
-        "audit.path names the {companion} of an audit stream at `{stream}`: a file name \
-         ending in `{suffix}` is reserved for it, and a writer there would rename or \
-         replace this file; choose a file name without that suffix"
+        "the audit file name ends in `{suffix}`, which names the {companion} of another audit \
+         stream"
     )]
     PathNamesReservedCompanion {
-        /// The file name of the stream whose companion the path names.
-        stream: String,
         /// The reserved suffix the file name ends in.
         suffix: &'static str,
         /// The companion that suffix names.
@@ -352,26 +350,67 @@ pub enum AuditDestinationError {
 }
 
 impl AuditDestinationError {
-    /// The reason and repair for an invalid basename, without the supplied name.
+    /// The member of the runtime file to correct, spelled with dots. A missing
+    /// member is reported at the block that lacks it, which has a line.
     #[must_use]
-    pub fn basename_diagnostic(&self) -> Option<(String, &'static str)> {
-        let message = match self {
-            Self::PathNamesReservedCompanion {
-                suffix, companion, ..
-            } => {
-                format!("the audit file name ends in `{suffix}`, which names the {companion} of another audit stream")
+    pub fn member(&self) -> &'static str {
+        match self {
+            Self::FileOnlyField {
+                field: "rotateBytes",
+            }
+            | Self::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
+            Self::FileOnlyField {
+                field: "retentionDays",
+            }
+            | Self::RetainDaysOutOfRange { .. } => "audit.retentionDays",
+            Self::MissingPath
+            | Self::MissingRetainDays
+            | Self::InvalidProcessRole
+            | Self::ProcessRoleOverlapsStream => "audit",
+            _ => "audit.path",
+        }
+    }
+
+    /// [`member`](Self::member) as an RFC 6901 pointer.
+    #[must_use]
+    pub fn pointer(&self) -> String {
+        format!("/{}", self.member().replace('.', "/"))
+    }
+
+    /// What the operator writes instead.
+    #[must_use]
+    pub fn suggested_action(&self) -> &'static str {
+        match self {
+            Self::MissingPath => {
+                "Add audit.path, the absolute path of the active audit file, or set \
+                 audit.destination: stdout."
+            }
+            Self::MissingRetainDays => {
+                "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
+            }
+            Self::FileOnlyField { .. } => "Remove the member, or set audit.destination: file.",
+            Self::RelativePath | Self::InvalidPathComponent => {
+                "Write audit.path as an absolute path without `.` or `..` segments."
+            }
+            Self::RotateBytesOutOfRange { .. } => {
+                "Write a value within the range the message names, or remove the member to use \
+                 its default."
+            }
+            Self::RetainDaysOutOfRange { .. } => {
+                "Write a value within the range the message names."
+            }
+            Self::InvalidProcessRole | Self::ProcessRoleOverlapsStream => {
+                "Correct the audit block as the message describes."
             }
             Self::NoFileName
             | Self::FileNameTooLong { .. }
             | Self::NonPortableFileName
             | Self::PathNamesReservedStaging
-            | Self::PathEndsReservedSuffix { .. } => self.to_string(),
-            _ => return None,
-        };
-        Some((
-            message,
-            "Choose an unused audit file name that meets the stated rule.",
-        ))
+            | Self::PathEndsReservedSuffix { .. }
+            | Self::PathNamesReservedCompanion { .. } => {
+                "Choose an unused audit file name that meets the stated rule."
+            }
+        }
     }
 }
 
@@ -629,7 +668,7 @@ impl AuditDestination {
                 for (present, field) in [
                     (path.is_some(), "path"),
                     (rotate_bytes.is_some(), "rotateBytes"),
-                    (retain_days.is_some(), "retainDays"),
+                    (retain_days.is_some(), "retentionDays"),
                 ] {
                     if present {
                         return Err(AuditDestinationError::FileOnlyField { field });
@@ -2589,11 +2628,7 @@ fn reserved_companion_collision(name: &[u8]) -> Option<AuditDestinationError> {
         if matches!(stream, b"" | b"." | b"..") {
             AuditDestinationError::PathEndsReservedSuffix { suffix }
         } else {
-            AuditDestinationError::PathNamesReservedCompanion {
-                stream: String::from_utf8_lossy(stream).into_owned(),
-                suffix,
-                companion,
-            }
+            AuditDestinationError::PathNamesReservedCompanion { suffix, companion }
         }
     };
     for (suffix, companion) in COMPANION_SUFFIXES {
@@ -5355,7 +5390,7 @@ mod tests {
         assert_eq!(
             AuditDestination::from_settings(AuditDestinationKind::Stdout, None, None, Some(7)),
             Err(AuditDestinationError::FileOnlyField {
-                field: "retainDays"
+                field: "retentionDays"
             })
         );
     }
@@ -6179,6 +6214,73 @@ mod tests {
         assert!(other.exists(), "another stream's active file deleted");
     }
 
+    /// Every settings refusal an operator can cause, with the member it points
+    /// at. The runtime file writes `retentionDays`, so nothing says otherwise.
+    #[test]
+    fn a_settings_refusal_names_the_written_member_and_no_configured_value() {
+        use AuditDestinationKind::{File, Stdout};
+        let long = format!("/canary/{}", "a".repeat(MAX_CONFIGURED_FILE_NAME_BYTES + 1));
+        let bytes = MIN_AUDIT_ROTATE_BYTES - 1;
+        for (kind, path, rotate_bytes, retention_days, pointer) in [
+            (File, None, None, Some(30), "/audit"),
+            (File, Some("/canary/a.jsonl"), None, None, "/audit"),
+            (File, Some("canary/a.jsonl"), None, Some(30), "/audit/path"),
+            (
+                File,
+                Some("/canary/../a.jsonl"),
+                None,
+                Some(30),
+                "/audit/path",
+            ),
+            (File, Some("/canary/"), None, Some(30), "/audit/path"),
+            (File, Some(long.as_str()), None, Some(30), "/audit/path"),
+            (
+                File,
+                Some("/a/canary journal"),
+                None,
+                Some(30),
+                "/audit/path",
+            ),
+            (File, Some("/a/canary.lock"), None, Some(30), "/audit/path"),
+            (File, Some("/canary/.lock"), None, Some(30), "/audit/path"),
+            (
+                File,
+                Some("/a/canary.torn-stage-1"),
+                None,
+                Some(30),
+                "/audit/path",
+            ),
+            (
+                File,
+                Some("/a/b"),
+                Some(bytes),
+                Some(30),
+                "/audit/rotateBytes",
+            ),
+            (File, Some("/a/b"), None, Some(0), "/audit/retentionDays"),
+            (Stdout, Some("/canary/a"), None, None, "/audit/path"),
+            (Stdout, None, Some(bytes), None, "/audit/rotateBytes"),
+            (Stdout, None, None, Some(30), "/audit/retentionDays"),
+        ] {
+            let error = AuditDestination::from_settings(
+                kind,
+                path.map(PathBuf::from),
+                rotate_bytes,
+                retention_days,
+            )
+            .expect_err(pointer);
+            assert_eq!(error.pointer(), pointer, "{error:?}");
+            for text in [
+                error.to_string(),
+                format!("{error:?}"),
+                error.suggested_action().to_owned(),
+            ] {
+                assert!(!text.contains("canary"), "{text}");
+                assert!(!text.contains("retainDays"), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn a_path_named_like_another_streams_companion_is_refused() {
         let directory = directory();
@@ -6193,19 +6295,14 @@ mod tests {
             let error = FileDestination::new(audit.join(name)).expect_err(name);
             assert_eq!(
                 error,
-                AuditDestinationError::PathNamesReservedCompanion {
-                    stream: "events".to_owned(),
-                    suffix,
-                    companion,
-                },
+                AuditDestinationError::PathNamesReservedCompanion { suffix, companion },
                 "{name}"
             );
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "audit.path names the {companion} of an audit stream at `events`: a file \
-                     name ending in `{suffix}` is reserved for it, and a writer there would \
-                     rename or replace this file; choose a file name without that suffix"
+                    "the audit file name ends in `{suffix}`, which names the {companion} of \
+                     another audit stream"
                 )
             );
             assert_eq!(

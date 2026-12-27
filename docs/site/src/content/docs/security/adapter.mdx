@@ -134,7 +134,8 @@ Configured hook ingress increments it for credential and rate-limit refusals. Th
 `adapter_job_hook_refusals_total` also counts hook refusals such as an oversized body.
 
 {/* Evidence: crates/registry-adapter/src/facade.rs, audit_failure, record_audit, begin_audit;
-    crates/registry-adapter/src/audit.rs, FacadeAudit; crates/registry-adapter-core/src/checks.rs, MissingRetainDays;
+    crates/registry-adapter/src/audit.rs, FacadeAudit; crates/registry-adapter-core/src/checks.rs, audit_destination_finding;
+    crates/registry-platform-audit/src/writer.rs, MissingRetainDays;
     crates/registry-adapter/tests/read_only_audit_served.rs, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
     crates/registry-adapter/tests/postgres_served_write.rs, an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send;
     crates/registry-adapter/tests/postgres_security_boundaries.rs, assert_no_markers;

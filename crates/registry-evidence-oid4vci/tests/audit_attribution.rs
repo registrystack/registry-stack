@@ -44,6 +44,32 @@ impl CapturedLines {
 }
 
 #[tokio::test]
+async fn a_second_writer_is_told_what_to_stop_and_not_the_configured_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = registry_platform_audit::AuditDestination::from_settings(
+        registry_platform_audit::AuditDestinationKind::File,
+        Some(directory.path().join("canary.jsonl")),
+        None,
+        Some(90),
+    )
+    .unwrap();
+    let open = || {
+        DeliveryAudit::initialize(
+            destination.clone(),
+            zeroize::Zeroizing::new(vec![7; 48]),
+            registry_platform_config::Posture::Production,
+        )
+    };
+    let _held = open().await.unwrap();
+    let refused = open().await.unwrap_err().to_string();
+    assert!(
+        refused.contains("stop it before starting this one"),
+        "{refused}"
+    );
+    assert!(!refused.contains("canary"), "{refused}");
+}
+
+#[tokio::test]
 async fn offer_audit_refuses_an_exchange_without_a_verified_identity() {
     let captured = CapturedLines::default();
     let audit = DeliveryAudit::with_writer(

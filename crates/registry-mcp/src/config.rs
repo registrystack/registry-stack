@@ -377,26 +377,12 @@ impl RuntimeConfig {
             );
         }
         if let Err(error) = self.audit.destination() {
-            if let Some((message, action)) = error.basename_diagnostic() {
-                reject("audit-invalid", "/audit/path", &message, action);
-            } else if matches!(
-                error,
-                registry_platform_audit::AuditDestinationError::MissingRetainDays
-            ) {
-                reject(
-                    "audit-invalid",
-                    "/audit",
-                    "audit.retentionDays is required when audit.destination is file or omitted.",
-                    "Add audit.retentionDays (1 to 36500), the days a rotated audit file is kept, or write audit.destination: stdout.",
-                );
-            } else {
-                reject(
-                    "audit-invalid",
-                    "/audit",
-                    "The audit destination settings are invalid.",
-                    "Use stdout without file settings, or an absolute file path with supported rotation and retention values.",
-                );
-            }
+            reject(
+                "audit-invalid",
+                &error.pointer(),
+                &error.to_string(),
+                error.suggested_action(),
+            );
         }
         let resource = self.resource_server.resource_url(development).ok();
         if self

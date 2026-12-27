@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
+  codes stay the same.
 - A live hold survives a policy change that leaves its offerings alone. Before,
   every published policy, and some release upgrades, made each open hold answer
   `policy.changed`. Confirming now compares the whole entry of every offering the

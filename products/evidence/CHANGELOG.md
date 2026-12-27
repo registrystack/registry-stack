@@ -5,6 +5,15 @@
 - Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
   is not a whole number, as a `configuration` error. Before, `1.5` and
   `2 ** 32 + 1` read as 1 and answered another holder key's credential.
+- Fixed: `evidence-oid4vci` and `evidence-oid4vp` say why the audit file cannot be
+  opened, for example that another process holds it or that a permission is missing.
+  Before, every cause read the same.
+- A refusal of the `audit` block of `evidence-oid4vci` or `evidence-oid4vp` states the
+  rule and what to write instead. A missing `path` or `retentionDays` is reported at
+  `/audit`, with its line. The codes stay the same.
+- Fixed: when Evidence refuses an audit file name, for example one that ends in
+  `.lock`, the fix states the rule the name breaks. Before, it asked for an absolute
+  path.
 - Fixed: a migration of the credential status ledger stops after 5 seconds when
   another session holds a lock on one of its tables. Before, it could wait without
   limit and block every query that came after it. The log names the lock. End the

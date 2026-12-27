@@ -130,14 +130,23 @@ fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
 fn a_missing_audit_retention_names_the_setting_and_other_refusals_do_not() {
     let template = std::fs::read_to_string(example()).unwrap();
     let directory = private_fixture_directory().unwrap();
-    for (audit, missing_retention) in [
-        ("  destination: file\n  path: /var/lib/audit.jsonl", true),
-        ("  path: /var/lib/audit.jsonl", true),
+    for (audit, pointer, missing_retention) in [
+        (
+            "  destination: file\n  path: /var/lib/audit.jsonl",
+            "/audit",
+            true,
+        ),
+        ("  path: /var/lib/audit.jsonl", "/audit", true),
         (
             "  destination: file\n  path: audit.jsonl\n  retentionDays: 90",
+            "/audit/path",
             false,
         ),
-        ("  destination: stdout\n  retentionDays: 90", false),
+        (
+            "  destination: stdout\n  retentionDays: 90",
+            "/audit/retentionDays",
+            false,
+        ),
     ] {
         let text = template.replace("  destination: stdout", audit);
         let path = stage_runtime(directory.path().join("runtime.yaml"), text.as_bytes());
@@ -147,7 +156,13 @@ fn a_missing_audit_retention_names_the_setting_and_other_refusals_do_not() {
             .iter()
             .find(|finding| finding.code == "platform.mcp-runtime.audit-invalid")
             .expect("audit refusal");
-        assert_eq!(finding.path, "/audit", "{audit}");
+        assert_eq!(finding.path, pointer, "{audit}");
+        assert_eq!(
+            finding.message.contains("is file or omitted"),
+            missing_retention,
+            "{audit}: {}",
+            finding.message
+        );
         assert_eq!(
             finding.suggested_action.contains("Add audit.retentionDays"),
             missing_retention,
