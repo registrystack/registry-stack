@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 
@@ -268,5 +271,46 @@ test('the Python and Node.js programs can read back the contact and exercise a r
     const refusal = runs.find(({ code, exit }) => exit === 1 && code.startsWith(tool + ' change_email.' + extension));
     assert.ok(refusal, tool + ' refusal');
     assert.ok(runs.slice(runs.indexOf(refusal) + 1).some(readBack), tool + ' final readback');
+  }
+});
+
+test('the registration programs stop at a blocked Proposal and print its reason and next step', (t) => {
+  const { steps } = readJourney(read('../src/content/docs/tutorials/query-breg-client.mdx'));
+  const blocked = {
+    state: 'submitted',
+    applicationStatus: { state: 'blocked', mode: 'automatic', reason: 'dependency-outage', recovery: 'retry' },
+  };
+  const directory = mkdtempSync(join(tmpdir(), 'register-program-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  writeFileSync(join(directory, 'registry.py'), `
+import json
+from types import SimpleNamespace
+PROFILE = "editor"
+def proposal(document): return SimpleNamespace(identifier="proposal-1", document=document)
+contract = SimpleNamespace(select_action=lambda *args: None)
+client = SimpleNamespace(
+    start_proposal=lambda *args: proposal({"state": "draft"}),
+    prepare_proposal=lambda *args: None,
+    execute_proposal=lambda *args: proposal(json.loads('${JSON.stringify(blocked)}')),
+)
+`);
+  writeFileSync(join(directory, 'registry.mjs'), `
+const proposal = (document) => ({ identifier: 'proposal-1', documentJson: JSON.stringify(document) });
+export const PROFILE = 'editor';
+export const contract = { selectAction() {} };
+export const client = {
+  startProposal: async () => proposal({ state: 'draft' }),
+  prepareProposal() {},
+  executeProposal: async () => proposal(${JSON.stringify(blocked)}),
+};
+`);
+  for (const [command, name] of [['python3', 'register.py'], [process.execPath, 'register.mjs']]) {
+    const { text } = steps.find((step) => step.kind === 'file' && step.path === name);
+    writeFileSync(join(directory, name), text);
+    const result = spawnSync(command, [name], { cwd: directory, encoding: 'utf8' });
+    assert.equal(result.status, 1, name);
+    for (const word of ['proposal-1 is submitted', 'blocked', 'dependency-outage', 'retry']) {
+      assert.ok(result.stderr.includes(word), `${name}: ${word}: ${result.stderr}`);
+    }
   }
 });
