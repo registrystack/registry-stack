@@ -184,8 +184,12 @@ fn submission(
         let ReviewContext::Submitted { snapshot } = &work.request.context else {
             return Err(MutationError::InvalidRequest);
         };
-        if ReviewGroupSnapshot::read(snapshot).is_ok() != grouped {
-            return Err(MutationError::InvalidRequest);
+        match (grouped, ReviewGroupSnapshot::read(snapshot)) {
+            // A well-formed submission with a missing or duplicated proof
+            // fails the same guard as any other unsatisfied approval.
+            (true, Err(_)) => return Err(MutationError::PreconditionFailed),
+            (false, Ok(_)) => return Err(MutationError::InvalidRequest),
+            _ => {}
         }
         let digest = work_submission_digest(producer, namespace, &work)
             .map_err(|_| MutationError::InvalidRequest)?;

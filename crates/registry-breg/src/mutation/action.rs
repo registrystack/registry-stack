@@ -2697,8 +2697,14 @@ impl MutationTransaction {
             return Err(MutationError::IdempotencyConflict);
         }
         if intent == ActionIntent::SettleReceipt && (stored.is_none() || prevented) {
-            let response =
-                HeldResponse::from_json(200, &json!({"settlement":"prevented"}), BTreeMap::new())?;
+            let response = HeldResponse::from_json(
+                200,
+                &json!({"settlement":"prevented"}),
+                BTreeMap::from([(
+                    PermittedResponseHeader::ContentType,
+                    b"application/json".to_vec(),
+                )]),
+            )?;
             let metadata = StoredResultMetadata::ImmediateAction { result_count: 0 };
             // Never interpret damaged or inconsistent application evidence
             // as proof that no business write took effect.
