@@ -379,26 +379,40 @@ def renewal_route(plan):
     if (process["start"] != event or successor(event) != lookup or successor(lookup) != review
             or steps[review].get("initiator") != lookup + ".initiator" or steps[split]["kind"] != "split"):
         raise ValueError("Expected the filed revision, its original initiator and one review before routing")
-    outcomes = {"approved", "rejected", "cancelled", "superseded"}
-    targets = {}
-    for edge in steps[split]["outgoing"]:
-        route = routes[edge]
-        if edge == steps[split].get("default"):
-            continue
-        condition = route.get("condition", {})
-        code = condition.get("code")
-        if condition.get("field") != review + ".status" or code not in outcomes or code in targets:
-            raise ValueError("Renewal must route by the licensing decision status")
-        targets[code] = route["target"]
-    if default := steps[split].get("default"):
-        for code in outcomes - targets.keys():
-            targets[code] = routes[default]["target"]
-    if targets.keys() != outcomes or targets.pop("approved") != action:
+
+    def branches(gateway, field, outcomes):
+        targets = {}
+        for edge in steps[gateway]["outgoing"]:
+            if edge == steps[gateway].get("default"):
+                continue
+            route = routes[edge]
+            condition = route.get("condition", {})
+            code = condition.get("code")
+            if condition.get("field") != review + "." + field or code not in outcomes or code in targets:
+                raise ValueError("Renewal must route by the licensing decision " + field)
+            targets[code] = route["target"]
+        if default := steps[gateway].get("default"):
+            for code in outcomes - targets.keys():
+                targets[code] = routes[default]["target"]
+        if targets.keys() != outcomes:
+            raise ValueError("Missing licensing decision route")
+        return targets
+
+    targets = branches(split, "status", {"approved", "rejected", "cancelled", "superseded"})
+    granting = targets.pop("approved")
+    allowed = {event, lookup, review, split, action}
+    if steps[granting]["kind"] == "split":
+        # An author may also require the officer's positive outcome. An
+        # inconsistent pair must terminate without visiting the write.
+        allowed.add(granting)
+        answers = branches(granting, "outcome", {"renew", "decline"})
+        targets["inconsistent"] = answers["decline"]
+        granting = answers["renew"]
+    if granting != action:
         raise ValueError("The approved route must apply the renewal")
     approved = successor(action)
     ends = {approved, *targets.values()}
-    if (any(steps[name]["kind"] != "end" for name in ends)
-            or set(steps) != {event, lookup, review, split, action, *ends}):
+    if any(steps[name]["kind"] != "end" for name in ends) or set(steps) != allowed | ends:
         raise ValueError("Only approval may write and each renewal outcome must end directly")
     return RenewalRoute(lookup, review, action, approved, targets["rejected"])
 
