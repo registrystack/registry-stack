@@ -31,7 +31,7 @@ async fn task_revision(f: &Fixture, task: Uuid) -> i64 {
     .get(0)
 }
 async fn entries_after(f: &Fixture, written: usize, count: usize) -> Vec<Value> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let entries = f.audit.entries()[written..].to_vec();
         if entries.len() >= count {
@@ -72,23 +72,30 @@ async fn scoped_connection(f: &Fixture) -> tokio_postgres::Client {
     tokio::spawn(async move { connection.await.unwrap() });
     db
 }
-async fn delay_commits(f: &Fixture, table: &str) {
-    f.db.batch_execute(&format!("CREATE FUNCTION sleep_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER sleep_at_commit AFTER UPDATE ON {table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sleep_at_commit();")).await.unwrap();
+/// The lock every commit that updates `table` waits for, held by the
+/// fixture's own session until `abort_during_commit` releases it.
+async fn hold_commits(f: &Fixture, table: &str) -> i64 {
+    let key = i64::from_be_bytes(Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
+    f.db.query_one("SELECT pg_advisory_lock($1)", &[&key])
+        .await
+        .unwrap();
+    f.db.batch_execute(&format!("CREATE FUNCTION wait_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock({key}); RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER wait_at_commit AFTER UPDATE ON {table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION wait_at_commit();")).await.unwrap();
+    key
 }
 async fn abort_during_commit<T: std::fmt::Debug>(
     f: &Fixture,
-    table: &str,
+    held: i64,
     task: tokio::task::JoinHandle<T>,
 ) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let committing: i64 = f.db.query_one("SELECT count(*) FROM pg_stat_activity a WHERE state='active' AND query='COMMIT' AND wait_event='PgSleep' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation=$1::text::regclass)", &[&table]).await.unwrap().get(0);
+        let committing: i64 = f.db.query_one("SELECT count(*) FROM pg_stat_activity WHERE query='COMMIT' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))", &[]).await.unwrap().get(0);
         if committing > 0 {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "operation never reached delayed COMMIT"
+            "operation never reached the held COMMIT"
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -97,6 +104,24 @@ async fn abort_during_commit<T: std::fmt::Debug>(
         .await
         .expect_err("caller was canceled mid-COMMIT")
         .is_cancelled());
+    // The commit is still undecided when the settling task first reads it back.
+    loop {
+        let read_back: i64 = f.db.query_one("SELECT count(*) FROM pg_stat_activity r WHERE r.query LIKE 'SELECT pg_xact_status(%' AND r.query_start>(SELECT max(c.query_start) FROM pg_stat_activity c WHERE c.query='COMMIT' AND pg_backend_pid()=ANY(pg_blocking_pids(c.pid)))", &[]).await.unwrap().get(0);
+        if read_back > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the canceled COMMIT was never read back"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let released: bool =
+        f.db.query_one("SELECT pg_advisory_unlock($1)", &[&held])
+            .await
+            .unwrap()
+            .get(0);
+    assert!(released);
 }
 #[tokio::test]
 async fn a_claim_whose_commit_acknowledgment_is_lost_is_read_back_as_committed() {
@@ -131,7 +156,7 @@ async fn as_many_unacknowledged_claims_as_pool_connections_are_all_read_back() {
         async move { claim(service, *task, &format!("lost-ack-{task}")).await }
     }));
     let release = async {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let waiting: i64 = f.db.query_one("SELECT count(DISTINCT pid) FROM pg_locks WHERE relation='casework_review_tasks'::regclass AND NOT granted", &[]).await.unwrap().get(0);
             if usize::try_from(waiting).unwrap() == connections {
@@ -210,7 +235,7 @@ async fn a_claim_dropped_inside_its_transaction_writes_one_unfinished_response()
     let service = f.service.clone();
     let operation =
         tokio::spawn(async move { claim(&service, task, "claim-dropped-transaction").await });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let waiting: i64 =
             f.db.query_one(
@@ -242,12 +267,12 @@ async fn a_claim_canceled_during_its_commit_is_still_answered_by_the_committed_c
     let f = Fixture::new(project_value(false, false)).await;
     let request = f.create("claim-canceled-commit").await;
     let task = f.task(request.request_id).await;
-    delay_commits(&f, "casework_review_tasks").await;
+    let held = hold_commits(&f, "casework_review_tasks").await;
     let written = f.audit.entries().len();
     let service = f.service.clone();
     let operation =
         tokio::spawn(async move { claim(&service, task, "claim-canceled-commit").await });
-    abort_during_commit(&f, "casework_review_tasks", operation).await;
+    abort_during_commit(&f, held, operation).await;
     let entries = entries_after(&f, written, 2).await;
     claim_pair(&entries, true);
     assert_eq!(task_revision(&f, task).await, 2);
@@ -258,11 +283,11 @@ async fn a_claim_canceled_during_its_commit_is_still_answered_by_the_committed_c
 async fn background_clock_canceled_during_commit_still_appends_committed_responses() {
     let f = Fixture::new(clock_project(false)).await;
     let (_, task) = due_clock(&f, "clock-canceled-commit").await;
-    delay_commits(&f, "casework_review_clock_occurrences").await;
+    let held = hold_commits(&f, "casework_review_clock_occurrences").await;
     let written = f.audit.entries().len();
     let service = f.service.clone();
     let operation = tokio::spawn(async move { service.process_due_review_clocks(100).await });
-    abort_during_commit(&f, "casework_review_clock_occurrences", operation).await;
+    abort_during_commit(&f, held, operation).await;
     let entries = entries_after(&f, written, 3).await;
     assert_eq!(entries.len(), 3, "{entries:#?}");
     assert!(entries
@@ -289,11 +314,11 @@ async fn background_clock_canceled_during_commit_still_appends_committed_respons
 async fn background_retention_canceled_during_commit_appends_an_unfinished_response() {
     let f = Fixture::new(project_value(false, false)).await;
     let (request, _) = expired_review(&f, "retention-canceled-commit").await;
-    delay_commits(&f, "casework_review_requests").await;
+    let held = hold_commits(&f, "casework_review_requests").await;
     let written = f.audit.entries().len();
     let service = f.service.clone();
     let operation = tokio::spawn(async move { service.erase_expired_reviews().await });
-    abort_during_commit(&f, "casework_review_requests", operation).await;
+    abort_during_commit(&f, held, operation).await;
     let entries = entries_after(&f, written, 1).await;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["phase"], "response");

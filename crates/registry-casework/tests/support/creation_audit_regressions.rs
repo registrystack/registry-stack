@@ -125,7 +125,9 @@ async fn creation_response_is_withheld_until_audit_and_exact_recovery_releases_i
     assert!(!audit.contains("Private notice"));
     assert!(!audit.contains("human-source-token"));
 }
-struct HangingDisplay;
+/// Records when it was asked, and never answers.
+#[derive(Default)]
+struct HangingDisplay(std::sync::OnceLock<std::time::Instant>);
 #[async_trait]
 impl ReviewContextProvider for HangingDisplay {
     fn provider_id(&self) -> &str {
@@ -143,6 +145,7 @@ impl ReviewContextProvider for HangingDisplay {
         &self,
         _request: HumanDisplayRequest<'_>,
     ) -> Result<HumanDisplayObservation, ReviewContextError> {
+        self.0.get_or_init(std::time::Instant::now);
         std::future::pending().await
     }
     async fn service_status(
@@ -162,14 +165,15 @@ async fn current_source_task_context_obeys_its_pinned_deadline() {
     let f = Fixture::new(value).await;
     let accepted = f.create("slow").await;
     let task = f.task(accepted.request_id).await;
+    let source = Arc::new(HangingDisplay::default());
     let service = CaseworkService::new(
         f.store.clone(),
         f.project.clone(),
-        [Arc::new(HangingDisplay) as Arc<dyn ReviewContextProvider>],
+        [Arc::clone(&source) as Arc<dyn ReviewContextProvider>],
     )
     .unwrap();
     let outcome = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(30),
         service.review_task_context(
             &actor("a", CaseworkActsAs::Staff),
             task,
@@ -182,6 +186,10 @@ async fn current_source_task_context_obeys_its_pinned_deadline() {
         outcome,
         Ok(Err(ReviewRuntimeError::SourceUnavailable))
     ));
+    // Counted from the question, so that a slow database costs nothing. The
+    // deadline of a project that sets none is two seconds.
+    let asked = source.0.get().expect("the source was asked");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(2));
     let f = Fixture::new(project_value(false, false)).await;
     let accepted = f.create("standalone").await;
     f.service

@@ -3,11 +3,9 @@ use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig, StaticT
 use registry_casework_breg::*;
 use registry_casework_core::*;
 use registry_platform_config::sha256_uri;
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::{json, Value};
-use std::{
-    io,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 use tracing::instrument::WithSubscriber;
 use wiremock::{
     matchers::{body_json, header, method, path, query_param},
@@ -37,39 +35,12 @@ fn export() -> BregContextExport {
     }
 }
 
-#[derive(Clone, Default)]
-struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-impl CapturedLogs {
-    fn lines(&self) -> Vec<Value> {
-        let text =
-            String::from_utf8(self.0.lock().expect("log buffer").clone()).expect("logs are UTF-8");
-        text.lines()
-            .map(|line| serde_json::from_str(line).expect("captured log line is JSON"))
-            .collect()
-    }
-}
-
-impl io::Write for CapturedLogs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("log buffer poisoned"))?
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for CapturedLogs {
-    type Writer = Self;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        self.clone()
-    }
+/// The log lines a capture holds, as JSON.
+fn log_lines(logs: &CapturedDiagnosticLogs) -> Vec<Value> {
+    logs.text()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("captured log line is JSON"))
+        .collect()
 }
 
 #[tokio::test]
@@ -865,12 +836,8 @@ async fn projection_warning_run(
         .mount(&server)
         .await;
 
-    let writer = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(writer.clone())
-        .finish();
-    let dispatch = tracing::Dispatch::new(subscriber);
+    let logs = CapturedDiagnosticLogs::default();
+    let dispatch = logs.subscriber();
     let mut request_counts = Vec::new();
     let mut log_counts = Vec::new();
     async {
@@ -879,7 +846,7 @@ async fn projection_warning_run(
             .await;
         assert!(empty.is_empty());
         request_counts.push(server.received_requests().await.unwrap().len());
-        log_counts.push(writer.lines().len());
+        log_counts.push(log_lines(&logs).len());
         for _ in 0..3 {
             let observations = provider
                 .human_display_batch(
@@ -894,12 +861,12 @@ async fn projection_warning_run(
                 "applicant-canary"
             );
             request_counts.push(server.received_requests().await.unwrap().len());
-            log_counts.push(writer.lines().len());
+            log_counts.push(log_lines(&logs).len());
         }
     }
     .with_subscriber(dispatch)
     .await;
-    (request_counts, log_counts, writer.lines())
+    (request_counts, log_counts, log_lines(&logs))
 }
 
 #[tokio::test]

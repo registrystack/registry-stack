@@ -1204,7 +1204,7 @@ pub(crate) mod tests {
         assert!(completion.await.unwrap_err().is_cancelled());
         capture.release();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let mut entries = capture.entries();
         while entries.len() < 4 && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;

@@ -554,14 +554,6 @@ mod served {
         }
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     fn get_status(address: &str, path: &str) -> std::io::Result<String> {
         let mut stream = std::net::TcpStream::connect(address)?;
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
@@ -604,7 +596,8 @@ mod served {
             .await
             .unwrap();
 
-        let bind = format!("127.0.0.1:{}", free_port());
+        let listener = registry_platform_testing::ReservedPort::new();
+        let bind = listener.address().to_string();
         let endpoint = format!("{host}:{port}/{database}");
         let migration_url = format!("postgresql://{migration}:{MIGRATION_PASSWORD}@{endpoint}");
         let runtime_url = format!("postgresql://{runtime}:{RUNTIME_PASSWORD}@{endpoint}");

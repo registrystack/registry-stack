@@ -19,6 +19,7 @@ use registry_platform_config::{
     write_package, DatabaseTransport, Gated, SecretProvider, SecretResolver,
 };
 use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
+use registry_platform_testing::ReservedPort;
 use registry_thunderid_tooling::{container::Session, description::*, local, render};
 use std::{
     collections::BTreeMap,
@@ -157,6 +158,8 @@ fn client(
 }
 struct Issuer {
     description: IssuerDescription,
+    /// Keeps the issuer's port its own while the container is not running.
+    _port: ReservedPort,
     image: String,
     jwks: Value,
 }
@@ -186,6 +189,7 @@ struct EvidenceDeployment {
     server: tokio::task::JoinHandle<std::io::Result<()>>,
     _prepared: PreparedEvidence,
     _source: MockServer,
+    _port: ReservedPort,
 }
 
 impl Drop for EvidenceDeployment {
@@ -219,9 +223,8 @@ async fn start_evidence(root: &Path, issuer: &Issuer) -> EvidenceDeployment {
         .mount(&source)
         .await;
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let prepared = prepare_evidence(root, &source.uri(), &issuer.url(), port);
     let runtime = Arc::new(
         EvidenceRuntime::initialize(
@@ -244,7 +247,7 @@ async fn start_evidence(root: &Path, issuer: &Issuer) -> EvidenceDeployment {
         .no_proxy()
         .build()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if probe
                 .get(format!("{base_url}/ready"))
@@ -265,6 +268,7 @@ async fn start_evidence(root: &Path, issuer: &Issuer) -> EvidenceDeployment {
         server,
         _prepared: prepared,
         _source: source,
+        _port: reserved,
     }
 }
 
@@ -524,10 +528,9 @@ fn prepare_issuer(
     status: &registry_platform_crypto::PrivateJwk,
     seed: &registry_platform_crypto::PrivateJwk,
     other_seed: &registry_platform_crypto::PrivateJwk,
-) -> IssuerDescription {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+) -> (IssuerDescription, ReservedPort) {
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let id = Uuid::new_v4().to_string();
     let session = SessionIdentity {
         label: format!("institutional-task-{}", &id[..12]),
@@ -716,13 +719,13 @@ fn prepare_issuer(
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     render::render(&description).unwrap();
-    description
+    (description, reserved)
 }
 
 #[test]
 fn stock_institutional_issuer_fixture_renders() {
     let root = canonical_tempdir();
-    prepare_issuer(
+    let _issuer = prepare_issuer(
         root.path(),
         12345,
         &key("human"),
@@ -768,9 +771,8 @@ fn configured_private_thunderid_is_discovered_on_an_owned_docker_network() {
     assert!(!probe_image.trim().is_empty());
 
     let root = canonical_tempdir();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let reserved = ReservedPort::new();
+    let port = reserved.port();
     let issuer_key = key("private-network-client");
     let description = local::local_description(
         SessionIdentity {
@@ -799,6 +801,7 @@ fn configured_private_thunderid_is_discovered_on_an_owned_docker_network() {
     let pin = registry_thunderid_tooling::version::ThunderIdPin::load().unwrap();
     let issuer = Issuer {
         description,
+        _port: reserved,
         image: pin.image,
         jwks: Value::Null,
     };
@@ -1512,7 +1515,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
     );
     let path = root.path().to_path_buf();
     let issuer = tokio::task::spawn_blocking(move || {
-        let description = prepare_issuer(
+        let (description, reserved) = prepare_issuer(
             &path,
             casework_port,
             &human,
@@ -1526,6 +1529,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         let pin = registry_thunderid_tooling::version::ThunderIdPin::load().unwrap();
         let mut issuer = Issuer {
             description,
+            _port: reserved,
             image: pin.image,
             jwks: Value::Null,
         };

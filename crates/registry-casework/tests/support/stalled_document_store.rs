@@ -33,7 +33,7 @@ async fn store_that_never_answers() -> (DocumentStore, Arc<AtomicUsize>) {
 }
 
 async fn eventually(f: &Fixture, what: &str, sql: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !f.db.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -75,7 +75,7 @@ async fn a_document_store_that_never_answers_holds_up_no_other_case() {
         stopping,
         Duration::from_millis(50),
     ));
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while calls.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

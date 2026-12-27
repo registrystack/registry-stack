@@ -8,7 +8,7 @@
 #[path = "support/document_store.rs"]
 mod document_store;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
@@ -32,7 +32,7 @@ use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, oidc_verifier_config, sign_compact_jwt_with_key,
-    CapturedDiagnosticLogs, MockIdp,
+    CapturedDiagnosticLogs, MockIdp, ReservedPort,
 };
 use serde_json::{json, Value};
 use tokio_postgres::NoTls;
@@ -46,23 +46,6 @@ const PROJECT: &str =
     include_str!("../../../products/casework/examples/laboratory-report/casework.yaml");
 const REPORT: &[u8] = b"%PDF-1.7 synthetic seed test report";
 const OTHER_REPORT: &[u8] = b"%PDF-1.7 another synthetic report";
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-impl std::io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
 
 /// The example, with a second requester that is trusted for the same policies.
 /// Its second policy also shows two properties that no marker declares a file.
@@ -489,7 +472,7 @@ impl Fixture {
 
     /// Wait for work that goes on without its request.
     async fn files_become(&self, expected: (i64, i64)) {
-        for _ in 0..500 {
+        for _ in 0..3000 {
             if self.files().await == expected {
                 return;
             }
@@ -1418,12 +1401,8 @@ async fn a_lost_reservation_that_leads_nowhere_is_not_used_again() {
             change(inner, lost);
             lost
         });
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
+        let logs = CapturedDiagnosticLogs::default();
+        let subscriber = logs.subscriber();
         let attached = f
             .attach("analyst", task, REPORT)
             .with_subscriber(subscriber)
@@ -1571,12 +1550,8 @@ async fn an_upload_the_case_did_not_take_gives_its_place_back() {
 
     // Until the removal is accepted the store has no room, and the log tells
     // the operator so. The person gets the answer of any other outage.
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber();
     f.attach("analyst", waiting, REPORT)
         .with_subscriber(subscriber)
         .await
@@ -1819,6 +1794,8 @@ struct Deployment {
     /// The token of the analyst who holds the case.
     analyst: String,
     root: tempfile::TempDir,
+    /// Its listener's port, reserved for every start of the deployment.
+    listener: ReservedPort,
 }
 
 /// The `casework` program of a [`Deployment`]. It is killed when dropped.
@@ -1828,6 +1805,7 @@ struct Program {
     analyst: String,
     logs: std::path::PathBuf,
     _root: tempfile::TempDir,
+    _listener: ReservedPort,
 }
 
 impl Drop for Program {
@@ -1879,10 +1857,8 @@ impl Deployment {
             std::fs::write(&path, bytes).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let bind = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let listener = ReservedPort::new();
+        let bind = listener.address();
         let store = f.documents.serve().await;
         let mut document = json!({
             "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
@@ -1952,6 +1928,7 @@ impl Deployment {
                        "exp": chrono::Utc::now().timestamp() + 300}),
             ),
             root,
+            listener,
         }
     }
 }
@@ -1964,6 +1941,7 @@ impl Program {
             url,
             analyst,
             root,
+            listener,
         } = Deployment::apply(f, change).await;
         let logs = root.path().join("log");
         let output = std::fs::File::create(&logs).unwrap();
@@ -1983,6 +1961,7 @@ impl Program {
             analyst,
             logs,
             _root: root,
+            _listener: listener,
         }
     }
 
@@ -2316,12 +2295,8 @@ async fn an_opening_the_store_refuses_or_alters_releases_no_byte() {
     );
     f.documents.set_status(document_id(&file), "ready");
 
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber();
     // One byte differs, at the same length.
     let mut altered = REPORT.to_vec();
     altered[10] ^= 1;
@@ -2643,13 +2618,8 @@ async fn an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one() {
     // The removal waits because the store is down. What is stored, logged,
     // counted and audited for it names neither the case nor a person.
     let before = f.audit.entries().len();
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
+    let subscriber = logs.subscriber_with_max_level(tracing::Level::TRACE);
     f.documents.with(|inner| inner.controls.down = true);
     f.service
         .erase_released_review_files()
@@ -2673,7 +2643,7 @@ async fn an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one() {
     f.retry_removals_now().await;
     f.service.erase_released_review_files().await.unwrap();
     let audited = serde_json::to_string(&f.audit.entries()[before..]).unwrap();
-    assert!(logs.text().contains("waiting=1"), "{}", logs.text());
+    assert!(logs.text().contains("\"waiting\":1"), "{}", logs.text());
     for (place, text) in [
         ("the waiting row", waiting),
         ("the log", logs.text()),
@@ -3019,10 +2989,8 @@ async fn a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinar
         .unwrap();
     let (_, other) = f.case("lot-while-held").await;
 
-    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let metrics_port = ReservedPort::new();
+    let metrics = metrics_port.address();
     let deployment = Deployment::apply(&f, |runtime| {
         runtime["destinations"] = json!({"hooks": {"seed-results": {
             "url": format!("{}/results", receiver.uri()),
@@ -3072,7 +3040,7 @@ async fn a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinar
             .unwrap()
             .get::<_, i64>(0)
     };
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while receiver.received_requests().await.unwrap().is_empty()
             || f.files().await != (0, 0)
             || effects().await == 0

@@ -872,27 +872,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn equivalent_profile_refusals_name_their_check_and_write_no_log_line() {
         use tracing::instrument::WithSubscriber;
-        #[derive(Clone)]
-        struct Writer(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Writer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let writer = Writer(Arc::clone(&output));
-        let subscriber = tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .json()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let subscriber = logs.subscriber();
         let mut p = project();
         p.access_profiles.push(AccessProfile {
             id: "staff".into(),
@@ -947,7 +928,7 @@ pub(crate) mod tests {
         }
         // Recording belongs to the HTTP boundary, which counts and logs each
         // refusal once by its check. The authenticator writes nothing.
-        let rendered = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let rendered = logs.text();
         assert!(rendered.is_empty(), "{rendered}");
     }
 
@@ -1583,27 +1564,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn separate_human_source_refusals_never_log_credentials_or_subjects() {
         use tracing::instrument::WithSubscriber;
-        #[derive(Clone)]
-        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, value: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(value);
-                Ok(value.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = output.clone();
-        let dispatch = tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .json()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || Capture(captured.clone()))
-                .finish(),
-        );
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
         let auth = authenticator(BTreeMap::new()).with_human_source_audiences(BTreeMap::from([(
             "registry".into(),
             "urn:breg:source".into(),
@@ -1616,10 +1577,10 @@ pub(crate) mod tests {
         );
         assert!(auth
             .verify_human_source_pair(&primary, &source, "registry")
-            .with_subscriber(dispatch)
+            .with_subscriber(captured.subscriber())
             .await
             .is_err());
-        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let logs = captured.text();
         for canary in [
             primary.as_str(),
             source.as_str(),

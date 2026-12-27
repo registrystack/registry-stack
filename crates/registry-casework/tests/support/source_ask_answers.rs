@@ -137,11 +137,8 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
     }],"answeredAt":asked.ask.asked_at});
     *answers.lock().unwrap() = json!({(asked.ask.ask_id.to_string()):answer,
         (Uuid::new_v4().to_string()):{"text":"unknown-answer-must-not-appear","documents":[],"answeredAt":asked.ask.asked_at}});
-    let captured = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(captured.clone())
-        .finish();
+    let captured = CapturedDiagnosticLogs::default();
+    let subscriber = captured.subscriber();
     let context = service
         .review_task_context(&fixture.reviewer_a, task, Some("staff"), "human-token")
         .with_subscriber(subscriber)
@@ -159,7 +156,7 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
     );
     assert_eq!(value["asks"][0]["answer"], answer);
     assert!(!value.to_string().contains("unknown-answer-must-not-appear"));
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logs = captured.text();
     assert!(
         logs.contains("\"dropped_answers\":1"),
         "unknown answers are counted without their content: {logs}"
@@ -173,11 +170,8 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
         ("has no content", empty),
     ] {
         *answers.lock().unwrap() = json!({(asked.ask.ask_id.to_string()):invalid});
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_writer(captured.clone())
-            .finish();
+        let captured = CapturedDiagnosticLogs::default();
+        let subscriber = captured.subscriber();
         let partial = service
             .review_task_context(&fixture.reviewer_a, task, Some("staff"), "human-token")
             .with_subscriber(subscriber)
@@ -190,7 +184,7 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
         );
         assert_eq!(partial["asks"][0]["askId"], json!(asked.ask.ask_id));
         assert!(partial["asks"][0].get("answer").is_none(), "{case}");
-        let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let logs = captured.text();
         assert!(logs.contains("\"dropped_answers\":1"), "{case}: {logs}");
         assert!(!logs.contains("synthetic-answer-live-only"));
     }

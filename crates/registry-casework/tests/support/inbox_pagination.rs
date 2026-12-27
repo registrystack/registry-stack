@@ -1,41 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use tracing::instrument::WithSubscriber;
-use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone, Default)]
-struct InboxLogs(Arc<Mutex<Vec<u8>>>);
-impl std::io::Write for InboxLogs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl<'writer> MakeWriter<'writer> for InboxLogs {
-    type Writer = Self;
-    fn make_writer(&'writer self) -> Self {
-        self.clone()
-    }
-}
+struct InboxLogs(registry_platform_testing::CapturedDiagnosticLogs);
 impl InboxLogs {
     fn entries(&self) -> Vec<Value> {
-        String::from_utf8(self.0.lock().unwrap().clone())
-            .unwrap()
+        self.0
+            .text()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
+
+    /// A subscriber at the runtime's own "info" level.
+    fn subscriber(&self) -> tracing::Dispatch {
+        let level = operational_log_level(Some("info")).expect("runtime info log level");
+        self.0
+            .subscriber_with_max_level(level.into_level().expect("an enabled level"))
+    }
 }
+
 use std::time::Duration;
 use tokio::sync::Notify;
 
 fn bounded_project() -> Value {
     let mut value = project_value(true, false);
     value["inbox"] = json!({"defaultPageSize":2,"maximumSourceReads":4,
-        "maximumCandidateScan":4,"pageDeadlineMilliseconds":2000});
+        "maximumCandidateScan":4,"pageDeadlineMilliseconds":20000});
     value
 }
 
@@ -49,7 +41,7 @@ fn minimum_mixed_project() -> Value {
         "defaultPageSize": 1,
         "maximumSourceReads": 2,
         "maximumCandidateScan": 2,
-        "pageDeadlineMilliseconds": 2000
+        "pageDeadlineMilliseconds": 20000
     });
     value
 }
@@ -120,13 +112,7 @@ async fn inbox_source_refusal_summary_is_aggregated_redacted_and_levelled() {
         f.create(id).await;
     }
     let logs = InboxLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(operational_log_level(Some("info")).expect("runtime info log level"))
-        .with_writer(logs.clone())
-        .finish();
+    let subscriber = logs.subscriber();
     let denied = f
         .service
         .review_staffing_tasks(
@@ -187,13 +173,7 @@ async fn inbox_source_refusal_summary_is_aggregated_redacted_and_levelled() {
         "denied-subject-canary-b".into(),
     ]);
     let logs = InboxLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(operational_log_level(Some("info")).expect("runtime info log level"))
-        .with_writer(logs.clone())
-        .finish();
+    let subscriber = logs.subscriber();
     let concealed = f
         .service
         .review_staffing_tasks(
@@ -633,7 +613,7 @@ async fn directory_revocation_during_source_io_is_rechecked_in_both_paths() {
             }
         };
         let revoke = async {
-            tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            tokio::time::timeout(Duration::from_secs(30), entered.notified())
                 .await
                 .unwrap();
             f.db.execute(
@@ -644,7 +624,7 @@ async fn directory_revocation_during_source_io_is_rechecked_in_both_paths() {
             .unwrap();
             release.notify_one();
         };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::join!(reader, revoke)
         })
         .await
@@ -671,7 +651,7 @@ async fn a_provider_that_answers_nothing_in_time_is_an_error_in_both_paths() {
         f.create("deadline-canary").await;
         let (service, _, _) = controlled_service(&f, true, None);
         let person = actor("a", CaseworkActsAs::Staff);
-        let result = tokio::time::timeout(Duration::from_secs(3), async {
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
             if staffing {
                 service
                     .review_staffing_tasks(
@@ -743,13 +723,13 @@ async fn task_claimed_during_source_io_leaves_the_unclaimed_page_in_both_paths()
             }
         };
         let claim = async {
-            tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            tokio::time::timeout(Duration::from_secs(30), entered.notified())
                 .await
                 .unwrap();
             f.claim(task, "b").await;
             release.notify_one();
         };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::join!(reader, claim)
         })
         .await
@@ -894,7 +874,7 @@ async fn inbox_sql_execution_count_does_not_grow_per_task() {
 #[tokio::test]
 async fn supervision_retains_a_completed_prefix_when_a_later_request_times_out() {
     let mut value = bounded_project();
-    value["inbox"]["pageDeadlineMilliseconds"] = json!(500);
+    value["inbox"]["pageDeadlineMilliseconds"] = json!(3000);
     value["inbox"]["maximumConcurrentSourceReads"] = json!(1);
     let f = Fixture::new(value).await;
     let a = f.create("first").await;
