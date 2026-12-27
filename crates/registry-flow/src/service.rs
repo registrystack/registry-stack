@@ -404,9 +404,12 @@ impl Flow {
                     db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
                         .await?;
                 }
+                let v2 = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2;
+                let interrupted_v2 = v2 && row.get::<_, bool>("interrupted");
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
-                let start = !held && row.get::<_, bool>("interrupted");
+                let start = row.get::<_, bool>("interrupted")
+                    && (command.action == Action::Reconcile || !v2 && !held);
                 if start {
                     generation += 1;
                 }
@@ -422,6 +425,21 @@ impl Flow {
                         WHERE run_id=$1",&[&run,&generation,&start]).await?;
                     }
                     Action::Cancel | Action::Withdraw => {
+                        // The checked end and its output may already have been
+                        // committed by the preceding activity. A stop cannot
+                        // relabel that result between advance and finalize.
+                        if v2
+                            && tx
+                                .query_opt(
+                                    "SELECT 1 FROM flow_execution WHERE run_id=$1
+                                     AND state #>> '{progress,end}' IS NOT NULL",
+                                    &[&run],
+                                )
+                                .await?
+                                .is_some()
+                        {
+                            return Err(Error::Conflict);
+                        }
                         let legacy =
                             row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
                         if legacy
@@ -465,6 +483,18 @@ impl Flow {
                                 wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
                                 WHERE run_id=$1", &[&run]).await?;
                             }
+                        } else if interrupted_v2 {
+                            // A stopped, interrupted generation cannot consume
+                            // a wake. Keep the existing block visible until an
+                            // authorized reconcile starts its successor.
+                            tx.execute(
+                                "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                                 state=CASE WHEN $3 THEN 'blocked' ELSE 'waiting' END,
+                                 reason=CASE WHEN $3 THEN reason ELSE 'withdrawal-pending' END
+                                 WHERE run_id=$1",
+                                &[&run, &action, &interrupted_v2],
+                            )
+                            .await?;
                         } else {
                             let pending: Option<String> = row.get("stopping");
                             // Only an authorised operator may escalate a stalled
@@ -492,7 +522,7 @@ impl Flow {
                         }
                     }
                 }
-                if !held || start {
+                if start || (!held && !interrupted_v2) {
                     let part = if start {
                         format!("start:{generation}")
                     } else {

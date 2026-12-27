@@ -185,7 +185,9 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
     }
     for e in client
         .query(
-            "SELECT e.*,p.binding_revision FROM flow_effects e
+            "SELECT e.*,p.binding_revision,
+                p.bindings -> (e.request ->> 'operation') ->> 'kind' AS bound_kind
+             FROM flow_effects e
         JOIN flow_runs r USING(run_id) JOIN flow_packages p USING(activation_id) WHERE e.run_id=$1",
             &[&run],
         )
@@ -202,11 +204,19 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
         let request: Invocation = serde_json::from_value(value)?;
         let occurrence: registry_flow_core::Occurrence =
             serde_json::from_value(request.protected["occurrence"].clone())?;
+        // Stop may abandon a read but must settle an office obligation.
+        // Never let an independently stored classification switch those
+        // semantics, including during inventory without a loaded candidate.
         if request.run != run
             || request.step != key
             || request.operation_key != e.get::<_, &str>("operation_key")
+            || e.get::<_, Option<&str>>("bound_kind") != Some(e.get::<_, &str>("kind"))
             || occurrence.run != state.run
             || occurrence.key().map_err(|_| fail())? != key
+            || request.protected["process"] != trigger
+            || request.protected["step"] != occurrence.step
+            || request.call["step"] != occurrence.step
+            || request.call["operation"] != request.operation
             || request.binding_revision != e.get::<_, &str>("binding_revision")
         {
             return Err(fail());
@@ -233,21 +243,54 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
         }
         if let Some(intent) = state.pending.get(key) {
             if intent.occurrence != occurrence
+                || request.protected["procedure"] != intent.process
                 || intent.call.operation != request.operation
                 || intent.call.values != request.call["values"]
+                || intent
+                    .call
+                    .deadline_seconds
+                    .map(i64::try_from)
+                    .transpose()
+                    .map_err(|_| fail())?
+                    != request.deadline_seconds
             {
                 return Err(fail());
             }
+            if let Some(plan) = plan {
+                let expected = plan
+                    .execution()
+                    .ok_or_else(fail)?
+                    .invocation(&intent.process, &intent.call)
+                    .map_err(|_| fail())?;
+                if expected != request.call {
+                    return Err(fail());
+                }
+            }
+        }
+        let phase: &str = e.get("phase");
+        let disposition: Option<&str> = e.get("disposition");
+        let acceptance: Option<Value> = e.get("acceptance");
+        let output: Option<Value> = e.get("output");
+        if (phase == "accepted" && acceptance.is_none())
+            || (matches!(phase, "confirmed" | "closed") != disposition.is_some())
+            || (phase == "confirmed"
+                && (disposition != Some("committed")
+                    || output.as_ref().is_none_or(|v| !v.is_object())))
+        {
+            return Err(fail());
         }
         if let Some(c) = state.completed.get(key) {
-            let evidence: Value = e.try_get("evidence")?;
-            if c.output != e.try_get::<_, Value>("output")?
+            // A missing projection is a defect of this item. Decoding a SQL
+            // NULL as a non-optional value would report a database outage.
+            let evidence = e.get::<_, Option<Value>>("evidence").ok_or_else(fail)?;
+            if phase != "confirmed"
+                || Some(&c.output) != output.as_ref()
                 || c.receipt.as_ref() != Some(&digest(&evidence)?)
             {
                 return Err(fail());
             }
         }
-        if let Some(value) = e.get::<_, Option<Value>>("acceptance") {
+        if let Some(value) = acceptance {
             let _: Acceptance = serde_json::from_value(value)?;
         }
     }
