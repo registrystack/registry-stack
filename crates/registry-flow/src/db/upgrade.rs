@@ -135,6 +135,128 @@ fn verify_v1(row: &Row, plan: Option<&dyn Plan>, effects: &[Row]) -> Result<()> 
     Ok(())
 }
 
+// Validate the private envelope and stable occurrence/effect bindings without
+// moving the cursor, opening an owner connection, or re-running a decision.
+async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Plan>) -> Result<()> {
+    let run: Uuid = row.get("run_id");
+    let stored = client
+        .query_opt(
+            "SELECT state,state_digest,deadline FROM flow_execution WHERE run_id=$1",
+            &[&run],
+        )
+        .await?
+        .ok_or(Error::Incompatible)?;
+    let raw: Value = stored.get("state");
+    if digest(&raw)? != stored.get::<_, &str>("state_digest") {
+        return Err(Error::Incompatible);
+    }
+    let state: registry_flow_core::Execution = serde_json::from_value(raw)?;
+    let trigger: &str = row.get("trigger_id");
+    if state.version != 2
+        || state.root != trigger
+        || state.run != run.to_string()
+        || state.deadline
+            != stored
+                .get::<_, chrono::DateTime<chrono::Utc>>("deadline")
+                .timestamp_millis()
+        || plan.is_some_and(|p| {
+            p.execution()
+                .is_none_or(|c| !c.processes.contains_key(trigger) || c.callable(trigger).is_some())
+        })
+    {
+        return Err(Error::Incompatible);
+    }
+    let fail = || Error::Incompatible;
+    let mut remaining = state
+        .pending
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for (key, completion) in &state.completed {
+        if completion.occurrence.run != state.run
+            || completion.occurrence.key().map_err(|_| fail())? != *key
+            || remaining.contains(key)
+        {
+            return Err(fail());
+        }
+        if completion.receipt.is_some() {
+            remaining.insert(key.clone());
+        }
+    }
+    for e in client
+        .query(
+            "SELECT e.*,p.binding_revision FROM flow_effects e
+        JOIN flow_runs r USING(run_id) JOIN flow_packages p USING(activation_id) WHERE e.run_id=$1",
+            &[&run],
+        )
+        .await?
+    {
+        let key: &str = e.get("step");
+        let value: Value = e.get("request");
+        if !remaining.remove(key)
+            || e.get::<_, Option<&str>>("occurrence_id") != Some(key)
+            || digest(&value)? != e.get::<_, &str>("request_digest")
+        {
+            return Err(fail());
+        }
+        let request: Invocation = serde_json::from_value(value)?;
+        let occurrence: registry_flow_core::Occurrence =
+            serde_json::from_value(request.protected["occurrence"].clone())?;
+        if request.run != run
+            || request.step != key
+            || request.operation_key != e.get::<_, &str>("operation_key")
+            || occurrence.run != state.run
+            || occurrence.key().map_err(|_| fail())? != key
+            || request.binding_revision != e.get::<_, &str>("binding_revision")
+        {
+            return Err(fail());
+        }
+        if let Some(plan) = plan {
+            let package = plan.package();
+            let binding = package.bindings.get(&request.operation).ok_or_else(fail)?;
+            if binding.destination != request.destination
+                || binding.role != request.service_role
+                || binding.audience != request.audience
+                || occurrence
+                    .effect(
+                        &package.institution,
+                        &package.project,
+                        &request.operation,
+                        &binding.destination,
+                        "business",
+                    )
+                    .map_err(|_| fail())?
+                    != request.operation_key
+            {
+                return Err(fail());
+            }
+        }
+        if let Some(intent) = state.pending.get(key) {
+            if intent.occurrence != occurrence
+                || intent.call.operation != request.operation
+                || intent.call.values != request.call["values"]
+            {
+                return Err(fail());
+            }
+        }
+        if let Some(c) = state.completed.get(key) {
+            let evidence: Value = e.try_get("evidence")?;
+            if c.output != e.try_get::<_, Value>("output")?
+                || c.receipt.as_ref() != Some(&digest(&evidence)?)
+            {
+                return Err(fail());
+            }
+        }
+        if let Some(value) = e.get::<_, Option<Value>>("acceptance") {
+            let _: Acceptance = serde_json::from_value(value)?;
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(fail());
+    }
+    Ok(())
+}
+
 async fn problem(
     client: &impl GenericClient,
     row: &Row,
@@ -178,6 +300,11 @@ async fn problem(
         if verify_v1(row, plan, &effects).is_err() {
             return Ok(Some("stored-work-mismatch"));
         }
+    } else if let Err(error) = verify_v2(client, row, plan).await {
+        if error == Error::Unavailable {
+            return Err(error);
+        }
+        return Ok(Some("stored-work-mismatch"));
     }
     Ok(None)
 }

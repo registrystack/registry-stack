@@ -411,7 +411,10 @@ impl Flow {
                         WHERE run_id=$1",&[&run,&generation,&start]).await?;
                     }
                     Action::Cancel | Action::Withdraw => {
-                        if command.action == Action::Cancel
+                        let legacy =
+                            row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
+                        if legacy
+                            && command.action == Action::Cancel
                             && before.state != "blocked"
                             && !row.get::<_, bool>("closed")
                         {
@@ -429,7 +432,7 @@ impl Flow {
                             )
                             .await?
                             .is_some();
-                        if irrevocable {
+                        if legacy && irrevocable {
                             if start {
                                 // Only reconciliation may restart a possible
                                 // issuance if no stop can safely be recorded.
@@ -527,10 +530,11 @@ fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
 fn select() -> String {
     format!("SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.stopping,p.version,p.closed,r.output,
+    r.stopping,p.version,p.closed,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
-    (SELECT kind FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed') LIMIT 1) AS pending
+    (SELECT CASE WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
+        FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')) AS pending
     FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
 }
 
@@ -565,9 +569,13 @@ fn disclose(mut result: Status, caller: &Principal) -> Status {
 
 fn status(row: &Row) -> Status {
     let state: String = row.get("state");
+    let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2
+        && row.get::<_, Option<&str>>("pending").is_none()
+        && row.get::<_, Option<&str>>("stopping").is_none();
     let next_action = match state.as_str() {
         "blocked" if row.get::<_, bool>("upgrade_hold") => Some("operator-restore".to_owned()),
         "blocked" => Some("operator-reconcile".to_owned()),
+        "waiting" if timer => Some("await-time".to_owned()),
         "waiting" => Some("await-owner".to_owned()),
         _ => None,
     };
@@ -576,6 +584,7 @@ fn status(row: &Row) -> Status {
         status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
         output: None,
         waiting_for: match state.as_str() {
+            "waiting" if timer => Some("timer".into()),
             "waiting" => Some(
                 match row.get::<_, Option<String>>("pending").as_deref() {
                     Some("review" | "answer") => "office",
