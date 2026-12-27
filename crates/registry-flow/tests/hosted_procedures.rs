@@ -268,3 +268,6 @@ async fn two_separate_ledgers_share_a_reviewed_wait() {
         assert_eq!(sha256_uri(&fs::read(RUNTIME).unwrap()), binary);
     }
 }
+
+#[path = "hosted_procedures/handover.rs"]
+mod handover;
