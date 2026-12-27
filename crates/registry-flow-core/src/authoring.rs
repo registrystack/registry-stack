@@ -181,6 +181,9 @@ pub fn analyze_sources(
             let v2 = composition.is_some();
             let version = if v2 { "v1alpha2" } else { "v1alpha1" };
             facts.local(version, v2 || doc.value.capability_version.is_some());
+            if let Ok(checked) = &project {
+                facts.resources(version, &checked.plan);
+            }
             // Only explicitly referenced, independently checked exports can
             // contribute partial choices. A rejected export supplies no facts.
             for (alias, provider) in &doc.value.connections {
@@ -191,27 +194,37 @@ pub fn analyze_sources(
                 let Some(bytes) = files.get(&name) else {
                     continue;
                 };
-                let contract =
-                    match native::provider_contract(&name, bytes, provider, v2).and_then(|c| {
-                        check_provider(&c)
-                            .map(|()| c)
-                            .map_err(|d| vec![d.at(&name)])
-                    }) {
-                        Ok(c) => c,
-                        Err(errors) => {
-                            if let Err(existing) = &mut project {
-                                for e in errors {
-                                    if !existing
-                                        .iter()
-                                        .any(|d| d.file == e.file && d.code == e.code)
-                                    {
-                                        existing.push(e);
+                let partial;
+                let contract = if let Some(contract) = project
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.plan.contracts.get(alias.as_str()))
+                {
+                    contract
+                } else {
+                    partial =
+                        match native::provider_contract(&name, bytes, provider, v2).and_then(|c| {
+                            check_provider(&c)
+                                .map(|()| c)
+                                .map_err(|d| vec![d.at(&name)])
+                        }) {
+                            Ok(c) => c,
+                            Err(errors) => {
+                                if let Err(existing) = &mut project {
+                                    for e in errors {
+                                        if !existing
+                                            .iter()
+                                            .any(|d| d.file == e.file && d.code == e.code)
+                                        {
+                                            existing.push(e);
+                                        }
                                     }
                                 }
+                                continue;
                             }
-                            continue;
-                        }
-                    };
+                        };
+                    &partial
+                };
                 if contract.capability_version.is_some() && doc.value.capability_version.is_none() {
                     continue;
                 }
@@ -275,6 +288,26 @@ pub fn analyze_sources(
                         let mut row=choice(op.activity.id(),id,element,
                             format!(r#"<flow:call ref="{alias}.{id}"{tuple}/>"#),
                             "This is an exported choice. Check its installed grant and current owner permission separately.");
+                        if op.enforces_expiry && op.activity.human() {
+                            let seconds = op
+                                .permitted_deadline_seconds
+                                .as_ref()
+                                .and_then(|list| list.first())
+                                .map_or(86400, |s| s.get());
+                            let mut timer=choice("owner-expiry",id,"boundaryEvent",
+                                format!(r#"<boundaryEvent id="limit" attachedToRef="review"><timerEventDefinition><timeDuration>PT{seconds}S</timeDuration></timerEventDefinition></boundaryEvent>"#),
+                                "Attach to an office task with a permitted duration. The office must confirm expiry before the expiry route can run.");
+                            timer.reference = "owner-expiry".into();
+                            timer.provider = None;
+                            timer.digest = None;
+                            if !facts
+                                .activities
+                                .iter()
+                                .any(|a| a.kind == timer.kind && a.source == timer.source)
+                            {
+                                facts.activities.push(timer);
+                            }
+                        }
                         row.operation = Some(Box::new(op.clone()));
                         facts.activities.push(row)
                     }
@@ -293,6 +326,11 @@ pub fn analyze_sources(
                     .collect(),
             );
         }
+    }
+    for choices in [&mut facts.starts, &mut facts.activities] {
+        choices.sort_by(|a, b| {
+            (&a.source, &a.reference, &a.kind).cmp(&(&b.source, &b.reference, &b.kind))
+        });
     }
     if point.is_some() && facts.at.is_none() {
         let message = if facts.partial {
@@ -340,6 +378,72 @@ pub fn analyze_sources(
 }
 
 impl Authoring {
+    // Only the checked plan supplies named local and imported resources.
+    fn resources(&mut self, version: &str, plan: &Plan) {
+        let choice = |kind: &str,
+                      id: &str,
+                      element: &str,
+                      source: String,
+                      syntax: String,
+                      description: String| Choice {
+            reference: id.into(),
+            kind: kind.into(),
+            element: element.into(),
+            source,
+            syntax,
+            description,
+            version: version.into(),
+            provider: None,
+            digest: None,
+            trigger: None,
+            operation: None,
+        };
+        for name in plan.local.keys() {
+            let id = format!("local.{name}");
+            self.starts.push(choice(
+                "request",
+                &id,
+                "startEvent",
+                format!("contracts/requests/{name}.schema.json"),
+                format!(r#"<flow:request ref="{id}"/>"#),
+                "Local input schema. Only the assigned machine roles can start the process.".into(),
+            ));
+        }
+        for (id, table) in &plan.decisions {
+            let inputs = table.inputs.keys().cloned().collect::<Vec<_>>().join(", ");
+            self.activities.push(choice(
+                "decide",
+                id,
+                "businessRuleTask",
+                table.file.clone(),
+                format!(r#"<flow:decision ref="{id}"/>"#),
+                format!(
+                    "Supply {inputs}. Route {} using {}.",
+                    table.output,
+                    table.codes.join(", ")
+                ),
+            ));
+        }
+        if let Some(c) = &plan.composition {
+            for (id, interface) in &c.interfaces {
+                let import = c.imports.get(id);
+                let source = import
+                    .map(|i| i.file.clone())
+                    .unwrap_or_else(|| plan.processes[id].definition.file.clone());
+                let ends = interface
+                    .returns
+                    .keys()
+                    .map(|k| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut row=choice("call",id,"callActivity",source,format!(r#"<callActivity id="invoke" calledElement="{id}"/>"#),
+                    format!("Map the declared procedure inputs. Route the outcomes {ends}. The calling service provides the authority."));
+                row.digest = import.map(|i| i.digest.to_string());
+                self.activities.push(row);
+            }
+        }
+    }
+
     fn local(&mut self, version: &str, extended: bool) {
         let mut add = |id: &str, element: &str, syntax: &str, description: &str| {
             self.activities.push(Choice {
@@ -359,29 +463,31 @@ impl Authoring {
         add(
             "decide",
             "businessRuleTask",
-            "flow:decision",
+            r#"<flow:decision ref="table_id"/>"#,
             "Use a named DMN table and map each input from a field in scope.",
         );
-        add("route","exclusiveGateway","conditionExpression","Cover every declared code once. A merge keeps only fields available on every incoming route.");
+        add("route","exclusiveGateway",r#"<exclusiveGateway id="route" gatewayDirection="Diverging"/>"#,"Cover every declared code once. A merge keeps only fields available on every incoming route.");
         add(
             "end",
             "endEvent",
-            "flow:output",
+            r#"<endEvent id="finished"/>"#,
             "Publish only permitted fields present on this route.",
         );
         if extended {
             add(
                 "prepare",
                 "task",
-                "flow:prepare",
-                "Project, filter or calculate from declared inputs within the local limits.",
+                r#"<flow:prepare><flow:input name="field" from="start.field"/><flow:project name="copy" from="field"/></flow:prepare>"#,
+                "Project, filter, count or test for any match using mapped inputs. No external call.",
             );
+            add("each-local","task",r#"<flow:each items="start.items" item="row" output="result" maxItems="10" maxBytes="4096"><flow:decision ref="table_id"><flow:input name="field" from="row.field"/></flow:decision></flow:each>"#,
+                "Map one row and explicit outer fields to a local decision or projection. Limit rows and encoded bytes. This makes no external calls.");
         }
         if version == "v1alpha2" {
             add(
                 "call",
                 "callActivity",
-                "calledElement",
+                r#"<callActivity id="invoke" calledElement="procedure_id"/>"#,
                 "Choose a reviewed callable. Map explicit inputs and route each named outcome.",
             );
             add(
