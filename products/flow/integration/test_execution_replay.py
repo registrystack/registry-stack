@@ -135,7 +135,9 @@ class ReplayTests(unittest.TestCase):
 
     def test_spent_keys_stay_spent_across_gaps(self):
         self.steps[1]["effects"].clear()
-        for prior in ["completed", "spent"]:
+        # Include the v1 effect phase and v2 terminal dispositions as
+        # emitted by the actual writer, even for an invalid baseline.
+        for prior in ["completed", "spent", "confirmed", "committed", "closed", "prevented"]:
             self.steps[0]["effects"][0]["disposition"] = prior
             for reuse in ["reserved", "available", "dispatched"]:
                 with self.subTest(prior=prior, reuse=reuse):
