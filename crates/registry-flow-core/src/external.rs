@@ -23,7 +23,12 @@ pub struct HttpRead {
     /// Exact response codes and an optional default for successful responses.
     pub responses: Index<ReadResponse>,
     /// Only the worker may apply this status after exhausting its budget.
-    pub after_budget: LocalId,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub after_budget: Option<LocalId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +165,7 @@ impl HttpRead {
         self.responses
             .values()
             .map(|r| r.status.as_str())
-            .chain([self.after_budget.as_str()])
+            .chain(self.after_budget.iter().map(|s| s.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
     }
@@ -222,14 +227,11 @@ impl HttpRead {
                 "Declare bounded scalar results with conditions from the required status code set.",
             ));
         }
-        if !status.codes.contains(&self.after_budget)
-            || fields::validate(
-                outputs,
-                &serde_json::json!({"status":self.after_budget}),
-                "http",
-            )
-            .is_err()
-        {
+        if self.after_budget.as_ref().is_some_and(|unavailable| {
+            !status.codes.contains(unavailable)
+                || fields::validate(outputs, &serde_json::json!({"status":unavailable}), "http")
+                    .is_err()
+        }) {
             return Err(invalid(
                 "http.afterBudget",
                 "Reserve one declared status that requires no response fields for exhaustion.",
@@ -249,13 +251,21 @@ impl HttpRead {
                     "Use an exact success code, 404, 410 or default.",
                 ));
             }
-            if response.status == self.after_budget || !status.codes.contains(&response.status) {
+            if self.after_budget.as_ref() == Some(&response.status)
+                || !status.codes.contains(&response.status)
+            {
                 return Err(invalid(
                     "http.responses",
                     "Select a declared status distinct from the exhaustion status.",
                 ));
             }
             response.validate(outputs, code)?;
+        }
+        if self.statuses().count() != status.codes.len() {
+            return Err(invalid(
+                "outputs.status.codes",
+                "Declare exactly the mapped response statuses and the optional exhaustion status.",
+            ));
         }
         Ok(())
     }

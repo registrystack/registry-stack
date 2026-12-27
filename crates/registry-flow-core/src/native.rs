@@ -288,6 +288,12 @@ pub(crate) fn recovery_issue(
         None
     };
     if !v2 {
+        if op.activity == crate::Activity::CallExternal || op.http.is_some() {
+            return Some((
+                "http",
+                "Use a v1alpha2 provider for a named external operation.",
+            ));
+        }
         return Some((
             present?,
             "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
@@ -301,7 +307,7 @@ pub(crate) fn recovery_issue(
         | crate::Activity::StoreDocument
         | crate::Activity::GrantDocumentAccess
         | crate::Activity::SendMessage => false,
-        crate::Activity::ReadRecord => {
+        crate::Activity::ReadRecord | crate::Activity::CallExternal => {
             return Some((
                 present?,
                 "Remove settlement and reconciliationIntervalSeconds from a read.",

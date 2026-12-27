@@ -173,7 +173,24 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         let mut selections = BTreeSet::new();
         for op in ops {
             let r = &op.recovery;
-            let read = op.activity == Activity::ReadRecord;
+            let external = op.activity == Activity::CallExternal;
+            let read = external || op.activity == Activity::ReadRecord;
+            if external != op.http.is_some()
+                || external
+                    && (provider.capability_version.is_none()
+                        || op.native.is_some()
+                        || op.settings.len() != 1
+                        || !op.settings.contains_key("version")
+                        || r.protection != Protection::None)
+            {
+                return Err(problem("external.contract", name,
+                    "The HTTP mapping does not match a versioned external read.",
+                    "Use call-external with a version, one http mapping, read recovery and no write protection."));
+            }
+            if let Some(http) = &op.http {
+                http.validate_settings(&op.settings)?;
+                http.validate(&op.inputs, &op.outputs)?;
+            }
             if provider.capability_version.is_some()
                 && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
                     || op.exclusive_key.as_ref().is_some_and(|k| {

@@ -67,6 +67,7 @@ impl Activity {
     pub fn id(self) -> &'static str {
         match self {
             Activity::ReadRecord => "read-record",
+            Activity::CallExternal => "call-external",
             Activity::AskAnOffice => "ask-an-office",
             Activity::RequestDecision => "request-decision",
             Activity::RunRegistryAction => "run-registry-action",

@@ -67,7 +67,7 @@ fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
 fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     use core::Activity::*;
     let kind = match op.activity {
-        ReadRecord => Kind::Read,
+        ReadRecord | CallExternal => Kind::Read,
         AskAnOffice => Kind::Answer,
         RequestDecision => Kind::Review,
         RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,

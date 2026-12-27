@@ -115,6 +115,8 @@ pub struct Trigger {
 #[serde(rename_all = "kebab-case")]
 pub enum Activity {
     ReadRecord,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CallExternal,
     AskAnOffice,
     RequestDecision,
     RunRegistryAction,
@@ -137,6 +139,9 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<crate::export::Native>,
     pub activity: Activity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub http: Option<crate::external::HttpRead>,
     pub recipient: LocalId,
     pub purpose: LocalId,
     #[serde(default)]

@@ -238,6 +238,14 @@ fn document<T: JsonSchema>(
             "template":{"type":"string"},"ends":{"type":"array","items":{"type":"string"}},"next":{"type":"string"}
         }});
     }
+    if version == V2 && matches!(name, "mapping" | "provider" | "report") {
+        v["$defs"]["Activity"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(crate::Activity::CallExternal));
+        v["$defs"]["Operation"]["properties"]["http"] =
+            json!(generator.subschema_for::<crate::external::HttpRead>());
+    }
     v["$defs"]
         .as_object_mut()
         .unwrap()
@@ -297,6 +305,13 @@ fn document<T: JsonSchema>(
             .retain(|k| k != "capabilityVersion");
     }
     if version == V2 && matches!(name, "mapping" | "provider" | "report") {
+        let http = &mut v["$defs"]["HttpRead"]["properties"];
+        http["responses"]["propertyNames"] = json!({"pattern":"^(2[0-9]{2}|404|410|default)$"});
+        http["headers"]["propertyNames"] = json!({"enum":["Accept"]});
+        let operation = &mut v["$defs"]["Operation"];
+        operation["if"] = json!({"properties":{"activity":{"const":"call-external"}}});
+        operation["then"] = json!({"required":["http","settings"], "properties":{"settings":{"required":["version"]}}});
+        operation["else"] = json!({"not":{"required":["http"]}});
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
         recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
         recovery["reconciliationIntervalSeconds"] =

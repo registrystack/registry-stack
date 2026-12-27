@@ -30,7 +30,7 @@ fn availability_is_a_typed_projection_with_a_separate_budget_outcome() {
     assert_eq!(read.response(200).unwrap().status.as_str(), "found");
     assert_eq!(read.response(404).unwrap().status.as_str(), "absent");
     assert!(read.response(403).is_none());
-    assert_eq!(read.after_budget.as_str(), "not-checked");
+    assert_eq!(read.after_budget.as_ref().unwrap().as_str(), "not-checked");
     assert_eq!(read.mapped_fields().collect::<Vec<_>>(), ["open"]);
     assert!(serde_json::from_value::<HttpRead>(serde_json::to_value(&read).unwrap()).is_ok());
 }
