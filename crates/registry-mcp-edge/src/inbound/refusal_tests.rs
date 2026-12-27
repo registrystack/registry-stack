@@ -446,14 +446,8 @@ async fn drive(posture: Posture) -> Run {
     assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
     run.observe("rate-limited", &limited, bearer(&token)).await;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let closed = format!(
-        "http://{}/jwks.json",
-        listener.local_addr().expect("address")
-    );
-    drop(listener);
+    let refusing = registry_platform_testing::RefusingPort::new();
+    let closed = format!("{}/jwks.json", refusing.origin());
     let unreachable_fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
         closed,
         JwksFetcherConfig::defaults(),

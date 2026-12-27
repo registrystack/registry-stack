@@ -4,7 +4,7 @@ use registry_breg_client::{
     BRegActionInvocationRequest, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey,
     BRegProposal, BRegRecordFormat, BaseRegistryClient, BaseRegistryClientConfig, BearerToken,
 };
-use registry_platform_testing::TestAuthorizationServer;
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer};
 use registry_platform_yaml::Reader;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ pub struct Breg {
     pub base_url: Url,
     pub package: PathBuf,
     _process: ServiceProcess,
+    _port: ReservedPort,
 }
 
 pub struct ProposalFixture {
@@ -125,7 +126,8 @@ impl Breg {
             private_file(&root.join(name), value.as_bytes());
         }
         std::fs::create_dir(root.join("empty-package")).expect("empty BReg rehearsal package");
-        let address = super::process::free_address();
+        let port = ReservedPort::new();
+        let address = port.address();
         let runtime = |test: bool, package: &Path| {
             let prefix = if test { "breg-test" } else { "breg-live" };
             json!({
@@ -249,6 +251,7 @@ impl Breg {
             base_url,
             package,
             _process: process,
+            _port: port,
         }
     }
 
