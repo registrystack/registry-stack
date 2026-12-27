@@ -296,7 +296,28 @@ impl Plan {
                 .get(field)
                 .and_then(Mapping::source)
                 .ok_or_else(|| invalid(&at))?;
-            self.origin(parent, state, &mut Index::new(), origin, source, &at)?;
+            self.origin(parent, state, &mut Index::new(), origin, source, &at)
+                .map_err(|mut d| {
+                    let trigger = origin.trigger.as_ref().map(|t| {
+                        let name=t.event.as_ref().or(t.request.as_ref()).map_or("",LocalId::as_str);
+                        format!(" from {}.{name} version {}", t.provider, t.version)
+                    }).unwrap_or_default();
+                    d.finding.message = format!(
+                        "{}/{} calls {}. Input {field} requires the original start.{}{trigger}.",
+                        parent.id,step.id,step.reference,origin.field);
+                    let reason = "Check the admitting trigger and map its verified field through every caller. A field of the same type cannot supply that proof.";
+                    d.finding.suggested_action = reason.into();
+                    d.mapping = Some(Box::new(crate::authoring::MappingAdvice {
+                        process: parent.id.clone(), step: step.id.clone(), input: field.clone(),
+                        from: state.contains_key(source).then(||source.to_owned()),
+                        expected: crate::authoring::ExpectedInput {
+                            field: c.inputs[field].clone(), origin: Some(Box::new(origin.clone())),
+                        },
+                        eligible_inputs: Vec::new(), complete: false,
+                        reason: reason.into(), related_sources: Vec::new(),
+                    }));
+                    d
+                })?;
         }
         if step.inputs.keys().any(|k| !c.inputs.contains_key(k)) {
             return Err(error());
