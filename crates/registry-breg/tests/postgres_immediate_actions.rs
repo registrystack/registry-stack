@@ -227,6 +227,27 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
     let key = BRegIdempotencyKey::parse("sdk-immediate-action").unwrap();
     let prepared = client.prepare_action(&binding, &invocation, &key).unwrap();
     let original = inputs.as_object().unwrap();
+    assert!(contract.metadata.supports_action_settlement());
+    let stop_key = BRegIdempotencyKey::parse("sdk-stopped").unwrap();
+    let stopped = client
+        .prepare_action(&binding, &invocation, &stop_key)
+        .unwrap();
+    assert_eq!(
+        client
+            .settle_action_receipt(&binding, &stopped, original, &stop_key)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegActionSettlement::Prevented
+    );
+    let refused = client
+        .invoke_action(&binding, &invocation, &stop_key)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.problem_code(),
+        Some(BRegProblemCode::IdempotencyConflict)
+    );
     let missing = client
         .lookup_action_receipt(&binding, &prepared, original, &key)
         .await
@@ -259,6 +280,14 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
         .await
         .unwrap();
     assert_eq!(held.value, first.value);
+    assert_eq!(
+        client
+            .settle_action_receipt(&binding, &prepared, original, &key)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegActionSettlement::Committed(first.value.clone())
+    );
 
     let mut different = inputs.as_object().unwrap().clone();
     different.insert("personCode".into(), json!("SDK-P-002"));
