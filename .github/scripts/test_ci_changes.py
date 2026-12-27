@@ -62,12 +62,25 @@ from ci_changes import (
     SECURITY_WORKFLOW_GATES,
     SHARDS,
     LockChange,
+    ManifestChange,
+    PRODUCT_FILE_READERS,
+    ROUTED_PRODUCT_DIRECTORIES,
+    RUST_POLICY_CARRIER_PACKAGES,
+    RUST_POLICY_INPUTS,
     Workspace,
     classify,
     config_format_inputs,
     lock_change,
+    manifest_change,
     matches,
+    product_file_readers,
     repo_docs_sources,
+)
+from product_file_references import (
+    JobReads,
+    crate_references,
+    is_broad,
+    tracked_files,
 )
 from run_cargo_packages import command_args, package_args
 from ci_event_routing import select_event, selection_outputs
@@ -4702,14 +4715,18 @@ class CiChangesTest(unittest.TestCase):
                     self.assertEqual([], out["rust_matrix"]["include"])
                     if path == "products/manifest/CHANGELOG.md":
                         self.assertTrue(out["docs"])
-                    if path == "products/platform/CHANGELOG.md":
-                        self.assertTrue(out["platform"])
-                        self.assertEqual(not pr, out["platform_assurance"])
+                    # The platform jobs build crates; none reads the changelog.
+                    self.assertFalse(out["platform"])
+                    self.assertFalse(out["platform_assurance"])
                     mixed = classify(self.workspace, (source, path), pull_request=pr)
                     self.assertEqual(mixed["rust_packages"], classify(self.workspace, (source,))["rust_packages"])
-        for path in ("products/new/CHANGELOG.md", "products/render/nested/CHANGELOG.md"):
-            out = classify(self.workspace, (path,))
-            self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
+        out = classify(self.workspace, ("products/new/CHANGELOG.md",))
+        self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
+        out = classify(self.workspace, ("products/render/nested/CHANGELOG.md",))
+        self.assertEqual(
+            self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"},
+            set(out["rust_packages"]),
+        )
 
     def test_changelogs_do_not_suppress_scheduling_integration_tests(self) -> None:
         out = classify(self.workspace, ("products/scheduling/CHANGELOG.md", "crates/registry-scheduling/src/lib.rs"))
@@ -5716,27 +5733,31 @@ on:
                     self.assertTrue(out["ci_binaries"])
                     self.assertTrue(out["reference_host_smoke"])
                     self.assertTrue(out["chart_cluster"])
-                    self.assertTrue(out["platform"])
+                    # The platform jobs build crates, and none reads a preview.
+                    self.assertFalse(out["platform"])
                     self.assertFalse(out["rust_packages"])
                     self.assertFalse(out["rust_matrix"]["include"])
 
     def test_preview_selection_preserves_rust_readers_and_full_sweeps(self) -> None:
         root = "products/platform/examples/service-previews/"
         preview = root + "dhis2-publisher/configure.mjs"
-        for path in (
-            root + "business-registration/dev.yaml",
-            root + "permit-review/web/src/page.ts",
-            root + "delegate-invitation/project/registry.yaml",
-            root + "dhis2-publisher/Cargo.toml",
-            root + "dhis2-publisher/src/main.rs",
-            "crates/registry-rstack-dev/src/lib.rs",
+        for path, reader in (
+            (root + "business-registration/dev.yaml", "registry-rstack-dev"),
+            (root + "permit-review/web/src/page.ts", "registry-rstack"),
+            (root + "permit-review/casework/casework.yaml", "registry-caseworkctl"),
+            (root + "delegate-invitation/project/registry.yaml", "registry-bregctl"),
+            (root + "dhis2-publisher/project/registry.yaml", "registry-breg"),
+            # No crate source belongs in a preview, so one keeps the broad rule.
+            (root + "dhis2-publisher/Cargo.toml", "registry-rstack-dev"),
+            (root + "dhis2-publisher/src/main.rs", "registry-rstack-dev"),
+            ("crates/registry-rstack-dev/src/lib.rs", "registry-rstack-dev"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
                     classify(self.workspace, (path,))["rust_packages"],
                     classify(self.workspace, (preview, path))["rust_packages"],
                 )
-                self.assertIn("registry-rstack-dev", classify(self.workspace, (preview, path))["rust_packages"])
+                self.assertIn(reader, classify(self.workspace, (preview, path))["rust_packages"])
         sweep = classify(self.workspace, (preview,), full_sweep=True)
         self.assertEqual(set(self.workspace.package_names), set(sweep["rust_packages"]))
 
@@ -6492,10 +6513,10 @@ on:
             with self.subTest(path=path):
                 self.assertTrue(classify(edgeless, (path,))["acceptance_journeys"])
 
-        # A platform path outside the journeys seeds only the platform crates,
-        # none of which the journeys start.
+        # A platform path nobody mapped seeds only the platform crates, none of
+        # which the journeys start.
         self.assertFalse(
-            classify(edgeless, ("products/platform/scripts/run-fuzz-smoke.sh",))[
+            classify(edgeless, ("products/platform/unmapped.yaml",))[
                 "acceptance_journeys"
             ]
         )
@@ -6790,8 +6811,9 @@ on:
         }
         self.assertLessEqual(TOKEN_FIXTURE_PACKAGES, sharded)
         self.assertIn("registry-evidence-oid4vp", sharded)
-        # Elsewhere under products/platform/ seeds only the platform crates.
-        other = classify(edgeless, ("products/platform/scripts/run-fuzz-smoke.sh",))
+        # A platform path nobody mapped seeds only the platform crates.
+        other = classify(edgeless, ("products/platform/unmapped.yaml",))
+        self.assertLessEqual(set(SHARDS["platform"]), set(other["rust_packages"]))
         self.assertFalse(
             (TOKEN_FIXTURE_PACKAGES - set(SHARDS["platform"]))
             & set(other["rust_packages"])
@@ -7438,6 +7460,479 @@ class LockfileSelectionTest(unittest.TestCase):
 
     def test_lock_without_an_analysis_stays_full(self) -> None:
         self.assert_full(classify(self.workspace, ("Cargo.lock",)))
+
+class ManifestSelectionTest(unittest.TestCase):
+    """A root Cargo.toml change routes through the members that use it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        metadata = subprocess.run(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        cls.workspace = Workspace(json.loads(metadata.stdout))
+        cls.manifest = Path("Cargo.toml").read_text(encoding="utf-8")
+
+    def edited(self, old: str, new: str) -> str:
+        self.assertEqual(1, self.manifest.count(old), old)
+        return self.manifest.replace(old, new)
+
+    def change(self, head: str | None, base: str | None = None) -> ManifestChange:
+        return manifest_change(
+            self.manifest if base is None else base, head, self.workspace
+        )
+
+    def select(self, change: ManifestChange | None, *paths: str, **event: bool) -> dict[str, Any]:
+        return classify(
+            self.workspace, ("Cargo.toml", *paths), manifest_change=change, **event
+        )
+
+    def assert_full(self, outputs: dict[str, Any]) -> None:
+        self.assertEqual(outputs["rust_packages"], sorted(self.workspace.package_names))
+
+    def test_a_dependency_edit_selects_only_its_consumers(self) -> None:
+        head = self.edited(
+            'pdf-writer = { version = "0.15.0" }',
+            'pdf-writer = { version = "0.15.0", features = ["std"] }',
+        )
+        change = self.change(head)
+        self.assertEqual(frozenset({"registry-render"}), change.members)
+        outputs = self.select(change)
+        expected = self.workspace.affected_packages({"registry-render"})
+        self.assertEqual(
+            expected | RUST_POLICY_CARRIER_PACKAGES | {"registry-rstack"},
+            set(outputs["rust_packages"]),
+        )
+        self.assertFalse(outputs["platform"])
+        self.assertFalse(outputs["breg_contracts"])
+        # These read the manifest itself.
+        for gate in (
+            "rust", "release_tool", "release_source_proof", "platform_hygiene",
+            "evidence_contracts",
+        ):
+            self.assertTrue(outputs[gate], gate)
+
+    def test_an_entry_is_matched_by_its_package_name(self) -> None:
+        renamed = self.edited(
+            'pdf-writer = { version = "0.15.0" }',
+            'pdf-writer = { version = "0.15.0" }\n'
+            'pdf-alias = { package = "pdf-writer", version = "0.15.0" }',
+        )
+        self.assertEqual(frozenset({"registry-render"}), self.change(renamed).members)
+
+    def test_member_edits_select_the_added_member(self) -> None:
+        member = '    "crates/registry-render",\n'
+        base = self.edited(member, "")
+        added = self.change(self.manifest, base)
+        self.assertEqual(frozenset({"registry-render"}), added.members)
+        # Nothing at the head can still use a removed member.
+        self.assertEqual(frozenset(), self.change(base, self.manifest).members)
+        unknown = self.edited(member, member + '    "crates/registry-*",\n')
+        self.assertIsNone(self.change(unknown).members)
+
+    def test_a_comment_edit_keeps_the_policy_job_and_manifest_readers(self) -> None:
+        change = self.change(self.manifest + "# A note.\n")
+        self.assertEqual(frozenset(), change.members)
+        outputs = self.select(change)
+        self.assertEqual(sorted(RUST_POLICY_CARRIER_PACKAGES), outputs["rust_packages"])
+        self.assertTrue(outputs["rust"])
+        self.assertTrue(outputs["platform_hygiene"])
+
+    def test_everything_else_selects_the_complete_matrix(self) -> None:
+        version = tomllib.loads(self.manifest)["workspace"]["package"]["version"]
+        edits = {
+            "version": self.edited(f'\nversion = "{version}"\n', '\nversion = "99.0.0"\n'),
+            "rust-version": re.sub(r'\nrust-version = "[^"]+"', '\nrust-version = "1.1"', self.manifest),
+            "resolver": self.edited('resolver = "2"', 'resolver = "3"'),
+            "exclude": self.edited('    "products/manifest/fuzz",\n', ""),
+            "lints": self.edited('unsafe_code = "forbid"', 'unsafe_code = "deny"'),
+            "profile": self.manifest + "\n[profile.dev.package.pdf-writer]\nopt-level = 1\n",
+            "patch": self.manifest + '\n[patch.crates-io]\nhex = { path = "x" }\n',
+            "unknown table": self.manifest + "\n[future]\nkey = 1\n",
+            "native": self.manifest + '\n[workspace.dependencies.probe-sys]\nversion = "1"\n',
+            "git": self.manifest + '\n[workspace.dependencies.probe]\ngit = "https://example.invalid/x"\n',
+            "foreign path": self.manifest + '\n[workspace.dependencies.probe]\npath = "vendor/probe"\n',
+            "widely used": re.sub(r'\nserde_json = [^\n]+', '\nserde_json = "1.0.1"', self.manifest),
+            "invalid": "[workspace",
+            "no workspace": "[package]\n",
+            "absent": None,
+        }
+        for name, head in edits.items():
+            with self.subTest(edit=name):
+                self.assertNotEqual(self.manifest, head)
+                change = self.change(head)
+                self.assertIsNone(change.members, change.reason)
+                self.assert_full(self.select(change))
+        self.assert_full(self.select(None))
+
+    def test_a_routed_manifest_change_does_not_hide_other_paths(self) -> None:
+        change = ManifestChange(frozenset({"registry-render"}), "test")
+        self.assert_full(self.select(change, "rust-toolchain.toml"))
+        self.assert_full(self.select(change, "Cargo.lock"))
+        self.assertIn(
+            "registry-session",
+            self.select(change, "crates/registry-session/src/lib.rs")["rust_packages"],
+        )
+        lock = LockChange(frozenset({"registry-render"}), False, "test")
+        both = classify(
+            self.workspace, ("Cargo.toml", "Cargo.lock"),
+            lock_change=lock, manifest_change=change,
+        )
+        self.assertLess(len(both["rust_packages"]), len(self.workspace.package_names))
+        # A change value counts only when the path changed.
+        unrelated = classify(self.workspace, ("README.md",), manifest_change=change)
+        self.assertFalse(unrelated["rust"])
+
+
+class ProductFileReadersTest(unittest.TestCase):
+    """PRODUCT_FILE_READERS sends each product file to everything that reads it.
+
+    product_file_references.py names what the scans cannot see.
+    """
+
+    ROOT = Path(__file__).resolve().parents[2]
+    PREVIEWS = "products/platform/examples/service-previews"
+
+    # A crate that names `products/` or a routed product directory as a base
+    # joins paths to it. The scan resolves the literals it joins. The value
+    # lists what the crate finds without a literal, because it walks the tree.
+    # Look at what a new entry reads before you add it here.
+    BASES: dict[tuple[str, str], tuple[str, ...]] = {
+        # Compiles every BReg project under products/.
+        ("crates/registry-breg/src/member_coverage/member_coverage_tests.rs", "products"): (
+            "products/*/registry.yaml",
+            "products/*/modules/*/module.yaml",
+            "products/*/project/plans/*.rhai",
+        ),
+        ("crates/registry-breg/tests/postgres_restored_definitions.rs", "products"): (),
+        ("crates/registry-compact/src/packages.rs", "products"): (),
+        ("crates/registry-coordinator/tests/evidence_service.rs", "products"): (),
+        ("crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "products"): (),
+        ("crates/registry-evidencectl/tests/file_check.rs", "products"): (),
+        ("crates/registry-language-server/tests/starter_projects.rs", "products"): (),
+        ("crates/registry-mcp/src/schema.rs", "products/platform"): (),
+        ("crates/registry-render/src/schema.rs", "products/render"): (),
+        ("crates/registry-rstack-dev/src/plan.rs", "products"): (),
+        ("crates/registry-rstack/tests/dev_run.rs", "products"): (),
+        ("crates/registry-session/src/schema.rs", "products/platform"): (),
+        ("crates/registry-thunderid-tooling/src/check.rs", "products/platform"): (),
+        ("crates/registry-thunderid-tooling/src/schema.rs", "products/platform"): (),
+    }
+
+    # A reference that names more than its code reads: the code that limits it,
+    # and what the crate does read. Without that code the entry no longer holds.
+    LIMITED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+        ("crates/registry-rstack-dev/tests/dev_schema.rs", f"{PREVIEWS}/*"): (
+            'for name in ["medical-renewal", "business-registration"] {',
+            tuple(
+                f"products/platform/examples/service-previews/{name}/{file}.yaml"
+                for name in ("medical-renewal", "business-registration")
+                for file in ("dev", "service")
+            ),
+        ),
+        ("crates/registry-thunderid-tooling/src/check.rs", "products/platform/examples"): (
+            'for example in ["task-connection.yaml", "thunderid/session.json"] {',
+            (
+                "products/platform/examples/task-connection.yaml",
+                "products/platform/examples/thunderid/session.json",
+            ),
+        ),
+        ("crates/registry-thunderid-tooling/src/schema.rs", "products/platform/generated"): (
+            '.join("generated")\n                .join(FUNCTION_CALLER_SCHEMA_FILE)',
+            ("products/platform/generated/function-caller.v1alpha1.schema.json",),
+        ),
+        # A comparison with a second checkout, listed in manual_tests.toml.
+        **{
+            ("crates/registry-rstack-dev/src/roles/token_shapes.rs", target): (
+                'std::env::var("RSTACK_ROLE_BASELINE_ROOT")', ()
+            )
+            for target in (
+                "products/**/dev.yaml",
+                "products/render/examples/starter",
+                "products/render/examples/starter/dev.yaml",
+            )
+        },
+    }
+
+    # What a job names without reading it, or reads in a job that always runs
+    # beside it.
+    JOB_EXCEPTIONS: dict[tuple[str, str], str] = {
+        ("adapter-native-boundaries", "products/platform/conformance/projects/breg-project-dev/*"):
+            "runs test-rstack-dev.py with --production-checks adapter only",
+        ("adapter-native-boundaries", f"{PREVIEWS}/medical-renewal/dev.yaml"):
+            "runs test-rstack-dev.py with --production-checks adapter only",
+        ("adapter-native-boundaries", "products/platform/scripts/test-application-ui.mjs"):
+            "runs test-rstack-dev.py with --production-checks adapter only",
+        ("deployment", f"{PREVIEWS}/permit-review/*"):
+            "lints run-one-host.sh; chart-cluster runs it",
+        ("deployment", "products/platform/scripts/prepare-service-preview-locks.mjs"):
+            "lints run-one-host.sh; chart-cluster runs it",
+        # The archives rebuild for the archive recipe's own inputs only.
+        ("docs-archives", "products/platform/config-formats.yaml"): "docs job reads it",
+        ("docs-archives", "products/platform/generated/dev/*"): "docs job reads it",
+        ("docs-archives", "products/render/generated/registry-render.openapi.json"):
+            "docs job reads it",
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        metadata = subprocess.run(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"),
+            check=True, capture_output=True, text=True, cwd=cls.ROOT,
+        )
+        cls.workspace = Workspace(json.loads(metadata.stdout))
+        cls.tracked = tracked_files(cls.ROOT)
+        cls.routed = [
+            path for path in cls.tracked if path.startswith(ROUTED_PRODUCT_DIRECTORIES)
+        ]
+        cls.outputs: dict[str, dict[str, Any]] = {}
+        cls.references = crate_references(cls.ROOT, cls.workspace.roots, cls.tracked)
+
+    def selected(self, path: str) -> dict[str, Any]:
+        if path not in self.outputs:
+            self.outputs[path] = classify(self.workspace, (path,))
+        return self.outputs[path]
+
+    def unrouted(self) -> set[tuple[str, str, str]]:
+        """Return each (source, reference, product file) its crate would miss."""
+
+        reads = []
+        for reference in self.references:
+            key = (reference.source, reference.target)
+            if is_broad(reference.target):
+                found = [
+                    path for path in self.routed
+                    if path.startswith(f"{reference.target}/")
+                    and matches(path, *self.BASES.get(key, ()))
+                ]
+            elif key in self.LIMITED:
+                found = [path for path in self.routed if matches(path, *self.LIMITED[key][1])]
+            else:
+                found = [path for path in reference.files if path.startswith(ROUTED_PRODUCT_DIRECTORIES)]
+            reads += [(reference, path) for path in found]
+        return {
+            (reference.source, reference.target, path)
+            for reference, path in reads
+            if reference.package not in self.selected(path)["rust_packages"]
+        }
+
+    def test_every_crate_that_names_a_product_file_is_selected_for_it(self) -> None:
+        self.assertEqual(set(), self.unrouted())
+
+    def test_the_scan_sees_every_mapped_reader(self) -> None:
+        # Each package the table names is there because the scan found it, so a
+        # reader that moved away does not keep a stale entry.
+        readers = {
+            (reference.package, path)
+            for reference in self.references
+            for path in reference.files
+            if not is_broad(reference.target)
+        }
+        for path in self.routed:
+            readers |= {
+                (reference.package, path)
+                for reference in self.references
+                if is_broad(reference.target)
+                and matches(path, *self.BASES.get((reference.source, reference.target), ()))
+            }
+        for patterns, packages in PRODUCT_FILE_READERS:
+            if patterns == RUST_POLICY_INPUTS:
+                continue
+            if packages >= TOKEN_FIXTURE_PACKAGES:
+                # They read the corpus through registry-platform-testing.
+                packages = packages - TOKEN_FIXTURE_PACKAGES | {"registry-platform-testing"}
+            files = [path for path in self.routed if matches(path, *patterns)]
+            for package in packages:
+                with self.subTest(patterns=patterns[0], package=package):
+                    self.assertTrue(any((package, path) in readers for path in files))
+
+    def test_every_base_directory_is_reviewed(self) -> None:
+        bases = {
+            (reference.source, reference.target)
+            for reference in self.references
+            if is_broad(reference.target)
+            and any(
+                directory.startswith(f"{reference.target}/")
+                for directory in ROUTED_PRODUCT_DIRECTORIES
+            )
+        }
+        self.assertEqual(set(self.BASES), bases)
+
+    def test_every_limited_reference_still_has_its_limit(self) -> None:
+        found = {(reference.source, reference.target) for reference in self.references}
+        for (source, target), (limit, _) in self.LIMITED.items():
+            with self.subTest(source=source):
+                self.assertIn((source, target), found)
+                self.assertEqual(1, (self.ROOT / source).read_text(encoding="utf-8").count(limit))
+
+    def test_a_missing_reader_is_reported(self) -> None:
+        emptied = tuple((patterns, frozenset()) for patterns, _ in PRODUCT_FILE_READERS)
+        saved, self.outputs = self.outputs, {}
+        try:
+            with patch("ci_changes.PRODUCT_FILE_READERS", emptied):
+                missed = self.unrouted()
+        finally:
+            self.outputs = saved
+        sources = {source for source, _, _ in missed}
+        for source in (
+            "crates/registry-session/src/schema.rs",
+            "crates/registry-render/src/schema.rs",
+            "crates/registry-thunderid-tooling/src/render.rs",
+            "crates/registry-breg/src/member_coverage/member_coverage_tests.rs",
+            "crates/registry-evidence-client-py/tests/python/test_errors.py",
+            "crates/registry-rstack/tests/dev_run.rs",
+        ):
+            self.assertIn(source, sources)
+
+    def test_unmapped_files_keep_the_broad_selection(self) -> None:
+        for path in (
+            "products/platform/new.yaml",
+            "products/platform/scripts/check-new-gate.py",
+            "products/platform/generated/new/new.schema.json",
+            "products/platform/examples/new/service.yaml",
+            f"{self.PREVIEWS}/dhis2-publisher/src/main.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(product_file_readers(path))
+                outputs = self.selected(path)
+                self.assertGreater(len(outputs["rust_packages"]), 100)
+                self.assertTrue(outputs["platform"])
+        for path in ("products/identity/new.yaml", "products/new/file.yaml"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    self.workspace.package_names, set(self.selected(path)["rust_packages"])
+                )
+
+    def test_no_entry_is_dead(self) -> None:
+        for patterns, packages in PRODUCT_FILE_READERS:
+            self.assertLessEqual(packages, self.workspace.package_names)
+            for pattern in patterns:
+                # No preview project has a module yet; BReg would compile one.
+                if pattern == f"{self.PREVIEWS}/*/project/modules/*":
+                    continue
+                with self.subTest(pattern=pattern):
+                    self.assertTrue(any(matches(path, pattern) for path in self.routed))
+
+    def test_narrowed_files_select_their_readers_and_jobs(self) -> None:
+        for path, readers, gates in (
+            ("products/platform/generated/session-runtime/session-runtime.schema.json",
+             {"registry-session"}, {"session_gateway", "config_conformance"}),
+            ("products/platform/examples/session/runtime.yaml", {"registry-session"}, {"session_gateway"}),
+            ("products/platform/config-formats.yaml", {"registry-bregctl"},
+             {"config_conformance", "platform_hygiene", "docs"}),
+            ("products/platform/config-conventions-exceptions.yaml", set(), {"config_conformance"}),
+            ("products/platform/scripts/test-rstack-dev.py", set(),
+             {"adapter_native_boundaries", "breg_tutorial", "casework_tutorial",
+              "acceptance_journeys", "platform_hygiene"}),
+            ("products/platform/journeys/products.yaml", set(), {"acceptance_journeys"}),
+            ("products/platform/examples/mcp-runtime/runtime.example.yaml",
+             {"registry-mcp", "registry-rstack"}, {"config_conformance"}),
+            ("products/platform/fuzz/Cargo.lock", RUST_POLICY_CARRIER_PACKAGES,
+             {"rust", "platform", "platform_assurance", "release_tool"}),
+            ("products/platform/fuzz/fuzz_targets/yaml_reader.rs", set(),
+             {"platform", "platform_assurance", "platform_hygiene"}),
+            ("products/render/generated/registry-render.openapi.json",
+             {"registry-render"}, {"docs", "typescript_clients", "render_tutorial"}),
+            ("products/identity/thunderid/branding/branding.json",
+             {"registry-thunderid-tooling"}, {"rust"}),
+            ("products/identity/scripts/test-thunderid-integration.py", set(), set()),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(readers, product_file_readers(path))
+                outputs = self.selected(path)
+                affected = self.workspace.affected_packages(readers)
+                selected = set(outputs["rust_packages"])
+                self.assertLessEqual(affected, selected)
+                # The installer runs with the binaries it installs.
+                self.assertLessEqual(selected - affected, {"registry-rstack"})
+                self.assertLess(len(selected), 30)
+                for gate in gates:
+                    self.assertTrue(outputs[gate], gate)
+
+    def test_every_job_is_selected_for_the_product_files_its_scripts_read(self) -> None:
+        workflow = yaml.safe_load(
+            (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        )
+        reads = JobReads(self.ROOT, self.tracked)
+        used, unselected = set(), {}
+        for name, job in workflow["jobs"].items():
+            gates = re.findall(
+                r"needs\.changes\.outputs\.(\w+)", str(job.get("if", ""))
+            )
+            # The full sweep runs every job.
+            if not gates or gates == ["full_sweep"]:
+                continue
+            for path in reads.job_files(job):
+                if not path.startswith(ROUTED_PRODUCT_DIRECTORIES):
+                    continue
+                outputs = self.selected(path)
+                if any(outputs.get(gate) for gate in gates):
+                    continue
+                # Its contract check runs the conventions lint, which the
+                # config-schemas job runs over the same files.
+                if name == "adapter-contracts" and outputs["config_conformance"]:
+                    continue
+                exceptions = {
+                    key for key in self.JOB_EXCEPTIONS if key[0] == name and matches(path, key[1])
+                }
+                used |= exceptions
+                if not exceptions:
+                    unselected.setdefault(name, []).append(path)
+        self.assertEqual({}, unselected)
+        self.assertEqual(set(self.JOB_EXCEPTIONS), used)
+
+    def test_the_scan_reads_each_way_to_name_a_file(self) -> None:
+        base = 'Path::new(env!("CARGO_MANIFEST_DIR"))'
+        forms = {
+            "include": 'include_str!("../../../products/platform/a/one.yaml");',
+            "bytes": 'include_bytes!("../../../products/platform/a/one.yaml");',
+            "concat": 'concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform/a/one.yaml");',
+            "join": f'{base}.join("../../products/platform/a/one.yaml");',
+            "chain": f'{base}\n  .join("../..")\n  .join("products")\n  .join("platform")\n  .join("a/one.yaml");',
+            "parts": '[env!("CARGO_MANIFEST_DIR"), "..", "..", "products", "platform", "a", "one.yaml"];',
+            "root": 'repository().join("products/platform/a/one.yaml");',
+            "raw": 'read(r#"products/platform/a/one.yaml"#);',
+            "directory": f'read_dir({base}.join("../../products/platform/a"));',
+            "format": 'read(format!("products/platform/{name}/one.yaml"));',
+            "helper": f'fn p(x: &str) {{ {base}.join("../../products").join(x) }} fn t() {{ p("platform/a/one.yaml") }}',
+            "constant": 'const P: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform"); fn t() { Path::new(P).join("a").join("one.yaml") }',
+            "command": 'args(["check", "products/platform/a/one.yaml"]);',
+        }
+        silent = {
+            "comment": "// products/platform/a/one.yaml\n/* \"products/platform/a/one.yaml\" */",
+            "pointer": 'pointer("/products/0/platform");',
+            "member": 'json!({"products": {"platform": 1}});',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            product = "products/platform/a/one.yaml"
+            for name, text in {**forms, **silent}.items():
+                source = f"crates/probe/src/{name}.rs"
+                for path, content in ((product, "a: 1\n"), (source, text)):
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(content, encoding="utf-8")
+                found = {
+                    path
+                    for reference in crate_references(root, {"probe": "crates/probe"}, (product, source))
+                    if not is_broad(reference.target)
+                    for path in reference.files
+                }
+                with self.subTest(form=name):
+                    self.assertEqual({product} if name in forms else set(), found)
+            for name, text in {
+                "a.py": 'ROOT / "products/platform/a/one.yaml"',
+                "b.py": 'ROOT / "products" / "platform" / "a" / "one.yaml"',
+                "c.js": "path.join(__dirname, '..', '..', 'products', 'platform',\n 'a', 'one.yaml')",
+                "Cargo.toml": 'path = "../../products/platform/a/one.yaml"',
+            }.items():
+                source = f"crates/probe/{name}"
+                (root / source).write_text(text, encoding="utf-8")
+                references = crate_references(root, {"probe": "crates/probe"}, (product, source))
+                with self.subTest(form=name):
+                    self.assertIn(product, {path for item in references for path in item.files})
+
 
 class ScheduledVerificationTest(unittest.TestCase):
     evidence_cases = (
