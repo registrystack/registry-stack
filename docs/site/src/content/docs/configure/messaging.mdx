@@ -115,7 +115,7 @@ Template rules:
 - Each version directory holds `template.yaml`, a self-contained draft 2020-12 `schema.json` (no external `$ref`), optional `sample.json` (checked across all locales on load), and `<locale>/<part>.j2` (`subject`, `text`, optional `html` for email, `text` only for SMS).
 - Jinja has no loader, `include`/`import`/`extends`, macros, built-in globals, or I/O.
   Only locale-aware `date` and `number(decimals)` filters exist.
-  Missing or `null` variables fail render, HTML escapes values, text/SMS strip control characters, subjects strip newlines, undeclared locales fail with `422 template.locale-unavailable`, and SMS messages exceeding `maximumSegments` fail at runtime with `422 content.too-many-segments`.
+  Missing or `null` variables fail render, HTML escapes values, text/SMS strip control characters, subjects strip newlines, undeclared locales fail with `422 template.locale-unavailable`, and SMS messages exceeding `maximumSegments` fail at runtime with `422 content.too-many-segments`. `check` refuses an SMS template whose `sample.json` renders to more segments than any SMS sender profile of an access profile that lists it allows.
 - To change wording already in production, add a new version directory under `templates` and keep the old version until callers move.
 
 {/* Evidence: crates/registry-messaging-core/src/{template,render,content}.rs. */}
