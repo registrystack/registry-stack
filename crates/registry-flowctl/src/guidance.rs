@@ -4,7 +4,11 @@
 mod target;
 
 use super::{report_limits, Action, Diagnostic, Finding, Project};
-use registry_flow_core::{authoring, Errors};
+use registry_flow_core::{
+    authoring,
+    simulation::{empty_diagnostic, Simulation, Status},
+    Errors,
+};
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
@@ -66,43 +70,24 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
                 body["projectStatus"] = json!("invalid");
             }
             body["simulated"] = json!(false);
-            body["simulation"] = json!({"mode":"synthetic","discovered":null,"run":0,"passed":0,"failed":0,"skipped":null,"coverage":null,"results":{}});
+            body["simulation"] = json!(Simulation::unknown());
             errors.extend(findings);
             return errors;
         }
     };
     body["projectStatus"] = json!("valid");
     let r = p.test();
-    let mut results = json!({});
-    let mut passed = 0;
-    for file in p.examples.keys() {
-        let errors: Vec<_> = r
-            .diagnostics
-            .iter()
-            .filter(|d| d.file == *file || d.examples.contains(file))
-            .map(|d| &d.code)
-            .collect();
-        let ok = errors.is_empty() && r.examples.contains_key(file);
-        if ok {
-            passed += 1
+    let mut simulation = Simulation::capture(&p, &r);
+    if let Some(d) = empty_diagnostic(&p) {
+        if matches!(action, Action::Inspect { .. }) {
+            simulation.guide = Some(d.suggested_action.clone());
         }
-        results[file] = json!({"mode":"synthetic","passed":ok,"diagnostics":errors});
-        if let Some(end) = r
-            .examples
-            .get(file)
-            .and_then(|e| e.end.as_deref())
-            .filter(|_| ok)
-        {
-            results[file]["outcome"] = json!(end);
+        if matches!(action, Action::Test { .. }) {
+            findings.push(d);
         }
     }
-    let count = p.examples.len();
-    body["simulated"] = json!(count > 0);
-    body["simulation"] = json!({"mode":"synthetic","discovered":count,"run":count,"passed":passed,"failed":count-passed,"skipped":0,"results":results});
-    if matches!(action, Action::Test { .. }) && count == 0 {
-        findings.push(Finding::error("flow.test.empty","/examples","No examples were found.",
-            format!("Add examples/received.json using the FlowExample {} schema. Supply the process, invented input and independent expected calls, route, end and output.",if p.plan.composition.is_some(){"v1alpha2 ordered events"}else{"v1alpha1 responses"})).into());
-    }
+    body["simulated"] = json!(simulation.run > 0);
+    body["simulation"] = json!(simulation);
     if matches!(action, Action::Test { trace: true, .. }) {
         if p.plan.composition.is_none() {
             findings.push(
@@ -126,17 +111,19 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     body["objects"] = json!(p.objects());
     report_limits(body);
     body["examples"] = json!(r.examples);
-    for (name, progress) in body["examples"].as_object_mut().unwrap() {
-        redact(progress);
-        // Callable outputs can contain private inputs to a parent.
-        if results[name]["passed"] != true
-            || p.plan.callable(p.examples[name].process.as_str()).is_some()
-        {
-            progress["output"] = json!({});
+    for entry in &simulation.results {
+        if let Some(progress) = body["examples"].get_mut(&entry.file) {
+            redact(progress);
+            // Callable outputs can contain private inputs to a parent.
+            if entry.status != Status::Passed || p.plan.callable(&entry.process).is_some() {
+                progress["output"] = json!({});
+            }
         }
     }
-    findings.extend(r.diagnostics);
-    findings
+    // The per-file diagnostic references are indices into this list.
+    let mut errors = r.diagnostics;
+    errors.extend(findings);
+    errors
 }
 
 fn redact(progress: &mut Value) {
@@ -384,13 +371,15 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
         if s["discovered"].is_null() {
             writeln!(out, "Simulation not run.")?
         } else if s["run"] == 0 {
-            writeln!(out, "0 examples run.")?
+            writeln!(out, "0 examples run.")?;
+            if let Some(guide) = s["guide"].as_str() {
+                writeln!(out, "{guide}")?;
+            }
         } else {
             let end = s["results"]
-                .as_object()
+                .as_array()
                 .filter(|r| r.len() == 1)
-                .and_then(|r| r.values().next())
-                .and_then(|r| r["outcome"].as_str());
+                .and_then(|r| r[0]["end"].as_str());
             if let Some(end) = end {
                 writeln!(out, "1 passed · {end} · 0 external calls (simulation)")?
             } else {
@@ -399,6 +388,22 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                     "{} passed · {} failed · {} skipped · 0 external calls (simulation)",
                     s["passed"], s["failed"], s["skipped"]
                 )?
+            }
+        }
+        if let Some(untested) = s["coverage"]["untested"].as_array() {
+            for key in untested {
+                write!(
+                    out,
+                    "Untested {}/{}",
+                    key["process"].as_str().unwrap_or_default(),
+                    key["node"].as_str().unwrap_or_default()
+                )?;
+                for part in ["edge", "code"] {
+                    if let Some(name) = key[part].as_str() {
+                        write!(out, " {part} {name}")?;
+                    }
+                }
+                writeln!(out)?;
             }
         }
     }

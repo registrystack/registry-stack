@@ -11,9 +11,10 @@
     "coverage": null,
     "discovered": null,
     "failed": 0,
+    "liveCalls": 0,
     "mode": "synthetic",
     "passed": 0,
-    "results": {},
+    "results": [],
     "run": 0,
     "skipped": null
   },

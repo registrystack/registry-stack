@@ -25,6 +25,8 @@ pub struct Simulation {
     pub skipped: Option<usize>,
     pub results: Vec<ExampleResult>,
     pub coverage: Option<Coverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,13 +40,14 @@ pub struct ExampleResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<String>,
     /// Zero-based references into the supplied TestReport's diagnostics.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<usize>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", schemars(rename = "SimulationStatus"))]
 pub enum Status {
     Passed,
     Failed,
@@ -81,6 +84,7 @@ impl Simulation {
             skipped: None,
             results: Vec::new(),
             coverage: None,
+            guide: None,
         }
     }
 
@@ -256,7 +260,7 @@ pub fn empty_diagnostic(project: &Project) -> Option<Diagnostic> {
             }
         }
     }
-    action.push_str(" Independently assert expect.calls in order with mapped fields, expect.route, expect.end and expect.output. Run flow test again.");
+    action.push_str(" Independently assert expect.calls in order with step, operation, values and any policy, initiator or deadlineSeconds. Use expect.disclosures to check recipient, purpose, settings and fields. Specify expect.route, expect.end and expect.output. Run flow test again.");
     Some(
         problem(
             "test.empty",

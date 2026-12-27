@@ -268,30 +268,21 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
             writeln!(out, "Proposal {digest}")?;
         }
     }
-    if let Some(examples) = body["examples"].as_object() {
-        for (file, p) in examples {
-            writeln!(
-                out,
-                "{file} (simulated) → {}",
-                p["end"].as_str().unwrap_or("waiting")
-            )?;
+    if let Some(results) = body["simulation"]["results"].as_array() {
+        for entry in results {
+            let file = entry["file"].as_str().unwrap_or_default();
+            if let Some(end) = entry["end"].as_str() {
+                writeln!(out, "{file} (simulated) → {end}")?;
+            } else {
+                let reason = entry["diagnostics"][0]
+                    .as_u64()
+                    .and_then(|i| diagnostics.get(i as usize))
+                    .map(|d| d.message.as_str())
+                    .unwrap_or("See the example diagnostics.");
+                writeln!(out, "{file} (simulation failed) {reason}")?;
+            }
             if let Some(lines) = body["trace"][file].as_array() {
                 for line in lines.iter().filter_map(Value::as_str) {
-                    writeln!(out, "  {line}")?;
-                }
-            }
-        }
-    }
-    if let Some(trace) = body.get("trace").and_then(Value::as_object) {
-        for (file, lines) in trace {
-            if body["examples"].get(file).is_none() {
-                writeln!(out, "{file} (simulation incomplete)")?;
-                for line in lines
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
                     writeln!(out, "  {line}")?;
                 }
             }

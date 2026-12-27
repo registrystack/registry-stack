@@ -177,16 +177,25 @@ fn describe_analysis(v: &mut Value) {
         review["properties"][key] = json!({"$ref":"#/$defs/Digest"});
     }
     review["dependentRequired"] = json!({"baselineDigest":earlier});
-    let mode = json!({"type":"string","const":"synthetic"});
-    let count = json!({"type":"integer","minimum":0,"maximum":9007199254740991i64});
-    let total = json!({"anyOf":[count,{"type":"null"}]});
-    v["properties"]["simulation"] = json!({"type":"object","additionalProperties":false,
-        "required":["mode","discovered","run","passed","failed","skipped","results"],
-        "properties":{"mode":mode,"discovered":total,"run":count,"passed":count,"failed":count,"skipped":total,
-            "coverage":{"type":"null"},"results":{"type":"object","propertyNames":{"$ref":"#/$defs/ExternalId"},
-                "additionalProperties":{"type":"object","additionalProperties":false,"required":["mode","passed","diagnostics"],
-                "properties":{"mode":mode,"passed":{"type":"boolean"},"diagnostics":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}}}}
-    });
+    for name in ["Simulation", "ExampleResult"] {
+        v["$defs"][name]["properties"]["mode"] = json!({"type":"string","const":"synthetic"});
+    }
+    // Unknown counts and coverage are explicit. A terminal choice has no
+    // edge or routing code and must not disappear during normalization.
+    for (definition, keys) in [
+        ("Simulation", &["discovered", "skipped", "coverage"][..]),
+        ("Alternative", &["edge", "code"][..]),
+    ] {
+        let d = &mut v["$defs"][definition];
+        for &key in keys {
+            let item = d["properties"][key].take();
+            d["properties"][key] = json!({"anyOf":[item,{"type":"null"}]});
+            let required = d["required"].as_array_mut().unwrap();
+            if !required.iter().any(|k| k == key) {
+                required.push(json!(key));
+            }
+        }
+    }
 }
 
 fn document<T: JsonSchema>(
@@ -224,6 +233,8 @@ fn document<T: JsonSchema>(
         );
         v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
         v["properties"]["summary"] = json!(generator.subschema_for::<crate::OwnerSummary>());
+        v["properties"]["simulation"] =
+            json!(generator.subschema_for::<crate::simulation::Simulation>());
         v["properties"]["target"] = json!(generator.subschema_for::<crate::target::Comparison>());
         v["properties"]["authoring"] =
             json!(generator.subschema_for::<crate::authoring::Authoring>());
