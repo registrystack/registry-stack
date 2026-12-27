@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Presentation of authoring and simulation facts. The CLI has no input
 //! eligibility, grant or route selection rules.
+mod target;
+
 use super::{report_limits, Action, Diagnostic, Finding, Project};
 use registry_flow_core::{authoring, Errors};
 use serde_json::{json, Value};
@@ -45,34 +47,15 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
         ),
         _ => (None, None),
     };
-    let mut findings = Vec::new();
-    if let Action::Check { target, .. } = action {
-        body["target"] = json!({"status":"not-checked","findings":[],"liveChecks":[]});
-        if let Some(file) = target {
-            body["target"]["status"] = json!("unresolved");
-            let finding = if !file.is_file() || std::fs::File::open(file).is_err() {
-                Finding::error(
-                    "flow.io.target",
-                    "",
-                    "The requested operator snapshot could not be opened.",
-                    "Choose a readable snapshot outside the project.",
-                )
-            } else {
-                Finding::error(
-                    "flow.target.unresolved",
-                    "",
-                    "The requested snapshot could not establish static compatibility.",
-                    "Check the snapshot version and obtain a fresh export from the operator.",
-                )
-            };
-            findings.push(finding.into());
-        }
-    }
     let result = authoring::analyze(root, point, scaffold);
     if matches!(action, Action::Inspect { .. }) {
         body["authoring"] = json!(result.authoring);
     }
-    findings.extend(result.findings);
+    let mut findings = result.findings;
+    if let Action::Check { target, .. } = action {
+        let plan = result.project.as_ref().ok().map(|p| &p.plan);
+        findings.extend(target::check(plan, target.as_deref(), body));
+    }
     let p = match result.project {
         Ok(p) => p,
         Err(mut errors) => {
@@ -285,6 +268,12 @@ fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> 
 }
 
 pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
+    if let Some(comparison) = body.get("target") {
+        if let Some(status) = body["projectStatus"].as_str() {
+            writeln!(out, "Project status · {status}")?;
+        }
+        target::render(out, comparison)?;
+    }
     if let Some(starter) = body.get("starter") {
         let endings = starter["ends"]
             .as_array()
