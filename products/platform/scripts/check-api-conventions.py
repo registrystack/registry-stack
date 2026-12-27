@@ -24,6 +24,9 @@ INT64_PROPERTY_NAMES = frozenset(
     {"observedRevision", "predecessorRevision", "revision", "byteSize", "length"}
 )
 VALID_INT_FORMATS = frozenset({"int64", "uint64"})
+# Any other status needs its own words: a 202 is pending, and a 404 is not found.
+PLAIN_SUCCESS_STATUSES = frozenset({"200", "201", "204"})
+SUCCESS_TEXT_RE = re.compile(r"\s*(?:(?:success(?:ful)?(?: response)?|ok|the operation succeeded)\.?)?\s*", re.IGNORECASE)
 
 
 def discover_specs(root: Path) -> list[Path]:
@@ -68,7 +71,7 @@ def check_spec(root: Path, spec_path: Path) -> list[tuple[str, str, str]]:
     for match in ISSUE_REF_RE.finditer(raw):
         findings.add(("API-DESC-1", rel, match.group(0)))
 
-    # API-IDEM-1 & API-PAGE-1: Path operations.
+    # API-RESP-1, API-IDEM-1 & API-PAGE-1: Path operations.
     for path, item in doc.get("paths", {}).items():
         if not isinstance(item, dict):
             continue
@@ -94,6 +97,10 @@ def check_spec(root: Path, spec_path: Path) -> list[tuple[str, str, str]]:
                             ("API-IDEM-1", rel, f"{method.upper()} {path} response:400")
                         )
             for status, resp in operation.get("responses", {}).items():
+                if isinstance(resp, dict) and status not in PLAIN_SUCCESS_STATUSES:
+                    description = _resolve_ref(doc, resp).get("description", "")
+                    if SUCCESS_TEXT_RE.fullmatch(description):
+                        findings.add(("API-RESP-1", rel, f"{method.upper()} {path} response:{status}"))
                 if not (isinstance(status, str) and status.startswith("2") and isinstance(resp, dict)):
                     continue
                 for media, content in resp.get("content", {}).items():
