@@ -1113,6 +1113,40 @@
       ],
       "type": "object"
     },
+    "OwnerSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "procedures": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProcessSummary"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "services": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProcessSummary"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "services",
+        "procedures"
+      ],
+      "type": "object"
+    },
     "Pending": {
       "enum": [
         "waiting",
@@ -1322,6 +1356,55 @@
       },
       "required": [
         "file"
+      ],
+      "type": "object"
+    },
+    "ProcessSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumAttempts": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maximumRequests": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recipients": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "statements": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "roles",
+        "maximumRequests",
+        "maximumAttempts",
+        "recipients",
+        "statements"
       ],
       "type": "object"
     },
@@ -1974,8 +2057,6 @@
         "reference",
         "settings",
         "inputs",
-        "sources",
-        "localOutputs",
         "outgoing",
         "incoming"
       ],
@@ -2292,6 +2373,9 @@
         "operational-failure"
       ],
       "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/OwnerSummary"
     },
     "trace": {
       "additionalProperties": {

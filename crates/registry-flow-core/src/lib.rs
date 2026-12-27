@@ -29,6 +29,8 @@ pub use requirements::Requirements;
 mod review;
 #[cfg(feature = "schema")]
 pub mod schema;
+mod summary;
+pub use summary::{OwnerSummary, ProcessSummary};
 mod work;
 mod xml;
 pub use work::Work;

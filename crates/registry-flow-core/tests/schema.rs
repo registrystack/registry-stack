@@ -150,6 +150,16 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
         .is_none());
     assert!(report["$defs"]["Step"]["properties"].get("wait").is_some());
     assert!(old["$defs"]["Step"]["properties"].get("wait").is_none());
+    for member in ["sources", "sourceNames", "localOutputs", "wait"] {
+        assert!(
+            report["$defs"]["Step"]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|key| key != member),
+            "{member} is omitted in some steps"
+        );
+    }
     for kind in ["provider", "report"] {
         let current = schema(kind, "v1alpha2");
         let earlier = schema(kind, "v1alpha1");

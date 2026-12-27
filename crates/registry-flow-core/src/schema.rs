@@ -171,6 +171,7 @@ fn document<T: JsonSchema>(
             [crate::Kind::Callable, crate::Kind::Call, crate::Kind::Wait].map(|kind| json!(kind)),
         );
         v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
+        v["properties"]["summary"] = json!(generator.subschema_for::<crate::OwnerSummary>());
     }
     v["$defs"]
         .as_object_mut()
@@ -194,6 +195,11 @@ fn document<T: JsonSchema>(
             "affected":false, "counterexample":false
         }});
         if version == V2 {
+            // These maps are present only when nonempty in the serialized plan.
+            v["$defs"]["Step"]["required"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|key| key != "sources" && key != "localOutputs");
             v["$defs"]["Comparison"]["properties"]["previousDigest"] =
                 json!({"$ref":"#/$defs/Digest"});
             // The original report exposes these names with underscores.
