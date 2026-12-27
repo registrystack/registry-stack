@@ -70,8 +70,7 @@ fn a_task_requires_independent_close_and_reconciliation() {
     }
 }
 
-#[test]
-fn a_called_read_resolves_the_typed_start_even_when_the_bpmn_id_is_begin() {
+fn nested_reader() -> registry_flow_core::Index<Vec<u8>> {
     let mut files = project(false);
     let root = String::from_utf8(files.remove("processes/accept.bpmn").unwrap()).unwrap();
     let task = root
@@ -92,6 +91,50 @@ fn a_called_read_resolves_the_typed_start_even_when_the_bpmn_id_is_begin() {
     );
     files.insert("processes/classify.bpmn".into(), child.into_bytes());
     files.insert("processes/accept.bpmn".into(), root.into_bytes());
+    files
+}
+
+#[test]
+fn callable_start_proofs_cannot_be_forged_by_same_typed_fields_or_an_unrelated_trigger() {
+    let mut files = nested_reader();
+    let mut contract: Value = serde_json::from_slice(&files[PROVIDER]).unwrap();
+    contract["requests"]["submit"]["fields"]["other"] =
+        contract["requests"]["submit"]["fields"]["finding"].clone();
+    contract["operations"]["nested"] = contract["operations"]["check"].clone();
+    contract["operations"]["nested"][0]["origins"]["finding"]["trigger"] =
+        json!({"provider":"desk.incoming","request":"submit","version":"1"});
+    files.insert(PROVIDER.into(), serde_json::to_vec(&contract).unwrap());
+    let child = "processes/classify.bpmn";
+    files.insert(
+        child.into(),
+        String::from_utf8(files[child].clone())
+            .unwrap()
+            .replace("office.check", "office.nested")
+            .into_bytes(),
+    );
+    load_sources(files.clone()).unwrap();
+    let mut swapped = files.clone();
+    let root = "processes/accept.bpmn";
+    let at_call =
+        String::from_utf8(files[root].clone())
+            .unwrap()
+            .replacen("start.finding", "start.other", 1);
+    swapped.insert(root.into(), at_call.into_bytes());
+    for project in [swapped, {
+        contract["operations"]["nested"][0]["origins"]["finding"]["trigger"]["version"] =
+            json!("2");
+        files.insert(PROVIDER.into(), serde_json::to_vec(&contract).unwrap());
+        files
+    }] {
+        let problem = load_sources(project).unwrap_err();
+        assert_eq!(problem[0].file, root);
+        assert_eq!(problem[0].field, "assess.finding");
+    }
+}
+
+#[test]
+fn a_called_read_resolves_the_typed_start_even_when_the_bpmn_id_is_begin() {
+    let files = nested_reader();
     let plan = load_sources(files).unwrap().plan;
     let initial = plan
         .begin("synthetic", "accept", &json!({"finding":"clear"}), 0)
