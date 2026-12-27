@@ -1638,6 +1638,8 @@ def classify(
             ".github/scripts/ci_event_routing.py",
             ".github/scripts/run_cargo_packages.py",
             ".github/scripts/relax-postgres-durability.sh",
+            ".github/scripts/install-apt-packages.sh",
+            ".github/scripts/select-ubuntu-archive.sh",
         }
         or (is_root_workflow(path) and path not in SECURITY_WORKFLOW_GATES)
         or path.startswith(".cargo/")

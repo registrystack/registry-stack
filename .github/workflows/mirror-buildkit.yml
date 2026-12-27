@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin" "${RUNNER_TEMP}/tools"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/google/go-containerregistry/releases/download/${STEP_CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             -o "${RUNNER_TEMP}/tools/crane.tar.gz"
           echo "${STEP_CRANE_SHA256}  ${RUNNER_TEMP}/tools/crane.tar.gz" \
