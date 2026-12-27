@@ -123,7 +123,7 @@ class CfgTests(unittest.TestCase):
 
     def test_unknown_predicate_is_refused_instead_of_guessed(self) -> None:
         for expression in (
-            'all(feature = "schema", debug_assertions)',
+            'all(feature = "schema", panic_handler)',
             'target_arch = "x86_64"',
             'target_feature = "sse2"',
             'unix = "linux"',

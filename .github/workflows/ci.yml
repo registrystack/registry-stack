@@ -375,6 +375,66 @@ jobs:
       - name: Check that every ignored or cited test has a run
         run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/check_test_runs.py
 
+      - name: Test the reading of Cargo features
+        run: python3 .github/scripts/test_cargo_features.py
+
+      - name: Test the check that feature-gated tests run
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_check_gated_test_runs.py
+
+      - name: Check that every feature-gated test has a run
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/check_gated_test_runs.py
+
+      - name: Test the check on bug shapes in added lines
+        run: python3 .github/scripts/test_check_new_code.py
+
+      # A pull request is checked out merged, so its first parent is the target.
+      # After a merge there is nothing to compare, and the check passes.
+      - name: Check that added lines repeat no known bug shape
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha }}
+        run: python3 .github/scripts/check_new_code.py --base "${BASE}"
+
+      # The tests read the whole repository too.
+      - name: Check that written commands exist
+        run: python3 .github/scripts/test_check_cli_references.py
+
+      - name: Test the script lint
+        run: python3 .github/scripts/test_lint_scripts.py
+
+      # Every shell and Python script, found by extension or first line.
+      - name: Lint every shell and Python script
+        run: python3 .github/scripts/lint_scripts.py
+
+      - name: Test the check that written pins agree
+        run: python3 .github/scripts/test_check_pins.py
+
+      - name: Check that each external pin has one value
+        run: python3 .github/scripts/check_pins.py
+
+      - name: Test the check that CI runs every test script
+        run: python3 .github/scripts/test_check_script_runs.py
+
+      - name: Check that CI runs every test script
+        run: python3 .github/scripts/check_script_runs.py
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.11.0
+
+      - name: Test the product tooling that needs no build
+        run: |
+          set -euo pipefail
+          python3 products/breg/scripts/test_local_postgres_tls.py
+          uv run --no-project --with PyYAML==6.0.2 python products/evidence/reference/deployment-targets/test_key_separation.py
+          python3 products/evidence/scripts/test_generate_package_sums.py
+          python3 products/render/scripts/test_validate_seal.py
+          python3 products/scheduling/demo/support/test_demo.py
+          (cd products/adapter/examples/offline-graph && uv run --frozen python -W error -m unittest -v test_check.py)
+          node --test scripts/run-node-tests.test.mjs \
+            products/evidence/scripts/compat/waltid-status.test.mjs \
+            products/evidence/scripts/compat/waltid-verifier.test.mjs
+
       - name: Test the README start path
         run: python3 -I -m unittest discover -s products/platform/scripts -p test_readme_start_path.py
 
@@ -1191,6 +1251,16 @@ jobs:
         if: contains(matrix.shards, 'platform') && contains(matrix.packages, 'registry-platform-httpsec')
         run: cargo test --locked -p registry-platform-httpsec --features refusal-trace-id --lib
 
+      # The contract scripts compare the generated files. These hold each
+      # schema to what its reader accepts.
+      - name: Test the Evidence schemas against their readers
+        if: matrix.name == 'evidence'
+        run: >-
+          cargo test --locked --lib
+          -p registry-evidence -p registry-evidence-authoring -p registry-evidence-client
+          -p registry-evidence-oid4vci -p registry-evidence-oid4vp -p registry-evidencectl
+          --features registry-evidence/schema,registry-evidence-authoring/schema,registry-evidence-client/schema,registry-evidence-oid4vci/schema,registry-evidence-oid4vp/schema,registry-evidencectl/schema
+
       - name: Check Casework schemas against their generators
         if: contains(matrix.shards, 'casework')
         run: products/casework/scripts/check-schemas.sh
@@ -1613,6 +1683,9 @@ jobs:
             operator_tests::blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator \
             | tee "${RUNNER_TEMP}/caseworkctl-apply.log"
           grep -q 'test result: ok\. 2 passed' "${RUNNER_TEMP}/caseworkctl-apply.log"
+          # Then every operator test, so that one added later runs too.
+          cargo test --locked -p registry-caseworkctl --features postgres-test,schema --lib operator_tests::
+          cargo test --locked -p registry-caseworkctl --features postgres-test --test doctor_staffing
       - name: Create isolated task approval database
         if: matrix.part == 'services'
         env:
@@ -1897,7 +1970,7 @@ jobs:
       - name: Verify migrations, readiness, and the served runtime
         env:
           MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_migrate
+        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_migrate --test plaintext_config
       - name: Verify package activation and template stability
         env:
           MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
@@ -2852,8 +2925,10 @@ jobs:
           cargo test --locked -p registry-documentsctl --features postgres-test --test provision_plaintext_postgres \
             | tee "${RUNNER_TEMP}/provision-plaintext-documentsctl.log"
           cargo test --locked -p registry-rstack-dev --features postgres-test --lib \
-            database::plaintext_postgres_tests::loopback_plaintext_attach_provisions_and_cleans_up -- --exact \
+            -- database::plaintext_postgres_tests:: \
+            products::tests::a_run_that_launches_session_stages_private_per_run_store_files \
             | tee "${RUNNER_TEMP}/rstack-dev-plaintext.log"
+          grep -Fxq 'test products::tests::a_run_that_launches_session_stages_private_per_run_store_files ... ok' "${RUNNER_TEMP}/rstack-dev-plaintext.log" || { echo "::error::expected the Session store staging test to run and pass"; exit 1; }
           for log in "${RUNNER_TEMP}/provision-plaintext-documentsctl.log" "${RUNNER_TEMP}/rstack-dev-plaintext.log"; do
             grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "${log}" || { echo "::error::expected loopback plaintext PostgreSQL tests to pass with no test ignored"; exit 1; }
           done
@@ -2941,6 +3016,7 @@ jobs:
           for module in database migrations; do
             grep -Eq "^test ${module}::postgres_tests::[a-z_]+ \.\.\. ok$" "${log}" || { echo "::error::expected a passing ${module} PostgreSQL test"; exit 1; }
           done
+          cargo test --locked -p registry-rstack-dev --features postgres-test --test hosted_function
 
       - name: Start PostgreSQL 16 for the provisioning floor test
         id: provision-postgres-16
@@ -5687,6 +5763,12 @@ jobs:
               node --test "${client_dir}/preview/tests/multi-project.test.mjs"
             node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
               "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
+            claim="${RUNNER_TEMP}/claim-example"
+            mkdir -p "${claim}"
+            cp -R "${GITHUB_WORKSPACE}/products/platform/examples/service-previews/business-registration" "${claim}/"
+            node "${GITHUB_WORKSPACE}/products/platform/scripts/prepare-service-preview-locks.mjs" "${RUNNER_TEMP}/${name}" "${claim}"
+            npm ci --prefix "${claim}/business-registration" --ignore-scripts --no-audit --no-fund
+            (cd "${claim}/business-registration" && node --test functions/claim-business/claim.test.mjs)
           fi
           if [[ "$GROUP" == ui ]]; then
             node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \

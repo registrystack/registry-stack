@@ -136,7 +136,7 @@ class ReadCrateTest(unittest.TestCase):
         self.assertTrue(cfg_holds('all(test, unix, feature = "a", not(windows))', features))
         self.assertFalse(cfg_holds('any(feature = "b", target_os = "macos")', features))
         with self.assertRaisesRegex(SourceError, "unsupported"):
-            cfg_holds("debug_assertions", features)
+            cfg_holds("panic_handler", features)
 
 
 if __name__ == "__main__":

@@ -30,8 +30,8 @@ class SourceError(Exception):
 
 # What the Linux target of every CI test build answers for the predicates that
 # are not features.
-CI_TARGET_FLAGS = {"test": True, "unix": True, "windows": False}
-CI_TARGET_VALUES = {"target_os": "linux", "target_family": "unix"}
+CI_TARGET_FLAGS = {"test": True, "unix": True, "windows": False, "debug_assertions": True}
+CI_TARGET_VALUES = {"target_os": "linux", "target_family": "unix", "target_vendor": "unknown"}
 CFG_TOKEN = re.compile(r'\s*(?:(\w+)|"([^"]*)"|([(),=]))')
 SPANNING_TEXT = re.compile(
     r"""r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/""",

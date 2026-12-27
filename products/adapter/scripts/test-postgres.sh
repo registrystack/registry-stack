@@ -99,8 +99,9 @@ PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-adapterctl
 export ADAPTERCTL_BIN="${CARGO_TARGET_DIR}/debug/adapterctl"
 
 # The postgres-test feature gates the suites that need the database, so a
-# plain cargo test run never silently skips them.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter --features postgres-test
+# plain cargo test run never silently skips them. The engine serves its pinned
+# loopback HTTPS profile only under the feature, so its tests run here too.
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features postgres-test
 
 # The governed-ingestion job sources (ingestion jobs), each behind its own
 # default-off feature: the live postgres suite, whose read-only authority,

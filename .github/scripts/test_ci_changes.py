@@ -780,7 +780,7 @@ class RustGateInventoryTest(unittest.TestCase):
             matches = command(arguments) if callable(command) else arguments == command
             if matches:
                 return steps, index
-        self.fail(f"{job_id}: missing {description} with its required inputs")
+        raise AssertionError(f"{job_id}: missing {description} with its required inputs")
 
     @staticmethod
     def condition_tokens(condition: str) -> list[str]:
@@ -2970,6 +2970,20 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn(f"{runner}test_check_test_runs.py", commands)
         self.assertIn("python3 .github/scripts/test_rust_tests.py", commands)
 
+    def test_the_checks_drawn_from_past_bugs_run_on_every_event(self) -> None:
+        # Any file can repeat a bug, so no path filter may skip these.
+        job = self.workflow_jobs["repository-checks"]
+        self.assertNotIn("if", job)
+        steps = [step for step in job["steps"] if "if" not in step and "continue-on-error" not in step]
+        commands = "\n".join(step.get("run", "") for step in steps)
+        for command in (
+            "check_gated_test_runs.py",
+            'check_new_code.py --base "${BASE}"',
+            "test_check_cli_references.py",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(f".github/scripts/{command}", commands)
+
     def test_registry_session_and_its_dependencies_select_the_gateway_filter_job(
         self,
     ) -> None:
@@ -3506,7 +3520,7 @@ class CiChangesTest(unittest.TestCase):
         # sweep only the platform shard, built with --all-features, runs them.
         pull_request_steps = {step.get("name"): step for step in pull_request["steps"]}
         nightly_names = [step.get("name") for step in nightly["steps"]]
-        nightly_steps = dict(zip(nightly_names, nightly["steps"]))
+        nightly_steps = dict(zip(nightly_names, nightly["steps"], strict=True))
         for name in (*PROVISION_SERVER_STEPS, PROVISION_STOP_STEP):
             with self.subTest(step=name):
                 for key in ("id", "shell", "env", "run"):
@@ -4355,7 +4369,8 @@ class CiChangesTest(unittest.TestCase):
                     continue
                 # Only a separate shell word starts a comment. An attached # changes the name.
                 args = shlex.split(re.split(r"[ \t]+#", line, maxsplit=1)[0])
-                targets.update(name for flag, name in pairwise(args) if flag == "--test")
+                package = next((name for flag, name in pairwise(args) if flag == "-p"), None)
+                targets.update((package, name) for flag, name in pairwise(args) if flag == "--test")
                 # Check every target file, but only the first command can supply the aggregate.
                 if index != 0 or args[:len(prefix)] != prefix:
                     continue
@@ -4380,10 +4395,10 @@ class CiChangesTest(unittest.TestCase):
             "casework-postgres must start the runtime step with all eight unfiltered targets "
             "including breg_task_context_access_log, with both databases and CLI paths",
         )
-        for target in targets:
-            with self.subTest(target=target):
+        for package, target in targets:
+            with self.subTest(package=package, target=target):
                 self.assertTrue(
-                    Path("crates/registry-casework/tests", f"{target}.rs").is_file(),
+                    Path(f"crates/{package}/tests", f"{target}.rs").is_file(),
                     f"casework-postgres invokes missing test target {target}",
                 )
 
@@ -8632,6 +8647,7 @@ class ScheduledVerificationTest(unittest.TestCase):
                 }
                 completed = subprocess.run(
                     ("bash", "-c", script), env=environment, capture_output=True, text=True,
+                    check=False,
                 )
                 self.assertEqual(completed.returncode, expected, completed.stderr)
 
@@ -8661,6 +8677,7 @@ class ScheduledVerificationTest(unittest.TestCase):
                     ("bash", "-c", stub + script),
                     env={**os.environ, "RUNNER_TEMP": work, "STUB_CASE": answer},
                     capture_output=True, text=True,
+                    check=False,
                 )
                 self.assertEqual(completed.returncode, expected, completed.stdout + completed.stderr)
                 tested = self.evidence_cases if answer == "pass" else self.evidence_cases[:1]
@@ -9091,6 +9108,7 @@ class ChromiumInstallTest(unittest.TestCase):
                     ["bash", "-c", stub + script.replace("/etc/apt/", "apt/")],
                     cwd=work, env={"GITHUB_WORKSPACE": "/repo", "STATUS": str(status)},
                     capture_output=True, text=True,
+                    check=False,
                 )
                 self.assertEqual(list((apt / "apt.conf.d").iterdir()), [])
                 if not sources:

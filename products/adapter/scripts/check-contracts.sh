@@ -34,7 +34,7 @@ if includes_lane contracts; then
   # cold compile.
   python3 -m unittest discover -s products/adapter/scripts -p 'test_dependency_direction.py'
   python3 products/adapter/scripts/check_dependency_direction.py
-  python3 -m unittest discover -s products/adapter/scripts -p 'test_test_connector_native.py'
+  python3 -m unittest discover -s products/adapter/scripts -p 'test_test_*.py'
 
   # The verification floor: format over the workspace, then clippy and tests
   # over the adapter crates. Cargo runs in the caller's explicit worktree
@@ -116,7 +116,7 @@ if includes_lane connectors; then
   # mandatory in test-job-postgres.sh.
   clear_completed_adapter_lane
   PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features job-hook --all-targets -- -D warnings
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook --lib
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook --lib --bins
 
   # Each job destination is a default-off host feature with its own clippy and
   # unit-test lane; the PostgreSQL-backed destination suites run in
@@ -131,6 +131,8 @@ if includes_lane connectors; then
   # signed destination, so the shared source-origin rule is held at runtime.
   # Hold the file-to-Coordinator fixture's CLI posture report to the same contract.
   PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event,job-file --test job_file_host --test posture
+  # The maintained job examples name both destinations, so `check` needs both.
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg,signed-coordinator-event --test cli
 fi
 
 if ! includes_lane contracts; then
@@ -139,7 +141,7 @@ fi
 
 # Evidence enables SQLite as a dependency. Run the engine's own extract
 # tests explicitly, including audit refusal and concurrent initialization.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine --features sqlite-extract --test sqlite_extract
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine --features sqlite-extract --lib --test sqlite_extract
 
 # The generated schemas are held to their generator (CFG-SCHEMA-2), and the
 # adapter formats are held to the configuration-format convention
