@@ -178,7 +178,8 @@ class RenewalCandidateTests(unittest.TestCase):
         result = dict(status="approved", resultId="proof")
         event = dict(eventId="event", revision=2)
         filing = dict(recordId="record", revision=2)
-        read = ("lookup", "confirmed", event, filing, dict(filing), 1)
+        read = ("lookup", "confirmed", event, filing,
+                dict(filing, submission=dict(firstSubmittedAt="2026-02-01T15:30:00Z")), 1)
         review = ("decide", "confirmed", event, None, dict(result=result), 1)
         receipt = dict(action="renew_licence", applicationId="mutation",
                        results=dict(licence=dict(recordType="licence", recordId="record", revision=3)))
@@ -191,6 +192,7 @@ class RenewalCandidateTests(unittest.TestCase):
         for rows in ([read, read, review, action], [read, review], [read, review, action, action],
                      [("lookup", "confirmed", dict(event, eventId="other"), *read[3:]), review, action],
                      [(*read[:3], dict(filing, revision=1), *read[4:]), review, action],
+                     [(*read[:4], dict(filing), 1), review, action],
                      [(*read[:5], 2), review, action],
                      [read, review, (*action[:3], dict(approval="other", newExpiry="2028-01-31"), *action[4:])],
                      [read, review, (*action[:4], dict(receipt, action="other"), 1)]):
