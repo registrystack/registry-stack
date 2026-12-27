@@ -225,6 +225,17 @@ pub(crate) fn located(
 /// members are placed. Any other error is returned unchanged.
 pub(crate) fn project_refusal(error: anyhow::Error, root: &Path, project: &Path) -> anyhow::Error {
     let report = if let Some(report) = report_in(&error) {
+        // A step that read a captured copy has already named its files from
+        // `project`; joining a relative project twice names no real file.
+        let named = |diagnostic: &Diagnostic| {
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| Path::new(&source.file).starts_with(project))
+        };
+        if report.diagnostics().iter().all(named) {
+            return error;
+        }
         report.clone()
     } else if let Some(refusal) = error
         .chain()
@@ -255,6 +266,9 @@ pub(crate) fn compiler_diagnostic(refusal: &crate::authoring::AuthoredDiagnostic
 /// The change that clears a compiler refusal, by its code.
 fn compiler_action(code: &str) -> &'static str {
     match code {
+        "evidence.definition.invalid" => {
+            "Change the member of this definition that the message describes, then run the command again."
+        }
         "evidence.definition.validity-exceeds-signing-maximum" => {
             "Lower the definition's validitySeconds to the target's signing.maximumAssertionValiditySeconds or below, or raise that maximum under `signing` in the target document."
         }
