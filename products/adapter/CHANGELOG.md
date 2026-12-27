@@ -7,6 +7,9 @@
   under the key, as the lookup of a collection does. Before, it answered
   `adapter.payment.not-found`, which a connection that does not exist still
   answers.
+- An ingestion job reports an SFTP server that stops answering as
+  `adapter.job.read-timeout`. Before, it often gave up as much as one second
+  early and reported a different code, such as `adapter.job.sftp-malformed`.
 
 ## 0.62.0
 

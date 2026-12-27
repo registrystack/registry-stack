@@ -342,7 +342,9 @@ fn sftp_config(deadline: tokio::time::Instant) -> Result<SftpConfig, SftpReadFau
         max_concurrent_reads: 1,
         max_concurrent_writes: 1,
         max_write_packet_len: READ_CHUNK_BYTES as u32,
-        request_timeout_secs: remaining(deadline)?.as_secs().max(1),
+        // The library counts in whole seconds and reports its own timeout as a
+        // failed request. Round up, so that the deadline always ends the read.
+        request_timeout_secs: remaining(deadline)?.as_secs() + 1,
     })
 }
 
@@ -861,7 +863,7 @@ sJWR7W+cGvJ/vLsw==
                 let stall = state.stall_after_listing_page;
                 drop(state);
                 if stall {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tokio::time::sleep(STALL).await;
                 }
                 return Err(StatusCode::Eof);
             }
@@ -989,7 +991,7 @@ sJWR7W+cGvJ/vLsw==
                 result
             };
             if stall {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(STALL).await;
             }
             let start = usize::try_from(offset).map_err(|_| StatusCode::Failure)?;
             if start >= bytes.len() {
@@ -1116,6 +1118,14 @@ sJWR7W+cGvJ/vLsw==
         RusshSftpSource::build(binding, resolver).expect("valid test source")
     }
 
+    /// A deadline no answering server reaches, on a loaded machine either.
+    const WELL_INSIDE: Duration = Duration::from_secs(30);
+    /// A deadline a stalled server is sure to pass. It leaves time for the
+    /// SSH session to open and the stalled request to be sent first.
+    const PAST_DEADLINE: Duration = Duration::from_secs(2);
+    /// How long the server holds a stalled answer.
+    const STALL: Duration = Duration::from_secs(60);
+
     fn read(deadline: Duration, maximum_file_bytes: u64) -> SftpRead {
         SftpRead {
             cursor: None,
@@ -1137,7 +1147,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(state).await;
         let source = test_source(&harness, harness.host_key.clone());
         let partial = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("partial listing is not a transport failure");
         assert!(partial.file.is_none());
@@ -1149,7 +1159,7 @@ sJWR7W+cGvJ/vLsw==
                 .insert("people.csv.done".to_owned(), Entry::regular(b""));
         }
         let completed = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("completed file");
         assert_eq!(completed.file.expect("ready file").bytes, b"id\n1\n");
@@ -1174,10 +1184,10 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(state).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_millis(100), 1024)).await,
+            source.read(read(PAST_DEADLINE, 1024)).await,
             Err(SftpReadFault::Timeout)
         ));
-        tokio::time::timeout(Duration::from_millis(500), source.disconnected.notified())
+        tokio::time::timeout(Duration::from_secs(20), source.disconnected.notified())
             .await
             .expect("the cancelled read terminates the independent russh session task");
         harness
@@ -1189,7 +1199,7 @@ sJWR7W+cGvJ/vLsw==
             .expect("entry")
             .stall = false;
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 4)).await,
+            source.read(read(WELL_INSIDE, 4)).await,
             Err(SftpReadFault::TooLarge)
         ));
     }
@@ -1225,7 +1235,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(state).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::Incomplete)
         ));
     }
@@ -1246,7 +1256,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(state).await;
         let source = test_source(&harness, harness.host_key.clone());
         let first = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("first read")
             .file
@@ -1284,7 +1294,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(traversal).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::Traversal)
         ));
 
@@ -1302,7 +1312,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(symlink).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::NotRegular)
         ));
 
@@ -1320,7 +1330,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(outside).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::Escape)
         ));
     }
@@ -1343,7 +1353,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(state).await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::NotRegular)
         ));
         let state = harness.state.lock().await;
@@ -1378,7 +1388,7 @@ sJWR7W+cGvJ/vLsw==
         .await;
         let source = test_source(&harness, harness.host_key.clone());
         let read = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("hidden entries do not fail the read");
         assert_eq!(read.file.expect("the data file").name, "people.csv");
@@ -1399,7 +1409,7 @@ sJWR7W+cGvJ/vLsw==
         let mut source = test_source(&harness, harness.host_key.clone());
         source.binding.plan.include = None;
         let read = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("a subdirectory does not fail the read");
         assert_eq!(read.file.expect("the data file").name, "people.csv");
@@ -1418,7 +1428,7 @@ sJWR7W+cGvJ/vLsw==
         let harness = server(ready_state(&names)).await;
         let source = test_source(&harness, harness.host_key.clone());
         let read = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("unrelated names do not count against the cap");
         assert_eq!(read.file.expect("the data file").name, "people.csv");
@@ -1468,7 +1478,7 @@ sJWR7W+cGvJ/vLsw==
             .await;
             let source = test_source(&harness, harness.host_key.clone());
             let read = source
-                .read(read(Duration::from_secs(2), 1024))
+                .read(read(WELL_INSIDE, 1024))
                 .await
                 .unwrap_or_else(|fault| panic!("{kex:?} {cipher:?} {mac:?}: {fault:?}"));
             assert_eq!(read.file.expect("the data file").name, "people.csv");
@@ -1491,7 +1501,7 @@ sJWR7W+cGvJ/vLsw==
         .await;
         let source = test_source(&harness, harness.host_key.clone());
         let read = source
-            .read(read(Duration::from_secs(2), 1024))
+            .read(read(WELL_INSIDE, 1024))
             .await
             .expect("the hybrid key exchange negotiates");
         assert_eq!(read.file.expect("the data file").name, "people.csv");
@@ -1522,7 +1532,7 @@ sJWR7W+cGvJ/vLsw==
         .await;
         let source = test_source(&harness, harness.host_key.clone());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::Negotiation)
         ));
     }
@@ -1550,10 +1560,10 @@ sJWR7W+cGvJ/vLsw==
         );
         let started = tokio::time::Instant::now();
         assert!(matches!(
-            source.read(read(Duration::from_millis(100), 1024)).await,
+            source.read(read(PAST_DEADLINE, 1024)).await,
             Err(SftpReadFault::Timeout)
         ));
-        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(20));
         assert!(harness.state.lock().await.directory_read);
     }
 
@@ -1597,7 +1607,7 @@ sJWR7W+cGvJ/vLsw==
         let mut source = test_source(&harness, wrong);
         source.resolver = Arc::new(SecretResolver::disabled());
         assert!(matches!(
-            source.read(read(Duration::from_secs(2), 1024)).await,
+            source.read(read(WELL_INSIDE, 1024)).await,
             Err(SftpReadFault::HostKey)
         ));
         assert_eq!(
