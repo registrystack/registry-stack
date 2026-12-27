@@ -3,12 +3,122 @@
 //! the selected producers. BReg independently checks the live result and
 //! reconstructs the binding from the locked row before it can commit.
 use super::*;
+use crate::human::Body;
+use registry_flow_core::{export::Cardinality, Settlement};
 use registry_review_protocol::{
-    PolicyBinding, ReviewAcceptance, ReviewContext, ReviewCreateRequest, ReviewResultStatus,
-    TimedReviewResult,
+    PolicyBinding, ReviewAcceptance, ReviewContext, ReviewGroupSnapshot, ReviewGroupWork,
+    ReviewResultStatus, TimedReviewResult,
 };
 
+/// Derived only from the selected decision export. Never a second authored
+/// mapping or a request to discover answers by policy.
+pub(super) struct Group {
+    answers: BTreeSet<String>,
+    each: BTreeMap<String, Relationship>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Relationship {
+    relationship: LocalId,
+    maximum_items: u32,
+}
+
+impl Group {
+    fn verify(&self, body: &Body, result: &TimedReviewResult, display: &Value) -> Result<()> {
+        let Body::Work(work) = body else {
+            return Err(Error::Invalid);
+        };
+        let ReviewContext::Submitted { snapshot } = &work.request.context else {
+            return Err(Error::Invalid);
+        };
+        // The protocol checks canonical member order, unique proofs, positive
+        // revisions and singleton cardinality. BReg checks live membership.
+        let group = ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
+        let ReviewGroupWork::Decision { answers } = group.work else {
+            return Err(Error::Invalid);
+        };
+        require(
+            group.decision_policy == result.policy
+                && &group.display == display
+                && answers.keys().eq(&self.answers),
+        )?;
+        for (role, bound) in answers {
+            match (self.each.get(&role), bound.relationship) {
+                (None, None) => {}
+                (Some(path), Some(name)) => require(
+                    path.relationship.as_str() == name
+                        && bound.entries.len() <= path.maximum_items as usize,
+                )?,
+                _ => return Err(Error::Invalid),
+            }
+            for entry in bound.entries {
+                let proof = entry.proof;
+                require(
+                    proof.work_id != work.work_id
+                        && proof.request_id != result.request_id
+                        && proof.result_id != result.result_id
+                        && proof.submission_digest != result.submission_digest,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Approval {
+    pub(super) fn group(&self, decision: &Operation, action: &Operation) -> Result<Option<Group>> {
+        require(
+            decision.activity == Activity::RequestDecision
+                && decision.settings.get("policy").map(String::as_str)
+                    == Some(self.policy.id.as_str())
+                && decision.settings.get("version").map(String::as_str)
+                    == Some(self.policy.version.as_str()),
+        )?;
+        let Some(native) = &decision.native else {
+            return Ok(None);
+        };
+        let Some(roles) = &native.answer_roles else {
+            return Ok(None);
+        };
+        require(
+            native.revision == self.policy.digest
+                && decision.recovery.settlement == Some(Settlement::ByKey)
+                && action.recovery.settlement == Some(Settlement::ByKey)
+                && self.answers.is_empty()
+                && action.requires.iter().all(|proof| {
+                    [&self.subject, &self.receipt].iter().any(|key| {
+                        action
+                            .origins
+                            .get(key.as_str())
+                            .is_some_and(|origin| origin.group == proof.group)
+                    })
+                }),
+        )?;
+        let mut each = BTreeMap::new();
+        for (name, role) in roles {
+            match (role.cardinality, &role.relationship, &role.maximum_items) {
+                (Cardinality::One, None, None) => {}
+                (Cardinality::Each, Some(path), Some(limit)) => {
+                    each.insert(
+                        name.clone(),
+                        Relationship {
+                            relationship: path.clone(),
+                            maximum_items: limit.get(),
+                        },
+                    );
+                }
+                _ => return Err(Error::Incompatible),
+            }
+        }
+        // BReg selects the grouped work contract only for a nonempty answerGroups.
+        require(!each.is_empty())?;
+        Ok(Some(Group {
+            answers: roles.keys().cloned().collect(),
+            each,
+        }))
+    }
+
     fn policy(&self) -> Result<PolicyBinding> {
         let pin = PolicyBinding {
             id: self.policy.id.to_string(),
@@ -70,7 +180,7 @@ impl Approval {
         )
     }
 
-    pub(super) fn descriptor(&self) -> Result<ContentDigest> {
+    pub(super) fn descriptor(&self, group: Option<&Group>) -> Result<ContentDigest> {
         let mut descriptor = json!({
             "version":1,"authority":self.authority,"policy":self.policy()?,
             "target":self.target,"request":self.request,"result":self.result,"submission":self.submission,
@@ -79,6 +189,10 @@ impl Approval {
             "contextInputs":self.context_inputs.iter().collect::<BTreeSet<_>>(),
             "answers":self.answers.keys().collect::<BTreeSet<_>>()
         });
+        if let Some(group) = group {
+            descriptor["answers"] = json!(group.answers);
+            descriptor["answerGroups"] = json!(group.each);
+        }
         if !self.context_files.is_empty() {
             descriptor["contextFiles"] = json!(self.context_files.iter().collect::<BTreeSet<_>>());
         }
@@ -196,14 +310,14 @@ impl Approval {
         Ok(display)
     }
 
-    fn review(
+    fn review<'a>(
         &self,
         host: &Register,
-        request: &Invocation,
+        request: &'a Invocation,
         key: &str,
         filing: &Submission,
         status: ReviewResultStatus,
-    ) -> Result<(ReviewCreateRequest, TimedReviewResult, Value)> {
+    ) -> Result<(Body, TimedReviewResult, &'a Value)> {
         let proof = host.proofs.get(key).ok_or(Error::Invalid)?;
         let prior = proof.selected(&request.protected)?;
         let accepted: Acceptance = serde_json::from_value(prior["acceptance"].clone())?;
@@ -223,10 +337,10 @@ impl Approval {
             .map_err(crate::invalid_review)?;
         let producer = self.producer.as_str();
         let namespace = host.config.source.as_str();
-        let envelope = crate::human::Body::prior(prior)?;
+        let envelope = Body::prior(prior)?;
         envelope.check_time(&receipt)?;
         let digest = envelope.submission_digest(producer, namespace)?;
-        let body = envelope.request().clone();
+        let body = envelope.request();
         if let Some(binding) = receipt.timed_binding() {
             result
                 .check_for_with_approval_form(&binding, form.as_ref())
@@ -265,7 +379,7 @@ impl Approval {
                     && prior["output"][&proof.field] == json!(result.result_id),
             )?;
         }
-        Ok((body, result, raw.clone()))
+        Ok((envelope, result, raw))
     }
 
     pub(super) fn attach(
@@ -317,7 +431,7 @@ impl Approval {
         self.bind_form(result.result.as_ref(), inputs)?;
         let mut display = self.display(facts, inputs)?;
         if !self.answers.is_empty() {
-            let ReviewContext::Submitted { snapshot } = &body.context else {
+            let ReviewContext::Submitted { snapshot } = &body.request().context else {
                 return Err(Error::Invalid);
             };
             self.bind_display_files(snapshot, &mut display, inputs)?;
@@ -343,11 +457,15 @@ impl Approval {
             }
             display = json!({"display":display,"answers":answers});
         }
-        require(body.context == ReviewContext::Submitted { snapshot: display })?;
+        if let Some(group) = &host.group {
+            group.verify(&body, &result, &display)?;
+        } else {
+            require(body.request().context == ReviewContext::Submitted { snapshot: display })?;
+        }
         for (key, value) in [
             (&self.request, json!(result.request_id)),
             (&self.result, json!(result.result_id)),
-            (&self.submission, json!(serde_json::to_string(&envelope)?)),
+            (&self.submission, json!(serde_json::to_string(envelope)?)),
         ] {
             require(inputs.insert(key.to_string(), value).is_none())?;
         }

@@ -100,6 +100,7 @@ struct Register {
     binding: Binding,
     profile: String,
     client: BaseRegistryClient,
+    group: Option<approval::Group>,
     proofs: BTreeMap<String, Proof>,
     readers: BTreeMap<String, Reader>,
 }
@@ -200,6 +201,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     };
     let mut proofs = BTreeMap::new();
     let mut readers = BTreeMap::new();
+    let mut group = None;
     if let Some(action) = &config.action {
         for (api, target) in &action.targets {
             let key = action.inputs[api].as_str();
@@ -242,13 +244,11 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
             proofs.insert(approval.subject.to_string(), subject);
             let receipt = approval.receipt.as_str();
             let proof = source(&ctx, receipt, Activity::RequestDecision)?;
-            let review = &ctx.process.steps[&proof.step];
-            require(
-                review.settings.get("policy").map(String::as_str)
-                    == Some(approval.policy.id.as_str())
-                    && review.settings.get("version").map(String::as_str)
-                        == Some(approval.policy.version.as_str()),
-            )?;
+            let review = ctx
+                .plan
+                .operation(&ctx.process.steps[&proof.step])
+                .ok_or(Error::Incompatible)?;
+            group = approval.group(review, op)?;
             proofs.insert(receipt.to_owned(), proof);
             for role in approval.answers.values() {
                 let mut matching = op
@@ -291,6 +291,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         binding: ctx.binding.clone(),
         profile: ctx.profile,
         client: build(ctx.endpoint, ctx.token)?,
+        group,
         proofs,
         readers,
     }))

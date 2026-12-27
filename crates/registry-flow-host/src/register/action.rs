@@ -176,7 +176,7 @@ impl Action {
         let approval = self
             .approval
             .as_ref()
-            .map(Approval::descriptor)
+            .map(|approval| approval.descriptor(host.group.as_ref()))
             .transpose()?;
         let description = metadata
             .action_metadata()
