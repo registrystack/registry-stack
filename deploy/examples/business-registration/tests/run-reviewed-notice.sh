@@ -20,7 +20,8 @@
 # After the journey the runner stops, backs up, destroys and restores the
 # instance. With the compact image it then also backs up without a stop and runs
 # the restore drill. REFERENCE_RECOVERY=stopped or REFERENCE_RECOVERY=online
-# runs only the first or the second of the two, so that CI can run both at once.
+# runs only the first or the second of the two. online-held and online-released
+# run one part of that drill each, so that CI can run all three at once.
 set -euo pipefail
 
 refuse() {
@@ -46,8 +47,8 @@ fi
 recovery=both
 if [[ ${REFERENCE_RECOVERY+x} ]]; then
   recovery=$REFERENCE_RECOVERY
-  [[ ( "$recovery" == stopped || "$recovery" == online ) && -n ${REFERENCE_COMPACT_IMAGE:-} && "$(uname -s)" == Linux ]] ||
-    refuse 'Set REFERENCE_RECOVERY to stopped or online, only with a verified local compact image on Linux.'
+  [[ "$recovery" =~ ^(stopped|online|online-held|online-released)$ && -n ${REFERENCE_COMPACT_IMAGE:-} && "$(uname -s)" == Linux ]] ||
+    refuse 'Set REFERENCE_RECOVERY to stopped, online, online-held or online-released, only with a verified local compact image on Linux.'
 fi
 if [[ ${1:-} == --candidate ]]; then
   [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} && ! ${REFERENCE_COMPACT_IMAGE+x} ]] ||
@@ -204,10 +205,12 @@ own() {
 }
 
 proof="$scratch/journey-receipt.json"
+pulls=
 cleanup() {
   local status=$? containers volumes networks name
   trap - EXIT
   phase 'tear down Compose project'
+  if [[ -n "$pulls" ]]; then wait "$pulls" || true; fi
   if ((status != 0)); then
     if [[ -s "$scratch/compose.log" ]]; then tail -c 2000 "$scratch/compose.log" >&2; fi
     "${compose[@]}" logs --no-color --timestamps --tail 200 >"$scratch/failure-services.log" 2>&1 ||
@@ -247,6 +250,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'Reviewed-notice project %s, scratch directory %s\n' "$project" "$scratch" >&2
 started=$SECONDS
+
+if ! "$candidate"; then
+  # The support images arrive side by side while the inputs are made. A command
+  # that needs one earlier pulls it itself, so a refused pull changes nothing.
+  "${compose[@]}" --profile setup config --images 2>/dev/null | grep '@sha256:[a-f0-9]\{64\}$' | sort -u |
+    xargs -P 4 -n 1 docker pull --quiet >"$scratch/pull.log" 2>&1 &
+  pulls=$!
+fi
 
 if "$candidate"; then
   yaml_root="$scratch/yaml"
@@ -514,7 +525,7 @@ phase 'check logs and audit files carry no token'
 "${compose[@]}" logs --no-color --no-log-prefix >"$scratch/services.log" 2>&1
 node "$recipe/tests/token-scan.mjs" "$scratch/services.log" "$REFERENCE_CONFIG" breg casework coordinator messaging session
 
-if [[ "$recovery" != online ]]; then
+if [[ "$recovery" != online* ]]; then
   phase 'back up, destroy and restore the instance'
   if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_ISSUER_PORT" \
     "${compose[@]}" >"$scratch/backup-restore.log" 2>&1; then
@@ -526,6 +537,8 @@ check_runtime_images
 
 if [[ "$recovery" != stopped && ${REFERENCE_COMPACT_IMAGE+x} && "$(uname -s)" == Linux ]]; then
   phase 'back up without a stop and run the restore drill'
+  unset ONLINE_DRILL_PART
+  if [[ "$recovery" == online-* ]]; then export ONLINE_DRILL_PART=${recovery#online-}; fi
   if ! bash "$recipe/tests/online-backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_APP_PORT" \
     "$REFERENCE_ISSUER_PORT" "${compose[@]}" >"$scratch/online-backup-restore.log" 2>&1; then
     tail -c 4000 "$scratch/online-backup-restore.log" >&2
