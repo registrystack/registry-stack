@@ -1,0 +1,863 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Pure decisions for an admitted v2 run. Only the host verifies owner
+//! observations and commits a decision. A scope contains no credentials.
+use crate::{
+    composition::instant,
+    execute::{invalid, project},
+    fields::validate,
+    problem, Bounds, Call, Checked, FlowExample, Index, Kind, Plan, Process, Progress, Step, Wait,
+};
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::sha256_uri;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const QUANTUM: usize = 32;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Frame {
+    Call {
+        site: String,
+        target: String,
+        digest: String,
+    },
+    Branch {
+        site: String,
+        edge: String,
+    },
+    Pass {
+        site: String,
+        pass: u32,
+    },
+    Item {
+        site: String,
+        key: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Occurrence {
+    pub run: String,
+    pub scope: Vec<Frame>,
+    pub step: String,
+}
+
+fn digest(value: Value) -> Checked<String> {
+    canonicalize_json(&value)
+        .map(|v| sha256_uri(&v))
+        .map_err(|_| invalid("occurrence"))
+}
+fn segment(text: &str) -> String {
+    use std::fmt::Write;
+    let mut result = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            result.push(char::from(b))
+        } else {
+            write!(result, "%{b:02X}").unwrap()
+        }
+    }
+    result
+}
+impl Occurrence {
+    pub fn key(&self) -> Checked<String> {
+        digest(json!(["flow.occurrence/2", self]))
+    }
+    pub fn effect(
+        &self,
+        institution: &str,
+        project: &str,
+        operation: &str,
+        destination: &str,
+        slot: &str,
+    ) -> Checked<String> {
+        digest(json!([
+            "flow.effect/2",
+            institution,
+            project,
+            self,
+            operation,
+            destination,
+            slot
+        ]))
+    }
+    /// Only for invented data in an offline example. Never use as an ID.
+    pub fn example_path(&self) -> String {
+        let mut path = Vec::new();
+        let mut decorated = None;
+        for frame in &self.scope {
+            match frame {
+                Frame::Branch { edge, .. } => path.push(segment(edge)),
+                Frame::Item { site, key } => {
+                    path.push(format!("{}[{}]", segment(site), segment(key)));
+                    decorated = Some(site);
+                }
+                Frame::Pass { site, pass } => {
+                    path.push(format!("{}[{pass}]", segment(site)));
+                    decorated = Some(site);
+                }
+                Frame::Call { site, .. } => {
+                    if decorated.take() != Some(site) {
+                        path.push(segment(site))
+                    }
+                }
+            }
+        }
+        path.push(segment(&self.step));
+        path.join("/")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Intent {
+    pub occurrence: Occurrence,
+    pub process: String,
+    /// Local checked call. A display path is never submitted to an owner.
+    pub call: Call,
+    pub producers: BTreeSet<String>,
+    pub roles: Index<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Completion {
+    pub occurrence: Occurrence,
+    pub source: String,
+    pub edge: Option<String>,
+    pub output: Value,
+    pub receipt: Option<String>,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Scope {
+    path: Vec<Frame>,
+    process: String,
+    at: String,
+    values: Index<Value>,
+    origins: Index<BTreeSet<String>>,
+    private: Index<Index<Vec<String>>>,
+    control: BTreeSet<String>,
+    waiting: Option<Waiting>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+enum Waiting {
+    Child,
+    Due(i64),
+    Owner(String),
+}
+
+impl Scope {
+    fn new(p: &Process, path: Vec<Frame>, input: &Value) -> Checked<Self> {
+        validate(&p.input, input, &p.start)?;
+        let mut values = Index::new();
+        let prefix = if p.steps[&p.start].kind == Kind::Callable {
+            "start"
+        } else {
+            &p.start
+        };
+        for (k, v) in input.as_object().ok_or_else(|| invalid(&p.id))? {
+            values.insert(format!("{prefix}.{k}"), v.clone());
+        }
+        Ok(Self {
+            path,
+            process: p.id.clone(),
+            at: p.start.clone(),
+            values,
+            origins: Index::new(),
+            private: Index::new(),
+            control: BTreeSet::new(),
+            waiting: None,
+        })
+    }
+    fn occurrence(&self, run: &str) -> Occurrence {
+        Occurrence {
+            run: run.into(),
+            scope: self.path.clone(),
+            step: self.at.clone(),
+        }
+    }
+    fn causes(&self, step: &Step) -> BTreeSet<String> {
+        let mut producers = self.control.clone();
+        for src in step.sources() {
+            if let Some(keys) = self.origins.get(src) {
+                producers.extend(keys.iter().cloned())
+            }
+        }
+        producers
+    }
+    fn assign(&mut self, values: &Value, producers: &BTreeSet<String>) {
+        if let Some(object) = values.as_object() {
+            for (field, v) in object {
+                let key = format!("{}.{field}", self.at);
+                self.origins.insert(key.clone(), producers.clone());
+                self.values.insert(key, v.clone());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Execution {
+    pub version: u8,
+    pub run: String,
+    pub root: String,
+    pub admitted: i64,
+    pub deadline: i64,
+    pub logical_time: i64,
+    pub stopping: bool,
+    pub holds: Index<BTreeSet<String>>,
+    pub pending: Index<Intent>,
+    pub completed: Index<Completion>,
+    pub progress: Progress,
+    scopes: Vec<Scope>,
+    cursor: usize,
+    steps: u64,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stimulus {
+    Wake,
+    Stop,
+    Hold {
+        key: String,
+        reason: String,
+    },
+    Verified {
+        key: String,
+        output: Value,
+        receipt: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub state: Execution,
+    pub intents: Vec<Intent>,
+    pub more: bool,
+    pub due: Option<i64>,
+    pub trace: Vec<String>,
+}
+
+impl Plan {
+    /// Start an already admitted run or a synthetic test. Does not authorize.
+    pub fn begin(&self, run: &str, process: &str, input: &Value, now: i64) -> Checked<Execution> {
+        let c = self.composition.as_ref().ok_or_else(|| invalid(process))?;
+        let p = self
+            .processes
+            .get(process)
+            .ok_or_else(|| invalid(process))?;
+        let seconds = c
+            .deadlines_days
+            .get(process)
+            .map_or(Bounds::LIMITS.duration_seconds, |d| u64::from(*d) * 86400);
+        let deadline = now
+            .checked_add(i64::try_from(seconds * 1000).map_err(|_| invalid(process))?)
+            .ok_or_else(|| invalid(process))?;
+        Ok(Execution {
+            version: 2,
+            run: run.into(),
+            root: process.into(),
+            admitted: now,
+            logical_time: now,
+            deadline,
+            stopping: false,
+            holds: Index::new(),
+            pending: Index::new(),
+            completed: Index::new(),
+            progress: Progress {
+                output: json!({}),
+                ..Progress::default()
+            },
+            scopes: vec![Scope::new(p, Vec::new(), input)?],
+            cursor: 0,
+            steps: 0,
+        })
+    }
+
+    /// One deterministic quantum. The caller must fence and commit the
+    /// returned replacement and intents together before attempting any send.
+    pub fn decide(&self, base: &Execution, now: i64, event: Stimulus) -> Checked<Change> {
+        let c = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| invalid(&base.root))?;
+        let bounds = c
+            .bounds
+            .get(&base.root)
+            .ok_or_else(|| invalid(&base.root))?;
+        if base.version != 2 || now < base.logical_time {
+            return Err(invalid(&base.root));
+        }
+        let mut state = base.clone();
+        let mut intents = Vec::new();
+        let mut trace = Vec::new();
+        if state.progress.end.is_none() {
+            state.logical_time = now;
+            if now >= state.deadline || matches!(event, Stimulus::Stop) {
+                state.stopping = true;
+            }
+        }
+        match event {
+            Stimulus::Wake | Stimulus::Stop => {}
+            Stimulus::Hold { key, reason } => {
+                if !state.pending.contains_key(&key) {
+                    return Err(invalid("hold"));
+                }
+                state.holds.entry(key).or_default().insert(reason);
+            }
+            Stimulus::Verified {
+                key,
+                output,
+                receipt,
+            } => state.observe(self, &key, output, receipt)?,
+        }
+        for _ in 0..QUANTUM {
+            let Some(i) = state.ready() else { break };
+            let mut scope = state.scopes.remove(i);
+            let keep = state.step(self, &mut scope, &mut intents, &mut trace)?;
+            if keep {
+                state.scopes.insert(i, scope)
+            }
+            state.cursor = (i + usize::from(keep)) % state.scopes.len().max(1);
+            if state.steps > bounds.steps || state.progress.calls.len() as u64 > bounds.requests {
+                return Err(invalid(&state.root));
+            }
+        }
+        let more = state.ready().is_some();
+        let due = if state.stopping || state.progress.end.is_some() {
+            None
+        } else {
+            state
+                .scopes
+                .iter()
+                .filter_map(|s| match s.waiting {
+                    Some(Waiting::Due(t)) if state.holds.is_empty() => Some(t),
+                    _ => None,
+                })
+                .chain([state.deadline])
+                .min()
+        };
+        Ok(Change {
+            state,
+            intents,
+            more,
+            due,
+            trace,
+        })
+    }
+}
+
+impl Execution {
+    fn ready(&self) -> Option<usize> {
+        if self.stopping || !self.holds.is_empty() || self.progress.end.is_some() {
+            return None;
+        }
+        (0..self.scopes.len())
+            .map(|i| (self.cursor + i) % self.scopes.len())
+            .find(|i| match self.scopes[*i].waiting {
+                None => true,
+                Some(Waiting::Due(t)) => self.logical_time >= t,
+                Some(Waiting::Child | Waiting::Owner(_)) => false,
+            })
+    }
+
+    fn complete(
+        &mut self,
+        p: &Process,
+        scope: &mut Scope,
+        edge: Option<String>,
+        output: Value,
+        receipt: Option<String>,
+    ) -> Checked<()> {
+        let occurrence = scope.occurrence(&self.run);
+        let key = occurrence.key()?;
+        if self.completed.contains_key(&key) {
+            return Err(invalid(&scope.at));
+        }
+        if let Some(name) = &edge {
+            scope.at = p
+                .routes
+                .get(name)
+                .ok_or_else(|| invalid(name))?
+                .target
+                .clone();
+        }
+        self.completed.insert(
+            key,
+            Completion {
+                occurrence,
+                source: p.definition.file.clone(),
+                edge,
+                output,
+                receipt,
+                at: self.logical_time,
+            },
+        );
+        scope.waiting = None;
+        Ok(())
+    }
+
+    fn observe(&mut self, plan: &Plan, key: &str, output: Value, receipt: String) -> Checked<()> {
+        if let Some(prior) = self.completed.get(key) {
+            if prior.receipt.as_ref() != Some(&receipt) || prior.output != output {
+                self.holds
+                    .entry(key.into())
+                    .or_default()
+                    .insert("evidence-conflict".into());
+            }
+            return Ok(());
+        }
+        let Some(intent) = self.pending.remove(key) else {
+            return Err(invalid("observation"));
+        };
+        let i = self
+            .scopes
+            .iter()
+            .position(|s| matches!(&s.waiting,Some(Waiting::Owner(k)) if k==key))
+            .ok_or_else(|| invalid("observation"))?;
+        let mut scope = self.scopes.remove(i);
+        let p = &plan.processes[&scope.process];
+        let step = &p.steps[&scope.at];
+        let op = plan.operation(step).ok_or_else(|| invalid(&step.id))?;
+        let expired = output == json!({"status":"expired"});
+        let edge = if expired {
+            if !p.timers.contains_key(&step.id) {
+                return Err(invalid(&step.id));
+            }
+            None
+        } else {
+            validate(&op.outputs, &output, &step.id)?;
+            for (returned, sent) in &op.correlates {
+                if output
+                    .get(returned)
+                    .is_some_and(|v| Some(v) != intent.call.values.get(sent))
+                {
+                    return Err(invalid(&step.id));
+                }
+            }
+            let mut causes = intent.producers;
+            causes.insert(key.into());
+            scope.assign(&output, &causes);
+            scope.private.insert(
+                step.id.clone(),
+                Index::from([(String::new(), vec![key.into()])]),
+            );
+            step.outgoing.first().cloned()
+        };
+        self.complete(p, &mut scope, edge, output, Some(receipt))?;
+        if expired {
+            scope.at = p.timers[&step.id].id.clone();
+        }
+        if let Some(reasons) = self.holds.get_mut(key) {
+            reasons.retain(|reason| {
+                !matches!(reason.as_str(), "unknown" | "pending" | "attempt-budget")
+            });
+            if reasons.is_empty() {
+                self.holds.remove(key);
+            }
+        }
+        self.scopes.insert(i, scope);
+        Ok(())
+    }
+
+    fn returned(
+        &mut self,
+        plan: &Plan,
+        p: &Process,
+        scope: &mut Scope,
+        step: &Step,
+    ) -> Checked<()> {
+        let error = || invalid(&step.id);
+        let mut private = Index::new();
+        let mut origins = Index::new();
+        let mut output = if let Some(c) = plan.callable(&p.id) {
+            let mut mapped = json!({});
+            let contract = c
+                .returns
+                .iter()
+                .find(|(k, _)| k.as_str() == step.id)
+                .map(|(_, r)| r)
+                .ok_or_else(error)?;
+            for (name, field) in &contract.fields {
+                mapped[name] = scope.values.get(&field.from).ok_or_else(error)?.clone();
+                let mut causes = scope.control.clone();
+                causes.extend(
+                    scope
+                        .origins
+                        .get(&field.from)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+                origins.insert(name.clone(), causes);
+            }
+            validate(&step.local_outputs, &mapped, &step.id)?;
+            for (role, source) in &contract.sources {
+                let name = source.source.as_ref().map_or("", |s| s.as_str());
+                let refs = scope
+                    .private
+                    .get(source.step.as_str())
+                    .and_then(|v| v.get(name))
+                    .ok_or_else(error)?;
+                private.insert(role.to_string(), refs.clone());
+            }
+            mapped
+        } else {
+            json!(project(step, &scope.values, None)?)
+        };
+        self.complete(p, scope, None, output.clone(), None)?;
+        if scope.path.is_empty() {
+            self.progress.end = Some(step.id.clone());
+            self.progress.output = output;
+            return Ok(());
+        }
+        let Some((Frame::Call { site, target, .. }, path)) = scope.path.split_last() else {
+            return Err(error());
+        };
+        let index = self
+            .scopes
+            .iter()
+            .position(|s| {
+                s.path == path && s.at == *site && matches!(s.waiting, Some(Waiting::Child))
+            })
+            .ok_or_else(error)?;
+        let mut parent = self.scopes.remove(index);
+        let caller = &plan.processes[&parent.process];
+        let call = &caller.steps[site];
+        if &call.reference != target || target != &p.id {
+            return Err(error());
+        }
+        output["outcome"] = json!(step.id);
+        parent.assign(&output, &scope.control);
+        for (field, causes) in origins {
+            parent.origins.insert(format!("{site}.{field}"), causes);
+        }
+        parent.private.insert(site.clone(), private);
+        self.complete(
+            caller,
+            &mut parent,
+            call.outgoing.first().cloned(),
+            output,
+            None,
+        )?;
+        self.scopes.insert(index, parent);
+        Ok(())
+    }
+
+    fn send(
+        &mut self,
+        plan: &Plan,
+        p: &Process,
+        scope: &mut Scope,
+        step: &Step,
+    ) -> Checked<Intent> {
+        let error = || invalid(&step.id);
+        let occurrence = scope.occurrence(&self.run);
+        let key = occurrence.key()?;
+        let op = plan.operation(step).ok_or_else(error)?;
+        let values = json!(project(step, &scope.values, Some(&op.inputs))?);
+        validate(&op.inputs, &values, &step.id)?;
+        let initiator = step
+            .initiator_source()
+            .map(|k| {
+                scope
+                    .values
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(error)
+            })
+            .transpose()?;
+        let call = Call {
+            step: step.id.clone(),
+            operation: step.reference.clone(),
+            values,
+            policy: step.settings.get("policy").cloned(),
+            initiator,
+            deadline_seconds: p.timers.get(&step.id).map(|t| t.seconds),
+        };
+        let mut producers = scope.causes(step);
+        let mut roles = Index::new();
+        for (role, producer) in step.roles.iter().chain(&step.sources) {
+            let name = step.source_names.get(role).map_or("", String::as_str);
+            let Some(references) = scope.private.get(producer).and_then(|r| r.get(name)) else {
+                if producer == &p.start || producer == "start" {
+                    continue;
+                }
+                return Err(error());
+            };
+            producers.extend(references.iter().cloned());
+            roles.insert(role.clone(), references.clone());
+        }
+        let path = occurrence.example_path();
+        self.progress.disclosures.insert(path.clone(),json!({
+            "operation":step.reference,"recipient":op.recipient,"purpose":op.purpose,
+            "settings":step.settings,"fields":call.values.as_object().unwrap().keys().collect::<Vec<_>>(),
+            "verifiedInitiator":call.initiator.is_some()
+        }));
+        self.progress.calls.push(Call {
+            step: path,
+            ..call.clone()
+        });
+        let intent = Intent {
+            occurrence,
+            process: p.id.clone(),
+            call,
+            producers,
+            roles,
+        };
+        if self.pending.insert(key.clone(), intent.clone()).is_some()
+            || self.completed.contains_key(&key)
+        {
+            return Err(error());
+        }
+        scope.waiting = Some(Waiting::Owner(key));
+        Ok(intent)
+    }
+
+    fn step(
+        &mut self,
+        plan: &Plan,
+        scope: &mut Scope,
+        intents: &mut Vec<Intent>,
+        trace: &mut Vec<String>,
+    ) -> Checked<bool> {
+        let p = plan
+            .processes
+            .get(&scope.process)
+            .ok_or_else(|| invalid(&scope.process))?;
+        let step = p.steps.get(&scope.at).ok_or_else(|| invalid(&scope.at))?;
+        let error = || invalid(&step.id);
+        let path = scope.occurrence(&self.run).example_path();
+        if scope.waiting.is_none() {
+            self.steps = self.steps.checked_add(1).ok_or_else(error)?;
+            self.progress.route.push(path.clone());
+        }
+        let mut edge = step.outgoing.first().cloned();
+        let mut output = json!({});
+        trace.push(format!("{}  {path}  {:?}", self.logical_time, step.kind));
+        match step.kind {
+            Kind::Request | Kind::Event | Kind::Callable | Kind::Timer | Kind::Merge => {}
+            Kind::Call => {
+                let child = &plan.processes[&step.reference];
+                let args = json!(project(step, &scope.values, Some(&child.input))?);
+                let mut frames = scope.path.clone();
+                frames.push(Frame::Call {
+                    site: step.id.clone(),
+                    target: child.id.clone(),
+                    digest: plan.composition.as_ref().unwrap().definitions[&child.id].clone(),
+                });
+                let mut entered = Scope::new(child, frames, &args)?;
+                entered.control = scope.control.clone();
+                for (field, mapping) in &step.inputs {
+                    if let Some(keys) = mapping.source().and_then(|k| scope.origins.get(k)) {
+                        entered
+                            .origins
+                            .insert(format!("start.{field}"), keys.clone());
+                    }
+                }
+                scope.waiting = Some(Waiting::Child);
+                self.scopes.push(entered);
+                return Ok(true);
+            }
+            Kind::End => {
+                self.returned(plan, p, scope, step)?;
+                return Ok(false);
+            }
+            Kind::Wait => {
+                if scope.waiting.is_none() {
+                    let due = match step.wait.as_ref().ok_or_else(error)? {
+                        Wait::Delay(seconds) => self.logical_time.checked_add(
+                            i64::try_from(*seconds)
+                                .ok()
+                                .and_then(|s| s.checked_mul(1000))
+                                .ok_or_else(error)?,
+                        ),
+                        Wait::Instant(t) => instant(t),
+                        Wait::Field(k) => scope
+                            .values
+                            .get(k)
+                            .and_then(Value::as_str)
+                            .and_then(instant),
+                    }
+                    .ok_or_else(error)?;
+                    if due > self.logical_time {
+                        scope.waiting = Some(Waiting::Due(due));
+                        trace.push(format!("Waiting at {path} until {due} ms UTC"));
+                        return Ok(true);
+                    }
+                }
+            }
+            Kind::Service | Kind::User => {
+                let intent = self.send(plan, p, scope, step)?;
+                trace.push(format!(
+                    "{} maps {} and awaits {path}",
+                    step.reference,
+                    step.inputs.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+                intents.push(intent);
+                return Ok(true);
+            }
+            Kind::Split => {
+                edge = step
+                    .outgoing
+                    .iter()
+                    .find(|edge| {
+                        p.routes[*edge].condition.as_ref().is_some_and(|c| {
+                            scope.values.get(&c.field).and_then(Value::as_str)
+                                == Some(c.code.as_str())
+                        })
+                    })
+                    .or(step.default.as_ref())
+                    .cloned();
+                for name in &step.outgoing {
+                    if let Some(condition) = &p.routes[name].condition {
+                        scope.control.extend(
+                            scope
+                                .origins
+                                .get(&condition.field)
+                                .into_iter()
+                                .flatten()
+                                .cloned(),
+                        )
+                    }
+                }
+            }
+            Kind::Local => {
+                output = json!(crate::local::execute(
+                    plan,
+                    step,
+                    &scope.values,
+                    &mut self.progress
+                )?);
+            }
+            Kind::Decide => {
+                let decision = &plan.decisions[&step.reference];
+                let inputs = project(step, &scope.values, None)?;
+                let rule = decision.evaluate(&inputs)?;
+                output[&decision.output] = json!(rule.result);
+                self.progress.rule.insert(path.clone(), rule.id.clone());
+                trace.push(format!("{path} matched rule {}", rule.id));
+            }
+        }
+        if edge.is_none() {
+            return Err(error());
+        }
+        let causes = scope.causes(step);
+        scope.assign(&output, &causes);
+        for (k, v) in output.as_object().into_iter().flatten() {
+            self.progress
+                .values
+                .insert(format!("{path}.{k}"), v.clone());
+        }
+        self.complete(p, scope, edge, output, None)?;
+        Ok(true)
+    }
+}
+
+impl FlowExample {
+    pub(crate) fn ordered(
+        &self,
+        plan: &Plan,
+        timeline: &crate::composition::Timeline,
+        trace: &mut Vec<String>,
+    ) -> Checked<Progress> {
+        trace.push("Synthetic example. No requests are sent.".into());
+        let mut state = plan.begin("example", &self.process, &self.input, timeline.start)?;
+        let mut due;
+        let mut now = timeline.start;
+        let mut stimulus = Stimulus::Wake;
+        let mut events = timeline.events.iter().enumerate();
+        let mut through = None;
+        loop {
+            let change = plan.decide(&state, now, stimulus)?;
+            trace.extend(change.trace);
+            state = change.state;
+            due = change.due;
+            stimulus = Stimulus::Wake;
+            if change.more {
+                continue;
+            }
+            if let Some(target) = through.take() {
+                if let Some(t) = due.filter(|d| *d <= target) {
+                    now = t;
+                    through = Some(target);
+                    continue;
+                }
+                now = target;
+            }
+            let pending = || {
+                state
+                    .scopes
+                    .iter()
+                    .filter(|s| matches!(s.waiting, Some(Waiting::Owner(_) | Waiting::Due(_))))
+                    .map(|s| s.occurrence(&state.run).example_path())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mismatch = |i: usize| {
+                let names = pending();
+                let message = if state.stopping {
+                    "The run reached its deadline.".into()
+                } else if names.is_empty() {
+                    "No more events are expected.".into()
+                } else {
+                    format!("Expected an observation or elapsed wait at {names}.")
+                };
+                problem("example.order",&format!("events.{i}"),&message,
+                    "Use one response for a listed pending task. For a timer advance the clock to its due instant.")
+            };
+            let Some((i, event)) = events.next() else {
+                if state.progress.end.is_none() {
+                    return Err(mismatch(timeline.events.len()));
+                }
+                return Ok(state.progress);
+            };
+            if state.progress.end.is_some() || state.stopping {
+                return Err(mismatch(i));
+            }
+            if let Some(seconds) = event.advance_seconds {
+                let target = now
+                    .checked_add(i64::from(seconds.get()) * 1000)
+                    .ok_or_else(|| mismatch(i))?;
+                now = due.map_or(target, |d| d.min(target));
+                through = Some(target);
+            } else {
+                let step = event.step.as_deref().ok_or_else(|| mismatch(i))?;
+                let mut candidates = state
+                    .pending
+                    .iter()
+                    .filter(|(_, job)| job.occurrence.example_path() == step);
+                let Some((key, _)) = candidates.next() else {
+                    return Err(mismatch(i));
+                };
+                if candidates.next().is_some() {
+                    return Err(mismatch(i));
+                }
+                let response = event.response.clone().ok_or_else(|| mismatch(i))?;
+                for field in self.expect.values.keys() {
+                    if let Some(value) = field
+                        .split_once('.')
+                        .filter(|(s, _)| *s == step)
+                        .and_then(|(_, k)| response.get(k))
+                    {
+                        state.progress.values.insert(field.clone(), value.clone());
+                    }
+                }
+                stimulus = Stimulus::Verified {
+                    key: key.clone(),
+                    output: response,
+                    receipt: format!("example-{i}"),
+                };
+            }
+        }
+    }
+}

@@ -20,6 +20,8 @@ mod inspect;
 pub mod local;
 mod model;
 mod native;
+mod occurrence;
+pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};
 mod package;
 mod review;
 #[cfg(feature = "schema")]

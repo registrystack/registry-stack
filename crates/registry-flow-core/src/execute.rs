@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 /// Protected execution state. Contains mapped business fields. Never record the
 /// whole value in orchestration history, logs or an unfiltered status response.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Progress {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,7 +26,7 @@ pub struct Progress {
     pub clock: Vec<crate::ClockAdvance>,
 }
 
-fn invalid(id: &str) -> Diagnostic {
+pub(crate) fn invalid(id: &str) -> Diagnostic {
     problem(
         "execution.unexpected",
         id,
@@ -34,7 +34,11 @@ fn invalid(id: &str) -> Diagnostic {
         "Use verified observations for this exact step, operation and run.",
     )
 }
-fn project(step: &Step, values: &Index<Value>, inputs: Option<&Fields>) -> Checked<Index<Value>> {
+pub(crate) fn project(
+    step: &Step,
+    values: &Index<Value>,
+    inputs: Option<&Fields>,
+) -> Checked<Index<Value>> {
     let mut mapped = Index::new();
     for (name, source) in &step.inputs {
         let value = match source {
@@ -261,6 +265,9 @@ impl Plan {
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TestReport {
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub trace: Index<Vec<String>>,
     pub examples: Index<Progress>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -476,9 +483,11 @@ impl FlowExample {
             if a.operation != b.operation {
                 continue;
             }
-            let codes = process.steps[at]
-                .inputs
-                .iter()
+            let codes = process
+                .steps
+                .get(at)
+                .into_iter()
+                .flat_map(|s| &s.inputs)
                 .filter(|(_, mapping)| {
                     mapping
                         .source()
@@ -499,7 +508,13 @@ impl Project {
     pub fn test(&self) -> TestReport {
         let mut result = TestReport::default();
         for (file, example) in &self.examples {
-            let findings = match example.simulate(&self.plan) {
+            let simulated = match self.timelines.get(file) {
+                Some(t) => {
+                    example.ordered(&self.plan, t, result.trace.entry(file.clone()).or_default())
+                }
+                None => example.simulate(&self.plan),
+            };
+            let findings = match simulated {
                 Ok(progress) => {
                     let findings = example.compare(&progress, &self.plan);
                     result.examples.insert(file.clone(), progress);
