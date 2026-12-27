@@ -166,3 +166,40 @@ fn local_decisions_do_not_suggest_a_provider_draft() {
     assert!(text.contains("fee_band"));
     assert!(!text.contains("--scaffold fee_band"));
 }
+
+#[test]
+fn the_blank_project_has_one_synthetic_example_and_an_observed_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let init = report(root, &["init", "desk"], 0);
+    assert_eq!(init["starter"]["ends"], json!(["received"]));
+    for action in ["check", "inspect", "test"] {
+        let r = report(root, &[action, "desk"], 0);
+        let simulation = &r["simulation"];
+        assert_eq!(simulation["mode"], "synthetic");
+        assert_eq!(simulation["liveCalls"], 0);
+        assert_eq!(simulation["passed"], 1);
+        assert_eq!(simulation["run"], 1);
+        assert_eq!(simulation["skipped"], 0);
+        assert_eq!(simulation["results"][0]["mode"], "synthetic");
+        assert_eq!(
+            simulation["coverage"]["exercised"],
+            json!([
+                {"process":"request","node":"received","edge":null,"code":null}
+            ])
+        );
+        assert_eq!(simulation["coverage"]["untested"], json!([]));
+    }
+    fs::write(root.join("desk/flow.yaml"), "kind: FlowProject\n").unwrap();
+    let invalid = report(root, &["test", "desk"], 1);
+    assert_eq!(invalid["simulated"], false);
+    assert_eq!(invalid["simulation"]["run"], 0);
+    for k in ["discovered", "skipped", "coverage"] {
+        assert!(invalid["simulation"].get(k).is_some_and(Value::is_null));
+    }
+    assert!(invalid["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["code"] != "flow.test.empty"));
+}
