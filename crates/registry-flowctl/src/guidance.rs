@@ -389,6 +389,122 @@ fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> 
     Ok(())
 }
 
+fn show_draft(out: &mut impl Write, d: &Value) -> io::Result<()> {
+    let get = |key: &str| d[key].as_str().unwrap_or_default();
+    let state = if d["complete"] == true {
+        "Checked draft"
+    } else {
+        "Partial draft"
+    };
+    writeln!(
+        out,
+        "{state} · {} · {} · {}",
+        get("reference"),
+        get("kind"),
+        d["settings"]
+    )?;
+    for (field, label) in [("previous", "Existing"), ("impact", "Proposed")] {
+        if let Some(effect) = d.get(field) {
+            writeln!(
+                out,
+                "  {label} · {} · {} · effects {} · fields {}",
+                effect["recipient"].as_str().unwrap_or_default(),
+                effect["purpose"].as_str().unwrap_or_default(),
+                names(&effect["effects"]),
+                names(&effect["disclosures"])
+            )?;
+        }
+    }
+    for (key, label) in [
+        ("roles", "Private evidence roles"),
+        ("machineRoles", "Machine roles"),
+    ] {
+        if d.get(key).is_some() {
+            writeln!(out, "  {label} · {}", names(&d[key]))?;
+        }
+    }
+    for (group, label) in [
+        ("inputs", "Required input"),
+        ("inputs", "Optional input"),
+        ("outputs", "Output"),
+    ] {
+        for field in d[group].as_array().into_iter().flatten() {
+            if group == "inputs" && (field["optional"] == true) != (label == "Optional input") {
+                continue;
+            }
+            write!(
+                out,
+                "  {label} · {} · {}",
+                field["name"].as_str().unwrap_or_default(),
+                field["type"].as_str().unwrap_or_default()
+            )?;
+            if let Some(source) = field["from"].as_str() {
+                write!(out, " ← {source}")?;
+            }
+            for (key, prefix) in [
+                ("on", "only on"),
+                ("choices", "checked choices"),
+                ("potential", "potential, unchecked"),
+            ] {
+                if field.get(key).is_some() {
+                    write!(out, " · {prefix} {}", names(&field[key]))?;
+                }
+            }
+            writeln!(out)?;
+        }
+    }
+    for route in d["routes"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "  {} · {}{} → {}",
+            route["code"].as_str().unwrap_or_default(),
+            route["sequenceFlow"].as_str().unwrap_or("choose edge"),
+            if route["default"] == true {
+                " (default)"
+            } else {
+                ""
+            },
+            route["target"].as_str().unwrap_or("choose destination")
+        )?;
+    }
+    for key in ["fragments", "companionEdits"] {
+        for part in d[key].as_array().into_iter().flatten() {
+            writeln!(
+                out,
+                "  {} · {}
+{}",
+                part["file"].as_str().unwrap_or_default(),
+                part["insertionPoint"].as_str().unwrap_or_default(),
+                part["text"].as_str().unwrap_or_default()
+            )?;
+        }
+    }
+    if let Some(reason) = d.get("blocker") {
+        writeln!(
+            out,
+            "  {} · {} {}",
+            reason["code"].as_str().unwrap_or_default(),
+            reason["message"].as_str().unwrap_or_default(),
+            reason["suggestedAction"].as_str().unwrap_or_default()
+        )?;
+    }
+    for question in d["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        writeln!(out, "  {question}")?;
+    }
+    if let Some(diff) = d["diff"].as_str() {
+        writeln!(
+            out,
+            "Review this edit against the inspected files. Regenerate it after any change.\n{diff}"
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
     if let Some(comparison) = body.get("target") {
         if let Some(status) = body["projectStatus"].as_str() {
@@ -489,6 +605,9 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
                     )?;
                 }
             }
+        }
+        for draft in guide["drafts"].as_array().into_iter().flatten() {
+            show_draft(out, draft)?;
         }
         for (process, points) in guide["processes"].as_object().into_iter().flatten() {
             for (node, edges) in points.as_object().into_iter().flatten() {

@@ -71,6 +71,12 @@
         "complete": {
           "type": "boolean"
         },
+        "drafts": {
+          "items": {
+            "$ref": "#/$defs/Draft"
+          },
+          "type": "array"
+        },
         "partial": {
           "type": "boolean"
         },
@@ -565,6 +571,37 @@
       ],
       "type": "object"
     },
+    "Deadline": {
+      "additionalProperties": false,
+      "properties": {
+        "deadlineSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "expiryTarget": {
+          "type": "string"
+        },
+        "permittedDeadlineSeconds": {
+          "items": {
+            "format": "uint32",
+            "maximum": 31536000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "required",
+        "permittedDeadlineSeconds"
+      ],
+      "type": "object"
+    },
     "Decision": {
       "additionalProperties": false,
       "properties": {
@@ -707,6 +744,119 @@
         "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
       },
       "type": "string"
+    },
+    "Draft": {
+      "additionalProperties": false,
+      "properties": {
+        "asService": {
+          "$ref": "#/$defs/Service"
+        },
+        "blocker": {
+          "$ref": "#/$defs/Diagnostic"
+        },
+        "companionEdits": {
+          "items": {
+            "$ref": "#/$defs/Fragment"
+          },
+          "type": "array"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "element": {
+          "type": "string"
+        },
+        "fragments": {
+          "items": {
+            "$ref": "#/$defs/Fragment"
+          },
+          "type": "array"
+        },
+        "gateway": {
+          "type": "string"
+        },
+        "impact": {
+          "$ref": "#/$defs/Impact"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/Port"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "machineRoles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/Port"
+          },
+          "type": "array"
+        },
+        "previous": {
+          "$ref": "#/$defs/Impact"
+        },
+        "questions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/Outcome"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "timer": {
+          "$ref": "#/$defs/Deadline"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "reference",
+        "settings",
+        "fragments",
+        "companionEdits",
+        "questions",
+        "inputs",
+        "outputs",
+        "roles",
+        "machineRoles",
+        "routes",
+        "complete"
+      ],
+      "type": "object"
     },
     "ExampleResult": {
       "additionalProperties": false,
@@ -1107,6 +1257,26 @@
       ],
       "type": "object"
     },
+    "Fragment": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "insertionPoint": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "insertionPoint",
+        "text"
+      ],
+      "type": "object"
+    },
     "HttpRead": {
       "additionalProperties": false,
       "properties": {
@@ -1159,6 +1329,44 @@
         "method",
         "path",
         "responses"
+      ],
+      "type": "object"
+    },
+    "Impact": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "disclosures": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "verifiedInitiator": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "activity",
+        "recipient",
+        "purpose",
+        "effects",
+        "disclosures",
+        "verifiedInitiator"
       ],
       "type": "object"
     },
@@ -1695,6 +1903,28 @@
       ],
       "type": "object"
     },
+    "Outcome": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "sequenceFlow": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "default"
+      ],
+      "type": "object"
+    },
     "OwnerSummary": {
       "additionalProperties": false,
       "properties": {
@@ -1927,6 +2157,53 @@
         "current",
         "eligibleInputs",
         "complete"
+      ],
+      "type": "object"
+    },
+    "Port": {
+      "additionalProperties": false,
+      "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "from": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "potential": {
+          "description": "Not verified by the mandatory call check. Never a source for wiring.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "optional",
+        "on",
+        "choices"
       ],
       "type": "object"
     },

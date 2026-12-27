@@ -191,3 +191,62 @@ fn candidate(id: &str, kind: Kind, reference: &str, op: &Operation, old: Option<
     }
     step
 }
+
+impl Authoring {
+    pub(super) fn render_drafts(
+        &self,
+        checked: Option<&crate::Project>,
+        point: Option<(&str, &str)>,
+        reference: &str,
+    ) -> Vec<crate::scaffold::Draft> {
+        use crate::scaffold::{draft, Variant};
+        let process = point.and_then(|(name, _)| checked?.plan.processes.get(name));
+        let empty = Index::new();
+        let mut drafts = Vec::new();
+        for row in self
+            .starts
+            .iter()
+            .chain(&self.activities)
+            .filter(|row| row.reference == reference && row.provider.is_some())
+        {
+            let (variant, wiring) = match (&row.trigger, &row.operation) {
+                (Some(t), _) if row.kind == "request" => (Variant::Request(t), None),
+                (Some(t), _) => (Variant::Event(t), None),
+                (_, Some(op)) => (Variant::Operation(op), self.wiring(reference, &op.settings)),
+                _ => continue,
+            };
+            let mut item = draft(
+                checked,
+                process,
+                point.map(|(_, id)| id),
+                reference,
+                variant,
+                wiring.map_or(&empty, |w| &w.verified),
+                checked.is_some() && wiring.is_some_and(|w| w.complete && w.combined),
+            );
+            if let Some(w) = wiring {
+                item.questions.extend(w.blockers.iter().cloned());
+                for port in &mut item.inputs {
+                    if let Some(keys) = w.potential.get(&port.name) {
+                        port.potential = keys
+                            .iter()
+                            .filter(|k| !port.choices.contains(k))
+                            .cloned()
+                            .collect();
+                    }
+                }
+            }
+            if let Some(project) = checked {
+                item.verify_with(project, |files| {
+                    crate::load_sources(files).is_ok_and(|candidate| {
+                        !candidate.examples.is_empty() && candidate.test().diagnostics.is_empty()
+                    })
+                });
+            }
+            // No proposed file bytes need to outlive the in-memory check.
+            item.proposed.clear();
+            drafts.push(item);
+        }
+        drafts
+    }
+}

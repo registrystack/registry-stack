@@ -102,6 +102,8 @@ pub struct Authoring {
     pub trials: Index<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Point>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<crate::scaffold::Draft>,
     /// Native drafts consume these facts separately from ordinary discovery.
     #[serde(skip)]
     pub wiring: Vec<Wiring>,
@@ -355,12 +357,8 @@ pub fn analyze_sources(
         }
     }
     if let Some(name) = scaffold {
-        if !facts
-            .starts
-            .iter()
-            .chain(&facts.activities)
-            .any(|c| c.reference == name && c.provider.is_some())
-        {
+        facts.drafts = facts.render_drafts(project.as_ref().ok(), point, name);
+        if facts.drafts.is_empty() {
             findings.push(problem(
                 "inspect.reference",
                 "",

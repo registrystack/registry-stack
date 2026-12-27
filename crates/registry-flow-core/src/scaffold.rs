@@ -5,7 +5,7 @@ use crate::{
     fields::{field_name, local, qualified, selection},
     xml, Activity, Index, Kind, Operation, Process, Project, Settings, Step, Trigger, Type,
 };
-use registry_platform_yaml::{Diagnostic, LocalId, MAXIMUM_DOCUMENT_BYTES};
+use registry_platform_yaml::{Diagnostic, LocalId};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -47,6 +47,9 @@ pub struct Port {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// Not verified by the mandatory call check. Never a source for wiring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub potential: Vec<String>,
 }
 
 impl Port {
@@ -59,6 +62,7 @@ impl Port {
             role: None,
             from: None,
             choices: Vec::new(),
+            potential: Vec::new(),
         }
     }
 }
