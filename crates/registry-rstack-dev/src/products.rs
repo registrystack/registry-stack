@@ -444,14 +444,38 @@ pub(super) fn preflight_application(root: &Path, plan: &ApplicationPlan) -> Resu
 }
 
 fn application_node() -> Result<PathBuf> {
-    std::env::var_os("PATH")
+    let found = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .map(|directory| directory.join("node"))
         .find(|path| path.is_file())
-        .context("Node 24 or newer is required to start the declared application")?
-        .canonicalize()
-        .map_err(Into::into)
+        .context("Node 24 or newer is required to start the declared application")?;
+    node_executable(&found)
+}
+
+/// The executable of the Node.js that `found` runs. A version manager puts a
+/// shim named `node` on `PATH`, often a link to its own program, so the
+/// target of the link is not Node. Node names its own executable.
+fn node_executable(found: &Path) -> Result<PathBuf> {
+    let mut command = Command::new(found);
+    command.args(["-p", "process.execPath"]);
+    bounded_line(command, 4096)
+        .and_then(|line| {
+            let path = PathBuf::from(line);
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "it did not name its own executable"
+            );
+            Ok(path.canonicalize()?)
+        })
+        .with_context(|| {
+            format!(
+                "{} is the first node on PATH and did not run as Node.js; put Node \
+                 {NODE_MAJOR_FLOOR} or newer first on PATH, or select a version in the version \
+                 manager that provides it",
+                found.display()
+            )
+        })
 }
 
 pub(super) fn preflight_preview() -> Result<PathBuf> {
@@ -556,7 +580,7 @@ fn preflight_application_with_node(
     plan: &ApplicationPlan,
     node: &Path,
 ) -> Result<ApplicationPreflight> {
-    preflight_application_with(root, plan, || Ok(node.canonicalize()?))
+    preflight_application_with(root, plan, || node_executable(node))
 }
 
 fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
@@ -564,8 +588,14 @@ fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
     if let Some(script) = script {
         command.arg(script);
     }
+    command.arg("--version");
+    bounded_line(command, 256)
+}
+
+/// Run a toolchain command for at most five seconds and return the one line it
+/// prints, of at most `limit` bytes.
+fn bounded_line(mut command: Command, limit: u64) -> Result<String> {
     command
-        .arg("--version")
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
         .stdin(Stdio::null())
@@ -577,28 +607,25 @@ fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "application toolchain version command failed"
-            );
+            ensure!(status.success(), "application toolchain command failed");
             let mut output = Vec::new();
             child
                 .stdout
                 .take()
                 .context("missing version output")?
-                .take(256)
+                .take(limit)
                 .read_to_end(&mut output)?;
             let line = std::str::from_utf8(&output)?.trim_end_matches('\n');
             ensure!(
                 !line.contains('\n') && !line.contains('\r'),
-                "application version output must be one line"
+                "application toolchain output must be one line"
             );
             return Ok(line.to_owned());
         }
         if Instant::now() >= deadline {
             child.kill()?;
             child.wait()?;
-            bail!("application toolchain version command timed out");
+            bail!("application toolchain command timed out");
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -11362,7 +11389,7 @@ printf '%s\n' "$@" > "$0.args"
         let node = root.join("node");
         crate::write_executable_fixture(
             &node,
-            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
+            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelif [[ $1 == -p ]]; then\n  printf '%s\\n' \"$0\"\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
         )
         .unwrap();
         let plan: ApplicationPlan = serde_json::from_value(json!({
@@ -11392,6 +11419,54 @@ printf '%s\n' "$@" > "$0.args"
             "{:?}",
             preflight.warnings
         );
+    }
+
+    #[test]
+    fn a_version_manager_shim_resolves_to_the_node_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let (node, plan) = fixture_node(root.path(), "v24.11.0");
+        // Like mise: `node` is a link to the manager, which runs the selected
+        // Node only when it is called by the name `node`.
+        let manager = root.path().join("manager");
+        crate::write_executable_fixture(
+            &manager,
+            &format!(
+                "#!/usr/bin/env bash\nif [[ ${{0##*/}} == node ]]; then\n  exec {} \"$@\"\nfi\nprintf 'manager 1.0\\n'\n",
+                node.display()
+            ),
+        )
+        .unwrap();
+        let shims = root.path().join("shims");
+        fs::create_dir(&shims).unwrap();
+        let shim = shims.join("node");
+        std::os::unix::fs::symlink(&manager, &shim).unwrap();
+        let preflight = preflight_application_with_node(root.path(), &plan, &shim).unwrap();
+        assert_eq!(preflight.node, node.canonicalize().unwrap());
+        assert!(preflight.warnings.is_empty(), "{:?}", preflight.warnings);
+    }
+
+    #[test]
+    fn a_node_command_that_is_not_node_is_refused_by_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, plan) = fixture_node(root.path(), "v24.11.0");
+        let other = root.path().join("shim");
+        for script in [
+            "printf 'manager 1.0\\n'",
+            "printf '/\\n'",
+            "printf '%s/missing\\n' \"$PWD\"",
+            "exit 1",
+        ] {
+            crate::write_executable_fixture(&other, &format!("#!/usr/bin/env bash\n{script}\n"))
+                .unwrap();
+            let error = preflight_application_with_node(root.path(), &plan, &other)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains(other.to_str().unwrap()) && error.contains("did not run as Node.js"),
+                "{script}: {error}"
+            );
+        }
     }
 
     #[test]
