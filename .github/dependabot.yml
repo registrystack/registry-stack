@@ -224,9 +224,11 @@ updates:
         update-types:
           - major
 
-  # Pinned GitHub Actions used by the workflows.
+  # Pinned GitHub Actions used by the workflows and the local actions.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     patterns:
       - "*"
     multi-ecosystem-group: registry-stack-dependencies
