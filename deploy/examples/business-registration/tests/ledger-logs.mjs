@@ -91,7 +91,7 @@ export function checkLedgerOutput(passwords, { stdout, stderr, status, error }) 
 function docker(args, passwords) {
   let result
   try {
-    result = childProcess.spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 10000 })
+    result = childProcess.spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 60_000 })
   } catch {
     throw new Error(collectionFailure)
   }

@@ -22,7 +22,7 @@ export async function staffQueue(administrator, receipt) {
 
 // The open review task of one application, once it reaches the queue.
 export async function openTask(reviewer, applicationId) {
-  for (const deadline = Date.now() + 30_000; ; await pause(1000)) {
+  for (const deadline = Date.now() + 120_000; ; await pause(1000)) {
     const listed = await reviewer.app('/casework/v1/review-tasks?queue=applications&accessProfile=staff')
     assert.equal(listed.status, 200, 'The reviewer could not list the queue.')
     const task = json(listed).items.find(item => item.state === 'open' && item.subject.id === applicationId)

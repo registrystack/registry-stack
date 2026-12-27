@@ -72,7 +72,7 @@ try {
     try {
       output = execFileSync('kubectl', [
         '-n', namespace, 'logs', '-l', applicationSelector, '--all-containers', '--tail=-1',
-      ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 16 << 20 })
+      ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 16 << 20 })
     } catch {
       throw new Error('Could not collect application logs.')
     }
@@ -135,7 +135,7 @@ try {
   })
   assert.equal(submittedProposal.status, 200, 'The operator did not submit the proposal.')
   let task
-  for (const deadline = Date.now() + 30_000; !task; await pause(250)) {
+  for (const deadline = Date.now() + 120_000; !task; await pause(250)) {
     const inbox = await callPage(reviewer.page, '/casework/v1/review-tasks?queue=' + queue + '&accessProfile=staff')
     assert.equal(inbox.status, 200, 'The reviewer could not list the queue.')
     task = inbox.body.items.find(item => item.subject?.id === proposal)

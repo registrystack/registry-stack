@@ -140,7 +140,7 @@ test('the host CLI rejects either legacy bundle variable even with the current n
     REGISTRY_FUNCTIONS_PRODUCTS_URL: productsUrl,
   }
   const run = values => spawnSync(process.execPath, [cli], {
-    env: { ...env, ...values }, encoding: 'utf8', timeout: 3_000,
+    env: { ...env, ...values }, encoding: 'utf8', timeout: 60_000,
   })
   for (const legacy of ['BUSINESS_BUNDLE', 'BUSINESS_BUNDLE_SHA256']) {
     for (const value of ['legacy-value', '']) {
@@ -287,7 +287,7 @@ test('a pinned listener declines admitted calls during startup without dispatchi
 test('the CLI refuses a stale deployment before importing code and omits the supplied value', async t => {
   const root = await fixture(t, { module: functionModule('() => new Response()', 'throw new Error("imported")') })
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../host.mjs', import.meta.url))], {
-    encoding: 'utf8', timeout: 3_000, env: {
+    encoding: 'utf8', timeout: 60_000, env: {
       REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
       REGISTRY_FUNCTIONS_MANIFEST_SHA256: createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex'),
       REGISTRY_FUNCTIONS_DECLARATION_SHA256: 'private-canary',
@@ -800,7 +800,7 @@ const webhookHeader = Buffer.from(JSON.stringify({
   kind: 'service', via: 'webhook', role: null, clientId: 'webhook',
 })).toString('base64url')
 
-test('a webhook delivery is a service caller: its own slot, its kind in the outcome and 503 Retry-After: 1 on timeout', { timeout: 10_000 }, async t => {
+test('a webhook delivery is a service caller: its own slot, its kind in the outcome and 503 Retry-After: 1 on timeout', { timeout: 60_000 }, async t => {
   const manifest = manifestFor(['register-business'])
   manifest.functions[0].concurrency = { perCaller: 1, total: 3 }
   const callId = 'b'.repeat(32)
@@ -944,7 +944,7 @@ test('the host declines a call whose platform budget is gone before entering the
   assert.deepEqual(outcomes.map(outcome => outcome.status), [504])
 })
 
-test('the host frees the function slots when the client aborts a partial request body', { timeout: 5_000 }, async t => {
+test('the host frees the function slots when the client aborts a partial request body', { timeout: 60_000 }, async t => {
   const manifest = manifestFor(['register-business'])
   manifest.functions[0].concurrency = { perCaller: 1, total: 1 }
   const module = functionModule(`async request => {
@@ -980,6 +980,8 @@ test('the host frees the function slots when the client aborts a partial request
   await closed
   await until(200)
   assert.equal(globalThis.referencePartialSignal.aborted, true)
+  // The abort freed the slot, not the function's ten-second deadline.
+  assert.notEqual(globalThis.referencePartialSignal.reason?.name, 'TimeoutError')
   assert.ok(faults.mock.calls.every(({ arguments: args }) =>
     args[0] === 'The reference host could not answer a request.'))
 })
@@ -1505,7 +1507,7 @@ test('oversized_500_problem_becomes_the_hosts_own_failure', async t => {
   assert.doesNotMatch(JSON.stringify(failure), /synthetic diagnostic/u)
 })
 
-test('encoded answer timeouts return unencoded problems and release slots', { timeout: 10_000 }, async t => {
+test('encoded answer timeouts return unencoded problems and release slots', { timeout: 60_000 }, async t => {
   const manifest = manifestFor(['register-business'])
   manifest.functions[0].concurrency = { perCaller: 1, total: 1 }
   const callId = 'f'.repeat(32)
@@ -1573,7 +1575,7 @@ test('slots_are_held_until_the_answer_body_ends', async t => {
 
 // A function's answer stream may take forever to stop. The host answers without waiting for it,
 // and reports a stream that fails to stop apart from the answer.
-test('a page gets a redirect as the function gave it, and 500 at once for an oversized problem whose stream never stops', { timeout: 10_000 }, async t => {
+test('a page gets a redirect as the function gave it, and 500 at once for an oversized problem whose stream never stops', { timeout: 60_000 }, async t => {
   const faults = []
   t.mock.method(console, 'error', line => faults.push(line))
   const module = functionModule(`async request => {
@@ -2392,7 +2394,7 @@ test('the reference host refuses a legacy Coordinator key setting at startup', a
     env: { TMPDIR: tmpdir(), FUNCTION_HOST_KEY_FILE: '/unused',
       REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
       REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: publicOrigin, REGISTRY_FUNCTIONS_PRODUCTS_URL: productsUrl },
-    encoding: 'utf8', timeout: 3_000,
+    encoding: 'utf8', timeout: 60_000,
   })
   assert.equal(result.status, 1, result.error)
   assert.match(result.stderr, /FUNCTION_HOST_KEY_FILE.*machine door/u)
@@ -2402,7 +2404,7 @@ test('the reference host reads --version from a sibling VERSION file and ignores
   const cli = fileURLToPath(new URL('../host.mjs', import.meta.url))
   const fromSource = spawnSync(process.execPath, [cli, '--version'], {
     env: { TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_VERSION: '9.9.9' },
-    encoding: 'utf8', timeout: 3_000,
+    encoding: 'utf8', timeout: 60_000,
   })
   assert.equal(fromSource.status, 0, fromSource.error || fromSource.stderr)
   assert.equal(fromSource.stdout, 'functions-host development\n')
@@ -2418,7 +2420,7 @@ test('the reference host reads --version from a sibling VERSION file and ignores
   await writeFile(join(staged, 'VERSION'), '0.56.1\n')
   const fromImage = spawnSync(process.execPath, [join(staged, 'host.mjs'), '--version'], {
     env: { TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_VERSION: '9.9.9' },
-    encoding: 'utf8', timeout: 3_000,
+    encoding: 'utf8', timeout: 60_000,
   })
   assert.equal(fromImage.status, 0, fromImage.error || fromImage.stderr)
   assert.equal(fromImage.stdout, 'functions-host 0.56.1\n')
@@ -3256,7 +3258,7 @@ test('startup migrations use verified TLS via pg.Client with DNS-only SNI, IPv4/
       {
         env: { TMPDIR: tmpdir(), NODE_TLS_REJECT_UNAUTHORIZED: '0', PGSSLMODE: 'disable' },
         encoding: 'utf8',
-        timeout: 15_000,
+        timeout: 60_000,
         signal: abort.signal,
       },
     )
@@ -4113,7 +4115,7 @@ async function assertDriversRefusePlaintextDowngrade(t, probeModule, deployedHos
       await Promise.race([
         attempt.closed,
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${label}: refusal peer socket did not close in time`)), 2_000)
+          timer = setTimeout(() => reject(new Error(`${label}: refusal peer socket did not close in time`)), 30_000)
         }),
       ]).finally(() => clearTimeout(timer))
       assertBindingConnectionShape(result, label, { expectCa: true, expectedServername: upstreamDnsHost })

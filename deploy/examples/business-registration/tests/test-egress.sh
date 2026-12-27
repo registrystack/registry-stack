@@ -17,6 +17,17 @@ name="w-doors-egress-$(openssl rand -hex 5)"
 scratch=$(mktemp -d)
 containers=()
 networks=()
+# Wait until a container's log holds a line. The limit only ends a wait for a line that never comes.
+wait_for_line() {
+  local container=$1 line=$2 deadline=$((SECONDS + 60))
+  until docker logs "$container" 2>&1 | awk -v line="$line" 'index($0, line) {found=1} END {exit !found}'; do
+    if ((SECONDS >= deadline)); then
+      printf 'The %s container did not become ready.\n' "${container#"$name-"}" >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+}
 cleanup() {
   local status=$?
   if ((status != 0)); then
@@ -51,30 +62,14 @@ containers+=("$name-target")
 docker network connect --ip 10.205.14.20 --alias blocked.private.test --alias allowed.private.test \
   "$name-private" "$name-target"
 docker start "$name-target" >/dev/null
-ready=false
-for _ in {1..20}; do
-  if [[ $(docker logs "$name-target") == ready ]]; then
-    ready=true
-    break
-  fi
-  sleep 0.25
-done
-"$ready"
+wait_for_line "$name-target" ready
 
 docker create --name "$name-relay" --network "$name-front" --ip 172.30.51.4 \
   --network-alias connection-reports -v "$recipe:/app:ro" \
   "$node_image" node /app/tests/egress-client.mjs serve-relay >/dev/null
 containers+=("$name-relay")
 docker start "$name-relay" >/dev/null
-ready=false
-for _ in {1..20}; do
-  if [[ $(docker logs "$name-relay") == ready ]]; then
-    ready=true
-    break
-  fi
-  sleep 0.25
-done
-"$ready"
+wait_for_line "$name-relay" ready
 
 for mode in default allow-private; do
   destination=
@@ -90,15 +85,7 @@ for mode in default allow-private; do
   docker network connect "$name-public" "$proxy"
   docker network connect "$name-private" "$proxy"
   docker start "$proxy" >/dev/null
-  ready=false
-  for _ in {1..20}; do
-    if docker logs "$proxy" 2>&1 | awk '/Accepting HTTP Socket connections/ {ready=1} END {exit !ready}'; then
-      ready=true
-      break
-    fi
-    sleep 0.25
-  done
-  "$ready"
+  wait_for_line "$proxy" 'Accepting HTTP Socket connections'
   # Send absolute request targets directly so client URL handling cannot
   # reject or rewrite a target before Squid applies its policy. In the
   # allow-private mode the protocol checks must precede the private exception.

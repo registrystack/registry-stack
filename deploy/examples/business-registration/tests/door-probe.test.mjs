@@ -2,12 +2,17 @@
 // probe that cannot tell a refusal from a connection, or that sends a request the door
 // should refuse in another shape, cannot pass the proof by mistake.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import { test } from 'node:test'
 import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
 import { callSwaps, traceJoin } from './trace-join.mjs'
-import { proveCommittedTimeout } from './live-function-faults.mjs'
+import { proveCommittedTimeout, proveHostFailure, servedAnswer } from './live-function-faults.mjs'
 
 test('reconcile a committed registration before retrying a lost reply', async () => {
   const first = 'a'.repeat(32)
@@ -78,6 +83,78 @@ test('after a Functions crash reconcile the same registration before each retry'
   await assert.rejects(exercise({ changed: true }), /same Record/)
   await assert.rejects(exercise({ reused: true }), /distinct call/)
   await assert.rejects(exercise({ extra: true }), /one new Record/)
+})
+
+// A host process that starts, and the gateway in front of it. As at Session, a call that never
+// reaches the host keeps its pass slot, and a caller without a free slot is refused as busy.
+async function startingHost(t) {
+  const root = await mkdtemp(join(tmpdir(), 'served-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'audit'))
+  await writeFile(join(root, 'audit/audit.jsonl'), '')
+  const socket = join(root, 'host.sock')
+  const problem = (status, code, headers) => ({
+    status, headers: { 'content-type': 'application/problem+json', ...headers },
+    body: Buffer.from(JSON.stringify({ code, outcomeUnknown: false })),
+  })
+  const held = { slots: 0 }
+  let host
+  t.after(() => host?.close())
+  return {
+    socket, journal: join(root, 'audit'), held,
+    listen: () => new Promise(resolve => { host = createServer().listen(socket, resolve) }),
+    stop: () => new Promise(resolve => host.close(() => { host = undefined; resolve() })),
+    async app() {
+      if (held.slots === 16) return problem(503, 'session.busy')
+      if (host) return { status: 405, headers: {}, body: Buffer.alloc(0) }
+      held.slots += 1
+      return problem(503, 'function.not-started', { 'retry-after': '1' })
+    },
+  }
+}
+
+test('a wait for a slow host start leaves the session its pass slots', async t => {
+  const host = await startingHost(t)
+  // Twice as long as sixteen calls a tenth of a second apart, which is what a slow runner needs.
+  const started = pause(3_200).then(host.listen)
+  const answer = await servedAnswer({ socket: host.socket, call: () => host.app(), detail: 'The host did not answer.' })
+  await started
+  assert.equal(answer.status, 405)
+  assert.equal(host.held.slots, 0)
+})
+
+test('a wait for a host reads a socket that a killed host left behind as not serving', async t => {
+  const host = await startingHost(t)
+  spawnSync(process.execPath, ['-e',
+    "require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))", host.socket])
+  await assert.rejects(servedAnswer({
+    socket: host.socket, call: () => assert.fail('The host does not listen.'), detail: 'The host did not answer.', milliseconds: 1,
+  }), { message: 'The host did not answer. It does not accept a connection.' })
+})
+
+test('a host that accepts and never answers as expected is reported with its last status and code', async t => {
+  const host = await startingHost(t)
+  await host.listen()
+  host.held.slots = 16
+  await assert.rejects(servedAnswer({
+    socket: host.socket, call: () => host.app(), accept: answer => answer.status === 405,
+    detail: 'The host did not answer.', milliseconds: 1,
+  }), { message: 'The host did not answer. It accepts connections, and its last answer was 503 session.busy.' })
+})
+
+test('the host failure proof starts the host again and reports the first failure', async t => {
+  const host = await startingHost(t)
+  const steps = []
+  const proof = proveHostFailure({
+    browser: { app: async (path, request) => request ? { status: 200, headers: {}, body: Buffer.from('{}') } : host.app() },
+    route: '/route', journal: host.journal, socket: host.socket,
+    compose(...args) {
+      steps.push(args.join(' '))
+      if (args[0] === 'start') host.listen()
+    },
+  })
+  await assert.rejects(proof, /function\.not-started/u)
+  assert.deepEqual(steps, ['stop application', 'start application'])
 })
 
 const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)

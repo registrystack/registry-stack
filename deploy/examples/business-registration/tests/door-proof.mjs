@@ -17,7 +17,9 @@ import { fileURLToPath } from 'node:url'
 import { cookieLines, forbidden } from './door-probe.mjs'
 import { jwksDifferences } from './jwks-diff.mjs'
 import { checkLedgerLogs, checkLedgerOutput, collectLedgerCredentials } from './ledger-logs.mjs'
-import { eventually, proveCommittedTimeout, proveFunctionTimeouts, proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
+import {
+  eventually, proveCommittedTimeout, proveFunctionTimeouts, proveHostFailure, proveJournalRecovery, servedAnswer,
+} from './live-function-faults.mjs'
 import { functionStreamLogsMatch, proveFunctionStreams } from './live-function-streams.mjs'
 import { proveLedgerIsolation, proveProvidedLedger, provisionedDatabases, stageLedgerRollout } from './provided-ledger.mjs'
 import { issuer, json, origin, referenceHost } from './reference-browser.mjs'
@@ -29,6 +31,9 @@ const route = '/api/functions/register-business'
 // The functions door as the function host's namespace reaches it in Compose.
 const productsUrl = '127.0.0.1:8130'
 const hostSocket = '/run/registry/functions/host.sock'
+// The same socket from here. Every call to a host that may still be starting goes through served.
+const socket = join(config, 'functions/host.sock')
+const served = (call, detail) => servedAnswer({ socket, call, detail })
 const applicationContainer = hostCompose('ps', '-q', 'application').trim()
 assert.match(applicationContainer, /^[0-9a-f]{12,64}$/u, 'The function host is not running.')
 const probe = fileURLToPath(new URL('door-probe.mjs', import.meta.url))
@@ -39,12 +44,15 @@ assert.match(declarationDigest, /^[0-9a-f]{64}$/u, 'The bundle manifest names no
 // The browser's Compose wrapper returns only stdout. Keep both streams private for the ledger proof.
 function compose(...args) {
   if (!providedLedger) return hostCompose(...args)
+  let result
   try {
-    const result = spawnSync('docker', [...composeArgs, ...args], { encoding: 'utf8', maxBuffer: 16 << 20 })
+    result = spawnSync('docker', [...composeArgs, ...args], { encoding: 'utf8', maxBuffer: 16 << 20 })
     checkLedgerOutput(ledgerPasswords, result)
     return result.stdout
   } catch {
-    throw new Error('Ledger probe command failed.')
+    // The exit code, signal or system error code, and never the output.
+    const reason = result?.error?.code ?? result?.signal ?? (result?.status ? 'exit ' + result.status : undefined)
+    throw new Error(reason ? `Ledger probe command failed: ${reason}.` : 'Ledger probe command failed.')
   }
 }
 
@@ -114,13 +122,11 @@ async function issuerKeys(exchange) {
 
 // The service store entry the registration put, and the database the store connection
 // reaches, read through the registration function on the serving host.
-function readStoredEntry(browser) {
-  return eventually(async () => {
-    const answer = await browser.app(route + '/__reference-store/' + encodeURIComponent(recordId))
-    if (answer.status === 503 && json(answer).code === 'function.not-started') return undefined
-    if (answer.status !== 200) throw new Error('The store probe failed.')
-    return json(answer)
-  }, 'The store probe did not answer.')
+async function readStoredEntry(browser) {
+  const answer = await served(() => browser.app(route + '/__reference-store/' + encodeURIComponent(recordId)),
+    'The store probe did not answer.')
+  if (answer.status !== 200) throw new Error('The store probe failed.')
+  return json(answer)
 }
 
 async function proveRestoredRegistration(ledger) {
@@ -177,7 +183,7 @@ function registrationRequest() {
 
 // This exercise owns the disposable Compose project and its private socket
 // directory. Never ask the serving process to displace another listener.
-function crashExercise(ready) {
+function crashExercise() {
   const id = service => {
     const container = compose('ps', '-q', service).trim()
     assert.match(container, /^[0-9a-f]{12,64}$/u)
@@ -188,7 +194,6 @@ function crashExercise(ready) {
   const before = peers()
   const owner = id('application')
   const state = () => docker('inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', owner)
-  const socket = join(config, 'functions/host.sock')
   const original = lstatSync(socket)
   assert.ok(original.isSocket() && original.uid === process.getuid())
   return {
@@ -201,8 +206,8 @@ function crashExercise(ready) {
       // Confirm refusal on the leftover socket before moving just that
       // socket aside. Any unexpected restart or replacement stops the test.
       compose('start', 'application')
-      await eventually(() => state() === 'exited 1', 'Expected a refused start on the stale listener.', 12000)
-      const logs = spawnSync('docker', ['logs', owner], { encoding: 'utf8', timeout: 5000 })
+      await eventually(() => state() === 'exited 1', 'Expected a refused start on the stale listener.')
+      const logs = spawnSync('docker', ['logs', owner], { encoding: 'utf8', timeout: 60_000 })
       assert.ok(logs.status === 0 && logs.stderr.includes('Verify the previous owner stopped'),
         'The pinned host did not report the occupied socket.')
       assert.equal(compose('ps', '-q', 'application').trim(), '')
@@ -210,7 +215,10 @@ function crashExercise(ready) {
       assert.ok(stale.isSocket() && stale.uid === original.uid && stale.ino === original.ino && stale.dev === original.dev)
       renameSync(socket, socket + '.interrupted-' + randomUUID())
       compose('start', 'application')
-      await eventually(ready, 'The recovered Functions host did not become ready.', 12000)
+      await servedAnswer({
+        socket, call: () => registrar.app(route + '/__reference-rollout'), accept: answer => answer.status === 200,
+        detail: 'The recovered Functions host did not become ready.',
+      })
       assert.equal(id('application'), owner)
       assert.deepEqual(peers(), before, 'Recovery must restart only the Functions host.')
     },
@@ -231,12 +239,12 @@ assert.notEqual(registered.headers['registry-call-id'], replay.headers['registry
 // The signed call's identifier joins Session's journal and BReg's audit (#3288).
 const journalText = path => readFileSync(join(config, path), 'utf8')
 async function correlate(callId) {
-  for (const deadline = Date.now() + 5000; ;) {
+  for (const deadline = Date.now() + 60_000; ;) {
     try {
       return traceJoin(callId,
         { session: journalText('session/audit/audit.jsonl'), breg: journalText('breg/audit/audit.jsonl') })
     } catch (error) {
-      // A journal entry can land after the answer, so retry briefly before naming the gap.
+      // A journal entry can land after the answer, so retry before naming the gap.
       if (Date.now() >= deadline) throw error
       await new Promise(resolve => setTimeout(resolve, 100))
     }
@@ -275,19 +283,18 @@ async function proveDoors() {
     const repeated = ledger.verifyRepeat(since)
     proveLedgerIsolation({ config, composeArgs, applicationContainer: repeated, manifest, passwords: ledgerPasswords })
     const request = registrationRequest()
-    const register = () => eventually(async () => {
-      const answer = await registrar.app(route, request)
-      if (answer.status === 503 && json(answer).code === 'function.not-started') return undefined
+    const register = async () => {
+      const answer = await served(() => registrar.app(route, request), 'The rotated function did not answer.')
       if (answer.status !== 200) throw new Error('Registration failed after rotation.')
       return json(answer).recordId
-    }, 'The rotated function did not answer.')
+    }
     const rotated = await ledger.rotate({ config, compose, scanLogs, register })
     ledger.verifyRetention(config, rotated)
     const calls = await proveFunctionStreams({ appPort, config, cookieHeader: () => registrar.cookieHeader() })
     await eventually(() => {
       let result
       try {
-        result = spawnSync('docker', ['logs', rotated], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 5_000 })
+        result = spawnSync('docker', ['logs', rotated], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 60_000 })
       } catch {
         throw new Error('Could not collect application logs.')
       }
@@ -303,7 +310,7 @@ async function proveDoors() {
     appPort, config, browser: registrar, route,
     timeoutSeconds: manifest.functions.find(item => item.id === 'register-business').timeoutSeconds,
   }) : undefined
-  const hostFailure = proveFaults ? await proveHostFailure({ browser: registrar, route, compose, journal }) : undefined
+  const hostFailure = proveFaults ? await proveHostFailure({ browser: registrar, route, compose, journal, socket }) : undefined
   let journalRecovery
 
   // Casework runs in the products' namespace, beside BReg.
@@ -316,16 +323,12 @@ async function proveDoors() {
   try {
     stand = inNamespace('function-relay', true, '/run/reference/door-probe.mjs', 'unix:' + hostSocket, productsUrl,
       'businesses', 'casework', declarationDigest, bundleDigest)
-    let proof
-    for (let attempt = 0; attempt < 50; attempt++) {
-      proof = await registrar.app(route, {
-        method: 'POST',
-        body: { readPath: '/v1/records/businesses/' + encodeURIComponent(recordId), accessProfile: 'business-registrar' },
-      })
-      if (proof.status === 200) break
-      await new Promise(resolve => setTimeout(resolve, 200))
-    }
-    assert.equal(proof.status, 200, 'The door probe did not answer in the function host\'s place.')
+    const absent = 'The door probe did not answer in the function host\'s place.'
+    const proof = await served(() => registrar.app(route, {
+      method: 'POST',
+      body: { readPath: '/v1/records/businesses/' + encodeURIComponent(recordId), accessProfile: 'business-registrar' },
+    }), absent)
+    assert.equal(proof.status, 200, absent)
     assert.deepEqual(json(proof), {
       reach: Object.fromEntries(forbidden.map(([host, port]) => [`${host}:${port}`, host === '127.0.0.1' ? 'refused' : 'unreachable'])),
       door: {
@@ -381,12 +384,11 @@ async function proveDoors() {
   }
   assert.ok(rolledManifest?.declarationDigest === declarationDigest, 'The declaration digest must survive the code-only export.')
   const marker = route + '/__reference-rollout'
-  const servedMarker = (status, detail) => eventually(async () => {
-    const answer = await registrar.app(marker)
-    if (answer.status === 503 && json(answer).code === 'function.not-started') return undefined
+  const servedMarker = async (status, detail) => {
+    const answer = await served(() => registrar.app(marker), detail)
     assert.equal(answer.status, status, detail)
     return answer
-  }, detail)
+  }
   await servedMarker(405, 'The original registration code must be serving before the rollout.')
   const sessionSnapshot = () => {
     const container = compose('ps', '--status', 'running', '-q', 'session').trim()
@@ -412,7 +414,7 @@ async function proveDoors() {
     const attempt = registrationRequest()
     committedTimeout = await proveCommittedTimeout({
       ...(process.env.REFERENCE_SERVICE_RUNTIME_CRASH === '1'
-        ? crashExercise(async () => (await registrar.app(marker)).status === 200) : {}),
+        ? crashExercise() : {}),
       register: () => registrar.app(route + '/__reference-committed', attempt),
       read: () => registeredIds(registrar),
       correlate,

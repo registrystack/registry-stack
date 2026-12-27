@@ -16,6 +16,9 @@ const door = readFileSync(new URL('door-proof.mjs', import.meta.url), 'utf8')
 const proofEnd = door.indexOf('\n}\n\nconst proofResult')
 const cleanup = runner.slice(runner.indexOf('cleanup() {'), runner.indexOf('trap cleanup EXIT') + 'trap cleanup EXIT'.length)
 
+// The BReg profile keeps the output of its start private. Only a fixed message may say why it failed.
+const startupCause = runner.slice(runner.indexOf('startup_cause() {'), runner.indexOf('prepare_candidate_images() {'))
+
 // Exercise the runner's EXIT trap without touching Compose, inputs or receipts.
 function run({ profile = 'breg', claim = false, status = 0, scan = 0, startup = false }) {
   const start = runner.split('"${coordinator_admin[@]}" deployment-status\nfi\n')[1]
@@ -42,7 +45,7 @@ function run({ profile = 'breg', claim = false, status = 0, scan = 0, startup = 
     'recipe=/recipe scratch=/scratch RSTACK_DEV_STATE_DIR=/dev/null REFERENCE_CONFIG=/input project=proof',
     'candidate=true mounted_journal=false REFERENCE_UID=1 REFERENCE_GID=1 proof_path=/dev/null receipt=/dev/null',
     'down=(teardown) compose=(diagnose) up=(failed_up)',
-    cleanup, startup ? start : 'exit "$original"',
+    cleanup, startupCause, startup ? start : 'exit "$original"',
   ].join('\n')
   return spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
     encoding: 'utf8', env: { PATH: '/nonexistent', profile, claim: String(claim), original: String(status), scan: String(scan) },
@@ -63,7 +66,7 @@ test('failed startup keeps service diagnostics without dumping logs', () => {
   const result = run({ startup: true })
   assert.equal(result.status, 17)
   const output = result.stdout + result.stderr
-  assert.ok(output.includes('service state'))
+  assert.ok(output.includes('service state') && output.includes('Compose gave no known cause.'))
   assert.ok(!output.includes('raw logs') && !output.includes('private startup output'))
   assert.ok(output.includes('scan\ndown\n'))
 })
@@ -87,6 +90,54 @@ const schemas = ['configdb', 'entitydb', 'runtime_transient', 'runtime_persisten
 const setupJobs = [...schemas, 'rehearse', 'test', 'package', 'bootstrap', 'provision', 'apply']
 const allJobs = [...setupJobs, 'probe', 'retry']
 const packageDigest = 'sha256:' + 'c'.repeat(64)
+
+test('a failed start names its cause and no part of the private output', () => {
+  for (const [line, cause] of [
+    ['Error response from daemon: Get "https://registry-1.docker.io/v2/": toomanyrequests: limit', 'Compose could not get an image.'],
+    ['Error response from daemon: Get "https://auth.docker.io/token": dial tcp: i/o timeout', 'Compose could not get an image.'],
+    ['Error response from daemon: failed to resolve reference "docker.io/envoyproxy/envoy"', 'Compose could not get an image.'],
+    ['Bind for 127.0.0.1:8443 failed: port is already allocated', 'Compose could not publish a port that is in use.'],
+    ['failed to create network proof_edge: invalid pool request: Pool overlaps with other one', 'Compose could not create a network.'],
+    ['dependency failed to start: container proof-breg-1 is unhealthy', 'A container ended or did not become healthy.'],
+    ['container proof-session-1 exited (1)', 'A container ended or did not become healthy.'],
+    ['application not healthy: context deadline exceeded', 'The containers did not become ready in time.'],
+    ['something new', 'Compose gave no known cause.'],
+  ]) {
+    const output = 'private-canary\n' + line + '\nprivate-canary\n'
+    const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', startupCause + 'startup_cause "$1"', 'cause', output], { encoding: 'utf8' })
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, cause + '\n', ''], line)
+  }
+})
+
+test('a support image that the registry refuses stops the run and is named', () => {
+  const start = runner.indexOf('pull_support_images() {')
+  const source = runner.slice(start, runner.indexOf('\n}\n', start) + 3)
+  const refuse = runner.slice(runner.indexOf('refuse() {'), runner.indexOf('candidate=false'))
+  const model = JSON.stringify({ services: {
+    application: { image: 'built:latest', build: {} },
+    edge: { image: 'envoy@sha256:' + 'a'.repeat(64) },
+    postgres: { image: 'postgres@sha256:' + 'b'.repeat(64) },
+    egress: { image: 'refused@sha256:' + 'c'.repeat(64) },
+  } })
+  const pull = refused => spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', [
+    refuse, 'compose=(render)', 'render() { printf "%s" "$MODEL"; }',
+    'docker() {',
+    '  case "$*" in',
+    '    "image inspect postgres@"*) return 0 ;;',
+    '    "image inspect "*) return 1 ;;',
+    '    "pull --quiet refused@"*) [[ "$REFUSED" == no ]] ;;',
+    '    "pull --quiet envoy@"*) printf "%s\\n" "$3" >&2 ;;',
+    '    *) exit 98 ;;',
+    '  esac',
+    '}', source, 'pull_support_images', 'printf "all present\\n"',
+  ].join('\n')], { encoding: 'utf8', env: { ...process.env, MODEL: model, REFUSED: refused } })
+  const present = pull('no')
+  assert.deepEqual([present.status, present.stdout, present.stderr], [0, 'all present\n', 'envoy@sha256:' + 'a'.repeat(64) + '\n'])
+  const refused = pull('yes')
+  assert.notEqual(refused.status, 0)
+  assert.equal(refused.stdout, '')
+  assert.match(refused.stderr, /Could not pull the support image refused@sha256:c{64}\./u)
+})
 
 function schemaFile(input, schema) {
   return join(input, 'postgres/schema', schema.replace(/db$/u, '') + '.sql')
@@ -131,7 +182,7 @@ function runJobs(t, { candidate = false, fail = '', scan = 0, exhaust = false, m
     '}',
     'curl() { if [[ "$*" == */session/me ]]; then printf 401; else printf 302; fi; }',
     'timeout() { shift 2; "$@"; }',
-    'sleep() { retry=true; SECONDS=$((SECONDS + 25)); }',
+    'sleep() { retry=true; SECONDS=$((SECONDS + 100)); }',
     'simulate() {',
     '  local job source',
     '  shift "$((${#compose[@]} - 1))"',
@@ -180,7 +231,7 @@ function runJobs(t, { candidate = false, fail = '', scan = 0, exhaust = false, m
   // An array reaches jq's type error, which can quote the offending input.
   const packageJson = JSON.stringify({ packageDigest: malformed ? ['excerpt'] : packageDigest })
   const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
-    encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], input: marker + '\n',
+    encoding: 'utf8', timeout: 60_000, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], input: marker + '\n',
     env: { PATH: '/nonexistent', scratch, REFERENCE_CONFIG: input, candidate: String(candidate), fail,
       scan: String(scan), exhaust: String(exhaust), package_json: packageJson },
   })

@@ -40,9 +40,10 @@ export async function proveReviewDoor({ compose, runProbe }, reviewer, proposal)
     probe = runProbe('casework-relay', ['-d', ...probeMount],
       [`${probeRoot}/review-door-proof.mjs`, proposal]).trim()
     let response
-    for (let attempt = 0; attempt < 25; attempt++) {
+    // The probe container listens some time after Docker reports that it started.
+    for (const deadline = Date.now() + 60_000; ;) {
       response = await reviewer.app('/casework/v1/review-tasks?accessProfile=staff')
-      if (response.status === 200) break
+      if (response.status === 200 || Date.now() >= deadline) break
       await pause(200)
     }
     assert.equal(response.status, 200, 'The review probe did not answer in Casework’s place.')

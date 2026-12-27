@@ -58,10 +58,11 @@ async function json(response, expected, phase) {
 
 export async function proveCoordinator(key, { fetch = globalThis.fetch, pause = sleep } = {}) {
   const request = (path, method, headers = {}, body) => fetch(new URL(path, service), {
-    method, headers, body, redirect: 'error', signal: AbortSignal.timeout(2000),
+    method, headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000),
   })
   let ready
-  for (let attempt = 0; attempt < 15; attempt++) {
+  // Sixty seconds of half-second pauses: a slow runner can take long to start the service.
+  for (let attempt = 0; attempt < 120; attempt++) {
     const probe = await request('/ready', 'GET').catch(error => {
       if (error instanceof TypeError || error.name === 'TimeoutError') return undefined
       throw error

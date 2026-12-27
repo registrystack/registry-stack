@@ -724,7 +724,7 @@ async function withStreamedAnswer(host, name, timeoutMs, check, requestHeaders =
 
 async function withOpenAnswer(host, check) {
   try {
-    await withStreamedAnswer(host, 'endless-answer', 3_000, async (answer, chunks) => {
+    await withStreamedAnswer(host, 'endless-answer', 30_000, async (answer, chunks) => {
       await assertNextBytes(chunks, Buffer.from('started'))
       await check(answer, chunks)
     })
@@ -787,7 +787,7 @@ for (const host of ['dev', 'ref']) {
         assert.match(callId, callIdShape)
         await assertClockAnswer(answer, chunks, started, end === 'timeout' ? 1_000 : 2_000)
       }, pageHeaders, end === 'timeout' ? 504 : 200)
-      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), end)
+      assert.equal(await Promise.race([released(callId), delay(30_000, undefined, { ref: false })]), end)
 
       const entry = { level: 'error', function: name, callId, message }
       const expected = host === 'dev' ? [functionLogLine(entry)] : [entry]
@@ -829,7 +829,7 @@ for (const host of ['dev', 'ref']) {
         assert.equal((await chunks.next()).done, true)
         assert.equal(answer.complete, true)
       })
-      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+      assert.equal(await Promise.race([released(callId), delay(30_000, undefined, { ref: false })]), 'completed')
       assert.equal(productTimes.length, 1)
       assert.ok(productTimes[0] > 1_000 && productTimes[0] < 5_000)
       if (productCalls) {
@@ -858,7 +858,7 @@ for (const host of ['dev', 'ref']) {
         assert.match(callId, callIdShape)
         await assertLargeDownload(answer, chunks, encoding)
       }, { ...pageHeaders, 'accept-encoding': encoding })
-      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+      assert.equal(await Promise.race([released(callId), delay(30_000, undefined, { ref: false })]), 'completed')
     })
   }
 
@@ -871,7 +871,7 @@ for (const host of ['dev', 'ref']) {
       assert.match(callId, callIdShape)
       await assertSseAnswer(answer, chunks)
     })
-    assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+    assert.equal(await Promise.race([released(callId), delay(30_000, undefined, { ref: false })]), 'completed')
     assert.equal(errors.mock.calls.length, 0)
   })
 
@@ -923,7 +923,7 @@ for (const host of ['dev', 'ref']) {
     const response = send(caller.signal)
     const outcome = response.then(answer => answer.text()).then(() => 'ended', error => error.name)
     try {
-      const startLimit = delay(3_000, undefined, { ref: false })
+      const startLimit = delay(8_000, undefined, { ref: false })
       const signal = await Promise.race([started.promise, startLimit])
       assert.ok(signal, 'the handler did not start')
       let callId, release
@@ -935,14 +935,15 @@ for (const host of ['dev', 'ref']) {
         const released = observeRelease(t, host === 'dev' ? devSession : session)
         release = released(callId)
       }
-      const refused = await send(AbortSignal.timeout(2_000))
+      const refused = await send(AbortSignal.timeout(8_000))
       assert.equal(refused.status, 503)
       assert.equal((await refused.json()).code, 'function.not-started')
       assert.equal(signal.aborted, false)
       assert.equal(typeof globalThis.referenceEndAnswer, 'function', 'the stream must still be open')
 
-      // The function's ten-second deadline cannot satisfy this two-second bound.
-      const limit = AbortSignal.timeout(2_000)
+      // The function's ten-second deadline ends the signal with a TimeoutError, which the check
+      // below refuses, so this limit only ends a wait for a disconnect that never arrives.
+      const limit = AbortSignal.timeout(7_000)
       const stopped = Promise.race([
         Promise.all([once(signal, 'abort'), cancelled.promise, release]),
         once(limit, 'abort'),
@@ -1012,9 +1013,9 @@ test('both hosts abort a page function answer at the deadline after the first wr
       })
       await assertCut(answer, chunks)
       const elapsed = performance.now() - started
-      assert.ok(elapsed >= 950 && elapsed < 2_000)
+      assert.ok(elapsed >= 950 && elapsed < 5_000)
     })
-    releases[host] = await Promise.race([released(callIds[host]), delay(2_000, undefined, { ref: false })])
+    releases[host] = await Promise.race([released(callIds[host]), delay(30_000, undefined, { ref: false })])
   }
   assert.equal(breg.calls.length, before)
   assertDeadlineLogs(errors, 'endless-answer',

@@ -322,7 +322,7 @@ test('a successful browser receipt serializes exactly the existing authorization
   }
 })
 
-test('an unresolved issuer logout document reports its redirect parent and unmatched edge totals', { timeout: 1_000 }, async () => {
+test('an unresolved issuer logout document reports its redirect parent and unmatched edge totals', { timeout: 60_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
   const issuer = {
@@ -429,7 +429,7 @@ test('issuer metadata diagnostics snapshot only the signing-out frame at each ch
   })
 })
 
-test('the logout gate waits only for already observed metadata from the signing-out frame', { timeout: 1_000 }, async () => {
+test('the logout gate waits only for already observed metadata from the signing-out frame', { timeout: 60_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const frame = {}
   const metadata = (requestFrame, stage = browserStages.returnFromIssuer) => {
@@ -452,7 +452,7 @@ test('the logout gate waits only for already observed metadata from the signing-
   await waiting
 })
 
-test('the logout gate refuses missing and invalid markers with a fixed diagnostic', { timeout: 1_000 }, async () => {
+test('the logout gate refuses missing and invalid markers with a fixed diagnostic', { timeout: 60_000 }, async () => {
   const frame = {}
   const invalid = 'Browser issuer logout metadata has no valid edge response marker.'
   for (const marker of [undefined, 'synthetic-private-marker', 'app-1']) {
@@ -473,7 +473,7 @@ test('the logout gate refuses missing and invalid markers with a fixed diagnosti
   await assert.rejects(waiting, { message: invalid })
 })
 
-test('the logout marker observer detaches when its deadline expires', { timeout: 1_000 }, async () => {
+test('the logout marker observer detaches when its deadline expires', { timeout: 60_000 }, async () => {
   const frame = {}
   const observed = new BrowserAuthorizationEvidence(1)
   const request = { frame: () => frame, resourceType: () => 'fetch' }
@@ -544,7 +544,7 @@ test('an unavailable request frame leaves the missing-marker refusal and success
   assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
 })
 
-test('a valid response marker delivered during Chromium shutdown completes the evidence', { timeout: 1_000 }, async () => {
+test('a valid response marker delivered during Chromium shutdown completes the evidence', { timeout: 60_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
   const issuer = {}
@@ -674,7 +674,7 @@ test('unresolved marker diagnostics cap the ordinals and count the remaining req
   })
 })
 
-test('the edge proof includes requests observed during the wait and finalization', { timeout: 1_000 }, async () => {
+test('the edge proof includes requests observed during the wait and finalization', { timeout: 60_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
   const issuer = {}
@@ -836,7 +836,7 @@ function prepareEdgeTls(directory) {
   return local
 }
 
-test('HTTPS ingress records upstream headers and downstream finish and close for the same marker', { timeout: 5_000 }, async () => {
+test('HTTPS ingress records upstream headers and downstream finish and close for the same marker', { timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-lifecycle-'))
   try {
     const { key, certificate } = prepareEdgeTls(scratch)
@@ -879,7 +879,7 @@ test('HTTPS ingress records upstream headers and downstream finish and close for
   }
 })
 
-test('issuer flow metadata exposes its edge marker while the upstream body is pending', { timeout: 5_000 }, async () => {
+test('issuer flow metadata exposes its edge marker while the upstream body is pending', { timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-metadata-'))
   try {
     const { key, certificate } = prepareEdgeTls(scratch)

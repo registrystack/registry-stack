@@ -131,7 +131,7 @@ test('the mailbox probe waits for delivery after Messaging accepts a notice', ()
       To: [{ Address: 'amina@example.invalid' }], Subject: 'Application approved',
     }] })
     ${probe}
-  `], { encoding: 'utf8', timeout: 5000 })
+  `], { encoding: 'utf8', timeout: 60_000 })
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(JSON.parse(run.stdout), [{ to: ['amina@example.invalid'], subject: 'Application approved' }])
 })

@@ -1745,7 +1745,9 @@ if (isMain) {
         : 'The reference host could not load its checked bundle or start its private listeners.'
       // The error code (for example ENOENT or EADDRINUSE) names the cause without file contents.
       console.error(error?.code ? `${message} (${error.code})` : message)
-      process.exitCode = 1
+      // Functions may already be imported here, and one that holds a timer or a listener would
+      // keep a host that serves nothing alive.
+      process.exit(1)
     }
   }
 }

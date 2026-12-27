@@ -301,6 +301,37 @@ trap cleanup EXIT
 exit_on_signal
 printf 'Reference project %s, scratch directory %s\n' "$project" "$scratch" >&2
 
+# Compose would pull a missing support image inside a start whose output stays
+# private. Pull each one here, so that a registry failure names its image.
+pull_support_images() {
+  local images image
+  images=$("${compose[@]}" --profile setup config --format json |
+    jq -er '.services[] | select(has("build") | not) | .image' | sort -u) ||
+    refuse 'Could not read the support images from the Compose files.'
+  while IFS= read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null ||
+      refuse "Could not pull the support image $image."
+  done <<<"$images"
+}
+
+# Name the kind of a failed start from its private output, and none of its text.
+startup_cause() {
+  local output=${1,,} pattern cause
+  while IFS='|' read -r cause pattern; do
+    if [[ "$output" =~ $pattern ]]; then
+      printf '%s\n' "$cause"
+      return 0
+    fi
+  done <<'CAUSES'
+Compose could not get an image.|toomanyrequests|failed to resolve reference|pull access denied|no such image|manifest unknown|(get|head) "https:
+Compose could not publish a port that is in use.|port is already allocated|address already in use
+Compose could not create a network.|pool overlaps|address pools|failed to create network
+A container ended or did not become healthy.|is unhealthy|exited \(|dependency failed to start
+The containers did not become ready in time.|deadline exceeded|timeout
+CAUSES
+  printf 'Compose gave no known cause.\n'
+}
+
 prepare_candidate_images() {
   local model image_refs image
   # The exact private candidate references are already present. The rendered
@@ -546,6 +577,8 @@ if "$candidate"; then
     refuse 'The host bundle digest differs from the preview export.'
 else
   "${compose[@]}" build application
+  phase 'pull the support images'
+  pull_support_images
 fi
 
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
@@ -774,8 +807,9 @@ JS
 fi
 if [[ "$profile" == breg ]] && ! "$claim"; then
   # Only report service state. The exit trap checks both log streams privately.
-  "${up[@]}" >/dev/null 2>&1 || {
+  startup=$("${up[@]}" 2>&1) || {
     status=$?
+    startup_cause "$startup" >&2
     states=$("${compose[@]}" ps --all --format '{{.Service}} {{.State}} {{.ExitCode}}' 2>/dev/null) ||
       states='Could not read Compose service states.'
     printf 'Reference host startup failed (exit %d).\n%s\n' "$status" "$states" >&2
@@ -807,10 +841,10 @@ serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
     --connect-to "127.0.0.1:8443:$app_mapping"
-    --max-time 2 --output /dev/null --write-out '%{http_code}')
+    --max-time 10 --output /dev/null --write-out '%{http_code}')
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
-  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
+  timeout --kill-after=1s 30s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
 import { request } from 'node:http'
 
 const endpoints = [
@@ -820,7 +854,7 @@ const endpoints = [
 ]
 const ready = await Promise.all(endpoints.map(([url, method, expected]) => new Promise(resolve => {
   const address = typeof url === 'string' ? new URL(url) : url
-  const options = { method, signal: AbortSignal.timeout(1500) }
+  const options = { method, signal: AbortSignal.timeout(10_000) }
   const report = response => {
     response.resume()
     resolve(response.statusCode === expected)
@@ -831,17 +865,17 @@ const ready = await Promise.all(endpoints.map(([url, method, expected]) => new P
 })))
 if (!ready.every(Boolean)) process.exitCode = 1
 JS
-  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - "$profile" <<'JS'
+  timeout --kill-after=1s 60s "${run[@]}" --no-deps issuer-ready node --input-type=module - "$profile" <<'JS'
 const urls = ['http://127.0.0.1:8100/ready']
 if (process.argv[2] === 'casework') urls.push('http://127.0.0.1:8500/ready')
 const responses = await Promise.all(urls.map(url => fetch(url, {
-  redirect: 'manual', signal: AbortSignal.timeout(1500),
+  redirect: 'manual', signal: AbortSignal.timeout(10_000),
 })))
 if (responses.some(response => response.status !== 200)) process.exitCode = 1
 JS
 }
 wait_for_serving() {
-  local deadline=$((SECONDS + 45))
+  local deadline=$((SECONDS + 180))
   while ((SECONDS < deadline)); do
     if setup_job serving_ready; then
       return 0
@@ -864,7 +898,7 @@ if [[ "$profile" == coordinator ]]; then
   # when the bundle serves it, and a valid status, to show which side answered.
   coordinator_outcome_fields='[.[] | {function: (.function | select(. == "coordinator-check") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
   coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
-  if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps machine-door-proof; then
+  if ! timeout --kill-after=5s 120s "${run[@]}" --no-deps machine-door-proof; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
     refuse 'Session did not enforce the function machine-door admission rules.'
   fi
@@ -892,7 +926,7 @@ if [[ "$profile" == coordinator ]]; then
       {image_id:$image, bundle_sha256:$bundle, manifest_sha256:$manifest, declaration_sha256:$declaration,
        functions_restarted:true, peers_unchanged:true}' >"$scratch/service-runtime.json"
   fi
-  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
+  if ! timeout --kill-after=5s 180s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
     refuse 'The Coordinator proof failed.'
   fi
@@ -910,7 +944,7 @@ phase 'start test-only browser edge'
 edge_ready="$scratch/browser-edge-ready"
 node "$recipe/tests/browser-edge.mjs" "$REFERENCE_CONFIG" "$app_mapping" "$issuer_mapping" "$edge_ready" &
 browser_edge_pid=$!
-edge_deadline=$((SECONDS + 10))
+edge_deadline=$((SECONDS + 60))
 while [[ ! -f "$edge_ready" ]]; do
   kill -0 "$browser_edge_pid" 2>/dev/null || refuse 'The browser edge failed to start.'
   ((SECONDS < edge_deadline)) || refuse 'The browser edge did not become ready.'

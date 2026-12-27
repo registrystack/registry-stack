@@ -161,7 +161,7 @@ function rolloutFixture(t, candidate) {
   const run = (providedLedger = true) => runInNewContext('(async () => {\n' + door.slice(start, end) + '})()', {
     stageLedgerRollout, assert, config, bundle, bundleDigest, declarationDigest, composeArgs: args, providedLedger,
     join, readFileSync: fs.readFileSync, process: { env }, route: '/register',
-    eventually: async () => {}, scanLogs() {},
+    served: async () => ({ status: 405 }), scanLogs() {},
     compose(...command) {
       calls.push({ args: [...args, ...command], inherited: Object.keys(expected).filter(key => Object.hasOwn(env, key)) })
       return 'd'.repeat(64)
@@ -268,11 +268,11 @@ test('only the provided overlay checks registration, rotation, retention and str
       calls.push('streams')
       return streamIds
     },
-    eventually, checkLedgerOutput,
+    eventually, served: call => call(), checkLedgerOutput,
     spawnSync(command, args, options) {
       assert.ok(command === 'docker' && args.length === 2 && args[0] === 'logs' && args[1] === replacement)
       assert.ok(options.encoding === 'utf8' && options.maxBuffer > 0 && options.maxBuffer <= 16 << 20)
-      assert.ok(options.timeout > 0 && options.timeout <= 10_000)
+      assert.equal(options.timeout, 60_000)
       return { status: 0, stdout: 'host outcome', stderr: ++reads === 1 ? 'pending' : 'complete' }
     },
     functionStreamLogsMatch(ids, output) {
@@ -874,7 +874,7 @@ function mockArchives(t, scratch, evidence, steps) {
     if (step === evidence.fail) return { status: 1, stdout: evidence.raw, stderr: evidence.raw }
     if (step === evidence.skip) return { status: 0, stdout: '', stderr: '' }
     if (step === evidence.corrupt) fs.writeFileSync(join(backup, step), 'invalid')
-    else return spawnSync(tool, params, { encoding: 'utf8', timeout: 5000 })
+    else return spawnSync(tool, params, { encoding: 'utf8', timeout: 60_000 })
     return { status: 0, stdout: '', stderr: '' }
   }
 }
@@ -1038,7 +1038,7 @@ test('backup verifies the rolled application and all existing project volumes be
 })
 
 function member(archive, ...paths) {
-  const result = spawnSync('tar', ['-xOzf', archive, '--', ...paths], { timeout: 5000 })
+  const result = spawnSync('tar', ['-xOzf', archive, '--', ...paths], { timeout: 60_000 })
   assert.ok(result.status === 0 && !result.stderr.length)
   return result.stdout
 }
@@ -1064,7 +1064,7 @@ for (const candidate of [false, true]) {
     assert.equal(hostTars.length, 2)
     assert.ok(hostTars.every(args => args.includes('--dereference') && args.includes('--numeric-owner')))
     const configArchive = join(backup, 'reference-config.tgz')
-    const listing = spawnSync('tar', ['-tzf', configArchive], { encoding: 'utf8', timeout: 5000 })
+    const listing = spawnSync('tar', ['-tzf', configArchive], { encoding: 'utf8', timeout: 60_000 })
     assert.ok(listing.status === 0 && !listing.stderr)
     const members = listing.stdout.split('\n')
     for (const dir of ['relay', 'products-relay', 'functions', 'doors/functions']) {
@@ -1345,7 +1345,7 @@ for (const problem of ['extra member', 'missing member', 'changed bytes', 'chang
             options.push('--transform=s|/substitute$|/reference.env|')
           }
           const replacement = spawnSync('tar', ['-C', '/', '--dereference', '--numeric-owner', ...options, '-cpzf', file,
-            ...names.map(name => join(scratch, name).slice(1))], { timeout: 5000 })
+            ...names.map(name => join(scratch, name).slice(1))], { timeout: 60_000 })
           changed = replacement.status === 0 && !replacement.stderr.length
         }
       }
@@ -1534,7 +1534,7 @@ async function recoveryFixture(t, candidate) {
       const find = ['-mindepth', '1', '-printf', 'x', '-quit']
       if (isDeepStrictEqual(args, [...run, volume + ':/to:ro', archiveImage, 'find', '/to', ...find])) {
         steps.push('empty ' + name)
-        return spawnSync('find', [target, ...find], { encoding: 'utf8', timeout: 5000 })
+        return spawnSync('find', [target, ...find], { encoding: 'utf8', timeout: 60_000 })
       }
       for (const flag of ['-xpzf', '-dzf']) {
         const mount = volume + (flag === '-xpzf' ? ':/to' : ':/to:ro')
@@ -1545,7 +1545,7 @@ async function recoveryFixture(t, candidate) {
         if (evidence.fail === step) return { status: 1, stdout: evidence.raw, stderr: evidence.raw }
         if (evidence.skip === step) return { status: 0, stdout: '', stderr: '' }
         return spawnSync('tar', ['-C', target, '--numeric-owner', flag, join(backup, archiveNames[i])],
-          { encoding: 'utf8', timeout: 5000 })
+          { encoding: 'utf8', timeout: 60_000 })
       }
     }
     steps.push('unexpected')
@@ -2402,7 +2402,13 @@ test('restore scans even a failed deployment and keeps the original failure priv
   assert.deepEqual(steps.slice(-5), ['containers', 'names', 'volumes', 'stop', 'running'])
 })
 
-for (const fault of ['foreign overlay', 'changed volume', 'failed listing', 'missing ownership snapshot']) {
+const stopRefusal = (step, detail) =>
+  `Could not stop the ledger fixture. Failed to ${step}${detail ? ` (${detail})` : ''}.`
+
+for (const [fault, step] of [
+  ['foreign overlay', 'verify the containers and volumes'], ['changed volume', 'verify the containers and volumes'],
+  ['failed listing', 'verify the containers and volumes'], ['missing ownership snapshot', 'match the restored volumes'],
+]) {
   test('final stop refuses a ' + fault + ' and preserves the refusal for EXIT', async t => {
     const fixture = await restoreFixture(t)
     const { evidence, steps, scratch } = fixture
@@ -2413,7 +2419,7 @@ for (const fault of ['foreign overlay', 'changed volume', 'failed listing', 'mis
     if (fault === 'failed listing') evidence.fail = 'containers'
     if (fault === 'missing ownership snapshot') fs.writeFileSync(join(scratch, 'ledger-ownership'), 'null')
     steps.length = 0
-    refuses(fixture.stopRestored, 'Could not stop the ledger fixture.')
+    refuses(fixture.stopRestored, stopRefusal(step))
     assert.ok(!steps.includes('stop') && !steps.includes('unexpected'))
     Object.assign(evidence, { containers, volumes, fail: undefined })
     checkFailedExit(fixture, [postgres])
@@ -2424,9 +2430,60 @@ test('final stop refuses a still running restored project without blocking ordin
   const fixture = await restoreFixture(t)
   fixture.restore()
   fixture.evidence.running = postgres
-  refuses(fixture.stopRestored, 'Could not stop the ledger fixture.')
+  refuses(fixture.stopRestored, stopRefusal('confirm that no container runs', '1 still running'))
   assert.deepEqual(fixture.steps.slice(-2), ['stop', 'running'])
   checkFailedExit(fixture)
+})
+
+test('final stop names each step that fails and no part of its error', async t => {
+  const fixture = await restoreFixture(t)
+  const { state, args, evidence, scratch } = fixture
+  fixture.restore()
+  const snapshot = join(scratch, 'ledger-ownership')
+  const saved = fs.readFileSync(snapshot)
+  const refused = (step, detail, compose) => {
+    refuses(() => fixture.stopRestored(compose), stopRefusal(step, detail))
+    fs.writeFileSync(snapshot, saved)
+  }
+  // A JSON parser repeats the text it refuses.
+  fs.writeFileSync(snapshot, state.original)
+  refused('read the ownership snapshot')
+  for (const [step, failing] of [['clear the ownership snapshot', 1], ['write the ownership snapshot', 2]]) {
+    const write = fs.writeFileSync
+    let writes = 0
+    const mock = t.mock.method(fs, 'writeFileSync', (path, ...rest) => {
+      if (path === snapshot && ++writes === failing) throw new Error(state.original)
+      return write(path, ...rest)
+    })
+    refuses(() => fixture.stopRestored(), stopRefusal(step))
+    mock.mock.restore()
+    fs.writeFileSync(snapshot, saved)
+  }
+  const overlay = args.at(-1)
+  args[args.length - 1] = join(scratch, state.original)
+  refused('name the project')
+  args[args.length - 1] = overlay
+  for (const [error, detail] of [
+    ['Ledger probe command failed: exit 1.', 'exit 1'], ['Ledger probe command failed: SIGKILL.', 'SIGKILL'],
+    ['Ledger probe command failed: ' + state.original, undefined], [state.original, undefined],
+  ]) refused('run Compose stop', detail, () => { throw new Error(error) })
+  evidence.running = [postgres, provisioner].join('\n')
+  refused('confirm that no container runs', '2 still running')
+  evidence.running = undefined
+  assert.equal(fixture.stopRestored().length, 3)
+})
+
+test('the ledger proof gives a Docker call a minute before it ends it', async t => {
+  const fixture = await restoreFixture(t)
+  fixture.restore()
+  const { spawnSync: run } = childProcess
+  const limits = new Set()
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    limits.add(options.timeout)
+    return run(command, args, options)
+  })
+  fixture.stopRestored()
+  assert.deepEqual([...limits], [60_000])
 })
 
 for (const [stream, value] of [['stdout', 'original'], ['stderr', 'rotated']]) {
@@ -2550,7 +2607,7 @@ function restoreBrowser(fixture) {
     }
   }
   const context = {
-    assert, createPublicKey, issuer, origin, json, jwksDifferences, eventually, join,
+    assert, createPublicKey, issuer, origin, json, jwksDifferences, eventually, served: call => call(), join,
     config, passwords, composeArgs, compose, scanLogs, sessionCookie, recordId, ledger,
     route: '/api/functions/register-business', storedEntry,
     async exchange(url) {
@@ -2657,9 +2714,9 @@ test('restored shutdown refuses a partial Compose listing that omits a stopped p
 })
 
 for (const [failures, message] of [
-  [['stop'], 'Could not stop the ledger fixture.'],
+  [['stop'], stopRefusal('run Compose stop')],
   [['scan'], 'Could not collect all service logs.'],
-  [['stop', 'scan'], 'Could not stop the ledger fixture.'],
+  [['stop', 'scan'], stopRefusal('run Compose stop')],
   [['read', 'stop', 'scan'], 'Could not read the original Record after restore.'],
   [['restore', 'scan'], 'Could not deploy the restored ledger fixture.'],
 ]) {
@@ -2811,7 +2868,7 @@ test('rendering the last mapping against the sibling keeps the provided inputs a
   }))
   const renderer = fileURLToPath(new URL('../render-connections.py', import.meta.url))
   const provided = spawnSync('python3', ['-B', renderer, '--manifest', exported, '--mapping', mapping,
-    '--credential-directory', directory], { encoding: 'utf8', timeout: 10000 })
+    '--credential-directory', directory], { encoding: 'utf8', timeout: 60_000 })
   assert.ok(provided.status === 0 && !provided.stderr)
   fs.writeFileSync(overlay, provided.stdout)
   fs.writeFileSync(join(directory, 'connection-sibling.json'), JSON.stringify({
