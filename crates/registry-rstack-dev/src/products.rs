@@ -7803,10 +7803,16 @@ fn report_codes(output: impl Read) -> Result<String> {
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(String::new());
     };
-    let codes: BTreeSet<_> = value["diagnostics"]
+    let diagnostics: Vec<&Value> = value["diagnostics"]
         .as_array()
         .into_iter()
         .flatten()
+        .collect();
+    // The errors are why the command failed. Warnings stand beside them.
+    let has_errors = diagnostics.iter().any(|item| item["severity"] == "error");
+    let codes: BTreeSet<_> = diagnostics
+        .into_iter()
+        .filter(|item| !has_errors || item["severity"] == "error")
         .filter_map(|item| {
             let code = item["code"].as_str().filter(|code| {
                 code.len() <= 128
@@ -15687,6 +15693,23 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             let log = fs::read_to_string(root.path().join("logs/coordinator-apply.log")).unwrap();
             assert!(log.contains(&runs[count - 1]), "{log}");
         }
+    }
+
+    #[test]
+    fn a_refused_tool_names_its_errors_and_not_its_warnings() {
+        let warnings = (0..7)
+            .map(|index| json!({"code": format!("breg.a-warning-{index}"), "severity": "warning"}));
+        let error = json!({"code": "breg.journeys.claims-principal", "severity": "error"});
+        let report = json!({"diagnostics": warnings.clone().chain([error]).collect::<Vec<_>>()});
+        assert_eq!(
+            report_codes(report.to_string().as_bytes()).unwrap(),
+            " (breg.journeys.claims-principal)"
+        );
+        let report = json!({"diagnostics": warnings.take(1).collect::<Vec<_>>()});
+        assert_eq!(
+            report_codes(report.to_string().as_bytes()).unwrap(),
+            " (breg.a-warning-0)"
+        );
     }
 
     #[test]

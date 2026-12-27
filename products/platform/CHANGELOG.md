@@ -28,6 +28,9 @@
   event hook delivery is blocked or its payload is about to expire. `registry-compact`
   and `registry-mcp` log when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.
+- Fixed: when a product tool refuses, `rstack dev` names its errors. Before, it
+  listed the first six codes of any severity, so warnings could hide the only
+  error.
 - Fixed: `rstack` and its installer download a release behind a proxy that signs
   the traffic again. They trust the certificate authorities of the system trust
   store and of `SSL_CERT_FILE` besides the public ones.
