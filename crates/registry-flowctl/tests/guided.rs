@@ -147,3 +147,22 @@ fn text_inspect_explains_the_selected_scope_and_the_owner_contract() {
     }
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn local_decisions_do_not_suggest_a_provider_draft() {
+    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .env_clear()
+        .args([
+            "inspect",
+            "../../products/flow/examples/quote",
+            "--at",
+            "quote",
+            "fee",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("fee_band"));
+    assert!(!text.contains("--scaffold fee_band"));
+}
