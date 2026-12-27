@@ -205,6 +205,18 @@ async fn restored_lookup_authority_and_verified_completion_release_the_resolved_
         flow.status(&caller, run).await.unwrap().reason.as_deref(),
         Some("authority-denied")
     );
+    // Every durable checkpoint must agree on whether a lookup is still
+    // blocked. A newly scheduled lookup cannot still have a denial reason.
+    flow.db
+        .protected_session()
+        .await
+        .unwrap()
+        .batch_execute(
+            "ALTER TABLE flow_effects ADD CONSTRAINT checkpoint_consistency
+         CHECK (next_check IS NULL OR reason IS DISTINCT FROM 'authority-denied')",
+        )
+        .await
+        .unwrap();
     owner.revoked.store(false, Ordering::SeqCst);
     command(&flow, &caller, run, Action::Reconcile).await;
     step(&flow, run, 5, false).await;
