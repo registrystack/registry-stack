@@ -427,11 +427,20 @@ class Composition:
             raise CompositionError(
                 "configure the selected Casework deployment before listing tasks"
             )
-        return self.reviews.review_tasks(
-            self.tokens["casework"].bearer_token(),
-            self.config["caseworkProfile"],
-            source_profile=self.config.get("caseworkSourceProfile"),
-        )
+        # Casework answers one page at a time. A page can be short and still
+        # name a next one.
+        tasks, query = [], None
+        while True:
+            page = self.reviews.review_tasks(
+                self.tokens["casework"].bearer_token(),
+                self.config["caseworkProfile"],
+                query,
+                source_profile=self.config.get("caseworkSourceProfile"),
+            )["value"]
+            tasks += page["items"]
+            if not page.get("nextCursor"):
+                return tasks
+            query = {"cursor": page["nextCursor"]}
 
     def review_context(self, task_id):
         if self.reviews is None:
