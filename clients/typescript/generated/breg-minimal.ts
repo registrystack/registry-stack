@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 5feebfbad7934c4774ec50ce97e86cf8588bda9d17c5799aab73710b01d45744
+// Source SHA-256 5acfe41c1338b453e4cc9037ce5eaeba1e4a6ba8bfdd35791ff96f75f4a483e9
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/0/properties/value
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/1/properties/value
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/2/properties/value
@@ -42,7 +42,7 @@ export interface Operations {
   "headReady": { input: CallOptions & { headers?: { "traceparent"?: (string) } }; required: false; output: undefined }
   "acting-for.parties.list": { input: CallOptions & { query?: { "limit"?: (number); "cursor"?: (string) } } & { headers?: { "traceparent"?: (string) } } & { accept?: "application/json" | "*/*" }; required: false; output: Schema_BRegActingForPartiesPageV1 }
   "actions.register-contact.start": { input: CallOptions & { query?: { "accessProfile"?: "directory-editor" } } & { headers?: { "traceparent"?: (string) } } & ({ body: Schema_action_register_contact_invoke_input }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_action_register_contact_invoke_response }
-  "actions.update-contact-email.invoke": { input: CallOptions & { query?: { "accessProfile"?: "directory-editor" } } & { headers?: { "traceparent"?: (string) } } & ({ body: Schema_action_update_contact_email_invoke_input & { lookupReceipt?: never; observeReceipt?: never } } | { body: { lookupReceipt: Schema_action_update_contact_email_invoke_input; input?: never; observeReceipt?: never }; idempotencyKey: string } | { body: { observeReceipt: Schema_action_update_contact_email_invoke_input; input?: never; lookupReceipt?: never }; idempotencyKey: string }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_action_update_contact_email_invoke_response }
+  "actions.update-contact-email.invoke": { input: CallOptions & { query?: { "accessProfile"?: "directory-editor" } } & { headers?: { "traceparent"?: (string) } } & ({ body: Schema_action_update_contact_email_invoke_input & { lookupReceipt?: never; settleReceipt?: never; observeReceipt?: never } } | { body: { lookupReceipt: Schema_action_update_contact_email_invoke_input; input?: never; settleReceipt?: never; observeReceipt?: never }; idempotencyKey: string } | { body: { settleReceipt: Schema_action_update_contact_email_invoke_input; input?: never; lookupReceipt?: never; observeReceipt?: never }; idempotencyKey: string } | { body: { observeReceipt: Schema_action_update_contact_email_invoke_input; input?: never; lookupReceipt?: never; settleReceipt?: never }; idempotencyKey: string }) & { accept?: "application/json" | "*/*" }; required: true; output: (Schema_action_update_contact_email_invoke_response | ({ "settlement": "prevented" })) }
   "actions.update-contact-email.availability": { input: CallOptions & { query?: { "accessProfile"?: "directory-editor" } } & { headers?: { "traceparent"?: (string) } } & ({ body: Schema_action_update_contact_email_availability_input }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_action_update_contact_email_availability_response }
   "actions.update-contact-email.target-conditions": { input: CallOptions & { query?: { "accessProfile"?: "directory-editor" } } & { headers?: { "traceparent"?: (string) } } & ({ body: Schema_action_update_contact_email_target_conditions_input }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_action_update_contact_email_target_conditions_response }
   "mandate-checks.check": { input: CallOptions & { headers?: { "traceparent"?: (string) } } & ({ body: ({ "actor": ({ "issuer": (string); "subject": (string) }); "basis": ("person-context" | "service-stated"); "context"?: (string); "mandateSource": (string); "operation": ("list" | "read" | "download"); "party": (string) }) }) & { accept?: "application/json" | "*/*" }; required: true; output: (({ "mandate": ({ "copyAgeSeconds"?: (number); "recordId": (string); "revision": (number); "source": (string); "validUntil"?: (string) }); "outcome": "allowed" }) | ({ "outcome": "refused" })) }
@@ -136,7 +136,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1actions~1register-contact~1proposals/post/responses/415/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"unsupported.media-type\"]}},\"type\":\"object\"}]}")],
   ["/paths/~1v1~1actions~1register-contact~1proposals/post/responses/503/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"service.unavailable\",\"source.unavailable\"]}},\"type\":\"object\"}]}")],
   ["/paths/~1v1~1actions~1register-contact~1proposals/post/responses/504/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"request.timeout\"]}},\"type\":\"object\"}]}")],
-  ["/paths/~1v1~1actions~1update-contact-email/post/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/action-update-contact-email-invoke-response\"}")],
+  ["/paths/~1v1~1actions~1update-contact-email/post/responses/200/content/application~1json/schema", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/action-update-contact-email-invoke-response\"},{\"additionalProperties\":false,\"properties\":{\"settlement\":{\"const\":\"prevented\"}},\"required\":[\"settlement\"],\"type\":\"object\"}]}")],
   ["/paths/~1v1~1actions~1update-contact-email/post/responses/400/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"access-profile.ambiguous\",\"call-context.invalid\",\"idempotency.key-invalid\",\"request.acting-for-invalid\",\"request.acting-for-not-applicable\",\"request.acting-for-statement-not-accepted\",\"request.invalid\"]}},\"type\":\"object\"}]}")],
   ["/paths/~1v1~1actions~1update-contact-email/post/responses/401/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"authentication.refused\"]}},\"type\":\"object\"}]}")],
   ["/paths/~1v1~1actions~1update-contact-email/post/responses/403/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"profile.not-authorized\"]}},\"type\":\"object\"}]}")],
@@ -288,7 +288,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1schemas~1{record_type_id}/get/responses/503/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"service.unavailable\"]}},\"type\":\"object\"}]}")],
 ])
 const routes: Record<string, Operation> = Object.create(null)
-const actionReceiptLookups = new Map<string, string[]>([["actions.update-contact-email.invoke",["lookupReceipt","observeReceipt"]]])
+const actionReceipts = new Map<string, string[]>([["actions.update-contact-email.invoke",["lookupReceipt","settleReceipt","observeReceipt"]]])
 type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>; responses: Record<number, Array<ResponseVariant & { rule?: string }>> }
 const definitions: Record<string, Definition> = Object.fromEntries([
   ["getHealth", JSON.parse("{\"method\":\"GET\",\"path\":\"/health\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1health/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"anonymous\":true,\"mutating\":false}")],
@@ -338,18 +338,15 @@ export class Client {
   #call<T>(operation: string, options: RequestValues = {}): Promise<Answer<T>> {
     const route = routes[operation]
     if (!route) throw new TypeError("Unknown operation")
+    const receipts = actionReceipts.get(operation)
     const body = options.body
-    const fields = actionReceiptLookups.get(operation)
-    if (fields && body && typeof body === "object" && fields.some(name => name in body)) {
-      // Snapshot once. Optional fields set to undefined are absent from JSON.
-      const envelope: Record<string, unknown> = { ...body }
-      const keys = Object.keys(envelope).filter(key => envelope[key] !== undefined)
-      const field = fields.find(name => keys.includes(name))
-      const required = field ?? "input"
-      const value = envelope[required]
-      if (fields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)
-          || !keys.includes(required) || !value || typeof value !== "object" || Array.isArray(value)) {
-        throw new TypeError("Receipt lookup takes only the original command")
+    if (receipts && body && typeof body === "object") {
+      for (const name of ["lookupReceipt", "observeReceipt", "settleReceipt"]) {
+        if (!(name in body)) continue
+        if (!receipts.includes(name)) throw new TypeError("Unsupported Action receipt operation")
+        if (Object.keys(body).length !== 1 || !Object.hasOwn(body, name)) throw new TypeError("Receipt lookup takes only the original command")
+        return this.#transport.call({ ...route, mutating: name === "settleReceipt", requiresExistingKey: true },
+          { ...options, body: { [name]: (body as Record<string, unknown>)[name] } })
       }
       const target = field ? { ...route, mutating: false, requiresExistingKey: true } : route
       return this.#transport.call({ ...target, keptBodyFields: [required] }, { ...options, body: envelope })

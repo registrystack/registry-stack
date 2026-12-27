@@ -911,6 +911,14 @@ remains a refusal.
 Proposal Action. If an untyped caller passes a reviewed Action
 to `invoke`, it gets a fixed message pointing to proposals before dispatch.
 
+For a supported immediate Action, use `call` on its original operation with
+the same access profile, command, target conditions and `idempotencyKey`.
+Use `{ observeReceipt: command }` to observe the current receipt. An absent
+receipt leaves the original command open. Use `{ settleReceipt: command }`
+only when authorized to prevent a first write. This spends the key and returns
+either the committed receipt or `{ settlement: 'prevented' }`. If the result
+is unknown, repeat that exact settlement and keep the original key.
+
 ```ts
 const input = { contactId, email: 'alice@example.org' }
 // When the form opens, retain the conditions for the version the person sees.

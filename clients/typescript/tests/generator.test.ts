@@ -395,6 +395,11 @@ client.call('actions.update-contact-email.invoke', { body: { observeReceipt: com
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command } })
 // @ts-expect-error an observation cannot also look up a receipt
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, lookupReceipt: command }, idempotencyKey: 'original' })
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error settlement cannot mint a new key
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command } })
+// @ts-expect-error a read and a settlement cannot share a request
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, settleReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error a receipt lookup requires the original key
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command } })
 // @ts-expect-error a lookup must repeat the conditions too
