@@ -95,6 +95,8 @@ pub enum FindingReason {
     SampleSyntax,
     SampleInvalid,
     SampleRenderFailed(RenderFailure),
+    /// A sample no sender profile of an access profile may send.
+    SampleTooManySegments,
     ReceiptScriptRequired,
     ReceiptScriptNotAllowed,
     ScriptDoesNotCompile,
@@ -146,7 +148,8 @@ impl FindingReason {
             | Self::SchemaInvalid
             | Self::SampleSyntax
             | Self::SampleInvalid
-            | Self::SampleRenderFailed(_) => FindingArea::Template,
+            | Self::SampleRenderFailed(_)
+            | Self::SampleTooManySegments => FindingArea::Template,
             Self::ReceiptScriptRequired
             | Self::ReceiptScriptNotAllowed
             | Self::ScriptDoesNotCompile
@@ -194,6 +197,7 @@ impl FindingReason {
             Self::SampleSyntax => "sample-syntax",
             Self::SampleInvalid => "sample-invalid",
             Self::SampleRenderFailed(_) => "sample-render-failed",
+            Self::SampleTooManySegments => "sample-too-many-segments",
             Self::ReceiptScriptRequired => "receipt-script-required",
             Self::ReceiptScriptNotAllowed => "receipt-script-not-allowed",
             Self::ScriptDoesNotCompile => "script-does-not-compile",
@@ -321,6 +325,11 @@ impl FindingReason {
                 "The part fails to render with sample.json: a type error, a bad filter argument, \
                  or a value a formatting filter cannot format."
             }
+            Self::SampleTooManySegments => {
+                "With sample.json, the text needs more SMS segments than maximumSegments allows in \
+                 every SMS sender profile of an access profile that lists the template, so the \
+                 service would refuse the message with content.too-many-segments."
+            }
             Self::ReceiptScriptRequired => {
                 "capabilities.receipts is callback, so the provider needs a receiptScript."
             }
@@ -409,6 +418,10 @@ impl FindingReason {
             Self::SampleRenderFailed(_) => {
                 "Make the part render with sample.json, or make sample.json carry what the part \
                  reads."
+            }
+            Self::SampleTooManySegments => {
+                "Shorten the text or the sample, or raise maximumSegments, up to 10, in an SMS \
+                 sender profile the access profile lists."
             }
             Self::ReceiptScriptRequired => {
                 "Add receiptScript, or set capabilities.receipts to none or reconcile."
@@ -621,6 +634,7 @@ mod tests {
         FindingReason::SampleRenderFailed(RenderFailure::FuelExhausted),
         FindingReason::SampleRenderFailed(RenderFailure::TooLarge),
         FindingReason::SampleRenderFailed(RenderFailure::Failed),
+        FindingReason::SampleTooManySegments,
         FindingReason::ReceiptScriptRequired,
         FindingReason::ReceiptScriptNotAllowed,
         FindingReason::ScriptDoesNotCompile,
