@@ -458,3 +458,18 @@ fn rereading_on_the_approved_path_is_not_a_supported_sequence() {
         .any(|f| f.requirement == Requirement::Sequence && f.step.as_deref() == Some("issue")));
     assert_eq!(fixture.install(), Err(Error::Incompatible));
 }
+
+#[test]
+fn a_denied_grant_cannot_probe_a_document_provider() {
+    let mut f = renewal();
+    f.site["providers"]["register"]["operations"]["read"]["profile"] = json!("forbidden");
+    let error = snapshot(&f.config(), &f.roles, &sha256_uri(b"site"), |_| {
+        panic!("a denied grant must fail before resolving documents")
+    })
+    .unwrap_err();
+    assert_eq!(error.error, Error::Denied);
+    assert_eq!(
+        error.diagnostic.path,
+        "/providers/register/operations/read/profile"
+    );
+}

@@ -68,6 +68,14 @@ pub fn snapshot(
     revision: &str,
     resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
 ) -> Export<Target> {
+    site.approved_providers(roles).map_err(|error| {
+        let path = if error == Error::Denied {
+            denied_field(site, roles)
+        } else {
+            "/providers".into()
+        };
+        failure(error, &path)
+    })?;
     let mut exports = BTreeMap::new();
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");
@@ -125,14 +133,6 @@ fn project(
     revision: &str,
     exports: &BTreeMap<String, FlowProvider>,
 ) -> Export<Target> {
-    site.approved_providers(roles).map_err(|error| {
-        let path = if error == Error::Denied {
-            denied_field(site, roles)
-        } else {
-            "/providers".into()
-        };
-        failure(error, &path)
-    })?;
     if site.work_limits.is_some() && site.capability_version.is_none() {
         return Err(failure(Error::Incompatible, "/workLimits"));
     }
