@@ -129,6 +129,9 @@ impl fmt::Display for RuntimeGrantError {
             Self::Migration(MigrationError::SchemaVersion) => formatter.write_str(
                 "the recorded session schema versions do not match the known migrations",
             ),
+            Self::Migration(MigrationError::TableLocked) => formatter.write_str(
+                "another database session holds a lock on a session table; end it and start again",
+            ),
             Self::Migration(MigrationError::Unavailable) | Self::Unavailable => {
                 formatter.write_str("the session store database is unavailable")
             }
