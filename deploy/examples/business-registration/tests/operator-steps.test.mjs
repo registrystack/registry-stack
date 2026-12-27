@@ -329,7 +329,7 @@ test('the configuration archive restores private socket directories without runt
 test('the reviewed-notice runner proves backup and restore after the token check and before the receipt', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
   const call = runner.indexOf('bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" ' +
-    '"$REFERENCE_ISSUER_PORT" \\\n  "${compose[@]}" >"$scratch/backup-restore.log" 2>&1')
+    '"$REFERENCE_ISSUER_PORT" \\\n    "${compose[@]}" >"$scratch/backup-restore.log" 2>&1')
   assert.notEqual(call, -1, 'The runner calls backup-restore.sh with its project, inputs, scratch, issuer port and Compose.')
   assert.ok(runner.indexOf("phase 'check logs and audit files carry no token'") < call,
     'The token check reads the journey logs before the restore replaces the containers.')

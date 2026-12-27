@@ -10,8 +10,10 @@ import os
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -960,6 +962,8 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "ci-binaries",
+            "ci-image-binaries",
+            "journey-binaries",
             "rust-tests",
             "config-conformance",
             "casework-postgres",
@@ -987,10 +991,11 @@ class CiChangesTest(unittest.TestCase):
         # The longest jobs decide when a run finishes, so they start as soon as
         # classification does. Shorter jobs wait for Rust policy, which leaves
         # the long ones first in line for the account's 60 runners.
-        # Deployment, the reference host and the chart cluster await the
-        # shared binaries before exercising them.
+        # Deployment, the reference host, the chart cluster, the acceptance
+        # journeys and the Casework development runs await the shared binaries
+        # before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(55, slots)
+        self.assertEqual(59, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -1048,9 +1053,6 @@ class CiChangesTest(unittest.TestCase):
             ),
             "breg-evidence-composition": (
                 "needs.changes.outputs.breg_evidence_composition == 'true'"
-            ),
-            "acceptance-journeys": (
-                "needs.changes.outputs.acceptance_journeys == 'true'"
             ),
             "docs-archives": "needs.changes.outputs.docs_archives == 'true'",
         }
@@ -1156,7 +1158,7 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_database_filters_name_every_gated_test(self) -> None:
         """The database job runs only the gated tests of two shared targets."""
         script = Path("products/coordinator/scripts/test-postgres.sh").read_text().replace("\\\n", " ")
-        commands = [shlex.split(line) for line in script.splitlines() if line.startswith("cargo test ")]
+        commands = [shlex.split(line) for line in script.splitlines() if line.lstrip().startswith("cargo test ")]
         crate = Path("crates/registry-coordinator")
         for flag, root in ((["--lib"], "src/lib.rs"), (["--test", "procedure_draft"], "tests/procedure_draft.rs")):
             with self.subTest(target=flag[-1]):
@@ -1326,11 +1328,13 @@ class CiChangesTest(unittest.TestCase):
             "evidence-tutorials",
             "breg-tutorial",
             "casework-tutorial",
+            "casework-development",
             "messaging-tutorial",
             "documents-tutorial",
             "render-tutorial",
             "scheduling-tutorial",
             "breg-evidence-composition",
+            "journey-binaries",
             "acceptance-journeys",
             "evidence-anchors",
             "docs",
@@ -1345,6 +1349,7 @@ class CiChangesTest(unittest.TestCase):
             "reference-host-smoke",
             "chart-cluster",
             "ci-binaries",
+            "ci-image-binaries",
             "ci-result",
         }
         self.assertEqual(expected_jobs, set(self.workflow_jobs))
@@ -1425,11 +1430,13 @@ class CiChangesTest(unittest.TestCase):
                 "evidence-tutorials",
                 "breg-tutorial",
                 "casework-tutorial",
+                "casework-development",
                 "messaging-tutorial",
                 "documents-tutorial",
                 "render-tutorial",
                 "scheduling-tutorial",
                 "breg-evidence-composition",
+                "journey-binaries",
                 "acceptance-journeys",
                 "evidence-anchors",
                 "docs",
@@ -1442,6 +1449,7 @@ class CiChangesTest(unittest.TestCase):
                 "reference-host-smoke",
                 "chart-cluster",
                 "ci-binaries",
+                "ci-image-binaries",
             ),
         }
         for name, expected in aggregate_needs.items():
@@ -1497,7 +1505,8 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
                 rust_needs,
-                {"typescript-live", "service-previews", "reference-host-smoke", "chart-cluster"},
+                {"typescript-live", "service-previews", "reference-host-smoke", "chart-cluster",
+                 "ci-image-binaries", "journey-binaries", "casework-development"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
@@ -1874,7 +1883,9 @@ class CiChangesTest(unittest.TestCase):
             "evidence-tutorials": "evidence_tutorial",
             "breg-tutorial": "breg_tutorial",
             "casework-tutorial": "casework_tutorial",
+            "casework-development": "casework_tutorial",
             "breg-evidence-composition": "breg_evidence_composition",
+            "journey-binaries": "acceptance_journeys",
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
             "session-gateway": "session_gateway",
@@ -2519,7 +2530,7 @@ class CiChangesTest(unittest.TestCase):
         # Each suite owns its disposable PostgreSQL and its build, so the two
         # run side by side instead of serially in one job.
         for job, script in (
-            ("adapter-job-postgres", "products/adapter/scripts/test-job-postgres.sh"),
+            ("adapter-job-postgres", 'products/adapter/scripts/test-job-postgres.sh "--${{ matrix.part }}"'),
             ("adapter-live-postgres", "products/adapter/scripts/test-postgres.sh"),
         ):
             with self.subTest(job=job):
@@ -2537,7 +2548,7 @@ class CiChangesTest(unittest.TestCase):
             step.get("run", "")
             for step in self.workflow_jobs["adapter-contracts"]["steps"]
         ]
-        self.assertNotIn("products/adapter/scripts/test-job-postgres.sh", runs)
+        self.assertFalse(any("products/adapter/scripts/test-job-postgres.sh" in run for run in runs))
         self.assertNotIn("products/adapter/scripts/test-postgres.sh", runs)
 
     def test_adapter_job_postgres_job_runs_the_ingestion_postgres_suite(self) -> None:
@@ -2549,8 +2560,11 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertEqual(
             postgres["run"],
-            "products/adapter/scripts/test-job-postgres.sh",
+            'products/adapter/scripts/test-job-postgres.sh "--${{ matrix.part }}"',
         )
+        self.assertNotIn("if", postgres)
+        strategy = self.workflow_jobs["adapter-job-postgres"]["strategy"]
+        self.assertEqual({"fail-fast": False, "matrix": {"part": ["hosts", "native"]}}, strategy)
         self.assertEqual(
             postgres["env"]["CARGO_TARGET_DIR"],
             "${{ github.workspace }}/target",
@@ -2760,9 +2774,16 @@ class CiChangesTest(unittest.TestCase):
 
     def test_coordinator_postgres_proof_has_its_own_database_job(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
-        proof = next(step for step in job["steps"] if step.get("run") == "products/coordinator/scripts/test-postgres.sh")
-        self.assertEqual(["runtime", "office", "register", "recovery"], job["strategy"]["matrix"]["part"])
-        self.assertEqual("matrix.part == 'runtime'", proof["if"])
+        path = "products/coordinator/scripts/test-postgres.sh"
+        self.assertCountEqual(["runtime", "office", "register", "events", "recovery"], job["strategy"]["matrix"]["part"])
+        # The two halves of the suite run on two hosts, and nothing else runs it.
+        halves = {step["if"]: step for step in job["steps"] if step.get("run", "").startswith(path)}
+        self.assertEqual(
+            {"matrix.part == 'runtime'": f"{path} --runtime", "matrix.part == 'recovery'": f"{path} --rest"},
+            {condition: step["run"] for condition, step in halves.items()},
+        )
+        proof = halves["matrix.part == 'runtime'"]
+        self.assertEqual(proof["env"], halves["matrix.part == 'recovery'"]["env"])
         # A Coordinator change pays only for its own suite, never Messaging's.
         self.assertNotIn("coordinator", self.workflow_jobs["messaging-postgres"]["if"])
         self.assertIn("COORDINATOR_TEST_DATABASE_URL", proof["env"])
@@ -2789,6 +2810,62 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("--test deployment_postgres", script)
         self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
 
+    def test_split_suites_keep_their_complete_command_inventory(self) -> None:
+        # Each half skips only what the other half runs, and a run without an
+        # option skips nothing.
+        for path, halves in (
+            ("products/coordinator/scripts/test-postgres.sh", ("--runtime", "--rest")),
+            ("products/adapter/scripts/test-job-postgres.sh", ("--hosts", "--native")),
+        ):
+            with self.subTest(script=path), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root / path
+                script.parent.mkdir(parents=True)
+                script.write_text(Path(path).read_text())
+                script.chmod(0o755)
+                tools, home, log = root / "tools", root / "home/.cargo/bin", root / "log"
+                tools.mkdir()
+                home.mkdir(parents=True)
+                recorder = '#!/bin/bash\nif [[ "$1" == metadata ]]; then echo \'{"target_directory": "/t"}\'; exit; fi\n'
+                recorder += 'printf \'%s\\n\' "${0##*/} $*" >>"$COMMAND_LOG"\n'
+                (tools / "docker").write_text("#!/bin/bash\n")
+                # The shell's own python3 reads the metadata; it runs a script only for the native suite.
+                (tools / "python3").write_text(
+                    f'#!/bin/bash\n[[ "$1" == -c ]] && exec {shlex.quote(sys.executable)} "$@"\n' + recorder.split("\n", 1)[1]
+                )
+                tls = script.parent / "test-postgres-source-tls.sh"
+                for file in (tools / "cargo", home / "cargo", tls):
+                    file.write_text(recorder)
+                for file in (*tools.iterdir(), home / "cargo", tls):
+                    file.chmod(0o755)
+
+                def commands(*options: str) -> list[str]:
+                    log.write_text("")
+                    subprocess.run(
+                        ("bash", str(script), *options),
+                        env={
+                            "PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(root / "home"),
+                            "COMMAND_LOG": str(log), "CARGO_TARGET_DIR": "/t",
+                            "ADAPTER_TEST_DATABASE_URL": "postgresql://127.0.0.1/adapter",
+                            "COORDINATOR_TEST_DATABASE_URL": "coordinator",
+                            "COORDINATOR_MESSAGING_TEST_DATABASE_URL": "messaging",
+                            "COORDINATOR_SCHEDULING_TEST_DATABASE_URL": "scheduling",
+                        },
+                        check=True, capture_output=True, text=True,
+                    )
+                    return log.read_text().splitlines()
+
+                first, second = (commands(half) for half in halves)
+                self.assertTrue(first and second)
+                self.assertFalse(set(first) & set(second))
+                self.assertEqual(commands(), first + second)
+                source = script.read_text().replace("\\\n", " ")
+                self.assertEqual(len(re.findall(r"(?m)^[^#\n]*\bcargo (?:build|test) ", source)),
+                                 sum(line.startswith("cargo ") for line in first + second))
+                refused = subprocess.run(("bash", str(script), "--other"), capture_output=True, check=False,
+                                         env={**os.environ, "CARGO_TARGET_DIR": "/t"})
+                self.assertEqual(2, refused.returncode)
+
     def test_coordinator_office_journeys_run_every_ignored_casework_test(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
         path = "products/coordinator/scripts/test-office-answer.sh"
@@ -2808,17 +2885,19 @@ class CiChangesTest(unittest.TestCase):
 
     def test_coordinator_register_journeys_run_against_a_real_register(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
-        [register] = [step for step in job["steps"] if "test-breg-action.py" in step.get("run", "")]
-        self.assertEqual("matrix.part == 'register'", register["if"])
-        self.assertEqual(
-            [
-                "products/coordinator/scripts/test-office-answer.sh --disposition",
-                "python3 products/coordinator/scripts/test-breg-action.py",
-            ],
-            register["run"].splitlines(),
-        )
-        names = [name for name in register["env"] if name.endswith("_DATABASE_URL")]
-        self.assertEqual(3, len({register["env"][name] for name in names}))
+        # Each builds BReg with other features, so each has a host of its own.
+        for part, command, product in (
+            ("register", "products/coordinator/scripts/test-office-answer.sh --disposition", "CASEWORK"),
+            ("events", "python3 products/coordinator/scripts/test-breg-action.py", "MESSAGING"),
+        ):
+            with self.subTest(part=part):
+                [step] = [step for step in job["steps"] if command in step.get("run", "")]
+                self.assertEqual(f"matrix.part == '{part}'", step["if"])
+                self.assertEqual(command, step["run"])
+                self.assertEqual(
+                    {"COORDINATOR_TEST_DATABASE_URL", f"COORDINATOR_{product}_TEST_DATABASE_URL"}, set(step["env"])
+                )
+                self.assertEqual(2, len(set(step["env"].values())))
 
     def test_coordinator_recovery_scripts_run_with_the_tools_of_the_server(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
@@ -3287,6 +3366,10 @@ class CiChangesTest(unittest.TestCase):
                     f'{test.rsplit("::", 1)[1]}"; exit 1; }}',
                     casework_job,
                 )
+                step = next(step for step in self.workflow_jobs["casework-postgres"]["steps"]
+                            if test in step.get("run", ""))
+                self.assertEqual("matrix.part == 'services'", step["if"])
+                self.assertIn("services", self.workflow_jobs["casework-postgres"]["strategy"]["matrix"]["part"])
                 module, name = test.rsplit("::", 2)[1:]
                 module_source = (source_dir / f"{module}.rs").read_text()
                 self.assertIn(f"fn {name}()", module_source)
@@ -3602,12 +3685,14 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(classify(self.workspace, (path,))["breg_tutorial"])
 
     def test_casework_managed_journey_keeps_pinned_node_under_uv(self) -> None:
-        steps = self.workflow_jobs["casework-tutorial"]["steps"]
+        job = self.workflow_jobs["casework-development"]
+        steps = job["steps"]
         step = next(
             step
             for step in steps
             if "--database managed" in step.get("run", "")
         )
+        self.assertEqual("matrix.database == 'managed'", step["if"])
         setup = next(step for step in steps if step.get("uses", "").startswith("actions/setup-node@"))
         self.assertEqual(setup["with"]["node-version"], "24.11.0")
         self.assertLess(steps.index(setup), steps.index(step))
@@ -3646,6 +3731,92 @@ class CiChangesTest(unittest.TestCase):
                     "--scratch-parent", str(root), "--spatial",
                 ],
             )
+
+    def test_casework_development_runs_use_the_journey_binaries(self) -> None:
+        job = self.workflow_jobs["casework-development"]
+        self.assertEqual(("changes", "journey-binaries"), self.normalized_needs(job))
+        self.assertEqual("needs.changes.outputs.casework_tutorial == 'true'", job["if"])
+        self.assertEqual({"fail-fast": False, "matrix": {"database": ["native", "managed"]}}, job["strategy"])
+        self.assertFalse(any("cargo" in step.get("run", "") for step in job["steps"]))
+        native, managed = ({
+            step["name"] for step in job["steps"] if step.get("if") == f"matrix.database == '{database}'"
+        } for database in ("native", "managed"))
+        self.assertEqual({
+            "Install native PostgreSQL 18 and PostGIS for project development",
+            "Verify the combined licensing development run with native PostgreSQL",
+        }, native)
+        self.assertEqual({
+            "Install docs dependencies",
+            "Verify the combined licensing development run with its own PostgreSQL in Docker",
+            "Verify that Evidence runs alone with no database and no Docker",
+            "Verify that Messaging runs alone with Mailpit and a mock gateway",
+            "Execute the Registry Casework tutorials from a reader directory",
+        }, managed)
+        self.assertEqual({None} | {f"matrix.database == '{name}'" for name in ("native", "managed")},
+                         {step.get("if") for step in job["steps"]})
+        # The build selects every package whose binary these runs start.
+        build = next(step for step in self.workflow_jobs["journey-binaries"]["steps"]
+                     if step.get("name") == "Build the journey binaries")
+        for package in ("casework", "caseworkctl", "breg", "bregctl", "rstack", "evidence", "evidencectl",
+                        "messaging", "messagingctl"):
+            self.assertIn(f" -p registry-{package} ", folded_command(build))
+        self.assertIn("registry-breg/runtime", folded_command(build))
+
+    def test_the_journey_binaries_are_built_once_for_their_consumers(self) -> None:
+        job = self.workflow_jobs["journey-binaries"]
+        self.assertEqual(
+            "needs.changes.outputs.acceptance_journeys == 'true' || needs.changes.outputs.casework_tutorial == 'true'",
+            job["if"],
+        )
+        downloads = {
+            name for name, consumer in self.workflow_jobs.items()
+            for step in consumer.get("steps", ()) if step.get("with", {}).get("name") == "journey-binaries"
+            and step.get("uses", "").startswith("actions/download-artifact@")
+        }
+        self.assertEqual({"acceptance-journeys", "casework-development"}, downloads)
+        for name in downloads:
+            consumer = self.workflow_jobs[name]
+            self.assertIn("journey-binaries", consumer["needs"])
+            unpack = next(step for step in consumer["steps"] if step.get("name") == "Unpack the journey binaries")
+            self.assertNotIn("if", unpack)
+            self.assertIn(
+                'tar -C "${GITHUB_WORKSPACE}/target/debug" -xf "${RUNNER_TEMP}/journey-binaries.tar"', unpack["run"]
+            )
+        steps = {step.get("name"): step for step in job["steps"]}
+        self.assertEqual("error", steps["Upload the journey binaries"]["with"]["if-no-files-found"])
+        # The package keeps the names and folders of the build, and no library or build script.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            debug = root / "work/target/debug"
+            (debug / "examples").mkdir(parents=True)
+            for name, mode in (("rstack", 0o755), ("rstack.d", 0o644), ("libregistry.rlib", 0o644),
+                               ("examples/journey-issuer", 0o755), ("examples/journey-issuer-0123", 0o755)):
+                shutil.copy("/bin/true", debug / name)
+                (debug / name).chmod(mode)
+            subprocess.run(("bash", "-c", steps["Pack the journey binaries"]["run"]), cwd=root / "work", check=True,
+                           env={**os.environ, "RUNNER_TEMP": str(root)})
+            with tarfile.open(root / "journey-binaries.tar") as archive:
+                files = {member.name.removeprefix("./"): member.mode for member in archive if member.isfile()}
+        self.assertEqual({"rstack": 0o755, "examples/journey-issuer": 0o755}, files)
+
+    def test_casework_schema_checks_run_once(self) -> None:
+        [checkpoint] = [step for step in self.workflow_jobs["casework-postgres"]["steps"]
+                        if step.get("run") == "products/casework/scripts/check-checkpoint.sh"]
+        self.assertEqual("matrix.part == 'offline'", checkpoint["if"])
+        self.assertEqual(
+            "${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-casework') }}",
+            checkpoint["env"]["SCHEMAS_CHECKED_SEPARATELY"],
+        )
+        # The package tests that make it true run the same script.
+        [schemas] = [step for step in self.workflow_jobs["rust-tests"]["steps"]
+                     if step.get("run") == "products/casework/scripts/check-schemas.sh"]
+        self.assertEqual("matrix.name == 'casework'", schemas["if"])
+        self.assertIn("registry-casework", SHARDS["casework"])
+        self.assertIn(
+            'if [ "${SCHEMAS_CHECKED_SEPARATELY:-false}" != true ]; then\n'
+            "  products/casework/scripts/check-schemas.sh\nfi\n",
+            Path("products/casework/scripts/check-checkpoint.sh").read_text(),
+        )
 
     def test_casework_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
         # Each page's tutorial_test frontmatter is the source of truth for
@@ -5681,13 +5852,13 @@ on:
         self.assertTrue(any("REFERENCE_COMPOSE_REQUIRED=1" in run and "test_function_host_network.py" in run
                             for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"],
-                         ["breg", "breg-ledger", "casework", "coordinator", "workflow", "workflow-image",
-                          "workflow-process", "workflow-upgrade", "source"])
+        self.assertCountEqual(job["strategy"]["matrix"]["profile"],
+                              ["breg", "breg-ledger", "casework", "coordinator", "coordinator-image", "workflow",
+                               "workflow-image", "workflow-process", "workflow-restore", "workflow-upgrade", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
-        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        self.assertEqual(["changes", "ci-binaries", "ci-image-binaries"], job["needs"])
         for step in job["steps"]:
             self.assertNotIn("cargo", step.get("run", ""))
         unpack = next(
@@ -5711,7 +5882,9 @@ on:
             browser["if"],
         )
         chromium = next(step for step in job["steps"] if "install-chromium.sh" in step.get("run", ""))
-        self.assertEqual(browser["if"] + " || matrix.profile == 'breg-ledger'", chromium["if"])
+        self.assertEqual(
+            browser["if"] + " || matrix.profile == 'breg-ledger' || matrix.profile == 'coordinator-image'", chromium["if"]
+        )
         self.assertLess(job["steps"].index(chromium), job["steps"].index(browser))
         build = next(step for step in job["steps"] if 'npm --prefix "$client" run build' in step.get("run", ""))
         self.assertNotIn("if", build)
@@ -5769,8 +5942,7 @@ on:
         # Each profile that writes the browser receipt uploads it.
         checked = next(step for step in job["steps"] if step.get("name") == "Upload the checked browser receipt")
         self.assertEqual(
-            "matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'"
-            " && matrix.profile != 'workflow-upgrade'", checked["if"]
+            "matrix.profile != 'coordinator-image' && !startsWith(matrix.profile, 'workflow-')", checked["if"]
         )
         claim = next(
             step for step in job["steps"]
@@ -5832,12 +6004,26 @@ on:
         # One run covers the overlay and the change to native containers and back.
         self.assertEqual(compact["env"], {
             "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "REFERENCE_COMPACT_ROLLBACK": "1",
+            "REFERENCE_RECOVERY": "stopped",
         })
         self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', compact["run"])
+        # The part of the recovery proof that run leaves out is a profile of its own.
+        restore = next(
+            step for step in job["steps"]
+            if step.get("name") == "Back up the shared process without a stop and run the restore drill"
+        )
+        self.assertEqual("matrix.profile == 'workflow-restore'", restore["if"])
+        self.assertEqual(restore["env"], {
+            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "REFERENCE_RECOVERY": "online",
+        })
+        self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', restore["run"])
+        for step in (compact, restore):
+            self.assertNotIn("continue-on-error", step)
         image = next(step for step in job["steps"] if step.get("id") == "compact-image")
-        self.assertEqual("matrix.profile == 'workflow-process' || matrix.profile == 'workflow-upgrade'", image["if"])
+        for profile in ("process", "restore", "upgrade"):
+            self.assertIn(f"matrix.profile == 'workflow-{profile}'", image["if"].split(" || "))
         for line in (
-            '"$RUNNER_TEMP/ci-binaries/registry-compact"',
+            '"$RUNNER_TEMP/ci-image-binaries/registry-compact"',
             "--file release/docker/Dockerfile.registry-compact",
             '.Config.Entrypoint == ["/usr/local/bin/registry-compact"]',
         ):
@@ -5846,7 +6032,7 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Upload the shared process journey receipt"
         )
-        self.assertEqual(compact["if"], receipt["if"])
+        self.assertEqual(f"{compact['if']} || {restore['if']}", receipt["if"])
         self.assertEqual("error", receipt["with"]["if-no-files-found"])
         self.assertIn(receipt["with"]["path"].rsplit("/", 1)[1], compact["run"])
         source = next(
@@ -6027,7 +6213,7 @@ on:
         self.assertEqual("needs.changes.outputs.service_previews == 'true'", job["if"])
         self.assertEqual(["changes", "ci-binaries"], job["needs"])
         self.assertFalse(job["strategy"]["fail-fast"])
-        self.assertCountEqual(job["strategy"]["matrix"]["group"], ["ui", "review", "examples", "failures", "probes"])
+        self.assertCountEqual(job["strategy"]["matrix"]["group"], ["ui", "review", "sign-in", "examples", "failures", "probes"])
         steps = job["steps"]
         names = [step["name"] for step in steps]
         browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
@@ -6820,18 +7006,21 @@ on:
             "needs.changes.outputs.scheduling_managed_journey == 'true'"
         )
         run = names.index("Run the managed Scheduling task-authority journey")
-        # It reuses the leg's image pull, binary build and fixture build, and
-        # follows the leg's own ThunderID journey.
+        # It reuses the leg's image pull and the shared binaries and fixture,
+        # and follows the leg's own ThunderID journey.
         for earlier in (
             "Pull the ThunderID issuer image",
-            "Build the journey binaries",
-            "Build the ThunderID journey fixture",
+            "Unpack the journey binaries",
             "Run the ThunderID own-provider journey",
         ):
             self.assertLess(names.index(earlier), run)
         self.assertEqual(selected, steps[run]["if"])
         self.assertNotIn("continue-on-error", steps[run])
-        build = shlex.split(folded_command(steps[names.index("Build the journey binaries")]))
+        builds = {step.get("name"): step for step in self.workflow_jobs["journey-binaries"]["steps"]}
+        fixture = builds["Build the ThunderID journey fixture"]
+        self.assertEqual(job["if"], fixture["if"])
+        self.assertIn("--features session --example journey-issuer", folded_command(fixture))
+        build = shlex.split(folded_command(builds["Build the journey binaries"]))
         for package in (
             "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
             "registry-scheduling", "registry-schedulingctl", "registry-rstack",
@@ -6893,8 +7082,13 @@ on:
         # The build covers the product column's packages and features and
         # rstack, so every binary the journeys start comes from this commit.
         products = journey_products()
-        build = index_of(lambda step: step.get("name") == "Build the journey binaries")
-        words = shlex.split(folded_command(steps[build]))
+        self.assertEqual(("changes", "journey-binaries"), self.normalized_needs(job))
+        self.assertEqual("needs.changes.outputs.acceptance_journeys == 'true'", job["if"])
+        build = index_of(lambda step: step.get("name") == "Unpack the journey binaries")
+        [compile_step] = [step for step in self.workflow_jobs["journey-binaries"]["steps"]
+                          if step.get("name") == "Build the journey binaries"]
+        self.assertNotIn("if", compile_step)
+        words = shlex.split(folded_command(compile_step))
         self.assertEqual(["cargo", "build", "--locked"], words[:3])
         self.assertEqual("--bins", words[-1])
         packages = {words[index + 1] for index, word in enumerate(words) if word == "-p"}
@@ -6965,17 +7159,15 @@ on:
         thunderid = index_of(
             lambda step: "--issuer thunderid" in folded_command(step)
         )
-        fixture = index_of(
-            lambda step: step.get("name") == "Build the ThunderID journey fixture"
-        )
+        [fixture] = [step for step in self.workflow_jobs["journey-binaries"]["steps"]
+                     if step.get("name") == "Build the ThunderID journey fixture"]
         thunderid_pull = index_of(
             lambda step: step.get("name") == "Pull the ThunderID issuer image"
         )
-        for index in (thunderid, fixture, thunderid_pull):
+        for index in (thunderid, thunderid_pull):
             self.assertEqual("matrix.leg == 'own-provider-thunderid'", steps[index]["if"])
         self.assertLess(thunderid_pull, thunderid)
         self.assertLess(build, thunderid)
-        self.assertLess(fixture, thunderid)
         pin = Path("crates/registry-thunderid-tooling/thunderid-version.json")
         self.assertRegex(json.loads(pin.read_text())["image"], r"@sha256:[0-9a-f]{64}$")
         self.assertIn(str(pin), steps[thunderid_pull]["run"])
@@ -6983,7 +7175,7 @@ on:
         self.assertEqual(
             "cargo build --locked -p registry-thunderid-tooling "
             "--features session --example journey-issuer",
-            folded_command(steps[fixture]),
+            folded_command(fixture),
         )
         self.assertEqual(
             "products/platform/journeys/own-provider.sh --all --issuer thunderid "
@@ -9094,18 +9286,35 @@ class SharedBinariesTest(unittest.TestCase):
         )
 
     def test_serving_builds_are_isolated_from_native_cargo_features(self) -> None:
-        steps = self.jobs["ci-binaries"]["steps"]
-        archive = next(step for step in steps if "tar -C" in step.get("run", ""))
+        job = self.jobs["ci-image-binaries"]
+        self.assertEqual("changes", job["needs"])
+        self.assertEqual("needs.changes.outputs.reference_host_smoke == 'true'", job["if"])
+        steps = job["steps"]
+        self.assertFalse(any("registry-compact" in step.get("run", "") or "registry-service-runtime" in step.get("run", "")
+                             for step in self.jobs["ci-binaries"]["steps"]))
         for package in ("registry-service-runtime", "registry-compact"):
             with self.subTest(package=package):
                 builds = [step for step in steps if f"-p {package}" in step.get("run", "")]
                 self.assertEqual(len(builds), 1)
                 runtime = builds[0]
-                self.assertEqual(runtime.get("if"), "needs.changes.outputs.reference_host_smoke == 'true'")
+                self.assertNotIn("if", runtime)
                 self.assertEqual(re.findall(r"-p (registry-[a-z-]+)", runtime["run"]), [package])
                 self.assertIn(f"cargo build --locked --profile ci --bin {package}", runtime["run"])
-                self.assertIn(f'"${{RUNNER_TEMP}}/ci-binaries/{package}"', runtime["run"])
-                self.assertLess(steps.index(runtime), steps.index(archive))
+                self.assertIn(f'"${{RUNNER_TEMP}}/ci-image-binaries/{package}"', runtime["run"])
+        [archive] = [step for step in steps if "tar -C" in step.get("run", "")]
+        self.assertIn("-p registry-compact", archive["run"])
+        upload = steps[-1]
+        self.assertEqual("ci-image-binaries", upload["with"]["name"])
+        self.assertEqual("error", upload["with"]["if-no-files-found"])
+        # The profiles that build an image from them take them from this job.
+        host = self.jobs["reference-host-smoke"]
+        self.assertIn("ci-image-binaries", host["needs"])
+        download = next(step for step in host["steps"] if step.get("with", {}).get("name") == "ci-image-binaries")
+        self.assertEqual(
+            "matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')", download["if"]
+        )
+        self.assertFalse(any(f"/ci-binaries/{package}" in step.get("run", "") for step in host["steps"]
+                             for package in ("registry-service-runtime", "registry-compact")))
 
     def test_the_builder_builds_and_publishes_the_listed_binaries(self) -> None:
         job = self.jobs["ci-binaries"]
@@ -9132,6 +9341,7 @@ class SharedBinariesTest(unittest.TestCase):
                 "path": "${{ runner.temp }}/ci-binaries.tar",
                 "if-no-files-found": "error",
                 "retention-days": 1,
+                "compression-level": 1,
             },
             upload["with"],
         )
@@ -9150,6 +9360,8 @@ class SharedBinariesTest(unittest.TestCase):
             for job_id, job in self.jobs.items()
         }
         selected = {job_id: outputs for job_id, outputs in selected.items() if outputs}
+        # The builder of the image binaries has a consumer's selector and compiles by itself.
+        del selected["ci-image-binaries"]
         # Every listed consumer selects a job, and the jobs that download the
         # binaries are exactly the jobs a listed consumer selects.
         for consumer in CI_BINARY_CONSUMERS:
@@ -9168,6 +9380,8 @@ class SharedBinariesTest(unittest.TestCase):
         final = self.jobs["ci-result"]
         self.assertIn("ci-binaries", final["needs"])
         self.assertIn('"ci-binaries": "ci_binaries",', final["steps"][0]["run"])
+        self.assertIn("ci-image-binaries", final["needs"])
+        self.assertIn('"ci-image-binaries": "reference_host_smoke",', final["steps"][0]["run"])
 
 if __name__ == "__main__":
     unittest.main()

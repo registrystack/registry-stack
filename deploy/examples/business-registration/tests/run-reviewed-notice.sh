@@ -16,6 +16,11 @@
 #
 # REFERENCE_SERVICE_RUNTIME_IMAGE serves each product from the common service
 # image, REFERENCE_COMPACT_IMAGE serves them all from one shared process.
+#
+# After the journey the runner stops, backs up, destroys and restores the
+# instance. With the compact image it then also backs up without a stop and runs
+# the restore drill. REFERENCE_RECOVERY=stopped or REFERENCE_RECOVERY=online
+# runs only the first or the second of the two, so that CI can run both at once.
 set -euo pipefail
 
 refuse() {
@@ -38,6 +43,12 @@ if [[ ${REFERENCE_COMPACT_ROLLBACK+x} ]]; then
 fi
 [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} || ! ${REFERENCE_COMPACT_IMAGE+x} ]] ||
   refuse 'Set either the service runtime image or the compact image.'
+recovery=both
+if [[ ${REFERENCE_RECOVERY+x} ]]; then
+  recovery=$REFERENCE_RECOVERY
+  [[ ( "$recovery" == stopped || "$recovery" == online ) && -n ${REFERENCE_COMPACT_IMAGE:-} && "$(uname -s)" == Linux ]] ||
+    refuse 'Set REFERENCE_RECOVERY to stopped or online, only with a verified local compact image on Linux.'
+fi
 if [[ ${1:-} == --candidate ]]; then
   [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} && ! ${REFERENCE_COMPACT_IMAGE+x} ]] ||
     refuse 'Use the service runtime or compact image only for the local workflow proof.'
@@ -503,22 +514,24 @@ phase 'check logs and audit files carry no token'
 "${compose[@]}" logs --no-color --no-log-prefix >"$scratch/services.log" 2>&1
 node "$recipe/tests/token-scan.mjs" "$scratch/services.log" "$REFERENCE_CONFIG" breg casework coordinator messaging session
 
-phase 'back up, destroy and restore the instance'
-if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_ISSUER_PORT" \
-  "${compose[@]}" >"$scratch/backup-restore.log" 2>&1; then
-  tail -c 4000 "$scratch/backup-restore.log" >&2
-  exit 1
+if [[ "$recovery" != online ]]; then
+  phase 'back up, destroy and restore the instance'
+  if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_ISSUER_PORT" \
+    "${compose[@]}" >"$scratch/backup-restore.log" 2>&1; then
+    tail -c 4000 "$scratch/backup-restore.log" >&2
+    exit 1
+  fi
 fi
 check_runtime_images
 
-if [[ ${REFERENCE_COMPACT_IMAGE+x} && "$(uname -s)" == Linux ]]; then
+if [[ "$recovery" != stopped && ${REFERENCE_COMPACT_IMAGE+x} && "$(uname -s)" == Linux ]]; then
   phase 'back up without a stop and run the restore drill'
   if ! bash "$recipe/tests/online-backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_APP_PORT" \
     "$REFERENCE_ISSUER_PORT" "${compose[@]}" >"$scratch/online-backup-restore.log" 2>&1; then
     tail -c 4000 "$scratch/online-backup-restore.log" >&2
     exit 1
   fi
-  grep -E '^(Backup: |Not covered: |Online backup )' "$scratch/online-backup-restore.log" >&2
+  grep -E '^(\[ *[0-9]+s\] |Backup: |Not covered: |Online backup )' "$scratch/online-backup-restore.log" >&2
 fi
 
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \

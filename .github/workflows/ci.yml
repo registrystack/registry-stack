@@ -1431,10 +1431,10 @@ jobs:
     strategy:
       fail-fast: false
       # The offline adopter proof, the database runtime journeys and the
-      # report file journey are independent gates, so they run as parallel
-      # parts instead of one serial job; each keeps its own build.
+      # journeys through other services are independent gates, so they run as
+      # parallel parts instead of one serial job; each keeps its own build.
       matrix:
-        part: [offline, runtime, report-file]
+        part: [runtime, services, offline]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -1472,10 +1472,10 @@ jobs:
         if: matrix.part == 'runtime'
         run: cargo build --locked -p registry-casework -p registry-caseworkctl -p registry-bregctl
       - name: Build the programs of the report file journey
-        if: matrix.part == 'report-file'
+        if: matrix.part == 'services'
         run: cargo build --locked --bins -p registry-casework -p registry-caseworkctl -p registry-documents -p registry-documentsctl
       - name: Attach, settle and open a report through Casework and Document Store
-        if: matrix.part == 'report-file'
+        if: matrix.part == 'services'
         # Drives both services as separate processes against PostgreSQL and
         # S3-compatible object storage containers the script owns.
         env:
@@ -1489,6 +1489,8 @@ jobs:
         env:
           CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
           BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
+          # The package tests of registry-casework check the schemas.
+          SCHEMAS_CHECKED_SEPARATELY: ${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-casework') }}
         run: products/casework/scripts/check-checkpoint.sh
       - name: Casework logical backup and restore of a submitted review
         if: matrix.part == 'runtime'
@@ -1536,7 +1538,7 @@ jobs:
             --test breg_task_context_access_log
           cargo test --locked -p registry-casework --features postgres-test --lib task_grants::
       - name: Verify operator refusal reports and split runtime database roles
-        if: matrix.part == 'runtime'
+        if: matrix.part == 'services'
         # Exact filters and the pass count keep a renamed test from silently
         # dropping the schema-newer and retained-session security proofs.
         shell: bash
@@ -1551,12 +1553,12 @@ jobs:
             | tee "${RUNNER_TEMP}/caseworkctl-apply.log"
           grep -q 'test result: ok\. 2 passed' "${RUNNER_TEMP}/caseworkctl-apply.log"
       - name: Create isolated task approval database
-        if: matrix.part == 'runtime'
+        if: matrix.part == 'services'
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U casework casework_task_approval
       - name: Casework task approval through stock issuer to Evidence, BReg, and Scheduling
-        if: matrix.part == 'runtime'
+        if: matrix.part == 'services'
         # An inexact name filter that selects nothing still exits 0, so the
         # step names each test exactly and fails unless it reports one pass.
         shell: bash
@@ -1988,7 +1990,7 @@ jobs:
         run: products/adapter/scripts/test-facade-recovery-runner.sh
 
   adapter-job-postgres:
-    name: Registry Adapter ingestion-job PostgreSQL recovery
+    name: Registry Adapter ingestion-job PostgreSQL recovery (${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.adapter_contracts == 'true'
     runs-on: ubuntu-24.04
@@ -1996,8 +1998,13 @@ jobs:
     # containers. Each Adapter PostgreSQL suite is its own job, apart from
     # the contract script and from each other, so they run in parallel,
     # each keeps its own 40-minute budget, and a timeout names the suite
-    # that ran long.
+    # that ran long. The native part drives BReg and Coordinator binaries it
+    # builds itself, so it runs beside the other suites.
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hosts, native]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -2015,7 +2022,7 @@ jobs:
       - name: Registry Adapter ingestion-job PostgreSQL recovery
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: products/adapter/scripts/test-job-postgres.sh
+        run: products/adapter/scripts/test-job-postgres.sh "--${{ matrix.part }}"
 
   adapter-live-postgres:
     name: Registry Adapter live PostgreSQL suites
@@ -2233,10 +2240,11 @@ jobs:
     strategy:
       fail-fast: false
       # The office journeys build Casework and wait for its real polling
-      # intervals, the register journeys build BReg, and the recovery scripts
-      # load backups, so each runs beside the runtime suite instead of after it.
+      # intervals, the register and events journeys build BReg, and the recovery
+      # scripts load backups, so each runs beside the runtime suite instead of
+      # after it.
       matrix:
-        part: [runtime, office, register, recovery]
+        part: [register, runtime, office, events, recovery]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -2287,7 +2295,7 @@ jobs:
           COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
           COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
           COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
-        run: products/coordinator/scripts/test-postgres.sh
+        run: products/coordinator/scripts/test-postgres.sh --runtime
       - name: Ask, answer and withdraw through a real Casework and Messaging
         if: matrix.part == 'office'
         env:
@@ -2297,15 +2305,18 @@ jobs:
         run: |
           products/coordinator/scripts/test-office-answer.sh
           products/coordinator/scripts/test-office-answer.sh --reminder
-      - name: Change a real BReg register through reviewed decisions and events
+      - name: Change a real BReg register through reviewed decisions
         if: matrix.part == 'register'
         env:
           COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
           COORDINATOR_CASEWORK_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_casework
+        run: products/coordinator/scripts/test-office-answer.sh --disposition
+      - name: Change a real BReg register through actions and events
+        if: matrix.part == 'events'
+        env:
+          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
           COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-        run: |
-          products/coordinator/scripts/test-office-answer.sh --disposition
-          python3 products/coordinator/scripts/test-breg-action.py
+        run: python3 products/coordinator/scripts/test-breg-action.py
       - name: Install the PostgreSQL client of the server's version
         if: matrix.part == 'recovery'
         # The runner's pg_dump 16 refuses to read a PostgreSQL 17 server.
@@ -2345,6 +2356,13 @@ jobs:
           "$script" | tee "${RUNNER_TEMP}/coordinator-standby.log"
           # A filter that selects no test still exits 0.
           [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-standby.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
+      - name: Verify the library, procedure drafts and native Scheduling
+        if: matrix.part == 'recovery'
+        env:
+          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
+          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
+          COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
+        run: products/coordinator/scripts/test-postgres.sh --rest
 
   session-gateway:
     name: Registry Session gateway filters
@@ -4054,16 +4072,54 @@ jobs:
         working-directory: docs/site
         run: npm run check:tutorial:casework:dry-run
 
-      - name: Build the Registry Casework toolset under test
-        shell: bash
+  casework-development:
+    # `rstack dev` and the Casework tutorials with the shared journey binaries.
+    # Each database is a host of its own, so the two runs share no port.
+    name: Registry Casework development runs (${{ matrix.database }})
+    needs: [changes, journey-binaries]
+    if: needs.changes.outputs.casework_tutorial == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [native, managed]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # Put the pinned Node first in the workflow shell before recording its
+      # directory for the managed application journey.
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
+
+      - name: Download the journey binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journey-binaries
+          path: ${{ runner.temp }}
+
+      # Where the build of the journey-binaries job left them.
+      - name: Unpack the journey binaries
         run: |
           set -euo pipefail
-          cargo build --locked \
-            -p registry-casework -p registry-caseworkctl \
-            -p registry-breg --features registry-breg/runtime \
-            -p registry-bregctl -p registry-rstack --bins
+          mkdir -p "${GITHUB_WORKSPACE}/target/debug"
+          tar -C "${GITHUB_WORKSPACE}/target/debug" -xf "${RUNNER_TEMP}/journey-binaries.tar"
 
       - name: Install native PostgreSQL 18 and PostGIS for project development
+        if: matrix.database == 'native'
         # The Ubuntu runner's PostgreSQL 16 is below BReg's minimum.
         shell: bash
         run: |
@@ -4078,27 +4134,18 @@ jobs:
           /usr/lib/postgresql/18/bin/postgres --version
 
       - name: Verify the combined licensing development run with native PostgreSQL
+        if: matrix.database == 'native'
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-rstack
           uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --postgres-bin-dir /usr/lib/postgresql/18/bin \
             --scratch-parent "${RUNNER_TEMP}" \
             --spatial
 
-      - name: Verify that Evidence runs alone with no database and no Docker
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked -p registry-evidence -p registry-evidencectl --bins
-          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
-            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
-            --scratch-parent "${RUNNER_TEMP}" \
-            --evidence
-
       - name: Verify the combined licensing development run with its own PostgreSQL in Docker
+        if: matrix.database == 'managed'
         shell: bash
         run: |
           set -euo pipefail
@@ -4116,17 +4163,37 @@ jobs:
             --scratch-parent "${RUNNER_TEMP}" \
             --spatial
 
-      - name: Verify that Messaging runs alone with Mailpit and a mock gateway
+      - name: Verify that Evidence runs alone with no database and no Docker
+        if: matrix.database == 'managed'
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-messaging -p registry-messagingctl --bins
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
+            --scratch-parent "${RUNNER_TEMP}" \
+            --evidence
+
+      - name: Verify that Messaging runs alone with Mailpit and a mock gateway
+        if: matrix.database == 'managed'
+        shell: bash
+        run: |
+          set -euo pipefail
           uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --scratch-parent "${RUNNER_TEMP}" \
             --messaging
 
+      - name: Install docs dependencies
+        if: matrix.database == 'managed'
+        working-directory: docs/site
+        # The tutorial runner needs only pure-JS packages. Skipping install
+        # scripts keeps the Vale postinstall's unauthenticated GitHub
+        # download, which shared runner addresses get refused on, out of
+        # this job.
+        run: npm ci --ignore-scripts
+
       - name: Execute the Registry Casework tutorials from a reader directory
+        if: matrix.database == 'managed'
         shell: bash
         env:
           RSTACK_BIN: ${{ github.workspace }}/target/debug/rstack
@@ -4433,31 +4500,15 @@ jobs:
             --evidencectl "$GITHUB_WORKSPACE/target/debug/evidencectl" \
             --evidence "$GITHUB_WORKSPACE/target/debug/evidence"
 
-  acceptance-journeys:
-    # The first-hour journeys of products/platform/journeys/ in ratchet mode:
-    # a leg passes when every product's outcome equals its provider's table,
-    # and --strict fails it when a listed failure no longer fails, so the
-    # change that fixes a cell deletes its row. Owner: platform. A leg that
-    # passes this 40 minute limit, or fails for harness reasons more than
-    # twice in a week, moves to the nightly sweep and ci:full only. No step
-    # retries.
-    name: Acceptance journeys (${{ matrix.title }})
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.acceptance_journeys == 'true' }}
+  journey-binaries:
+    # Builds once the binaries that the acceptance journeys and the development
+    # runs of the Casework example start, with one Cargo selection. The
+    # ci-binaries job selects other packages, so its features can differ.
+    name: Journey binaries
+    needs: changes
+    if: needs.changes.outputs.acceptance_journeys == 'true' || needs.changes.outputs.casework_tutorial == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - leg: own-provider
-            title: own-provider and promote
-          - leg: own-provider-thunderid
-            title: own-provider ThunderID
-          - leg: rstack-dev
-            title: rstack dev
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4471,24 +4522,6 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install uv for journey runtime checks
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.11.16"
-
-      # The digest products/platform/journeys/products.yaml pins. No other
-      # job pulls from quay.io, so a registry outage fails here, before any
-      # product step runs.
-      - name: Pull the Keycloak issuer image
-        if: matrix.leg == 'own-provider'
-        run: docker pull quay.io/keycloak/keycloak:26.7.3@sha256:ff4257d0d64efbe99ed1ddfaf07765cc3c36dc7518bf8324d41961327f441c54
-
-      - name: Pull the ThunderID issuer image
-        if: matrix.leg == 'own-provider-thunderid'
-        run: |
-          image=$(jq -er '.image | select(test("@sha256:[0-9a-f]{64}$"))' crates/registry-thunderid-tooling/thunderid-version.json)
-          docker pull "$image"
 
       # Every package and feature in the journeys' product column, and rstack.
       - name: Build the journey binaries
@@ -4510,10 +4543,93 @@ jobs:
           --bins
 
       - name: Build the ThunderID journey fixture
-        if: matrix.leg == 'own-provider-thunderid'
+        if: needs.changes.outputs.acceptance_journeys == 'true'
         run: >-
           cargo build --locked -p registry-thunderid-tooling
           --features session --example journey-issuer
+
+      - name: Pack the journey binaries
+        run: |
+          set -euo pipefail
+          files="${RUNNER_TEMP}/journey-binaries"
+          mkdir -p "${files}/examples"
+          # Every executable of the build, by its own name.
+          find target/debug -maxdepth 1 -type f -perm -u+x -exec install -s -m 0755 -t "${files}" {} +
+          if [[ -x target/debug/examples/journey-issuer ]]; then
+            install -s -m 0755 -t "${files}/examples" target/debug/examples/journey-issuer
+          fi
+          # A tar keeps the executable bits an artifact upload would drop.
+          tar -C "${files}" -cf "${RUNNER_TEMP}/journey-binaries.tar" .
+
+      - name: Upload the journey binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: journey-binaries
+          path: ${{ runner.temp }}/journey-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  acceptance-journeys:
+    # The first-hour journeys of products/platform/journeys/ in ratchet mode:
+    # a leg passes when every product's outcome equals its provider's table,
+    # and --strict fails it when a listed failure no longer fails, so the
+    # change that fixes a cell deletes its row. Owner: platform. A leg that
+    # passes this 40 minute limit, or fails for harness reasons more than
+    # twice in a week, moves to the nightly sweep and ci:full only. No step
+    # retries.
+    name: Acceptance journeys (${{ matrix.title }})
+    needs: [changes, journey-binaries]
+    if: needs.changes.outputs.acceptance_journeys == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: own-provider
+            title: own-provider and promote
+          - leg: own-provider-thunderid
+            title: own-provider ThunderID
+          - leg: rstack-dev
+            title: rstack dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Install uv for journey runtime checks
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # The digest products/platform/journeys/products.yaml pins. No other
+      # job pulls from quay.io, so a registry outage fails here, before any
+      # product step runs.
+      - name: Pull the Keycloak issuer image
+        if: matrix.leg == 'own-provider'
+        run: docker pull quay.io/keycloak/keycloak:26.7.3@sha256:ff4257d0d64efbe99ed1ddfaf07765cc3c36dc7518bf8324d41961327f441c54
+
+      - name: Pull the ThunderID issuer image
+        if: matrix.leg == 'own-provider-thunderid'
+        run: |
+          image=$(jq -er '.image | select(test("@sha256:[0-9a-f]{64}$"))' crates/registry-thunderid-tooling/thunderid-version.json)
+          docker pull "$image"
+
+      - name: Download the journey binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journey-binaries
+          path: ${{ runner.temp }}
+
+      # Where the build of the journey-binaries job left them.
+      - name: Unpack the journey binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/target/debug"
+          tar -C "${GITHUB_WORKSPACE}/target/debug" -xf "${RUNNER_TEMP}/journey-binaries.tar"
 
       - name: Run the own-provider journey
         if: matrix.leg == 'own-provider'
@@ -5194,7 +5310,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [ui, review, examples, failures, probes]
+        group: [ui, review, sign-in, examples, failures, probes]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -5425,22 +5541,6 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build the serving image executable in isolation
-        if: needs.changes.outputs.reference_host_smoke == 'true'
-        run: |
-          set -euo pipefail
-          # Native tools enable Cargo features that the serving image cannot rely on.
-          cargo build --locked --profile ci --bin registry-service-runtime -p registry-service-runtime
-          mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          install -s -m 0755 target/ci/registry-service-runtime "${RUNNER_TEMP}/ci-binaries/registry-service-runtime"
-
-      - name: Build the shared process host in isolation
-        if: needs.changes.outputs.reference_host_smoke == 'true'
-        run: |
-          set -euo pipefail
-          cargo build --locked --profile ci --bin registry-compact -p registry-compact
-          install -s -m 0755 target/ci/registry-compact "${RUNNER_TEMP}/ci-binaries/registry-compact"
-
       - name: Build the shared CI-profile binaries
         run: |
           set -euo pipefail
@@ -5464,27 +5564,79 @@ jobs:
           path: ${{ runner.temp }}/ci-binaries.tar
           if-no-files-found: error
           retention-days: 1
+          # Every consumer waits for this upload, and it lives for one run.
+          compression-level: 1
+
+  ci-image-binaries:
+    name: Shared image binaries
+    needs: changes
+    if: needs.changes.outputs.reference_host_smoke == 'true'
+    runs-on: ubuntu-24.04
+    # The executables of the two images that serve several products. They build
+    # beside the ci-binaries job, not before it: only the reference host uses
+    # them, and each one builds alone.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the serving image executable in isolation
+        run: |
+          set -euo pipefail
+          # Native tools enable Cargo features that the serving image cannot rely on.
+          cargo build --locked --profile ci --bin registry-service-runtime -p registry-service-runtime
+          mkdir -p "${RUNNER_TEMP}/ci-image-binaries"
+          install -s -m 0755 target/ci/registry-service-runtime "${RUNNER_TEMP}/ci-image-binaries/registry-service-runtime"
+
+      - name: Build the shared process host in isolation
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci --bin registry-compact -p registry-compact
+          install -s -m 0755 target/ci/registry-compact "${RUNNER_TEMP}/ci-image-binaries/registry-compact"
+          tar -C "${RUNNER_TEMP}/ci-image-binaries" -cf "${RUNNER_TEMP}/ci-image-binaries.tar" .
+
+      - name: Upload the shared image binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-image-binaries
+          path: ${{ runner.temp }}/ci-image-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
   reference-host-smoke:
     name: Reference host smoke (${{ matrix.profile }})
-    needs: [changes, ci-binaries]
+    needs: [changes, ci-binaries, ci-image-binaries]
     if: needs.changes.outputs.reference_host_smoke == 'true'
     runs-on: ubuntu-24.04
-    # Every profile runs the binaries the ci-binaries job built once, so
-    # none compiles. Release-profile binaries are proven by the release
-    # workflows. The workflow profile runs the reviewed-notice service
-    # (BReg, Casework, Coordinator and Messaging) and drives no browser. The
-    # workflow-image and workflow-process profiles repeat it in the common
-    # service image and in one shared process. The workflow-upgrade profile
-    # installs a published release and upgrades it to this source. The
-    # breg-ledger profile repeats the breg run without a claim.
-    # The source profile runs Casework reading BReg live through Session's
-    # review door, and drives no browser either.
+    # Every profile runs the binaries the ci-binaries and ci-image-binaries
+    # jobs built once, so none compiles. Release-profile binaries are proven
+    # by the release workflows. The workflow profile runs the reviewed-notice
+    # service (BReg, Casework, Coordinator and Messaging) and drives no
+    # browser. The workflow-image and workflow-process profiles repeat it in
+    # the common service image and in one shared process. The workflow-restore
+    # profile then backs up that process without a stop and runs the restore
+    # drill, which workflow-process leaves to it. The coordinator-image
+    # profile repeats the coordinator run in the common service image. The
+    # workflow-upgrade profile installs a published release and upgrades it to
+    # this source. The breg-ledger profile repeats the breg run without a
+    # claim. The source profile runs Casework reading BReg live through
+    # Session's review door, and drives no browser either.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, breg-ledger, casework, coordinator, workflow, workflow-image, workflow-process, workflow-upgrade, source]
+        profile: [workflow-restore, workflow-upgrade, breg, breg-ledger, casework, coordinator, coordinator-image, workflow, workflow-image, workflow-process, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -5517,6 +5669,20 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
           tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
 
+      - name: Download the shared image binaries
+        if: matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-image-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared image binaries
+        if: matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-image-binaries"
+          tar -C "${RUNNER_TEMP}/ci-image-binaries" -xf "${RUNNER_TEMP}/ci-image-binaries.tar"
+
       - name: Build the preview client
         run: |
           set -euo pipefail
@@ -5525,7 +5691,7 @@ jobs:
           npm --prefix "$client" run build
 
       - name: Install Chromium for browser receipts
-        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator' || matrix.profile == 'breg-ledger'
+        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator' || matrix.profile == 'breg-ledger' || matrix.profile == 'coordinator-image'
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Verify the function egress proxy
@@ -5610,7 +5776,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Repeat the journey with the common service image
-        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'
+        if: matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -5618,7 +5784,7 @@ jobs:
           set -euo pipefail
           context=$(mktemp -d "$RUNNER_TEMP/service-runtime.XXXXXX")
           mkdir -p "$context/dist/image-bin" "$context/release/scripts"
-          install -m 0755 "$RUNNER_TEMP/ci-binaries/registry-service-runtime" "$context/dist/image-bin/"
+          install -m 0755 "$RUNNER_TEMP/ci-image-binaries/registry-service-runtime" "$context/dist/image-bin/"
           install -m 0755 release/scripts/install-runtime-packages.sh "$context/release/scripts/"
           install -m 0644 LICENSE THIRD_PARTY_NOTICES "$context/"
           # Resolve Docker's local image ID after loading into the runner's image store.
@@ -5642,7 +5808,7 @@ jobs:
           fi
 
       - name: Upload the common image journey receipt
-        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'
+        if: matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-service-runtime-receipt
@@ -5651,12 +5817,12 @@ jobs:
 
       - name: Build the shared process image
         id: compact-image
-        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-upgrade'
+        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-restore' || matrix.profile == 'workflow-upgrade'
         run: |
           set -euo pipefail
           context=$(mktemp -d "$RUNNER_TEMP/compact-image.XXXXXX")
           mkdir -p "$context/dist/image-bin" "$context/release/scripts"
-          install -m 0755 "$RUNNER_TEMP/ci-binaries/registry-compact" "$context/dist/image-bin/"
+          install -m 0755 "$RUNNER_TEMP/ci-image-binaries/registry-compact" "$context/dist/image-bin/"
           install -m 0755 release/scripts/install-runtime-packages.sh "$context/release/scripts/"
           install -m 0644 LICENSE THIRD_PARTY_NOTICES "$context/"
           tag="localhost/registry-compact:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -5675,6 +5841,22 @@ jobs:
         env:
           REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
           REFERENCE_COMPACT_ROLLBACK: "1"
+          REFERENCE_RECOVERY: stopped
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
+            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-compact-receipt.json"
+
+      # The second half of the recovery of the same instance, on its own host.
+      # The two values of REFERENCE_RECOVERY together are the default run.
+      - name: Back up the shared process without a stop and run the restore drill
+        if: matrix.profile == 'workflow-restore'
+        timeout-minutes: 15
+        env:
+          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
+          REFERENCE_RECOVERY: online
         run: |
           set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
@@ -5683,10 +5865,10 @@ jobs:
             "$RUNNER_TEMP/reference-host-compact-receipt.json"
 
       - name: Upload the shared process journey receipt
-        if: matrix.profile == 'workflow-process'
+        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-restore'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reference-host-workflow-compact-receipt
+          name: reference-host-${{ matrix.profile }}-receipt
           path: ${{ runner.temp }}/reference-host-compact-receipt.json
           if-no-files-found: error
 
@@ -5741,7 +5923,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt
-        if: matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process' && matrix.profile != 'workflow-upgrade'
+        if: matrix.profile != 'coordinator-image' && !startsWith(matrix.profile, 'workflow-')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-receipt
@@ -5850,11 +6032,13 @@ jobs:
       - evidence-tutorials
       - breg-tutorial
       - casework-tutorial
+      - casework-development
       - messaging-tutorial
       - documents-tutorial
       - render-tutorial
       - scheduling-tutorial
       - breg-evidence-composition
+      - journey-binaries
       - acceptance-journeys
       - evidence-anchors
       - docs
@@ -5867,6 +6051,7 @@ jobs:
       - reference-host-smoke
       - chart-cluster
       - ci-binaries
+      - ci-image-binaries
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -5923,7 +6108,9 @@ jobs:
               "evidence-tutorials": "evidence_tutorial",
               "breg-tutorial": "breg_tutorial",
               "casework-tutorial": "casework_tutorial",
+              "casework-development": "casework_tutorial",
               "breg-evidence-composition": "breg_evidence_composition",
+              "journey-binaries": "acceptance_journeys",
               "acceptance-journeys": "acceptance_journeys",
               "adapter-openbao": "adapter_openbao",
               "session-gateway": "session_gateway",
@@ -5933,6 +6120,7 @@ jobs:
               "service-previews": "service_previews",
               "typescript-clients": "typescript_clients",
               "ci-binaries": "ci_binaries",
+              "ci-image-binaries": "reference_host_smoke",
               "config-conformance": "config_conformance",
               "config-schemas": "config_conformance",
           }

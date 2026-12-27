@@ -7,7 +7,9 @@ cd "$repo_root"
 python3 products/casework/scripts/check_dependency_direction.py
 python3 products/casework/scripts/check_database_test_isolation.py
 python3 -m unittest discover -s products/casework/scripts -p 'test_*.py'
-products/casework/scripts/check-schemas.sh
+if [ "${SCHEMAS_CHECKED_SEPARATELY:-false}" != true ]; then
+  products/casework/scripts/check-schemas.sh
+fi
 if [ -z "${CASEWORKCTL_BIN:-}" ]; then
   registry_cargo_build "$repo_root" --locked --offline -j2 -p registry-caseworkctl
   target_directory=$(cargo metadata --locked --offline --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')

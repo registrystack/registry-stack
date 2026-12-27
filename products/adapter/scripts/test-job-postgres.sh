@@ -12,6 +12,15 @@ set -euo pipefail
 # variable set it uses that server as given. The SFTP CLI acceptance uses
 # the same database. RabbitMQ acceptance always owns disposable broker
 # containers, including when the PostgreSQL server was supplied externally.
+#
+# Without an option every suite runs. CI runs the two parts on two hosts:
+# --hosts runs the suites of the job host, and --native runs the job
+# destinations against the built BReg and Coordinator.
+if [[ "$#" -gt 1 || ("$#" -eq 1 && "$1" != --hosts && "$1" != --native) ]]; then
+	printf 'Usage: %s [--hosts | --native]\n' "$0" >&2
+	exit 2
+fi
+part=${1:-}
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 cd "$repo_root"
@@ -108,54 +117,58 @@ else
 	printf '%s\n' 'Using ADAPTER_TEST_DATABASE_URL from the environment. The fixture server must provide PostGIS and the URL must name a numeric loopback host.' >&2
 fi
 
-# This proof owns a separate TLS-only database even when the caller supplied
-# ADAPTER_TEST_DATABASE_URL. The cancellation request uses the production TLS
-# connector, so a plaintext source test is not an equivalent substitute.
-"$repo_root/products/adapter/scripts/test-postgres-source-tls.sh"
+if [[ "$part" != --native ]]; then
+	# This proof owns a separate TLS-only database even when the caller supplied
+	# ADAPTER_TEST_DATABASE_URL. The cancellation request uses the production TLS
+	# connector, so a plaintext source test is not an equivalent substitute.
+	"$repo_root/products/adapter/scripts/test-postgres-source-tls.sh"
 
-# The postgres-test feature gates the suites that need the database, so a
-# plain cargo test run never silently skips them. The suite shares one
-# job row, whose lease serializes real passes; the tests run serially so
-# a pass under test never leases against another test's expectations.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features postgres-test -- --test-threads=1
+	# The postgres-test feature gates the suites that need the database, so a
+	# plain cargo test run never silently skips them. The suite shares one
+	# job row, whose lease serializes real passes; the tests run serially so
+	# a pass under test never leases against another test's expectations.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features postgres-test -- --test-threads=1
 
-# The signed destination suite exercises byte-stable retries across the
-# store's PostgreSQL timestamp precision, including a lost admission answer.
-# The host-level file proof binds row-decoder identity before source I/O and
-# refuses legacy or changed selectors without calling the destination.
-# Keep job-sftp off here so the file host still proves its refusal.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
-	--features job-file,postgres-test,signed-coordinator-event \
-	--test signed_coordinator_event_postgres --test job_file_host -- --test-threads=1
+	# The signed destination suite exercises byte-stable retries across the
+	# store's PostgreSQL timestamp precision, including a lost admission answer.
+	# The host-level file proof binds row-decoder identity before source I/O and
+	# refuses legacy or changed selectors without calling the destination.
+	# Keep job-sftp off here so the file host still proves its refusal.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
+		--features job-file,postgres-test,signed-coordinator-event \
+		--test signed_coordinator_event_postgres --test job_file_host -- --test-threads=1
 
-# Exercise source activation, plaintext cancellation and bounded reads in
-# the host library. The separate TLS fixture selects only TLS cancellation.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --lib postgres_source:: -- --test-threads=1
+	# Exercise source activation, plaintext cancellation and bounded reads in
+	# the host library. The separate TLS fixture selects only TLS cancellation.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --lib postgres_source:: -- --test-threads=1
 
-# The read-only PostgreSQL source host: the statement transaction refuses a
-# SELECT with a write effect, the byte bounds hold before delivery, and the
-# compiled source authority survives a replaced runtime file.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --test postgres_source_host -- --test-threads=1
+	# The read-only PostgreSQL source host: the statement transaction refuses a
+	# SELECT with a write effect, the byte bounds hold before delivery, and the
+	# compiled source authority survives a replaced runtime file.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --test postgres_source_host -- --test-threads=1
 
-# Hook ingress only wakes the real CLI pass. This target proves authenticated
-# socket admission and source re-read against the durable store; request bodies
-# never become destination data.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook,postgres-test --test hook_ingress_postgres -- --test-threads=1
+	# Hook ingress only wakes the real CLI pass. This target proves authenticated
+	# socket admission and source re-read against the durable store; request bodies
+	# never become destination data.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook,postgres-test --test hook_ingress_postgres -- --test-threads=1
 
-# Exercise the actual job CLI across read-only SFTP, the durable item store and
-# the destination receiver using the same disposable database authority.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-sftp,postgres-test,signed-coordinator-event --test sftp_cli_host -- --test-threads=1
+	# Exercise the actual job CLI across read-only SFTP, the durable item store and
+	# the destination receiver using the same disposable database authority.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-sftp,postgres-test,signed-coordinator-event --test sftp_cli_host -- --test-threads=1
 
-# Each broker target owns its loopback RabbitMQ fixtures. Serial execution
-# keeps process-global TLS providers and synthetic credential environments
-# isolated; the pass suite uses the PostgreSQL fixture above as well, and
-# carries job-file so a build with both broker and file sources stays proven.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
-	--features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file \
-	--test rabbitmq_source --test rabbitmq_pass -- --test-threads=1
+	# Each broker target owns its loopback RabbitMQ fixtures. Serial execution
+	# keeps process-global TLS providers and synthetic credential environments
+	# isolated; the pass suite uses the PostgreSQL fixture above as well, and
+	# carries job-file so a build with both broker and file sources stays proven.
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
+		--features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file \
+		--test rabbitmq_source --test rabbitmq_pass -- --test-threads=1
+fi
 
-# Build BReg and Coordinator together from this checkout, then run the
-# ignored job-destination proofs through the real product binaries and this
-# disposable PostgreSQL authority. The Python runner selects the exact Cargo
-# artifacts, so an ambient or previously frozen binary cannot enter the proof.
-python3 products/adapter/scripts/test-connector-native.py --suite job-destinations
+if [[ "$part" != --hosts ]]; then
+	# Build BReg and Coordinator together from this checkout, then run the
+	# ignored job-destination proofs through the real product binaries and this
+	# disposable PostgreSQL authority. The Python runner selects the exact Cargo
+	# artifacts, so an ambient or previously frozen binary cannot enter the proof.
+	python3 products/adapter/scripts/test-connector-native.py --suite job-destinations
+fi

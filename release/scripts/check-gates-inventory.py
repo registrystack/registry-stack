@@ -108,6 +108,16 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "Shared process journey",
         "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
         '          REFERENCE_COMPACT_ROLLBACK: "1"\n'
+        "          REFERENCE_RECOVERY: stopped\n"
+        "        run: |\n"
+        "          set -euo pipefail\n"
+        '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'
+        '          bash "$recipe/tests/run-reviewed-notice.sh"',
+    ),
+    (
+        "Shared process online backup and restore drill",
+        "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
+        "          REFERENCE_RECOVERY: online\n"
         "        run: |\n"
         "          set -euo pipefail\n"
         '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'

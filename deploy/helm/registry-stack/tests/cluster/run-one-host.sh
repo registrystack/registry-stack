@@ -89,6 +89,7 @@ tools="$scratch/tools"
 k3d="$tools/k3d"
 built_images=()
 forward_pid=
+images_pid=
 
 cleanup() {
   local status=$?
@@ -105,6 +106,8 @@ cleanup() {
       | select($waiting | length > 0)
       | .metadata.namespace + "/" + .metadata.name + " " + ($waiting | join(" "))' || true
   fi
+  # Let the image builds end, so that no image appears after the removal below.
+  if [[ -n "$images_pid" ]]; then wait "$images_pid" || status=1; fi
   phase 'tear down cluster, registry and Compose project'
   if [[ -x "$k3d" ]]; then
     "$k3d" cluster delete "$cluster" || status=1
@@ -133,6 +136,34 @@ curl --fail --silent --show-error --location --proto '=https' --output "$k3d" \
   "https://github.com/k3d-io/k3d/releases/download/$k3d_version/k3d-linux-amd64"
 printf '%s  %s\n' "$k3d_sha256" "$k3d" | sha256sum --check --strict --quiet
 chmod 0755 "$k3d"
+
+phase 'start the image builds'
+# The images need only the executables and the recipe, so they build beside the
+# issuer and database set-up. The image phase waits for them.
+# The first name is the entrypoint. Any others sit beside it in /usr/local/bin,
+# as bregctl does in the released BReg image for the chart's operation Jobs.
+native_image() {
+  local name=$1 context="$scratch/image-$1" binary
+  install -d "$context"
+  for binary in "$@"; do
+    install -m 0755 "$artifacts/$binary" "$context/$binary"
+  done
+  docker build --quiet --tag "one-host-$name-$suffix" --file - "$context" >/dev/null <<EOF
+FROM $ubuntu_image
+COPY . /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/$name"]
+EOF
+}
+built_images+=("one-host-"{breg,registry-session,casework,host}"-$suffix")
+(
+  native_image breg bregctl
+  native_image registry-session
+  native_image casework caseworkctl
+  docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
+    --tag "one-host-host-$suffix" "$recipe" >/dev/null
+  docker pull --quiet "$k3s_image"
+) >"$scratch/images.log" 2>&1 &
+images_pid=$!
 
 phase 'stage the preview client'
 preview="$scratch/preview"
@@ -353,27 +384,8 @@ push() {
     jq -er --arg prefix "127.0.0.1:$registry_port/one-host/$name@" '.[0].RepoDigests[] | select(startswith($prefix))')
   printf '%s\n' "${reference##*@}"
 }
-# The first name is the entrypoint. Any others sit beside it in /usr/local/bin,
-# as bregctl does in the released BReg image for the chart's operation Jobs.
-native_image() {
-  local name=$1 context="$scratch/image-$1" binary
-  install -d "$context"
-  for binary in "$@"; do
-    install -m 0755 "$artifacts/$binary" "$context/$binary"
-  done
-  docker build --quiet --tag "one-host-$name-$suffix" --file - "$context" >/dev/null <<EOF
-FROM $ubuntu_image
-COPY . /usr/local/bin/
-ENTRYPOINT ["/usr/local/bin/$name"]
-EOF
-  built_images+=("one-host-$name-$suffix")
-}
-native_image breg bregctl
-native_image registry-session
-native_image casework caseworkctl
-docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
-  --tag "one-host-host-$suffix" "$recipe" >/dev/null
-built_images+=("one-host-host-$suffix")
+wait "$images_pid" || { cat "$scratch/images.log" >&2; refuse 'An image did not build.'; }
+images_pid=
 test "$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges "one-host-host-$suffix" --version)" = "functions-host 0.57.0"
 docker run --rm --network none --read-only --cap-drop ALL \

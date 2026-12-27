@@ -281,8 +281,9 @@ Coordinator together from the current checkout and runs the ignored direct
 BReg and signed Coordinator-event job proofs against their real binaries and
 PostgreSQL. Set `CARGO_TARGET_DIR` explicitly and provide Docker; the wrapper
 owns its pinned loopback PostgreSQL fixture and removes it on success or
-failure. To run only those destination proofs against a caller-owned
-disposable database, set `ADAPTER_TEST_DATABASE_URL` to a PostgreSQL URL
+failure. `--hosts` or `--native` runs only the job host suites or only those
+destination proofs; CI runs the two at the same time. To run only the
+destination proofs against a caller-owned disposable database, set `ADAPTER_TEST_DATABASE_URL` to a PostgreSQL URL
 with a numeric loopback host:
 
 ```sh
