@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_root=$(cd -- "$script_dir/../../.." && pwd)
+. "$repository_root/scripts/cargo-runtime-library-path.sh"
 authoring_baseline="$repository_root/products/breg/generated/authoring"
 runtime_baseline="$repository_root/products/breg/generated/runtime"
 redocly_bin="$repository_root/docs/site/node_modules/.bin/redocly"
@@ -34,27 +35,24 @@ authoring_candidate="$temporary_root/authoring"
 runtime_candidate="$temporary_root/runtime"
 mkdir "$authoring_candidate"
 mkdir "$runtime_candidate"
+# One build serves every generator. check-tool-schemas.sh and check-contracts.sh
+# name the same packages and features, so they reuse it.
+registry_cargo_build "$repository_root" --manifest-path "$repository_root/Cargo.toml" --locked \
+  -p registry-breg -p registry-bregctl \
+  --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema,registry-bregctl/schema \
+  --example authoring-schema --example runtime-schema --example example-artifacts \
+  --example proposal-event-schema --example statistical-release-event-schema \
+  --example hook-envelope-schema
+generators=$(cd -- "${CARGO_TARGET_DIR:-$repository_root/target}/debug/examples" && pwd)
 (
   cd "$temporary_root"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --features schema --example authoring-schema -- \
-    --output "$authoring_candidate"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --features runtime,schema --example runtime-schema -- \
-    --output "$runtime_candidate"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --example example-artifacts -- --output "$temporary_root/facility"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --example example-artifacts -- --output "$temporary_root/minimal" --project minimal
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --example proposal-event-schema -- \
-    --output "$temporary_root/proposal-lifecycle.schema.json"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --example statistical-release-event-schema -- \
-    --output "$temporary_root/statistical-release.schema.json"
-  cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
-    -p registry-breg --features schema --example hook-envelope-schema -- \
-    --output "$temporary_root/hook-envelope.schema.json"
+  "$generators/authoring-schema" --output "$authoring_candidate"
+  "$generators/runtime-schema" --output "$runtime_candidate"
+  "$generators/example-artifacts" --output "$temporary_root/facility"
+  "$generators/example-artifacts" --output "$temporary_root/minimal" --project minimal
+  "$generators/proposal-event-schema" --output "$temporary_root/proposal-lifecycle.schema.json"
+  "$generators/statistical-release-event-schema" --output "$temporary_root/statistical-release.schema.json"
+  "$generators/hook-envelope-schema" --output "$temporary_root/hook-envelope.schema.json"
 )
 
 if ! diff -ru "$authoring_baseline" "$authoring_candidate"; then

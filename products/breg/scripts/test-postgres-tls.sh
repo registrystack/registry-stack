@@ -181,4 +181,13 @@ export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 export RUSTC_WRAPPER=
 
-cargo test --locked -p registry-breg --features postgres-tls-test --lib --test postgres_tls
+# The feature adds one library module. The schema lane runs every other library
+# test, and check_breg_gated_tests.py refuses a new one that neither selects.
+cancellation_log="$tls_dir/cancellation-tests.log"
+cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: | tee "$cancellation_log"
+# A filter that selects no test still exits 0.
+grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "$cancellation_log" || {
+  printf '%s\n' 'Expected the PostgreSQL TLS cancellation tests to run and pass.' >&2
+  exit 1
+}
+cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls

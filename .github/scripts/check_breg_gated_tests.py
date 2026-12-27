@@ -21,7 +21,7 @@ integration target, and `--bin <name>` or `--bins` the binary targets, whose
 root files are `src/main.rs`, `src/bin/<name>.rs`, `src/bin/<name>/main.rs`,
 and the `path` of a `[[bin]]`. A command with no target flag builds them all.
 
-What counts as selecting it: the Rust test shard that owns the crate, and
+What counts as selecting it: the rust-tests part that owns the crate, and
 every literal `cargo test ... -p registry-breg` command in INVOCATION_SOURCES,
 when the command builds the test's target with features that satisfy every
 condition on it. A command is one line, after shell continuations and the
@@ -58,20 +58,21 @@ Limits, stated so nobody trusts this for more than it reads:
   test in a way the scanner does not see.
 - The manifest shapes that change which targets a command builds stop the gate
   with an error instead of being modelled: `test = false` on a target,
-  a `[[bin]]` whose `path` is outside `src/`, and a shard
-  member that takes the crate as an optional dependency.
+  a `[[bin]]` whose `path` is outside `src/`, and a rust-tests part that
+  leaves out anything but the library.
 - A file under `src/` belongs to a binary target when it is that target's root
   file or lies in its `src/bin/<name>/` directory, and to the library
   otherwise; the `mod` declarations that decide it for the compiler are not
   followed.
-- The PostgreSQL runner's target lists and schema suffix are expanded for
-  the four CI shards. Other shell variables, test-name filters, `--ignored`,
-  `--skip`, and unknown flags select nothing here because the gate cannot
-  enumerate what those commands run.
-- The shard is modelled as one `cargo test` over the shard's packages: the
-  crate's default features plus the features the other shard members request
-  on it in their own manifests. Whether CI still runs that shard, or a listed
-  script, is held by the workflow and its own gates, not by this one.
+- The PostgreSQL runner's target lists are read as if one shard ran them all.
+  Its own tests prove that the shards divide the list. `--lib path::` selects
+  the one module at that path. Other shell variables, other test-name filters, `--ignored`, `--skip`, and
+  unknown flags select nothing here because the gate cannot enumerate what
+  those commands run.
+- The rust-tests part is read from RUST_TEST_PARTS: the crate alone, with its
+  default features and those the part names. Whether CI still runs that part,
+  or a listed script, is held by the workflow and its own gates, not by this
+  one.
 - A `#[cfg(...)]` or the end of a block comment that shares its line with
   other code, or a predicate other than `feature`, `test`, `unix`, `windows`,
   `target_os`, `target_family`, `all`, `any`, and `not`, stops the gate with
@@ -90,7 +91,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from ci_changes import SHARDS
+from ci_changes import RUST_TEST_PARTS, RustTestPart
 from rust_tests import SourceError as GateError, cfg_holds, feature_closure
 
 
@@ -122,7 +123,6 @@ BARE_CARGO_FLAGS = frozenset({"--locked", "--frozen", "--offline", "--quiet", "-
 BARE_HARNESS_FLAGS = frozenset({"--include-ignored", "--nocapture", "--no-capture", "--show-output"})
 
 CARGO_TEST = re.compile(r"\bcargo test\b")
-PINNED_TARGETS = re.compile(r"^\s*(4:\w+(?: \| 4:\w+)*)\)\n\s*target_shard=(\d)$", re.MULTILINE)
 NAMES_CRATE = re.compile(rf"(?:-p|--package)[ =]{re.escape(CRATE)}(?![\w-])")
 CFG_LINE = re.compile(r"^#(!?)\[cfg\((.*)\)\]$")
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"]*)"')
@@ -134,6 +134,7 @@ CANONICAL_CFG_START = re.compile(r"^#!?\[cfg(?:_attr)?\(")
 FOLDED_SCALAR = re.compile(r"^(\s*)(?:- )?run: >[-+]?\s*$")
 PROGRAM_ROOT = re.compile(r"tests/[^/]+/main\.rs")
 PROGRAM_MODULE = re.compile(r'#\[path = "\.\./(\w+)\.rs"\] mod \w+;')
+LIBRARY_MODULE = re.compile(r"(?:[a-z0-9_]+::)+")
 ITEM = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async\s+)?fn\s+(\w+)|mod\s+(\w+))")
 
 
@@ -148,6 +149,8 @@ class Invocation:
     tests: frozenset[str] | None
     # Binary targets named with `--bin`; None selects every one.
     bins: frozenset[str] | None
+    # Library module a `path::` filter keeps; None selects every library test.
+    lib_module: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,7 +173,8 @@ def read_invocation(
     if start is None:
         return None
     try:
-        words = shlex.split(command[start.start() :], comments=True)[2:]
+        # A copy of the output to a log does not change what the command runs.
+        words = shlex.split(command[start.start() :].split(" | tee ")[0], comments=True)[2:]
     except ValueError:
         return None
     if any("$" in word for word in words):
@@ -181,11 +185,12 @@ def read_invocation(
         words, harness = words[:split], words[split + 1 :]
 
     packages: list[str] = []
-    requested: set[str] = set()
+    features: list[str] = []
     tests: set[str] = set()
     bins: set[str] = set()
     default_features = True
     targeted = False
+    lib_module: str | None = None
     index = 0
     while index < len(words):
         word = words[index]
@@ -201,18 +206,19 @@ def read_invocation(
                 (tests if word == "--test" else bins).add(value)
                 targeted = True
             else:
-                requested.update(
-                    feature.removeprefix(f"{CRATE}/")
-                    for feature in re.split(r"[ ,]+", value)
-                    if feature
-                )
+                features.extend(feature for feature in re.split(r"[ ,]+", value) if feature)
         elif word in ("--lib", "--bins"):
             targeted = True
         elif word == "--no-default-features":
             default_features = False
+        elif LIBRARY_MODULE.fullmatch(word) and lib_module is None:
+            lib_module = word.removesuffix("::")
         elif word not in BARE_CARGO_FLAGS:
             # A test-name filter, `--no-run`, or a flag the gate does not know.
             return None
+    # A module filter is readable only when the library is the one target.
+    if lib_module is not None and ("--lib" not in words or "--bins" in words or tests or bins):
+        return None
     index = 0
     while index < len(harness):
         word = harness[index]
@@ -221,14 +227,24 @@ def read_invocation(
             index += 1
         elif word not in BARE_HARNESS_FLAGS and not word.startswith("--test-threads="):
             return None
-    if packages != [CRATE]:
+    if CRATE not in packages:
         return None
+    # Another package can turn on features of the crate through its dependency
+    # on it, so such a command has to name the crate's features itself.
+    if len(packages) > 1:
+        if not all("/" in feature for feature in features):
+            return None
+        features = [feature for feature in features if feature.startswith(f"{CRATE}/")]
+        if not features:
+            return None
+    requested = {feature.removeprefix(f"{CRATE}/") for feature in features}
     return Invocation(
         source=source,
         features=feature_closure(table, requested, default_features=default_features),
         lib="--lib" in words or not targeted,
         tests=frozenset(tests) if targeted else None,
         bins=frozenset(bins) if targeted and "--bins" not in words else None,
+        lib_module=lib_module,
     )
 
 
@@ -263,66 +279,47 @@ def unfold(text: str) -> str:
     return "\n".join(unfolded)
 
 
-RUNNER_LIST = re.compile(r"^(\w+)=\($", re.MULTILINE)
+RUNNER_LIST = re.compile(r"^(\w+_targets)=\(\n(.*?)^\)$", re.MULTILINE | re.DOTALL)
 RUNNER_CALL = re.compile(
-    r'^[ \t]*run_sharded_targets ([\w,.-]+|"[\w,.-]+\$schema_feature") "\$\{(\w+_targets)\[@\]\}"[ \t]*$',
+    rf'^[ \t]*(cargo test --locked -p {CRATE} --features [\w,-]+) '
+    r'"\$\{((?:runtime_|two_thread_)?flags)\[@\]\}"',
     re.MULTILINE,
 )
+RUNNER_SET_APART = re.compile(r'"\$target" == (\w+)')
 
 
 def expand_runner_lists(text: str) -> str:
     """Expand the PostgreSQL runner's owned target lists into literal commands.
 
-    `test-postgres.sh` selects targets at runtime from bash lists (one list per
-    feature set, split across shard lanes), so the gate reads the lists and
-    joins them with their feature set the same way the runner does.
+    `test-postgres.sh` holds its targets in one bash list per feature set, and
+    runs the few it compares by name under their own thread limit. Which shard
+    runs a target does not change its features, so the gate reads each list as
+    one set of commands.
     """
     if not RUNNER_CALL.search(text):
         return text
-    lists: dict[str, list[str]] = {}
-    lines = text.splitlines()
-    index = 0
-    while index < len(lines):
-        match = RUNNER_LIST.match(lines[index].strip())
-        if match is not None:
-            name = match.group(1)
-            targets: list[str] = []
-            index += 1
-            while index < len(lines) and lines[index].strip() != ")":
-                entry = lines[index].strip()
-                if entry:
-                    targets.append(entry)
-                index += 1
-            lists[name] = targets
-        index += 1
-
-    # Mirror the four CI shards. The runner tests compare every modeled
-    # target and feature set with the arguments the shell passes to Cargo.
-    pinned = {
-        target: int(shard)
-        for arm, shard in PINNED_TARGETS.findall(text)
-        for target in re.findall(r"4:(\w+)", arm)
+    # A database target carries its measured seconds after a colon.
+    lists = {
+        name: [entry.split(":")[0] for entry in body.split()]
+        for name, body in RUNNER_LIST.findall(text)
     }
+    set_apart = set(RUNNER_SET_APART.findall(text))
+    # A target set apart in its own literal command is read from that command.
+    limited = {target for target in set_apart if f"--test {target} -- " not in text}
 
     def expand(match: re.Match[str]) -> str:
-        features, name = match.group(1), match.group(2)
-        targets = lists.get(name)
-        if targets is None:
-            raise ValueError(f"test-postgres.sh calls undefined target list {name!r}")
-        commands = []
-        for index, target in enumerate(targets):
-            # Shards three and four build with the schema derives.
-            alternates = (1, 3) if "postgres-test" in features else (2, 2, 3)
-            shard = pinned.get(target, alternates[index % len(alternates)])
-            schema = ",schema" if shard >= 3 else ""
-            selected = features.strip('"').replace("$schema_feature", schema)
-            commands.append(f"cargo test --locked -p {CRATE} --features {selected} --test {target}")
-        return "\n".join(commands)
+        command, flags = match.groups()
+        name = "runtime_targets" if flags == "runtime_flags" else "postgres_targets"
+        if name not in lists:
+            raise ValueError(f"test-postgres.sh runs undefined target list {name!r}")
+        targets = lists[name]
+        if flags == "two_thread_flags":
+            targets = [target for target in targets if target in limited]
+        elif flags == "flags":
+            targets = [target for target in targets if target not in set_apart]
+        return "\n".join(f"{command} --test {target}" for target in targets) + " #"
 
-    # Explicit PostgreSQL proofs run only on shard one.
-    return RUNNER_CALL.sub(expand, text).replace(
-        '--features "postgres-test,tooling$schema_feature"', '--features postgres-test,tooling'
-    )
+    return RUNNER_CALL.sub(expand, text)
 
 
 def source_invocations(
@@ -344,42 +341,25 @@ def source_invocations(
     return invocations, ignored
 
 
-def shard_packages(shards: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-    owners = [packages for packages in shards.values() if CRATE in packages]
+def crate_part(parts: Mapping[str, RustTestPart]) -> RustTestPart:
+    owners = [part for part in parts.values() if CRATE in part.packages]
     if len(owners) != 1:
-        raise GateError(f"{CRATE} must belong to exactly one Rust test shard")
+        raise GateError(f"{CRATE} must belong to exactly one rust-tests part")
     return owners[0]
 
 
-def shard_invocation(
-    root: Path, packages: Iterable[str], table: Mapping[str, Iterable[str]]
-) -> Invocation:
-    """Model the shard: every target, with the features its members unify."""
-    requested: set[str] = set()
-    for package in packages:
-        if package == CRATE:
-            continue
-        manifest = tomllib.loads(
-            (root / "crates" / package / "Cargo.toml").read_text(encoding="utf-8")
-        )
-        for dependencies in ("dependencies", "dev-dependencies"):
-            entry = manifest.get(dependencies, {}).get(CRATE)
-            if isinstance(entry, dict):
-                if entry.get("optional"):
-                    raise GateError(
-                        f"{package} takes {CRATE} as an optional dependency, which the "
-                        "gate does not model"
-                    )
-                requested.update(entry.get("features", ()))
-        own = manifest.get("features", {})
-        for feature in feature_closure(own, (), default_features=True):
-            for item in own.get(feature, ()):
-                if item.startswith((f"{CRATE}/", f"{CRATE}?/")):
-                    requested.add(item.split("/", 1)[1])
+def part_invocation(part: RustTestPart, table: Mapping[str, Iterable[str]]) -> Invocation:
+    """Model the rust-tests part: every target but those it skips."""
+    if part.packages != (CRATE,) or part.only or set(part.skip) - {"lib"}:
+        raise GateError(f"the gate reads a rust-tests part of {CRATE} alone, less its library")
+    requested = [feature.removeprefix(f"{CRATE}/") for feature in part.features]
+    unknown = sorted(set(requested) - set(table))
+    if unknown:
+        raise GateError(f"the rust-tests part of {CRATE} names unknown features {unknown}")
     return Invocation(
-        source="Rust test shard",
+        source="Rust test job",
         features=feature_closure(table, requested, default_features=True),
-        lib=True,
+        lib="lib" not in part.skip,
         tests=None,
         bins=None,
     )
@@ -616,12 +596,23 @@ def target_name(test: GatedTest) -> str:
     return "the library" if test.target is None else f"target {test.target}"
 
 
+def library_path(key: str) -> str:
+    """Name a library test or module the way the test harness does."""
+    file, item = key.split("::", 1)
+    modules = file.removeprefix("src/").removesuffix(".rs").split("/")
+    if modules[-1] in ("lib", "mod"):
+        modules.pop()
+    return "::".join((*modules, item.removeprefix("mod ")))
+
+
 def selects(invocation: Invocation, test: GatedTest) -> bool:
     if test.binary is not None:
         if invocation.bins is not None and test.binary not in invocation.bins:
             return False
     elif test.target is None:
         if not invocation.lib:
+            return False
+        if invocation.lib_module is not None and library_path(test.key) != invocation.lib_module:
             return False
     elif invocation.tests is not None and test.target not in invocation.tests:
         return False
@@ -688,10 +679,10 @@ def violations(
 def ci_invocations(
     root: Path,
     sources: Iterable[str] = INVOCATION_SOURCES,
-    shard: Iterable[str] | None = None,
+    part: RustTestPart | None = None,
 ) -> tuple[list[Invocation], int]:
     table = feature_table(root / "crates" / CRATE)
-    invocations = [shard_invocation(root, shard or shard_packages(SHARDS), table)]
+    invocations = [part_invocation(part or crate_part(RUST_TEST_PARTS), table)]
     ignored = 0
     for source in sources:
         found, skipped = source_invocations(
@@ -706,10 +697,10 @@ def repository_violations(
     root: Path,
     *,
     sources: Iterable[str] = INVOCATION_SOURCES,
-    shard: Iterable[str] | None = None,
+    part: RustTestPart | None = None,
     known_unselected: Mapping[str, str] | None = None,
 ) -> list[str]:
-    invocations, _ = ci_invocations(root, sources, shard)
+    invocations, _ = ci_invocations(root, sources, part)
     return violations(
         gated_tests(root / "crates" / CRATE),
         invocations,

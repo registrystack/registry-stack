@@ -6,10 +6,11 @@ from __future__ import annotations
 import tempfile
 import textwrap
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import check_breg_gated_tests as gate
-from ci_changes import SHARDS
+from ci_changes import RUST_TEST_PARTS, RustTestPart
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,20 +68,9 @@ BINARY_MANIFEST = """
     required-features = ["tooling"]
 """
 
-SIBLING_MANIFEST = """
-    [package]
-    name = "registry-bregctl"
-
-    [features]
-    default = ["baseline"]
-    schema = ["registry-breg/schema"]
-    baseline = ["registry-breg/baseline"]
-
-    [dependencies]
-    registry-breg = { workspace = true, features = ["runtime", "tooling"] }
-"""
-
-SHARD = ("registry-breg", "registry-bregctl")
+PART = RustTestPart(
+    ("registry-breg",), features=("registry-breg/runtime", "registry-breg/tooling")
+)
 SOURCES = (".github/workflows/ci.yml",)
 GATED_UNIT_TEST = '#[cfg(feature = "schema")]\n#[test]\nfn schema_only() {}\n'
 
@@ -260,36 +250,64 @@ class InvocationTests(unittest.TestCase):
         )
         self.assertEqual(ignored, 0)
 
-    def test_optional_dependency_on_the_crate_in_the_shard_is_refused(self) -> None:
-        sibling = """
-            [package]
-            name = "registry-bregctl"
-
-            [dependencies]
-            registry-breg = { workspace = true, optional = true, features = ["schema"] }
-        """
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            write(root, "crates/registry-breg/Cargo.toml", MANIFEST)
-            write(root, "crates/registry-bregctl/Cargo.toml", sibling)
-            with self.assertRaises(gate.GateError) as raised:
-                gate.shard_invocation(root, SHARD, FEATURES)
-        self.assertIn("registry-bregctl", str(raised.exception))
-        self.assertIn("optional", str(raised.exception))
-
-    def test_shard_unifies_features_requested_by_its_other_members(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            write(root, "crates/registry-breg/Cargo.toml", MANIFEST)
-            write(root, "crates/registry-bregctl/Cargo.toml", SIBLING_MANIFEST)
-            invocation = gate.shard_invocation(root, SHARD, FEATURES)
-        # `schema` is forwarded only by a feature the shard does not enable.
+    def test_rust_job_part_builds_the_crate_with_the_features_it_names(self) -> None:
+        invocation = gate.part_invocation(PART, FEATURES)
         self.assertEqual(
             invocation.features, frozenset({"default", "runtime", "tooling", "baseline"})
         )
         self.assertTrue(invocation.lib)
         self.assertIsNone(invocation.tests)
         self.assertIsNone(invocation.bins)
+        without_library = gate.part_invocation(replace(PART, skip=("lib",)), FEATURES)
+        self.assertFalse(without_library.lib)
+        self.assertIsNone(without_library.tests)
+
+    def test_rust_job_part_the_gate_cannot_read_is_refused(self) -> None:
+        for part in (
+            replace(PART, packages=("registry-breg", "registry-bregctl")),
+            replace(PART, only=("test:fixtures",)),
+            replace(PART, skip=("test:fixtures",)),
+            replace(PART, features=("registry-breg/renamed",)),
+        ):
+            with self.subTest(part=part), self.assertRaises(gate.GateError):
+                gate.part_invocation(part, FEATURES)
+
+    def test_library_module_filter_selects_that_module_alone(self) -> None:
+        command = "cargo test --locked -p registry-breg --features schema --lib"
+        whole = read(command)
+        module = read(f'{command} store::tests:: | tee "$log"')
+        self.assertIsNotNone(module)
+        self.assertEqual("store::tests", module.lib_module)
+        inside = gate.GatedTest("src/store.rs::mod tests", None, ('feature = "schema"',))
+        outside = gate.GatedTest("src/other.rs::mod tests", None, ('feature = "schema"',))
+        self.assertTrue(gate.selects(whole, inside) and gate.selects(whole, outside))
+        self.assertTrue(gate.selects(module, inside))
+        self.assertFalse(gate.selects(module, outside))
+        # A bare name matches anywhere in a test's path, so it states nothing.
+        self.assertIsNone(read(f"{command} opens"))
+
+    def test_command_over_several_packages_must_qualify_every_feature(self) -> None:
+        packages = "cargo test --locked -p registry-breg -p registry-bregctl --features"
+        qualified = read(f"{packages} registry-breg/schema,registry-bregctl/schema --test fixtures")
+        self.assertIsNotNone(qualified)
+        self.assertIn("schema", qualified.features)
+        self.assertEqual(frozenset({"fixtures"}), qualified.tests)
+        for features in ("schema", "registry-breg/schema,schema"):
+            with self.subTest(features=features):
+                self.assertIsNone(read(f"{packages} {features} --test fixtures"))
+
+    def test_runner_target_list_expands_to_the_commands_of_every_shard(self) -> None:
+        runner = (ROOT / "products/breg/scripts/test-postgres.sh").read_text(encoding="utf-8")
+        invocations, _ = gate.source_invocations(runner, "runner", FEATURES)
+        ran = [target for call in invocations for target in call.tests or ()]
+        for name in ("runtime_targets", "postgres_targets"):
+            body = dict(gate.RUNNER_LIST.findall(runner))[name]
+            listed = [line.split("#")[0].split(":")[0].strip() for line in body.splitlines()]
+            listed = [target for target in listed if target]
+            self.assertGreater(len(listed), 5)
+            for target in listed:
+                with self.subTest(target=target):
+                    self.assertEqual(1, ran.count(target))
 
 
 class ScanTests(unittest.TestCase):
@@ -877,7 +895,6 @@ class SelectionTests(unittest.TestCase):
     def repository(self, directory: str, workflow: str, tests: dict[str, str]) -> Path:
         root = Path(directory)
         write(root, "crates/registry-breg/Cargo.toml", MANIFEST)
-        write(root, "crates/registry-bregctl/Cargo.toml", SIBLING_MANIFEST)
         write(root, "crates/registry-breg/src/lib.rs", "")
         write(root, ".github/workflows/ci.yml", workflow)
         for relative, text in tests.items():
@@ -889,20 +906,20 @@ class SelectionTests(unittest.TestCase):
         workflow: str,
         tests: dict[str, str],
         known: dict[str, str] | None = None,
-        shard: tuple[str, ...] = SHARD,
+        part: RustTestPart = PART,
     ) -> list[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = self.repository(directory, workflow, tests)
             return gate.repository_violations(
-                root, sources=SOURCES, shard=shard, known_unselected=known or {}
+                root, sources=SOURCES, part=part, known_unselected=known or {}
             )
 
-    def test_shard_selects_what_its_unified_features_enable(self) -> None:
+    def test_rust_job_selects_what_its_features_enable(self) -> None:
         self.assertEqual(self.problems("", {"tests/fixtures.rs": "#[test]\nfn plain() {}\n"}), [])
 
     def test_required_features_target_no_invocation_builds_is_refused(self) -> None:
         problems = self.problems(
-            "", {"tests/fixtures.rs": "#[test]\nfn plain() {}\n"}, shard=("registry-breg",)
+            "", {"tests/fixtures.rs": "#[test]\nfn plain() {}\n"}, part=RustTestPart(("registry-breg",))
         )
         self.assertEqual(len(problems), 1)
         self.assertIn("tests/fixtures.rs", problems[0])
@@ -1066,24 +1083,22 @@ class SelectionTests(unittest.TestCase):
 
 
 class RepositoryTests(unittest.TestCase):
-    def test_postgres_schema_selection_tracks_the_owning_shard(self) -> None:
+    def test_the_postgres_runner_builds_the_crate_with_one_feature_set_for_each_lane(self) -> None:
         runner = ROOT / "products/breg/scripts/test-postgres.sh"
         invocations, _ = gate.source_invocations(runner.read_text(), str(runner), FEATURES)
-        for target, schema in (
-            ("http_auth", False),
-            ("database_records", False),
-            ("database_packages", False),
-            ("database_proposals", True),
-            ("postgres_external_projection", False),
-            ("runtime_config", True),
-            ("postgres_membership_access", True),
-            ("postgres_immediate_actions", True),
+        for target, features in (
+            ("runtime_config", {"schema"}),
+            ("http_auth", {"schema"}),
+            ("database_records", {"postgres-test"}),
+            ("database_packages", {"postgres-test"}),
+            ("database_proposals", {"postgres-test"}),
+            ("postgres_membership_access", {"postgres-test"}),
+            ("postgres_immediate_actions", {"postgres-test"}),
         ):
             with self.subTest(target=target):
-                self.assertEqual(
-                    [schema],
-                    ["schema" in call.features for call in invocations if target in call.tests],
-                )
+                calls = [call for call in invocations if target in (call.tests or ())]
+                self.assertEqual(1, len(calls))
+                self.assertEqual(features, calls[0].features & {"schema", "postgres-test"})
 
     def test_every_gated_test_in_the_repository_is_selected_or_recorded(self) -> None:
         self.assertEqual(gate.repository_violations(ROOT), [])
@@ -1121,9 +1136,12 @@ class RepositoryTests(unittest.TestCase):
         self.assertFalse(any(gate.selects(invocation, binary) for invocation in targeted))
         self.assertTrue(any(gate.selects(invocation, binary) for invocation in invocations))
 
-    def test_shard_model_names_the_shard_that_owns_the_crate(self) -> None:
-        self.assertIn(gate.CRATE, SHARDS["breg"])
-        self.assertEqual(gate.shard_packages(SHARDS), SHARDS["breg"])
+    def test_rust_job_model_names_the_part_that_owns_the_crate(self) -> None:
+        self.assertEqual(gate.crate_part(RUST_TEST_PARTS), RUST_TEST_PARTS["breg"])
+        with self.assertRaises(gate.GateError):
+            gate.crate_part({**RUST_TEST_PARTS, "again": RUST_TEST_PARTS["breg"]})
+        with self.assertRaises(gate.GateError):
+            gate.crate_part({})
 
     def test_workflow_runs_the_gate_its_tests_and_the_schema_step(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")

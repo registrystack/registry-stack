@@ -1045,19 +1045,17 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    # The BReg shard is the longest, up to about 18 minutes. Casework,
-    # developer-tools and Coordinator take 11 to 14. This limit only stops a
-    # hung shard, so it leaves room for a slow runner.
+    # Each job is sized for about ten minutes. This limit only stops a hung
+    # job, so it leaves room for a slow runner and a cold build.
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      # Avoid filling the runner pool with short shards while the longer
-      # product integration jobs wait. Every selected shard still runs.
-      max-parallel: 6
+      # ci_changes.py shares jobs between short shards, so every job can start
+      # at once. No shard waits for another job to free a place.
       matrix: ${{ fromJSON(needs.changes.outputs.rust_matrix) }}
     env:
       CI_RUST_ALL_FEATURES: ${{ matrix.all_features }}
-      CI_RUST_PACKAGES: ${{ toJSON(matrix.packages) }}
+      CI_RUST_RUNS: ${{ toJSON(matrix.runs) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1075,7 +1073,7 @@ jobs:
       # The rstack dev_run tests drive the development hosts built beside
       # rstack, and fail with this command when they are missing.
       - name: Build the rstack dev hosts
-        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')
+        if: contains(matrix.shards, 'developer-tools') && contains(matrix.packages, 'registry-rstack')
         run: |
           cargo build --locked --bins \
             -p registry-bregctl \
@@ -1093,7 +1091,7 @@ jobs:
       # The evidencectl packaging tests resolve the matching evidence binary
       # beside the CLI, even when the runtime package is outside the test selection.
       - name: Build the Evidence runtime for evidencectl tests
-        if: matrix.name == 'evidence' && contains(matrix.packages, 'registry-evidencectl')
+        if: contains(matrix.shards, 'evidence') && contains(matrix.packages, 'registry-evidencectl')
         run: cargo build --locked -p registry-evidence --bin evidence
 
       - name: Test affected packages
@@ -1102,7 +1100,7 @@ jobs:
       # These plan checks read the reports of the bregctl and documentsctl
       # built above, so the package run leaves them out.
       - name: Test the rstack dev mandate checks against the built tools
-        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')
+        if: contains(matrix.shards, 'developer-tools') && contains(matrix.packages, 'registry-rstack')
         env:
           RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
           RSTACK_DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
@@ -1113,48 +1111,48 @@ jobs:
           grep -q 'test result: ok\. 14 passed' "${RUNNER_TEMP}/rstack-dev-mandate-checks.log" || { echo "::error::expected the 14 mandate checks of rstack dev to pass"; exit 1; }
 
       - name: Test the synthetic authorization server
-        if: matrix.name == 'platform' && contains(matrix.packages, 'registry-platform-testing')
+        if: contains(matrix.shards, 'platform') && contains(matrix.packages, 'registry-platform-testing')
         run: cargo test --locked -p registry-platform-testing --features test-authorization-server --test test_authorization_server
 
       # The corpus test needs token-fixtures, which no platform crate enables,
       # so the shard's own run skips it.
       - name: Test the token fixture corpus
-        if: matrix.name == 'platform' && contains(matrix.packages, 'registry-platform-testing')
+        if: contains(matrix.shards, 'platform') && contains(matrix.packages, 'registry-platform-testing')
         run: cargo test --locked -p registry-platform-testing --features token-fixtures --lib --test token_fixtures
 
       # The refusal trace id impl and the failedCheck layer sit behind refusal-trace-id, which no
       # platform crate enables, so the shard's own run skips its test.
       - name: Test the refusal trace id implementation
-        if: matrix.name == 'platform' && contains(matrix.packages, 'registry-platform-httpsec')
+        if: contains(matrix.shards, 'platform') && contains(matrix.packages, 'registry-platform-httpsec')
         run: cargo test --locked -p registry-platform-httpsec --features refusal-trace-id --lib
 
       - name: Check Casework schemas against their generators
-        if: matrix.name == 'casework'
+        if: contains(matrix.shards, 'casework')
         run: products/casework/scripts/check-schemas.sh
 
       - name: Validate Manifest profiles
-        if: matrix.name == 'manifest'
+        if: contains(matrix.shards, 'manifest')
         working-directory: products/manifest
         run: cargo run --locked -p registry-manifest-cli -- validate-profiles profiles
 
       - name: Reproduce the Manifest schemas
-        if: matrix.name == 'manifest'
+        if: contains(matrix.shards, 'manifest')
         run: cargo test --locked -p registry-manifest-cli --features schema --lib schema::tests
 
       - name: Reproduce the configurable MCP schema
-        if: matrix.name == 'mcp' && contains(matrix.packages, 'registry-mcp')
+        if: contains(matrix.shards, 'mcp') && contains(matrix.packages, 'registry-mcp')
         run: cargo test --locked -p registry-mcp --features schema --lib schema::tests
 
       - name: Reproduce the Render schemas
-        if: matrix.name == 'render'
+        if: contains(matrix.shards, 'render')
         run: cargo test --locked -p registry-render --features schema --lib schema::tests
 
       - name: Reproduce the task connection schema
-        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-thunderid-tooling')
+        if: contains(matrix.shards, 'developer-tools') && contains(matrix.packages, 'registry-thunderid-tooling')
         run: cargo test --locked -p registry-thunderid-tooling --features schema --lib schema::tests
 
       - name: Reproduce the saved API connections schema
-        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-cli-api')
+        if: contains(matrix.shards, 'developer-tools') && contains(matrix.packages, 'registry-cli-api')
         run: cargo test --locked -p registry-cli-api --features schema --lib schema::tests
 
       - name: Report disk usage
@@ -2407,14 +2405,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.breg_contracts == 'true'
     runs-on: ubuntu-24.04
-    # Keep the 30-minute limit on contract and schema checks. Adopter journeys,
-    # provisioning and PostgreSQL shards retain their 55-minute limit.
-    # Shard 2 also runs the native citizen and delegated staff journeys after PostgreSQL.
-    timeout-minutes: ${{ (matrix.lane == 'contracts' || matrix.lane == 'schema-clients') && 30 || 55 }}
+    # Every lane is sized for about ten minutes. This limit only stops a hung
+    # lane, so it leaves room for a slow runner and a cold build.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Review runs contracts, schemas, adopters and provisioning. The merge
+        # Review runs contracts, schemas, clients, adopters and provisioning. The merge
         # queue, the nightly sweep and a ci:full pull request add the
         # parallel PostgreSQL shard lanes.
         lane: ${{ fromJSON(needs.changes.outputs.breg_contracts_lanes) }}
@@ -2469,7 +2466,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install uv
-        if: matrix.lane != 'immediate-actions'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.16"
@@ -2494,47 +2490,51 @@ jobs:
         if: matrix.lane == 'contracts'
         run: uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh
 
-      # The ordinary Rust shard leaves schema off. Run the schema tests
-      # alongside the generators without unifying their feature sets.
+      # The breg Rust test job leaves schema off and leaves the library to this
+      # step, which runs each of its library tests and the schema ones.
       - name: Base Registry Engine schema-gated tests
-        if: matrix.lane == 'schema-clients'
+        if: matrix.lane == 'schema'
         run: cargo test --locked -p registry-breg --features runtime,tooling,schema --lib --test action_evidence_compiler --test proposal_additional_forms --test proposal_submit_guards --test proposal_hooks --test value_type_consistency
 
+      # The breg Rust test job runs most server targets when it tests the crate.
+      - name: Base Registry Engine server targets
+        if: matrix.lane == 'schema'
+        env:
+          BREG_RUNTIME_TARGETS_RUN_SEPARATELY: ${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') }}
+        run: products/breg/scripts/test-postgres.sh --lane runtime
+
       - name: BReg client contract consistency
-        if: matrix.lane == 'schema-clients'
+        if: matrix.lane == 'clients'
         run: products/breg/scripts/check-client-contract.sh
 
       - name: Enforce the citizen gateway's delegated-agent boundary
-        if: matrix.lane == 'schema-clients'
+        if: matrix.lane == 'clients'
         run: products/breg/scripts/check-mcp-gateway-boundary.sh
 
       - name: Keep the citizen gateway and review page off the registry runtime
-        if: matrix.lane == 'schema-clients'
+        if: matrix.lane == 'clients'
         run: products/breg/scripts/check-service-dependencies.sh
 
+      # The compiler builds without the runtime. The other lanes turn it on.
+      - name: Check the Base Registry Engine compiler without the runtime
+        if: matrix.lane == 'clients'
+        run: cargo check --locked -p registry-breg --features schema --example authoring-schema --example proposal-event-schema
+
       - name: Base Registry Engine PostgreSQL journeys
-        if: startsWith(matrix.lane, 'postgres:') || matrix.lane == 'immediate-actions'
+        if: startsWith(matrix.lane, 'postgres:')
         env:
           BREG_POSTGRES_LANE: ${{ matrix.lane }}
-          # The breg Rust test job runs the server targets when it tests the crate.
-          BREG_RUNTIME_TARGETS_RUN_SEPARATELY: ${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') }}
         run: products/breg/scripts/test-postgres.sh --lane "$BREG_POSTGRES_LANE"
-
-      # Reuse the immediate-action harness's PostgreSQL feature build while
-      # keeping the directly eligible matrix within its runner-slot budget.
-      - name: Base Registry Engine long PostgreSQL journeys
-        if: matrix.lane == 'immediate-actions'
-        run: products/breg/scripts/test-postgres.sh --lane postgres:4/4
 
       # The fixture provisions its own databases and roles through the job's
       # BREG_TEST_DATABASE_URL. postgres-test enables its loopback plaintext
       # database. Each single-copy proof is pinned to one PostgreSQL shard so
-      # it still executes exactly once while balancing shard wall time: the
-      # first shard carries Evidence, the second the native MCP journeys,
-      # the third worker and S3, and the fourth the long integration tests
-      # pinned in test-postgres.sh.
+      # it still executes exactly once: the first shard carries the bregctl
+      # proofs and the native MCP journeys, the second the library, worker and
+      # S3 tests, and the last Evidence. test-postgres.sh counts their time
+      # when it spreads the other targets.
       - name: Native citizen gateway and review authority journey
-        if: matrix.lane == 'postgres:2/4'
+        if: matrix.lane == 'postgres:1/7'
         shell: bash
         env:
           BREG_BIN: ${{ github.workspace }}/target/debug/breg
@@ -2549,7 +2549,7 @@ jobs:
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/breg-native-citizen.log" || { echo "::error::expected one passing native citizen authority journey"; exit 1; }
 
       - name: Native delegated staff MCP authority journey
-        if: matrix.lane == 'postgres:2/4'
+        if: matrix.lane == 'postgres:1/7'
         shell: bash
         env:
           BREG_BIN: ${{ github.workspace }}/target/debug/breg
@@ -2575,21 +2575,13 @@ jobs:
       # need postgres-test; keep the production-feature variants in the runner.
       # External-issuer cases compile here and execute only in their opt-in runner.
       - name: Base Registry Engine PostgreSQL worker and startup tests
-        if: matrix.lane == 'postgres:3/4'
+        if: matrix.lane == 'postgres:2/7'
         run: |
           set -euo pipefail
           # Each library test that needs PostgreSQL creates its own database,
           # so the library runs in parallel. The startup targets stay serial.
-          cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib
-          cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test startup_http --test runtime_config --test issuer_portability -- --test-threads=1
-
-      # The transactional harness uses its own roles over the initial local
-      # connection. Run it before the TLS proof makes this service TLS-only.
-      # Both steps share the contracts-journeys lane, which owns the
-      # TLS-dependent adopter checks the validator lane does not run.
-      - name: Base Registry Engine immediate Action transaction and recovery
-        if: matrix.lane == 'contracts-journeys'
-        run: products/breg/scripts/test-immediate-action-examples.sh
+          cargo test --locked -p registry-breg --features postgres-test,tooling --lib
+          cargo test --locked -p registry-breg --features postgres-test,tooling --test startup_http --test runtime_config --test issuer_portability -- --test-threads=1
 
       # Runs before the provisioning lane switches its own service to TLS, exercising
       # loopback-plaintext provisioning and rstack dev attach against plain
@@ -2617,28 +2609,40 @@ jobs:
           done
 
       - name: Base Registry Engine PostgreSQL TLS proof
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'clients'
         run: products/breg/scripts/test-postgres-tls.sh
 
+      # The clients lane runs the TLS proof. These lanes only need its server.
+      - name: Serve PostgreSQL over TLS for the bregctl lifecycles and adopter journeys
+        if: matrix.lane == 'contracts' || matrix.lane == 'contracts-journeys'
+        run: BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh
+
+      # The packages and features match check-contracts.sh, which built them.
       - name: Public bregctl schema-test lifecycles
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'contracts'
         env:
           BREG_TEST_DATABASE_URL: ${{ env.BREG_TEST_TLS_DATABASE_URL }}
           SSL_CERT_FILE: ${{ env.BREG_TEST_TLS_CA_PEM_PATH }}
-        run: cargo test --locked -p registry-bregctl --test test_lifecycle --test publicschema_inline_value_lists -- --ignored
+        run: >-
+          cargo test --locked -p registry-breg -p registry-bregctl
+          --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema,registry-bregctl/schema
+          --test test_lifecycle --test publicschema_inline_value_lists -- --ignored
 
       - name: Base Registry Engine real S3 attachment storage
-        if: matrix.lane == 'postgres:3/4'
+        if: matrix.lane == 'postgres:2/7'
         run: bash products/breg/scripts/test-attachment-s3.sh
 
-      - name: Base Registry Engine clean-checkout adopter workflow
-        if: matrix.lane == 'contracts-journeys'
-        run: products/breg/scripts/test-adopter-workflow.sh
-
-      # The script builds rstack beside bregctl and breg, so it does not skip the build.
+      # This script builds rstack, bregctl and breg together, so it runs first
+      # and the journeys below use its build.
       - name: Base Registry Engine statistical dataset workflow
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/scripts/test-statistics-workflow.sh
+
+      - name: Base Registry Engine clean-checkout adopter workflow
+        if: matrix.lane == 'contracts-journeys'
+        env:
+          BREG_SKIP_BUILD: "1"
+        run: products/breg/scripts/test-adopter-workflow.sh
 
       - name: Base Registry Engine staging-to-production promotion
         if: matrix.lane == 'contracts-journeys'
@@ -2660,12 +2664,12 @@ jobs:
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/quickstart/run.sh --spatial --smoke
 
-      # The adopter lane runs the full TLS proof. The provisioning suite
+      # The clients lane runs the full TLS proof. The provisioning suite
       # needs its own PostgreSQL 17 superuser with PostGIS over TLS and
       # a server below the floor signed by a CA the suite also trusts. It
       # fails, never skips, when one of its variables is missing.
       - name: Serve PostgreSQL 17 over TLS for provisioning
-        if: matrix.lane == 'provisioning'
+        if: startsWith(matrix.lane, 'provisioning')
         run: BREG_TEST_TLS_SETUP_ONLY=1 BREG_TEST_TLS_NAME_LOOPBACK=1 products/breg/scripts/test-postgres-tls.sh
 
       # The plaintext step above has already built this library with the same
@@ -2791,10 +2795,11 @@ jobs:
           done
 
       - name: Product provisioning PostgreSQL journeys
-        if: matrix.lane == 'provisioning'
+        if: startsWith(matrix.lane, 'provisioning')
         shell: bash
         env:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+          PROVISIONING_LANE: ${{ matrix.lane }}
         run: |
           set -euo pipefail
           if [[ ! "${DATABASE_PORT}" =~ ^[0-9]+$ ]]; then
@@ -2811,34 +2816,52 @@ jobs:
           # `adapter serve`. The Evidence stores only provision.
           export PROVISION_TEST_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=verify-full"
           export PROVISION_TEST_DATABASE_CA="${BREG_TEST_TLS_CA_PEM_PATH}"
-          cargo test --locked -p registry-adapterctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-adapterctl.log"
-          cargo test --locked -p registry-bregctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-bregctl.log"
-          cargo test --locked -p registry-caseworkctl --features postgres-test --test provision \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-caseworkctl.log"
-          cargo test --locked -p registry-coordinator --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-coordinator.log"
-          cargo test --locked -p registry-documentsctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-documentsctl.log"
-          cargo test --locked -p registry-evidencectl --features postgres-test --test store_provision \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-evidencectl.log"
-          cargo test --locked -p registry-messagingctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-messagingctl.log"
-          cargo test --locked -p registry-schedulingctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-schedulingctl.log"
-          cargo build --locked -p registry-adapter-job --bin adapter-job
-          ADAPTER_JOB_BIN="${CARGO_TARGET_DIR:-${GITHUB_WORKSPACE}/target}/debug/adapter-job" \
-            cargo test --locked -p registry-adapterctl --features postgres-test --test job_provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-adapter-job.log"
-          job_log="${RUNNER_TEMP}/provision-journey-adapter-job.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored' "${job_log}" || { echo "::error::expected one passing Adapter job provisioning journey"; exit 1; }
-          grep -Fxq 'test provision_then_initialize_and_run_with_split_roles ... ok' "${job_log}" || { echo "::error::expected the Adapter job provisioning journey to run and pass"; exit 1; }
+          case "${PROVISIONING_LANE}" in
+            provisioning)
+              packages=(registry-coordinator registry-documentsctl registry-messagingctl registry-schedulingctl)
+              cargo test --locked -p registry-coordinator --features postgres-test --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-coordinator.log"
+              cargo test --locked -p registry-documentsctl --features postgres-test --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-documentsctl.log"
+              cargo test --locked -p registry-messagingctl --features postgres-test --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-messagingctl.log"
+              cargo test --locked -p registry-schedulingctl --features postgres-test --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-schedulingctl.log"
+              ;;
+            provisioning-registries)
+              packages=(registry-adapterctl registry-bregctl registry-caseworkctl registry-evidencectl)
+              cargo test --locked -p registry-adapterctl --features postgres-test --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-adapterctl.log"
+              cargo build --locked -p registry-adapter-job --bin adapter-job
+              job_log="${RUNNER_TEMP}/provision-journey-adapter-job.log"
+              ADAPTER_JOB_BIN="${CARGO_TARGET_DIR:-${GITHUB_WORKSPACE}/target}/debug/adapter-job" \
+                cargo test --locked -p registry-adapterctl --features postgres-test --test job_provision_postgres \
+                | tee "${job_log}"
+              grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored' "${job_log}" || { echo "::error::expected one passing Adapter job provisioning journey"; exit 1; }
+              grep -Fxq 'test provision_then_initialize_and_run_with_split_roles ... ok' "${job_log}" || { echo "::error::expected the Adapter job provisioning journey to run and pass"; exit 1; }
+              # These tools share the registry runtime. Naming one package set
+              # for each command builds it once.
+              registry_tools=(
+                -p registry-bregctl -p registry-caseworkctl -p registry-evidencectl
+                --features registry-bregctl/postgres-test,registry-caseworkctl/postgres-test,registry-evidencectl/postgres-test
+              )
+              cargo test --locked "${registry_tools[@]}" --test provision_postgres \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-bregctl.log"
+              cargo test --locked "${registry_tools[@]}" --test provision \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-caseworkctl.log"
+              cargo test --locked "${registry_tools[@]}" --test store_provision \
+                | tee "${RUNNER_TEMP}/provision-journey-registry-evidencectl.log"
+              ;;
+            *)
+              echo "::error::unknown provisioning lane ${PROVISIONING_LANE}"
+              exit 1
+              ;;
+          esac
           # A run that selected no test still exits 0, so every log needs a
           # pass count, no ignored test, and the journey's own line. The
           # Evidence stores provision and serve nothing, so their journey
           # names its exact test.
-          for package in registry-adapterctl registry-bregctl registry-caseworkctl registry-coordinator registry-documentsctl registry-evidencectl registry-messagingctl registry-schedulingctl; do
+          for package in "${packages[@]}"; do
             log="${RUNNER_TEMP}/provision-journey-${package}.log"
             grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "${log}" || { echo "::error::expected the ${package} provisioning journey tests to pass with no test ignored"; exit 1; }
             case "${package}" in
@@ -2965,6 +2988,13 @@ jobs:
         run: |
           cargo test --locked -p registry-breg --features postgres-test,tooling --lib \
             --no-fail-fast -- --test-threads=1 tests::snapshots:: tests::trial_installations::
+
+      # The PostgreSQL shards run this Action's whole target. Review leaves the
+      # shards out, and this job already has the build the example needs.
+      - name: Base Registry Engine immediate Action transaction and recovery
+        env:
+          BREG_TEST_DATABASE_URL: postgresql://breg:breg_test@localhost:${{ steps.postgres.outputs.port }}/breg
+        run: products/breg/scripts/test-immediate-action-examples.sh
 
       - name: Stop PostgreSQL 18
         if: always() && steps.postgres.outputs.container_id != ''

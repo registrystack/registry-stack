@@ -909,8 +909,8 @@ class GateInventoryTest(unittest.TestCase):
                 "Casework report file journey",
             ),
             (
-                "if: matrix.name == 'casework'\n        run: products/casework/scripts/check-schemas.sh",
-                "if: matrix.name == 'casework'\n        run: true # Casework schema drift disabled",
+                "if: contains(matrix.shards, 'casework')\n        run: products/casework/scripts/check-schemas.sh",
+                "if: contains(matrix.shards, 'casework')\n        run: true # Casework schema drift disabled",
                 "Casework generated schema drift check",
             ),
             (

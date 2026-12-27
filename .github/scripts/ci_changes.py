@@ -157,6 +157,66 @@ SHARDS = {
     "render": ("registry-render", "registry-render-client", "registry-render-client-node", "registry-render-client-py"),
 }
 
+@dataclass(frozen=True)
+class RustTestPart:
+    """The Rust tests of some packages in one shard, run by one Cargo command.
+
+    `only` and `skip` name Cargo targets as `lib` or `test:<name>`. A command
+    that names targets also names features, because Cargo refuses a target whose
+    required features are off.
+    """
+
+    packages: tuple[str, ...]
+    features: tuple[str, ...] = ()
+    only: tuple[str, ...] = ()
+    skip: tuple[str, ...] = ()
+
+
+# A shard that takes too long for one job runs as several parts. Together they
+# run every target of the shard once, except the registry-breg library: the
+# `schema` lane of breg-contracts runs all of its tests with one more feature,
+# and any change that selects registry-breg selects that lane.
+RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
+    "breg": {
+        "breg": RustTestPart(
+            ("registry-breg",),
+            features=("registry-breg/runtime", "registry-breg/tooling"),
+            skip=("lib",),
+        ),
+        "breg-tools": RustTestPart(
+            tuple(package for package in SHARDS["breg"] if package != "registry-breg")
+        ),
+    },
+    "coordinator": {
+        "coordinator": RustTestPart(("registry-coordinator",), skip=("test:procedure_draft",)),
+        "coordinator-drafts": RustTestPart(
+            ("registry-coordinator",), only=("test:procedure_draft",)
+        ),
+        "coordinator-clients": RustTestPart(
+            tuple(package for package in SHARDS["coordinator"] if package != "registry-coordinator")
+        ),
+    },
+}
+RUST_TEST_PARTS: dict[str, RustTestPart] = {
+    name: part
+    for shard, packages in SHARDS.items()
+    for name, part in RUST_TEST_SPLITS.get(shard, {shard: RustTestPart(packages)}).items()
+}
+# The rust-tests jobs, longest first. Short shards share a job, so that a run
+# does not wait for a runner per shard, and each job stays near ten minutes.
+RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
+    ("developer-tools",),
+    ("casework",),
+    ("breg-tools",),
+    ("breg",),
+    ("coordinator-drafts", "coordinator-clients"),
+    ("coordinator",),
+    ("evidence", "discovery"),
+    ("platform", "mcp", "stack-client"),
+    ("adapter", "messaging", "scheduling"),
+    ("render", "documents", "manifest"),
+)
+
 EVIDENCE_PACKAGES = frozenset(SHARDS["evidence"])
 EVIDENCE_CLIENT_PACKAGES = frozenset(
     package for package in EVIDENCE_PACKAGES if package.startswith("registry-evidence-client")
@@ -888,12 +948,13 @@ NATIVE_BINDING_PACKAGES = (
     | frozenset({"registry-render-client-node", "registry-render-client-py"})
 )
 
-# The breg-contracts matrix lanes. Review runs validation, adopter journeys
-# and provisioning in parallel. The merge queue, the nightly sweep and a
-# `ci:full` pull request run every lane. The PostgreSQL journeys
-# spread across parallel `postgres:i/N` shard lanes. The final partition
-# shares the immediate-actions job to reuse its PostgreSQL feature build.
-BREG_POSTGRES_SHARDS = 4
+# The breg-contracts matrix lanes, each sized for about ten minutes. Review runs
+# validation, schema and client checks, adopter journeys and provisioning in
+# parallel. The merge queue, the nightly sweep and a `ci:full` pull request add
+# the PostgreSQL journeys as `postgres:i/N` shard lanes. test-postgres.sh
+# spreads its targets for any N from their measured time. The workflow pins its
+# own single-copy steps to a shard by name.
+BREG_POSTGRES_SHARDS = 7
 # The packages whose provisioning journey runs against the provisioning
 # lane's TLS-only PostgreSQL service, and the inputs that select that lane.
 PROVISION_JOURNEY_PACKAGES = (
@@ -956,11 +1017,17 @@ PROVISION_JOURNEY_INPUTS = (
     "crates/registry-rstack-dev/src/migrations.rs",
 )
 
-BREG_REVIEW_LANES = ("contracts", "schema-clients", "contracts-journeys", "provisioning")
+BREG_REVIEW_LANES = (
+    "contracts",
+    "schema",
+    "clients",
+    "contracts-journeys",
+    "provisioning",
+    "provisioning-registries",
+)
 BREG_CONTRACTS_LANES = (
     *BREG_REVIEW_LANES,
-    *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS)),
-    "immediate-actions",
+    *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS + 1)),
 )
 
 # A package is exempt from the tutorial trigger only while no tutorial runs it.
@@ -1991,6 +2058,39 @@ def is_root_workflow(path: str) -> bool:
     )
 
 
+def rust_test_matrix(packages: Iterable[str]) -> list[dict[str, Any]]:
+    """Build the rust-tests jobs that run the selected packages, and only those."""
+    selected = frozenset(packages)
+    matrix = []
+    for parts in RUST_TEST_JOBS:
+        runs = []
+        for name in parts:
+            part = RUST_TEST_PARTS[name]
+            part_packages = sorted(selected.intersection(part.packages))
+            if part_packages:
+                runs.append(
+                    {
+                        "name": name,
+                        "packages": part_packages,
+                        "features": list(part.features),
+                        "only": list(part.only),
+                        "skip": list(part.skip),
+                    }
+                )
+        if runs:
+            matrix.append(
+                {
+                    "name": ", ".join(run["name"] for run in runs),
+                    # Steps for one shard or package select on these two.
+                    "shards": [run["name"] for run in runs],
+                    "packages": sorted({name for run in runs for name in run["packages"]}),
+                    "runs": runs,
+                    "all_features": False,
+                }
+            )
+    return matrix
+
+
 def classify(
     workspace: Workspace,
     changed_paths: Iterable[str],
@@ -2472,20 +2572,7 @@ def classify(
     # Running dev_run for a host change does not make the harness itself
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
-    matrix = []
-    # Offer the longest suites first within the six-runner limit.
-    # GitHub Actions does not guarantee matrix-job scheduling order.
-    for shard_name in dict.fromkeys(("developer-tools", "breg", "coordinator", "casework", "evidence", *SHARDS)):
-        shard_packages = SHARDS[shard_name]
-        selected = sorted(rust_packages.intersection(shard_packages))
-        if selected:
-            matrix.append(
-                {
-                    "name": shard_name,
-                    "packages": selected,
-                    "all_features": False,
-                }
-            )
+    matrix = rust_test_matrix(rust_packages)
 
     # The PostgreSQL lane starts real Evidence and the native citizen/staff journeys.
     # Their test-only edges are not production runtime Cargo dependencies.
