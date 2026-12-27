@@ -4259,7 +4259,6 @@ MESSAGING_ROSTER_CONSUMERS = (
     "release/scripts/merge-release-binary-shards.py",
     "release/scripts/registry-release",
     "release/scripts/release_candidate.py",
-    "release/scripts/rehearse-upgrade.py",
     "release/scripts/build-release-binaries.sh",
     ".github/workflows/release-candidate.yml",
     ".github/workflows/release-rehearsal.yml",
