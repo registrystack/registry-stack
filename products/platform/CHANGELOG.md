@@ -28,6 +28,13 @@
   event hook delivery is blocked or its payload is about to expire. `registry-compact`
   and `registry-mcp` log when a development posture loads a secret file that
   production refuses. Before, the log filter hid these warnings.
+- Fixed: `rstack` and its installer download a release behind a proxy that signs
+  the traffic again. They trust the certificate authorities of the system trust
+  store and of `SSL_CERT_FILE` besides the public ones.
+  Certificates are still checked, and so are the signature and the checksums of
+  the release. A refused certificate now names both ways out: the trust store, or
+  files you download yourself with `--asset-dir`. It also says when the
+  certificates of `SSL_CERT_FILE` could not be loaded.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.
