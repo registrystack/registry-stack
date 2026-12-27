@@ -45,6 +45,19 @@ export function entrySlugToOutputPath(entryId: string): string {
   return entryId;
 }
 
+// A fenced block, an inline code span, an MDX comment or an MDX import line.
+// Code comes first, so nothing inside it matches as MDX.
+const CODE_OR_MDX =
+  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)|\{\/\*[\s\S]*?\*\/\}|^import [^\n]*['"];?[ \t]*$/gm;
+
+/** Remove what only the site build reads: MDX comments and import lines. */
+function withoutMdxSource(body: string): string {
+  return body
+    .replace(CODE_OR_MDX, (match, fence, span) => (fence || span ? match : '\0'))
+    .replace(/(?:^[ \t]*\0[ \t]*\n(?:[ \t]*\n)*)|\0/gm, '')
+    .trim();
+}
+
 /**
  * Build the Markdown body for a single docs page.
  *
@@ -63,6 +76,6 @@ export function buildPageMarkdown(
   if (description) {
     parts.push('', `> ${description}`);
   }
-  parts.push('', body);
+  parts.push('', withoutMdxSource(body));
   return parts.join('\n');
 }
