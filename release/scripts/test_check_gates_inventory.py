@@ -1623,7 +1623,7 @@ class GateInventoryTest(unittest.TestCase):
             ("REFERENCE_COMPACT_IMAGE: ", "Shared process journey"),
             ('REFERENCE_COMPACT_ROLLBACK: "1"', "Shared process journey"),
             ("REFERENCE_RECOVERY: stopped", "Shared process journey"),
-            ("REFERENCE_RECOVERY: online", "Shared process online backup and restore drill"),
+            ('REFERENCE_RECOVERY="${PROFILE#workflow-}"', "Shared process online backup and restore drill"),
             ('bash "$recipe/tests/rehearse-upgrade.sh"', "Shared process upgrade rehearsal"),
         ):
             with self.subTest(command=command):
