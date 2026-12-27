@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 impl Impact {
-    fn new(op: &Operation, disclosures: Vec<String>) -> Self {
+    fn new(op: &Operation, disclosures: Vec<String>, checked: bool) -> Self {
         Self {
             activity: op.activity,
             recipient: op.recipient.clone(),
@@ -17,7 +17,8 @@ impl Impact {
                 .map(|n| n.effects.to_vec())
                 .unwrap_or_default(),
             disclosures,
-            verified_initiator: op.initiator.is_some(),
+            requires_initiator: op.initiator.is_some(),
+            verified_initiator: checked && op.initiator.is_some(),
         }
     }
 }
@@ -69,6 +70,12 @@ impl Draft {
         }
         if !combined {
             self.questions.push("Check the complete mandatory mapping together with the required producer roles and origins.".into());
+            if let Some(origin) = &op.initiator {
+                self.questions.push(format!(
+                    "Which checked producer supplies the required initiator for role {}?",
+                    origin.group
+                ));
+            }
         }
         self.roles = op
             .requires
@@ -80,7 +87,7 @@ impl Draft {
             .into_iter()
             .collect();
         self.outputs = op.outputs.iter().map(|(k, f)| Port::new(k, f)).collect();
-        self.impact = Some(Impact::new(op, actual));
+        self.impact = Some(Impact::new(op, actual, combined));
         if self.previous.is_some() && self.previous != self.impact {
             self.questions.push("Review and approve the changes to purpose, recipient, effects, initiator and disclosed fields.".into());
         }
@@ -127,10 +134,13 @@ impl Draft {
             self.questions.push(action);
         }
         if let (Some(step), Some(project)) = (place.step, place.project) {
-            self.previous = project
-                .plan
-                .operation(step)
-                .map(|prior| Impact::new(prior, step.inputs.keys().cloned().collect()));
+            self.previous = project.plan.operation(step).map(|prior| {
+                Impact::new(
+                    prior,
+                    step.inputs.keys().cloned().collect(),
+                    step.initiator_source().is_some(),
+                )
+            });
         }
         self.mappings(op, place.step, verified, combined);
         let mut attrs = format!("ref=\"{}\"", self.reference);
@@ -150,6 +160,15 @@ impl Draft {
         }
         if let Some(step) = place.step {
             for (role, source) in &step.sources {
+                if step.reference != self.reference || step.settings != self.settings {
+                    self.edit(file, &id, &format!(
+                        "Remove the old flow:source for role {role} when replacing this call. Check the new operation's required evidence separately."
+                    ));
+                    self.questions.push(format!(
+                        "Who approves removing the existing evidence binding for role {role}?"
+                    ));
+                    continue;
+                }
                 // Only the public role and producer are useful here. The source
                 // name, if any, stays on the original, untouched call.
                 if step.source_names.contains_key(role) {

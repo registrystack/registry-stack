@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use registry_flow_core::{
+    authoring::analyze_sources,
     load, load_sources,
     scaffold::{draft, Draft, Variant},
     Index, Project,
@@ -25,6 +26,132 @@ fn fragments(d: &Draft) -> String {
 
 fn checked_inputs(p: &Project, at: &str) -> Index<Vec<String>> {
     serde_json::from_value(p.objects()[at]["eligibleInputs"].clone()).unwrap()
+}
+
+#[test]
+fn replacement_rechecks_compatible_fields_without_reusing_private_evidence() {
+    let files = example("issuance").sources().clone();
+    let at = Some(("issuance", "notify"));
+    let original = analyze_sources(files.clone(), at, Some("outbox.deliver"));
+    let unchanged = &original.authoring.drafts[0];
+    assert!(fragments(unchanged).contains(r#"<flow:source role="permission" step="applicant"/>"#));
+
+    let revised = analyze_sources(files, at, Some("custody.release"));
+    assert!(revised.project.is_ok() && revised.findings.is_empty());
+    let replacement = revised
+        .authoring
+        .drafts
+        .iter()
+        .find(|d| d.settings["policy"] == "current_licences")
+        .unwrap();
+    let xml = fragments(replacement);
+    let wiring = revised
+        .authoring
+        .wiring("custody.release", &replacement.settings)
+        .unwrap();
+    assert!(wiring.complete && wiring.combined);
+    assert!(!xml.contains("<flow:source"));
+    assert!(xml.contains(r#"name="application" from="confirmed.mandate""#));
+    assert!(xml.contains(r#"name="document" from="licence_copy.document""#));
+    assert!(xml.contains(r#"name="version" from="licence_copy.version""#));
+    assert!(replacement
+        .companion_edits
+        .iter()
+        .any(|e| e.file == "processes/service.bpmn"
+            && e.insertion_point.contains("notify")
+            && e.text.contains("permission")
+            && e.text.contains("Remove")));
+    assert!(
+        !replacement.complete && replacement.diff.is_none() && !replacement.questions.is_empty()
+    );
+}
+
+#[test]
+fn a_required_initiator_is_verified_only_with_the_completed_mapping() {
+    let permit = example("permit");
+    let mut files = example("blank").sources().clone();
+    let export = "contracts/providers/casework.municipal.json";
+    files.insert(export.into(), permit.sources()[export].clone());
+    files
+        .get_mut("flow.yaml")
+        .unwrap()
+        .extend_from_slice(b"\nconnections: {offices: casework.municipal}\n");
+    let blank = analyze_sources(files, Some(("request", "finish")), Some("offices.review"));
+    assert!(blank.project.is_ok() && blank.findings.is_empty());
+    let incomplete = &blank.authoring.drafts[0];
+    let impact = serde_json::to_value(incomplete.impact.as_ref().unwrap()).unwrap();
+    assert_eq!(impact["verifiedInitiator"], false);
+    assert_eq!(impact["requiresInitiator"], true);
+    assert!(incomplete.questions.iter().any(|q| q.contains("initiator")));
+    assert!(!incomplete.complete && incomplete.diff.is_none());
+
+    let checked = analyze_sources(
+        permit.sources().clone(),
+        Some(("permit_issue", "review")),
+        Some("offices.review"),
+    );
+    let review = &checked.authoring.drafts[0];
+    assert!(review.previous.as_ref().unwrap().verified_initiator);
+    assert!(review.impact.as_ref().unwrap().verified_initiator);
+    assert!(review.questions.is_empty());
+}
+
+#[test]
+fn event_replacement_reuses_the_modelers_message_definition_and_outgoing_link() {
+    let mut files = example("permit").sources().clone();
+    let file = "processes/issue.bpmn";
+    edit(
+        &mut files,
+        file,
+        r#"<message id="submission""#,
+        r#"<message id="Message_1""#,
+    );
+    edit(
+        &mut files,
+        file,
+        r#"<messageEventDefinition messageRef="submission"/>"#,
+        r#"<outgoing>s0</outgoing><messageEventDefinition id="MessageEventDefinition_1" messageRef="Message_1"/>"#,
+    );
+    let result = analyze_sources(
+        files,
+        Some(("permit_issue", "start")),
+        Some("register.application_submitted"),
+    );
+    assert!(result.project.is_ok() && result.findings.is_empty());
+    let xml = fragments(&result.authoring.drafts[0]);
+    assert!(xml.contains(r#"<message id="Message_1"/>"#));
+    assert!(xml.contains(r#"messageRef="Message_1""#));
+    assert!(xml.contains(r#"id="MessageEventDefinition_1""#));
+    assert!(xml.contains("<outgoing>s0</outgoing>"));
+}
+
+#[test]
+fn event_ids_that_cannot_be_quoted_safely_stay_on_the_original_node() {
+    let mut files = example("permit").sources().clone();
+    let file = "processes/issue.bpmn";
+    edit(
+        &mut files,
+        file,
+        r#"<messageEventDefinition messageRef="submission"/>"#,
+        r#"<messageEventDefinition id="unexpected&quot;PRIVATE_MARKER" messageRef="submission"/>"#,
+    );
+    let result = analyze_sources(
+        files,
+        Some(("permit_issue", "start")),
+        Some("register.application_submitted"),
+    );
+    assert!(result.project.is_ok());
+    let item = &result.authoring.drafts[0];
+    assert!(!serde_json::to_string(item)
+        .unwrap()
+        .contains("PRIVATE_MARKER"));
+    let xml = fragments(item);
+    assert!(xml.contains("<flow:event") && !xml.contains("<message"));
+    assert!(item
+        .companion_edits
+        .iter()
+        .any(|e| e.text.contains("Keep the existing message")));
+    assert!(!item.complete && item.diff.is_none());
 }
 
 #[test]
@@ -547,6 +674,39 @@ fn private_context_and_modified_proposals_are_never_emitted() {
         .unwrap()
         .contains("PRIVATE_MARKER"));
     assert!(!format!("{d:?}").contains("PRIVATE_MARKER"));
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn omitted_collections_are_optional_in_the_draft_schema() {
+    let doc = serde_json::to_value(schemars::schema_for!(Draft)).unwrap();
+    for (definition, names) in [
+        (
+            &doc,
+            &["inputs", "outputs", "roles", "machineRoles", "routes"][..],
+        ),
+        (&doc["$defs"]["Port"], &["on", "choices", "potential"]),
+        (&doc["$defs"]["Deadline"], &["permittedDeadlineSeconds"]),
+    ] {
+        let required = definition["required"].as_array().unwrap();
+        for &name in names {
+            assert!(definition["properties"][name].is_object());
+            assert!(!required.iter().any(|key| key == name), "{name}");
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn a_draft_blocker_does_not_claim_the_flow_diagnostic_schema_name() {
+    let doc = serde_json::to_value(schemars::schema_for!(Draft)).unwrap();
+    assert!(doc["properties"]["blocker"]["properties"]["message"].is_object());
+    assert!(doc["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|key| key != "blocker"));
+    assert!(doc["$defs"].get("Diagnostic").is_none());
 }
 
 #[cfg(feature = "schema")]

@@ -39,13 +39,13 @@ pub struct Port {
     #[serde(rename = "type")]
     pub kind: Type,
     pub optional: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<LocalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<LocalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
     /// Not verified by the mandatory call check. Never a source for wiring.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,6 +88,7 @@ pub struct Impact {
     pub purpose: LocalId,
     pub effects: Vec<LocalId>,
     pub disclosures: Vec<String>,
+    pub requires_initiator: bool,
     pub verified_initiator: bool,
 }
 
@@ -105,13 +106,13 @@ pub struct Draft {
     pub fragments: Vec<Fragment>,
     pub companion_edits: Vec<Fragment>,
     pub questions: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Port>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Port>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<LocalId>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machine_roles: Vec<LocalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_service: Option<crate::Service>,
@@ -121,12 +122,15 @@ pub struct Draft {
     pub impact: Option<Impact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<Outcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timer: Option<Deadline>,
     pub complete: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Inline the platform diagnostic. The report's Diagnostic definition
+    // describes the extended source finding with the same schema name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "Diagnostic::json_schema"))]
     pub blocker: Option<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
@@ -144,7 +148,7 @@ pub struct Deadline {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deadline_seconds: Option<registry_platform_yaml::BoundedU32<1, 31536000>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permitted_deadline_seconds: Vec<registry_platform_yaml::BoundedU32<1, 31536000>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expiry_target: Option<String>,
@@ -509,25 +513,9 @@ impl Draft {
             .unwrap_or_default();
         let process = place.process.map_or("processes", |p| &p.id);
         let at = format!("{process}.callers");
+        let mut event_definition = String::new();
         if event {
-            let message = place
-                .doc
-                .as_ref()
-                .and_then(|doc| {
-                    xml::children(doc.root_element())
-                        .find(|n| n.tag_name().name() == "message")?
-                        .attribute("id")
-                })
-                .filter(|s| local(s))
-                .map(str::to_string)
-                .unwrap_or_else(|| place.ids.next("message"));
-            self.fragment(
-                file,
-                "definitions, reuse the matching message or add before process",
-                format!("<message id=\"{message}\"/>"),
-            );
             self.settings.insert("version".into(), t.version.clone());
-            start.push_str(&format!("<flow:event ref=\"{}\" version=\"{}\"/></extensionElements>\n  <messageEventDefinition messageRef=\"{message}\"/>",self.reference,t.version));
             if callers.is_some() {
                 self.edit(
                     "flow.yaml",
@@ -538,6 +526,45 @@ impl Draft {
             self.edit("installation","event binding","Arrange authenticated event delivery with the matching provider, event and version. Keep credentials outside the project.");
             self.questions
                 .push("Which approved event binding authenticates this version and source?".into());
+            let binding = format!(
+                "<flow:event ref=\"{}\" version=\"{}\"/>",
+                self.reference, t.version
+            );
+            // The loader already matched messageRef to the sole message.
+            // Modeler IDs can use uppercase letters unlike Flow's local IDs.
+            let definition = place.node(&id).and_then(|node| {
+                xml::children(node).find(|n| n.has_tag_name((BPMN, "messageEventDefinition")))
+            });
+            let message = definition.and_then(|n| n.attribute("messageRef"));
+            let definition_id = definition.and_then(|n| n.attribute("id"));
+            if [message, definition_id].into_iter().flatten().any(|value| {
+                !value
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            }) {
+                self.edit(file, &id, "Keep the existing message, messageEventDefinition and links. Replace only flow:event inside extensionElements.");
+                self.fragment(
+                    file,
+                    &format!("startEvent {id}, extensionElements"),
+                    binding,
+                );
+                return;
+            }
+            let attribute = definition_id
+                .map(|id| format!(" id=\"{id}\""))
+                .unwrap_or_default();
+            let message = message
+                .map(str::to_string)
+                .unwrap_or_else(|| place.ids.next("message"));
+            event_definition =
+                format!("\n  <messageEventDefinition{attribute} messageRef=\"{message}\"/>");
+            self.fragment(
+                file,
+                "definitions, reuse the matching message or add before process",
+                format!("<message id=\"{message}\"/>"),
+            );
+            start.push_str(&binding);
+            start.push_str("</extensionElements>");
         } else {
             start.push_str(&format!(
                 "<flow:request ref=\"{}\"/></extensionElements>",
@@ -585,6 +612,7 @@ impl Draft {
                 }
             }
         }
+        start.push_str(&event_definition);
         start.push_str("\n</startEvent>");
         self.fragment(
             file,

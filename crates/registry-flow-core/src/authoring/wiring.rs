@@ -185,9 +185,12 @@ fn candidate(id: &str, kind: Kind, reference: &str, op: &Operation, old: Option<
         step.inputs.clone_from(&old.inputs);
         if old.reference != reference || old.settings != op.settings {
             step.inputs.retain(|name, _| op.inputs.contains_key(name));
+        } else {
+            // Explicit evidence binds this exact call. A replacement must
+            // establish its own roles before it can be accepted.
+            step.sources.clone_from(&old.sources);
+            step.source_names.clone_from(&old.source_names);
         }
-        step.sources.clone_from(&old.sources);
-        step.source_names.clone_from(&old.source_names);
     }
     step
 }
