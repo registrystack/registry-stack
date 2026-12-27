@@ -410,6 +410,14 @@ debug = "line-tables-only"
 [profile.dev.package."sha2@0.11"]
 opt-level = 3
 
+# Registry revisions and signed values hash canonical JSON. A register revision
+# covers every generated file, one JSON number for each byte, and these two small
+# crates write it. That was half the time of the Base Registry Engine's tests.
+[profile.dev.package.registry-platform-canonical-json]
+opt-level = 3
+[profile.dev.package.ryu-js]
+opt-level = 3
+
 # Every new PostgreSQL connection derives a password key over 4,096 rounds of
 # HMAC, which debug builds run many times slower. The database tests open
 # thousands of connections. These crates are small, so the build stays as fast.
