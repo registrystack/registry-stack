@@ -236,6 +236,9 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
         import enquiry_variation
         service, dev, probe = licensing.project(root, "enquiry", hook_origin, bin_dir)
         enquiry_variation.policy(root)
+    elif variant == "grouped":
+        import group_runs
+        service, dev, probe = group_runs.project(root, hook_origin, bin_dir)
     elif variant == "amended-renewal":
         import filing_order
         service, dev, probe = licensing.project(root, "renewal", hook_origin, bin_dir)

@@ -229,6 +229,10 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
             if candidate is not None:
                 from licensing import stage_definitions
                 stage_definitions(candidate / "owners", source)
+            group = None
+            if variant == "grouped":
+                import group_runs
+                group = resources.enter_context(group_runs.authority(root, source))
             custody = None
             if variant == "renewal-files":
                 import signed_runs
@@ -241,7 +245,11 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
                     origin, staff = custody
                     owners.origins["casework"] = origin
                     owners.roles.update(staff)
-                yield owners
+                if group:
+                    with group_runs.office_service(owners, group):
+                        yield owners
+                else:
+                    yield owners
             finally:
                 for run in PLATFORM["live_runs"](state):
                     PLATFORM["dev"](bin_dir, env, source, "stop", run.name)
