@@ -145,6 +145,9 @@ impl Project {
                 if matches!(step.kind, Kind::Event | Kind::Request) {
                     item["outputs"] = json!(p.input);
                 }
+                if step.kind == Kind::Call {
+                    dependencies.insert(format!("process/{}", step.reference));
+                }
                 if let Some(name) = step.decision_dependency() {
                     let decision = &self.plan.decisions[name];
                     dependencies.insert(format!("decision/{name}"));

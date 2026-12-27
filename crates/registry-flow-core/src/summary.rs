@@ -347,6 +347,39 @@ impl Plan {
         ids
     }
 
+    pub(crate) fn affected_procedures(
+        &self,
+        prior: &Self,
+        include_definitions: bool,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let changed: BTreeSet<_> = self
+            .processes
+            .keys()
+            .filter(|id| self.definition_changed(id, prior))
+            .map(String::as_str)
+            .collect();
+        for id in self
+            .processes
+            .keys()
+            .filter(|id| prior.processes.contains_key(*id))
+        {
+            for affected in self.reachable(id).intersection(&changed) {
+                if id == affected && !include_definitions {
+                    continue;
+                }
+                if id == affected {
+                    lines.push(format!(
+                        "The reviewed definition, rules or provider contracts for {id} changed."
+                    ));
+                } else {
+                    lines.push(format!("{id} uses the changed procedure {affected}."));
+                }
+            }
+        }
+        lines
+    }
+
     // Compare the reviewed definitions, table contents and provider pins
     // privately. Include changes even if the public field names stayed equal.
     fn definition_changed(&self, id: &str, prior: &Self) -> bool {
@@ -385,27 +418,12 @@ impl OwnerSummary {
     }
     fn changes_since(&self, plan: &Plan, prior: &Plan) -> Vec<String> {
         let old = prior.owner_summary(None);
-        let mut lines = Vec::new();
-        let changed: BTreeSet<_> = plan
-            .processes
-            .keys()
-            .filter(|id| plan.definition_changed(id, prior))
-            .map(String::as_str)
-            .collect();
+        let mut lines = plan.affected_procedures(prior, true);
         for (id, newer) in self.sections() {
             let Some(earlier) = old.services.get(id).or_else(|| old.procedures.get(id)) else {
                 lines.push(format!("Added {id}."));
                 continue;
             };
-            for affected in plan.reachable(id).intersection(&changed) {
-                if id == affected {
-                    lines.push(format!(
-                        "The reviewed definition, rules or provider contracts for {id} changed."
-                    ));
-                } else {
-                    lines.push(format!("{id} uses the changed procedure {affected}."));
-                }
-            }
             let before: BTreeSet<_> = earlier.statements.iter().collect();
             let after: BTreeSet<_> = newer.statements.iter().collect();
             lines.extend(

@@ -1291,6 +1291,7 @@ pub fn proposal(project: &Project, prior: Option<&Project>) -> Result<Proposal, 
     let mut delta = Changes::default();
     let review = prior.map(|previous| {
         let old=&previous.plan;
+        delta.other.extend(plan.affected_procedures(old, false));
         for p in plan.processes.values() {
             delta.procedure(old,plan,p);
         }
