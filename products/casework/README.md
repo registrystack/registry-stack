@@ -128,6 +128,34 @@ Keep the submission unresolved after a missing response, refusal or missing
 receipt. A concurrent create might still commit. Use a successful receipt to
 read the exact result by request ID. A 410 reports lost evidence.
 
+### Stop a submission whose acceptance may be lost
+
+Before sending new work, use `CaseworkClient::closable_review_policy` to verify
+`Registry-Review-Close: registry.review.close.v1` on the authenticated policy
+read. Keep the original request, producer ID, key and digest. Choose a random
+opaque key and never reuse it for another submission.
+
+If you decide to withdraw, call `close_review_submission` or
+`close_timed_review_submission` with that producer ID and those original
+values. The client checks the digest locally. It sends the producer, source
+namespace and policy selector to `POST /v1/review-submissions/close` with the
+original key and digest headers. No snapshot or subject identifier is sent.
+
+- `prevented` seals this producer's key against delayed creation. It makes no
+  task and supplies no decision.
+- `cancelled` closes the open request and returns its acceptance and cancellation.
+- `already-terminal` returns the existing winner, including an expiry when
+  Casework's deadline won. Do not treat a human decision as withdrawn.
+
+Keep the closure receipt. If you lose the response, repeat the same close.
+A refusal, an unavailable owner or missing evidence leaves the outcome
+unresolved. HTTP 410 cannot prove cancellation. Close only within the
+original receipt and evidence windows. A legacy key whose entire history
+was erased before the first close cannot establish what happened earlier.
+Apply migration 0213 and upgrade every serving replica before relying on
+this operation. After a restore, reconcile closes made since the backup
+before admitting new work.
+
 ### Limit a public refusal reason
 
 The [certificate review example](examples/certificate-review/casework.yaml)

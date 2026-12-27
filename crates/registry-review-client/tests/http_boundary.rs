@@ -3595,3 +3595,106 @@ async fn structured_approval_requires_the_clients_exact_opt_in() {
         }
     }
 }
+
+#[tokio::test]
+async fn close_sends_no_snapshot_and_refuses_substituted_receipts_or_settlements() {
+    use registry_review_client::{
+        review_submission_key_digest, timed_submission_digest, TimedReviewCreateRequest,
+    };
+    let mut request = create_request();
+    request.context = ReviewContext::Submitted {
+        snapshot: json!({"note":"private-marker"}),
+    };
+    let timed = TimedReviewCreateRequest {
+        request,
+        expires_after_seconds: 60,
+    };
+    let digest = timed_submission_digest("worker", "registry", &timed).unwrap();
+    let key = review_submission_key_digest("worker", "original");
+    let mut binding = accepted_json(Uuid::from_u128(7));
+    binding["submissionDigest"] = json!(digest);
+    let mut result = result_json(Uuid::from_u128(7));
+    result["submissionDigest"] = json!(digest);
+    let acceptance = json!({"accepted":binding,"createdAt":"2026-09-18T23:59:01Z",
+         "dueAt":"2026-09-19T00:00:01Z","recoveryDeadline":"2026-10-19T00:00:00Z",
+         "availableUntil":result["availableUntil"]});
+    let valid = json!({"disposition":"already-terminal","submissionDigest":digest,"keyDigest":key,
+                     "acceptance":acceptance,"result":result});
+    let prevented = json!({"disposition":"prevented","submissionDigest":digest,"keyDigest":key});
+    let token = BearerToken::new("one-call-secret").unwrap();
+    let auth = || ReviewAuth::new(&token, "producer");
+    let mut cases = vec![
+        (valid.clone(), Some("worker"), true),
+        (prevented.clone(), Some("worker"), true),
+        (valid.clone(), None, false),
+        (valid.clone(), Some("other"), false),
+        (prevented.clone(), Some("other"), false),
+        (prevented.clone(), None, false),
+    ];
+    for (field, change) in [
+        ("/keyDigest", json!(OTHER_DIGEST)),
+        ("/submissionDigest", json!(OTHER_DIGEST)),
+        ("/acceptance/accepted/policy/id", json!("different")),
+        ("/acceptance/accepted/requestId", json!(Uuid::new_v4())),
+        ("/acceptance/accepted/subject/id", json!("different")),
+        ("/acceptance/accepted/submissionDigest", json!(OTHER_DIGEST)),
+        ("/acceptance/dueAt", json!("2026-09-19T00:00:02Z")),
+        ("/acceptance/availableUntil", json!(null)),
+        ("/result/requestId", json!(Uuid::new_v4())),
+        ("/result/resultId", json!(Uuid::nil())),
+        ("/result/policy/version", json!("2")),
+        ("/result/subject/version", json!("4")),
+        ("/result/submissionDigest", json!(OTHER_DIGEST)),
+        ("/result/completedAt", json!("2026-09-19T00:00:01Z")),
+        ("/result/status", json!({"approved":null})),
+        ("/disposition", json!("cancelled")),
+        ("/disposition", json!("prevented")),
+        ("/disposition", json!("not-found")),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(field).unwrap() = change;
+        cases.push((bad, Some("worker"), false));
+    }
+    for (wire, producer, valid) in cases {
+        let expected = digest.clone();
+        let policy = timed.request.policy.clone();
+        let app = Router::new().route(
+            "/v1/review-submissions/close",
+            post(move |req: Request<Body>| async move {
+                assert_eq!(req.uri().query(), Some("accessProfile=producer"));
+                assert_eq!(req.headers()["idempotency-key"], "original");
+                assert_eq!(
+                    req.headers()["registry-review-submission-digest"],
+                    expected.as_str()
+                );
+                let bytes = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();
+                let received: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    received,
+                    json!({"producer":"worker","source":"registry","policy":policy})
+                );
+                let mut reply = json_response(StatusCode::OK, wire);
+                if let Some(name) = producer {
+                    reply
+                        .headers_mut()
+                        .insert("registry-review-producer", HeaderValue::from_static(name));
+                }
+                reply
+            }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .close_timed_submission(auth(), "worker", "original", &timed, &digest)
+            .await;
+        assert_eq!(response.is_ok(), valid);
+        let mut wrong = timed.clone();
+        wrong.expires_after_seconds += 1;
+        assert!(matches!(
+            client
+                .close_timed_submission(auth(), "worker", "original", &wrong, &digest)
+                .await,
+            Err(ReviewClientError::InvalidRequest { .. })
+        ));
+        server.abort();
+    }
+}

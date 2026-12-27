@@ -749,6 +749,26 @@ const SERVICE_READ: &[ProblemCode] = &[
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,
 ];
+const CLOSE_SUBMISSION: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
+    ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
+    ProblemCode::ProfileNotAuthorized,
+    ProblemCode::ProfileNotHuman,
+    ProblemCode::OperationNotAuthorized,
+    ProblemCode::RequestInvalid,
+    ProblemCode::RequestNotFound,
+    ProblemCode::IdempotencyExpired,
+    ProblemCode::IdempotencyKeyInvalid,
+    ProblemCode::IdempotencyKeyReused,
+    ProblemCode::ReviewSubmissionConflict,
+    ProblemCode::ReviewResultExpired,
+    ProblemCode::ReviewPolicyMismatch,
+    ProblemCode::SourceProfileNotApplicable,
+    ProblemCode::ServiceUnavailable,
+    ProblemCode::RuntimeFailure,
+];
 const MUTATION: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
     ProblemCode::ActingForUnsupported,
@@ -1104,6 +1124,15 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_query: false,
         accepts_json: false,
         problems: READ,
+    },
+    OperationContract {
+        method: "POST",
+        path: "/v1/review-submissions/close",
+        success_statuses: &[200],
+        extracts_path: false,
+        extracts_query: false,
+        accepts_json: true,
+        problems: CLOSE_SUBMISSION,
     },
     OperationContract {
         method: "POST",

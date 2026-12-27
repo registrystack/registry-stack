@@ -291,6 +291,10 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
             "/v1/review-submissions/acceptance",
             get(lookup_review_acceptance),
         )
+        .route(
+            "/v1/review-submissions/close",
+            post(close_review_submission),
+        )
         .route("/v1/review-results", get(review_result_feed))
         .route("/v1/review-requests/{request_id}", get(get_review_request))
         .route(
@@ -990,7 +994,10 @@ async fn review_policy_description(
         .service
         .review_policy_description(&actor, &policy_id)?;
     Ok((
-        [(REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT)],
+        [
+            (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+            (REVIEW_CLOSE_HEADER, REVIEW_CLOSE_CONTRACT),
+        ],
         Json(policy),
     )
         .into_response())
@@ -1328,6 +1335,15 @@ async fn lookup_review_acceptance(
     reject_source_profile(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     let key = idempotency_key(&headers)?;
+    let digest = submission_digest_header(&headers)?;
+    let (producer, receipt) = state
+        .service
+        .lookup_review_acceptance(&actor, key, &digest)
+        .await?;
+    Ok(([(REVIEW_PRODUCER_HEADER, producer)], Json(receipt)).into_response())
+}
+
+fn submission_digest_header(headers: &HeaderMap) -> Result<SubmissionDigest, HttpError> {
     if headers
         .get_all(REVIEW_SUBMISSION_DIGEST_HEADER)
         .iter()
@@ -1336,11 +1352,23 @@ async fn lookup_review_acceptance(
     {
         return Err(HttpError::Invalid);
     }
-    let digest = SubmissionDigest::parse(header(&headers, REVIEW_SUBMISSION_DIGEST_HEADER)?)
-        .map_err(|_invalid_submission_digest| HttpError::Invalid)?;
+    SubmissionDigest::parse(header(headers, REVIEW_SUBMISSION_DIGEST_HEADER)?)
+        .map_err(|_| HttpError::Invalid)
+}
+
+async fn close_review_submission(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    StrictJson(selector): StrictJson<ReviewCloseRequest>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    let key = idempotency_key(&headers)?;
+    let digest = submission_digest_header(&headers)?;
     let (producer, receipt) = state
         .service
-        .lookup_review_acceptance(&actor, key, &digest)
+        .close_review_submission(&actor, key, &digest, selector)
         .await?;
     Ok(([(REVIEW_PRODUCER_HEADER, producer)], Json(receipt)).into_response())
 }

@@ -149,6 +149,35 @@ resend after the response was erased is `idempotency.expired`.
     crates/registry-casework/src/review.rs, review_idempotent_response();
     crates/registry-casework/src/problem.rs, IdempotencyKeyReused and IdempotencyExpired. */}
 
+### Withdraw a submission without its acceptance
+
+Before sending work, check that the authenticated policy response advertises
+`Registry-Review-Close: registry.review.close.v1`.
+If the create reply is lost and you want to stop the work, keep the same producer profile and key.
+Use `CaseworkClient::close_review_submission` or `close_timed_review_submission` with the original producer ID, creation key, request and digest.
+The client checks the request locally and sends no snapshot.
+A read of a missing acceptance cannot rule out a concurrent submission.
+
+| Disposition | What to keep |
+| --- | --- |
+| `prevented` | Keep the receipt that blocks future creation under this producer's key. |
+| `cancelled` | Keep the admission and the result that closed the work. |
+| `already-terminal` | Keep the admission and the winning result. The close leaves it unchanged. |
+
+Repeat a lost close with the original inputs.
+Treat a refusal or HTTP 410 as unresolved.
+Once all records of a legacy admission have expired, a later block on that key cannot tell you what happened earlier.
+Never reuse the key.
+Keep closure receipts independently of the database backup.
+After a restore, reconcile later closes before admitting work or resuming delivery.
+
+{/* Evidence: crates/registry-casework/tests/support/submission_close_http.rs,
+    closing_first_survives_restart_and_refuses_every_later_create_on_the_key,
+    closing_a_lost_create_acknowledgement_settles_once_and_keeps_the_receipt,
+    closing_after_an_officer_decides_returns_the_exact_retained_winner;
+    crates/registry-review-client/tests/http_boundary.rs, close_sends_no_snapshot_and_refuses_substituted_receipts_or_settlements;
+    crates/registry-casework-client/src/client.rs, close_review_submission, close_timed_review_submission. */}
+
 ## Completion destinations
 
 A completion destination is the producer's URL Casework calls when a result is ready. The call

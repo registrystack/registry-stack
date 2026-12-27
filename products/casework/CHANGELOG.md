@@ -13,6 +13,10 @@
   `Idempotency-Key` as `idempotency.key-invalid` instead of `request.invalid`.
   The status remains HTTP 400. Recover a submission with its original key
   and request digest.
+- Producers can withdraw by original creation key and digest after a lost
+  acceptance. Apply migration 0213 with `caseworkctl apply --runtime-config FILE`
+  and restart every serving replica before relying on the new close capability.
+  A closed key stays reserved. Keep opaque keys free of personal data.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
   its initiator and officers can sign in at another address than the producer's

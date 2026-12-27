@@ -60,7 +60,7 @@ pub(super) async fn owner_time(tx: &Transaction<'_>) -> Result<DateTime<Utc>, Re
     Ok(tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0))
 }
 
-async fn read_acceptance(
+pub(super) async fn read_acceptance(
     tx: &Transaction<'_>,
     record: &ReviewRequestRecord,
 ) -> Result<ReviewAcceptance, ReviewRuntimeError> {

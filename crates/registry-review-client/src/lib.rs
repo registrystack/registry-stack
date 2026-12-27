@@ -23,15 +23,16 @@ pub use model::{
 pub use registry_platform_httputil::client::BearerToken;
 pub use registry_platform_httputil::PeerPolicy;
 pub use registry_review_protocol::{
-    submission_digest, ContentDigest, HumanIdentity, PolicyBinding, PolicySelection, ProtocolError,
-    ReviewAsk, ReviewAskAnswer, ReviewAskFeedEntry, ReviewAskFeedPage, ReviewAskState,
-    ReviewAskWant, ReviewCancelRequest, ReviewCancelResponse, ReviewCompletion,
-    ReviewCompletionType, ReviewContext, ReviewCreateRequest, ReviewProgressCode,
-    ReviewRequestAccepted, ReviewRequestLifecycle, ReviewRequestView, ReviewResult,
-    ReviewResultFeedEntry, ReviewResultFeedPage, ReviewResultLookup, ReviewResultStatus,
-    ReviewWork, SourceContextBinding, SubjectBinding, SubmissionDigest, ACCESS_PROFILE_QUERY_PARAM,
-    REVIEW_ASK_NOT_OPEN_PROBLEM, REVIEW_PRODUCER_HEADER, REVIEW_VALIDATION_PATH_HEADER,
-    REVIEW_VALIDATION_REASON_HEADER,
+    review_submission_key_digest, submission_digest, ContentDigest, HumanIdentity, PolicyBinding,
+    PolicySelection, ProtocolError, ReviewAsk, ReviewAskAnswer, ReviewAskFeedEntry,
+    ReviewAskFeedPage, ReviewAskState, ReviewAskWant, ReviewCancelRequest, ReviewCancelResponse,
+    ReviewCloseRequest, ReviewCompletion, ReviewCompletionType, ReviewContext, ReviewCreateRequest,
+    ReviewProgressCode, ReviewRequestAccepted, ReviewRequestLifecycle, ReviewRequestView,
+    ReviewResult, ReviewResultFeedEntry, ReviewResultFeedPage, ReviewResultLookup,
+    ReviewResultStatus, ReviewSubmissionClosure, ReviewWork, SourceContextBinding, SubjectBinding,
+    SubmissionDigest, ACCESS_PROFILE_QUERY_PARAM, REVIEW_ASK_NOT_OPEN_PROBLEM,
+    REVIEW_CLOSE_CONTRACT, REVIEW_CLOSE_HEADER, REVIEW_PRODUCER_HEADER,
+    REVIEW_SUBMISSION_CLOSE_PATH, REVIEW_VALIDATION_PATH_HEADER, REVIEW_VALIDATION_REASON_HEADER,
 };
 pub use uuid::Uuid;
 

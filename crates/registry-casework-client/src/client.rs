@@ -347,6 +347,54 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Stop the original producer key, including after a lost creation reply.
+    /// Only the selector and digests travel to the owner.
+    pub async fn close_review_submission(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &ReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_submission(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Stop the original producer key, including after a lost creation reply.
+    /// Only the selector and digests travel to the owner.
+    pub async fn close_timed_review_submission(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_timed_submission(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     /// Read the creation receipt window separately from terminal retention.
     pub async fn review_acceptance(
         &self,
@@ -643,7 +691,7 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         policy_id: &str,
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
-        self.read_review_policy(auth, policy_id, false).await
+        self.read_review_policy(auth, policy_id, &[]).await
     }
 
     /// Require the owner to advertise the exact expiry contract before
@@ -653,14 +701,33 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         policy_id: &str,
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
-        self.read_review_policy(auth, policy_id, true).await
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[(REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT)],
+        )
+        .await
+    }
+
+    /// Require support for stopping an original key without redelivery.
+    pub async fn closable_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[(crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT)],
+        )
+        .await
     }
 
     async fn read_review_policy(
         &self,
         auth: CaseworkAuth<'_>,
         policy_id: &str,
-        timed: bool,
+        required: &[(&'static str, &'static str)],
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
         reject_source_profile(&auth)?;
         validate_identifier(policy_id, "the review policy identifier is invalid")?;
@@ -668,17 +735,17 @@ impl CaseworkClient {
         let response = self
             .send(self.authorized(self.http.get(url), &auth)?)
             .await?;
-        let certified = response
-            .headers()
-            .get_all(REVIEW_EXPIRY_HEADER)
-            .iter()
-            .map(|value| value.as_bytes())
-            .eq([REVIEW_EXPIRY_CONTRACT.as_bytes()]);
+        let certified = required.iter().all(|(name, val)| {
+            response
+                .headers()
+                .get_all(*name)
+                .iter()
+                .map(|value| value.as_bytes())
+                .eq([val.as_bytes()])
+        });
         let complete: CaseworkComplete<ReviewPolicyClosure> =
             self.json_answer(response, StatusCode::OK).await?;
-        if (timed && !certified)
-            || complete.value.identity.id != policy_id
-            || complete.value.verify().is_err()
+        if !certified || complete.value.identity.id != policy_id || complete.value.verify().is_err()
         {
             return Err(protocol(
                 StatusCode::OK,

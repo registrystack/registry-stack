@@ -40,6 +40,32 @@ def rust_test_attributes(source: str, name: str) -> str | None:
 
 
 class ProductContractTests(unittest.TestCase):
+    def test_close_submission_declares_explicit_capability_and_minimal_request(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        paths = api["paths"]
+        policy_headers = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertIn("Registry-Review-Close", policy_headers)
+        self.assertEqual(policy_headers["Registry-Review-Close"]["schema"]["const"], "registry.review.close.v1")
+        close = paths["/v1/review-submissions/close"]["post"]
+        headers = {p["name"] for p in close["parameters"] if p["in"] == "header" and p["required"]}
+        self.assertEqual(headers, {"Idempotency-Key", "Registry-Review-Submission-Digest"})
+        self.assertTrue(close["responses"]["200"]["headers"]["Registry-Review-Producer"]["required"])
+        schemas = api["components"]["schemas"]
+        selector = schemas["ReviewCloseRequest"]
+        self.assertEqual(set(selector["properties"]), {"producer", "source", "policy"})
+        self.assertEqual(set(selector["required"]), set(selector["properties"]))
+        self.assertFalse(selector["additionalProperties"])
+        variants = schemas["ReviewSubmissionClosure"]["oneOf"]
+        self.assertEqual(
+            {v["properties"]["disposition"]["const"] for v in variants},
+            {"prevented", "cancelled", "already-terminal"},
+        )
+        for variant in variants:
+            required = {"disposition", "keyDigest", "submissionDigest"}
+            if variant["properties"]["disposition"]["const"] != "prevented":
+                required.update({"acceptance", "result"})
+            self.assertEqual(set(variant["required"]), required)
+
     def test_standalone_example_has_one_submitted_review_policy(self):
         project = (PRODUCT / "examples/standalone-decision/casework.yaml").read_text()
         fixture = (PRODUCT / "examples/standalone-decision/fixtures/standalone-decision.yaml").read_text()

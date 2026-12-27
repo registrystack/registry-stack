@@ -25,6 +25,18 @@ payload-free and is distinct from HTTP 410, which means the evidence is no
 longer retained. `ReviewAcceptance` separates the original receipt recovery
 deadline from result retention, which starts at settlement.
 
+An authenticated single-policy response advertises close by creation key
+with `Registry-Review-Close: registry.review.close.v1`. The producer posts a
+`ReviewCloseRequest` with `producer`, `source` and the original `policy` selector
+to `/v1/review-submissions/close`. It includes the original `Idempotency-Key`
+and `Registry-Review-Submission-Digest` headers. A successful response names
+the authenticated producer and returns `ReviewSubmissionClosure`. Check
+`keyDigest` with `review_submission_key_digest` and match `submissionDigest`
+against the complete original request. A `prevented` key cannot create work.
+Both `cancelled` and `already-terminal` carry the exact admission and retained
+result. An earlier winner is immutable. No response grants authority to
+act on a source.
+
 Successful creation and recovery responses may include `Registry-Review-Producer`.
 It names the authenticated producer selected by the provider, not an identity
 inferred from a digest. The header has one value of 1 to 128 ASCII letters,

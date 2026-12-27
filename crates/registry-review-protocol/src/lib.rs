@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+mod closure;
+pub use closure::*;
 mod timed;
 pub use timed::*;
 

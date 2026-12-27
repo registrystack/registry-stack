@@ -119,3 +119,45 @@ fn expiry_is_payload_free_and_equality_belongs_to_the_owner() {
     result.subject.version = "4".into();
     assert!(result.check_for(&admitted).is_err());
 }
+
+#[test]
+fn closing_the_original_key_correlates_without_a_copy_of_the_snapshot() {
+    let submission = timed();
+    let digest = timed_submission_digest("office", "registry", &submission).unwrap();
+    let key = review_submission_key_digest("office", "original");
+    assert_eq!(
+        key.as_str(),
+        "sha256:21eb56003fcaa7ab8cd4f08ce80c48b06d1be175578d86d1044b0daa12b8a116"
+    );
+    assert_ne!(key, review_submission_key_digest("other", "original"));
+    assert_ne!(key, review_submission_key_digest("office", "changed"));
+    let request = ReviewCloseRequest {
+        producer: "office".into(),
+        source: "registry".into(),
+        policy: submission.request.policy.clone(),
+    };
+    request.check().unwrap();
+    let mut wire = json!(request);
+    assert_eq!(wire.as_object().unwrap().len(), 3);
+    wire["request"] = json!(submission.request);
+    assert!(serde_json::from_value::<ReviewCloseRequest>(wire).is_err());
+    let receipt = ReviewSubmissionClosure::Prevented {
+        key_digest: key.clone(),
+        submission_digest: digest.clone(),
+    };
+    let check = |id: &ContentDigest, expected: &SubmissionDigest| {
+        receipt.check_for(
+            id,
+            expected,
+            &submission.request,
+            Some(submission.expires_after_seconds),
+            None,
+        )
+    };
+    check(&key, &digest).unwrap();
+    assert!(check(&digest, &digest).is_err());
+    assert!(check(&key, &key).is_err());
+    let mut contradictory = json!(receipt);
+    contradictory["result"] = json!(null);
+    assert!(serde_json::from_value::<ReviewSubmissionClosure>(contradictory).is_err());
+}

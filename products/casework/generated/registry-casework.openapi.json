@@ -4739,6 +4739,32 @@
         ],
         "type": "string"
       },
+      "ReviewCloseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/InputPolicySelection"
+          },
+          "producer": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-maximum-utf8-bytes": 128
+          }
+        },
+        "required": [
+          "producer",
+          "source",
+          "policy"
+        ],
+        "type": "object"
+      },
       "ReviewCompletion": {
         "additionalProperties": false,
         "properties": {
@@ -6373,6 +6399,90 @@
           "excludePreviousStageReviewers"
         ],
         "type": "object"
+      },
+      "ReviewSubmissionClosure": {
+        "description": "A repeated close recovers the first disposition. An admitted request\nalways carries its immutable result, even if a human decision won.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "disposition": {
+                "const": "prevented",
+                "type": "string"
+              },
+              "keyDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              },
+              "submissionDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              }
+            },
+            "required": [
+              "disposition",
+              "keyDigest",
+              "submissionDigest"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "acceptance": {
+                "$ref": "#/components/schemas/ReviewAcceptance"
+              },
+              "disposition": {
+                "const": "cancelled",
+                "type": "string"
+              },
+              "keyDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              },
+              "result": {
+                "$ref": "#/components/schemas/ReviewResult"
+              },
+              "submissionDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              }
+            },
+            "required": [
+              "disposition",
+              "keyDigest",
+              "submissionDigest",
+              "acceptance",
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "acceptance": {
+                "$ref": "#/components/schemas/ReviewAcceptance"
+              },
+              "disposition": {
+                "const": "already-terminal",
+                "type": "string"
+              },
+              "keyDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              },
+              "result": {
+                "$ref": "#/components/schemas/ReviewResult"
+              },
+              "submissionDigest": {
+                "$ref": "#/components/schemas/ContentDigest"
+              }
+            },
+            "required": [
+              "disposition",
+              "keyDigest",
+              "submissionDigest",
+              "acceptance",
+              "result"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ReviewSuccessor": {
         "additionalProperties": false,
@@ -17238,6 +17348,13 @@
             },
             "description": "Success",
             "headers": {
+              "Registry-Review-Close": {
+                "description": "The provider serialises withdrawal with creation under the original submission key.",
+                "required": true,
+                "schema": {
+                  "const": "registry.review.close.v1"
+                }
+              },
               "Registry-Review-Expiry": {
                 "description": "The provider accepts immutable elapsed deadlines on this policy.",
                 "required": true,
@@ -24502,6 +24619,336 @@
           }
         ],
         "summary": "Lookup review acceptance"
+      }
+    },
+    "/v1/review-submissions/close": {
+      "post": {
+        "description": "Withdraw using the original producer, policy, source, key and digest. Permanently block creation on that key or return the exact admission and terminal result. Repeat the same close after a lost reply. A 410 supplies no terminal evidence.",
+        "operationId": "closeReviewSubmission",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Retain this exact key and request bytes for explicit recovery.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact digest of the original submission, including the elapsed deadline if one was supplied.",
+            "in": "header",
+            "name": "Registry-Review-Submission-Digest",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewCloseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSubmissionClosure"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Registry-Review-Producer": {
+                "description": "Authenticated producer identity used to verify the submission digest.",
+                "required": true,
+                "schema": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                }
+              }
+            },
+            "description": "Problem: authentication.refused",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewSubmissionConflict"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyExpired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: idempotency.expired, review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "Registry-Review-Validation-Path": {
+                "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Review-Validation-Reason": {
+                "description": "Closed value-free validation category, always schema-mismatch for a request shape refusal; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                }
+              }
+            },
+            "description": "Problem: service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Close review submission"
       }
     },
     "/v1/review-tasks": {

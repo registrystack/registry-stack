@@ -8,9 +8,10 @@ use registry_casework::problem::{
 use registry_casework::ReviewTaskDecisionRequest;
 use registry_casework_core::{
     OwnReviewDecisionPage, ReviewAcceptance, ReviewCancelRequest, ReviewClockCorrelation,
-    ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted, ReviewRequestView,
-    ReviewResultFeedPage, ReviewTaskState, TimedReviewCancelResponse, TimedReviewCreateRequest,
-    TimedReviewRequestAccepted, TimedReviewResult,
+    ReviewCloseRequest, ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted,
+    ReviewRequestView, ReviewResultFeedPage, ReviewSubmissionClosure, ReviewTaskState,
+    TimedReviewCancelResponse, TimedReviewCreateRequest, TimedReviewRequestAccepted,
+    TimedReviewResult,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -152,6 +153,9 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
     });
     let mut acceptance = binding.clone();
     acceptance["recoveryDeadline"] = json!("2026-10-20T00:00:00Z");
+    let mut settled = acceptance.clone();
+    settled["availableUntil"] = result["availableUntil"].clone();
+    cancelled["completedAt"] = json!("2026-09-20T00:50:00Z");
     Ok(BTreeMap::from([
         (
             "TimedReviewCreateRequest",
@@ -164,6 +168,22 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
         (
             "TimedReviewRequestAccepted",
             typed_examples::<TimedReviewRequestAccepted>(vec![binding])?,
+        ),
+        (
+            "ReviewCloseRequest",
+            typed_examples::<ReviewCloseRequest>(vec![
+                json!({"producer":"office","source":"breg-a","policy":policy}),
+            ])?,
+        ),
+        (
+            "ReviewSubmissionClosure",
+            typed_examples::<ReviewSubmissionClosure>(vec![
+                json!({"disposition":"prevented","keyDigest":digest,"submissionDigest":digest}),
+                json!({"disposition":"cancelled","keyDigest":digest,"submissionDigest":digest,
+                       "acceptance":settled,"result":cancelled}),
+                json!({"disposition":"already-terminal","keyDigest":digest,"submissionDigest":digest,
+                       "acceptance":settled,"result":expired}),
+            ])?,
         ),
         (
             "ReviewAcceptance",

@@ -1,5 +1,6 @@
 mod ask_clocks;
 mod asks;
+mod closure;
 mod corrections;
 mod expiry;
 use expiry::{expire_review, owner_time};
@@ -3104,6 +3105,7 @@ impl PostgresStore {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
+        let key = closure::lock_key(&transaction, &producer.id, idempotency_key).await?;
         if let Some(response) = review_idempotent_response(
             &transaction,
             actor,
@@ -3125,6 +3127,7 @@ impl PostgresStore {
             })));
         }
         let binding_digest = review_submission_binding_digest(&producer.id, request);
+        closure::refuse_closed_key(&transaction, &key).await?;
         let reservation = transaction
             .query_opt(
                 "SELECT submission_digest,request_id,recovery_deadline
@@ -3192,6 +3195,7 @@ impl PostgresStore {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
+        let key = closure::lock_key(&transaction, &producer.id, idempotency_key).await?;
         let binding_digest = review_submission_binding_digest(&producer.id, &request);
         let (work_procedure, work_step, work_round) = stored_work(&request);
         // A resubmission can resume a retained round that was still available
@@ -3227,6 +3231,7 @@ impl PostgresStore {
                 recovered: true,
             });
         }
+        closure::refuse_closed_key(&transaction, &key).await?;
         let reservation = transaction
             .query_opt(
                 "SELECT submission_digest,request_id,recovery_deadline
@@ -4110,71 +4115,8 @@ impl PostgresStore {
         if record.subject != request.subject {
             return Err(ReviewRuntimeError::NotFound);
         }
-        let now = owner_time(&transaction).await?;
-        if record.lifecycle != ReviewRequestLifecycle::Reviewing || record.is_due(now) {
-            let result = if record.lifecycle == ReviewRequestLifecycle::Reviewing {
-                expire_review(&transaction, &record, now, &mut audit).await?
-            } else {
-                ensure_review_result_retained(&record)?;
-                audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
-                load_result(&transaction, &record).await?
-            };
-            let response = ReviewCancelResponse::AlreadyTerminal { result };
-            insert_review_idempotency(
-                &transaction,
-                request_id,
-                actor,
-                "review.cancel",
-                &resource,
-                idempotency_key,
-                &request_hash,
-                &serde_json::to_value(&response)?,
-            )
-            .await?;
-            audit.commit(transaction).await?.settle(client).await?;
-            return Ok(response);
-        }
-        let result = settle_review(
-            &transaction,
-            &record,
-            ReviewResultStatus::Cancelled,
-            None,
-            None,
-            None,
-            now,
-        )
-        .await?;
-        let cancel_event_id = Uuid::new_v4();
-        transaction
-            .execute(
-                "INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
-                 VALUES($1,$2,NULL,'review-cancelled',NULL,$3,$4)",
-                &[
-                    &cancel_event_id,
-                    &request_id,
-                    &json!({"reason": request.reason}),
-                    &now,
-                ],
-            )
-            .await?;
-        // The cancellation is audited like every other mutation once the
-        // transaction commits. The record stays minimal: the private reason
-        // never leaves the review history row.
-        audit.record(
-            cancel_event_id,
-            json!({
-                "event": "casework.review-cancelled",
-                "eventId": cancel_event_id,
-                "reviewRequestId": request_id,
-                "actor": {
-                    "issuer": actor.principal.issuer,
-                    "subject": actor.principal.subject,
-                },
-                "profileId": actor.profile_id,
-                "resultId": result.result_id,
-            }),
-        )?;
-        let response = ReviewCancelResponse::Cancelled { result };
+        let response =
+            settle_withdrawal(&transaction, &record, actor, &request.reason, &mut audit).await?;
         insert_review_idempotency(
             &transaction,
             request_id,
@@ -4186,7 +4128,6 @@ impl PostgresStore {
             &serde_json::to_value(&response)?,
         )
         .await?;
-        ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
         audit.commit(transaction).await?.settle(client).await?;
         Ok(response)
     }
@@ -6472,6 +6413,71 @@ impl PostgresStore {
         transaction.commit().await?;
         Ok(result)
     }
+}
+
+/// The producer can withdraw open work only. The request lock determines
+/// whether withdrawal, a decision or the owner's deadline wins.
+async fn settle_withdrawal(
+    transaction: &Transaction<'_>,
+    record: &ReviewRequestRecord,
+    actor: &ActorContext,
+    reason: &str,
+    audit: &mut crate::audit::AuditOperation,
+) -> Result<TimedReviewCancelResponse, ReviewRuntimeError> {
+    let request_id = record.request_id;
+    let now = owner_time(transaction).await?;
+    if record.lifecycle != ReviewRequestLifecycle::Reviewing || record.is_due(now) {
+        let result = if record.lifecycle == ReviewRequestLifecycle::Reviewing {
+            expire_review(transaction, record, now, audit).await?
+        } else {
+            ensure_review_result_retained(record)?;
+            audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
+            load_result(transaction, record).await?
+        };
+        return Ok(ReviewCancelResponse::AlreadyTerminal { result });
+    }
+    let result = settle_review(
+        transaction,
+        record,
+        ReviewResultStatus::Cancelled,
+        None,
+        None,
+        None,
+        now,
+    )
+    .await?;
+    let cancel_event_id = Uuid::new_v4();
+    transaction
+        .execute(
+            "INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
+             VALUES($1,$2,NULL,'review-cancelled',NULL,$3,$4)",
+            &[
+                &cancel_event_id,
+                &request_id,
+                &json!({"reason": reason}),
+                &now,
+            ],
+        )
+        .await?;
+    // The cancellation is audited like every other mutation once the
+    // transaction commits. The record stays minimal: the private reason
+    // never leaves the review history row.
+    audit.record(
+        cancel_event_id,
+        json!({
+            "event": "casework.review-cancelled",
+            "eventId": cancel_event_id,
+            "reviewRequestId": request_id,
+            "actor": {
+                "issuer": actor.principal.issuer,
+                "subject": actor.principal.subject,
+            },
+            "profileId": actor.profile_id,
+            "resultId": result.result_id,
+        }),
+    )?;
+    ask_clocks::audit_events(transaction, request_id, audit).await?;
+    Ok(ReviewCancelResponse::Cancelled { result })
 }
 
 async fn settle_review(

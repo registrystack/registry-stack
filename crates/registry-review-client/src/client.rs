@@ -1,3 +1,4 @@
+mod closure;
 use crate::PeerPolicy;
 use crate::TimedReviewResultResponse;
 use registry_review_protocol::{
@@ -689,11 +690,7 @@ impl ReviewClient {
         expected: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
         let url = self.url_from_constant(REVIEW_SUBMISSION_ACCEPTANCE_PATH)?;
-        let mut digest =
-            HeaderValue::from_str(expected.as_str()).map_err(|_invalid_digest_header| {
-                ReviewClientError::invalid_request("the submission digest is invalid")
-            })?;
-        digest.set_sensitive(true);
+        let digest = submission_digest_header(expected)?;
         let outgoing = self
             .authorized(self.http.get(url), &auth)?
             .header(IDEMPOTENCY_KEY_HEADER, submission_key(idempotency_key)?)
@@ -1676,6 +1673,13 @@ fn check_ask_input(
     subject
         .check()
         .map_err(|_| ReviewClientError::invalid_request("the ask subject binding is invalid"))
+}
+
+fn submission_digest_header(expected: &SubmissionDigest) -> Result<HeaderValue, ReviewClientError> {
+    let mut digest = HeaderValue::from_str(expected.as_str())
+        .map_err(|_| ReviewClientError::invalid_request("the submission digest is invalid"))?;
+    digest.set_sensitive(true);
+    Ok(digest)
 }
 
 fn submission_key(value: &str) -> Result<HeaderValue, ReviewClientError> {
