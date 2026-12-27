@@ -809,6 +809,26 @@ impl CaseworkClient {
         .await
     }
 
+    /// Verify that this service binds the policy to authoritative membership
+    /// and final findings as well as work IDs, close and elapsed deadlines.
+    pub async fn group_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[
+                (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+                (crate::REVIEW_GROUP_HEADER, crate::REVIEW_GROUP_CONTRACT),
+            ],
+        )
+        .await
+    }
+
     async fn read_review_policy(
         &self,
         auth: CaseworkAuth<'_>,
