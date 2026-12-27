@@ -645,6 +645,29 @@ fn failed_asset_fetch_preserves_the_active_generation() {
 }
 
 #[test]
+fn an_asset_directory_names_every_file_it_lacks_at_once() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&[]);
+    let lacking = ["bregctl", "caseworkctl"].map(|binary| asset_name(binary, target_platform()));
+    for name in &lacking {
+        fs::remove_file(fixture.assets.join(name)).unwrap();
+    }
+
+    let error = install(fixture.manager_options(), vec!["casework".into()], false).unwrap_err();
+
+    assert_eq!(error.class, ManagerErrorClass::Operational);
+    for name in &lacking {
+        assert!(error.message.contains(name), "{error}");
+    }
+    assert_eq!(
+        fs::read_dir(fixture.store().generations_dir())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn uninstall_refuses_a_dependency_of_a_retained_component() {
     let fixture = Fixture::new();
     fixture.bootstrap(&["casework", "evidence"]);

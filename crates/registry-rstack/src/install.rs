@@ -347,6 +347,8 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
         let active = read_active_release(current.path())?;
         ensure_not_downgrade(&active.selection.release, &manifest.release.tag)?;
     }
+    let source = AssetProvider::new(&manifest.release.tag, options.asset_dir)?;
+    source.check_present(component_asset_names(&manifest, target, &plan.components))?;
     let name = unique_generation_name(&manifest.release.tag)?;
     let staged = mutation.stage_generation(&name)?;
     let raw_dir = staged.path().join(".assets");
@@ -370,7 +372,6 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
         &manifest.release.version,
     )?;
 
-    let source = AssetProvider::new(&manifest.release.tag, options.asset_dir)?;
     for component_name in &plan.components {
         let component = &manifest.components.components[component_name];
         let payload = &component.platforms[target];
@@ -492,6 +493,11 @@ pub fn install(
         .collect();
     let download_bytes =
         component_download_bytes(&active.manifest, &active.selection.platform, &added)?;
+    provider.check_present(component_asset_names(
+        &active.manifest,
+        &active.selection.platform,
+        &added,
+    ))?;
     let generation_name = unique_generation_name(&active.selection.release)?;
     let staged = mutation.stage_generation(&generation_name)?;
     copy_generation_base(current.path(), staged.path())?;
@@ -652,11 +658,18 @@ pub fn update(
     }
 
     let provider = AssetProvider::new(release, options.asset_dir.clone())?;
+    let launcher = &plan.target.manifest.components.launcher[&active.selection.platform];
+    provider.check_present(std::iter::once(launcher.name.as_str()).chain(
+        component_asset_names(
+            &plan.target.manifest,
+            &active.selection.platform,
+            &plan.components,
+        ),
+    ))?;
     let generation_name = unique_generation_name(release)?;
     let staged = mutation.stage_generation(&generation_name)?;
     let raw_dir = staged.path().join(".assets");
     fs::create_dir(&raw_dir).map_err(|error| format!("cannot stage release assets: {error}"))?;
-    let launcher = &plan.target.manifest.components.launcher[&active.selection.platform];
     verify_asset_checksum(&plan.target.checksums, launcher)?;
     stage_asset(
         &provider,
@@ -992,10 +1005,11 @@ fn resolve_release(
     components: &[String],
 ) -> Result<ResolvedRelease, ManagerError> {
     let provider = AssetProvider::new(release, options.asset_dir.clone())?;
+    let manifest_name = format!("registry-stack-{release}-release-manifest.json");
+    provider.check_present(["SHA256SUMS", manifest_name.as_str()])?;
     let checksums = provider.fetch_metadata("SHA256SUMS")?;
     let bundle = fetch_bundle(&provider, release, options)?;
     let signed_at = options.confirm(release, components, &checksums, &bundle)?;
-    let manifest_name = format!("registry-stack-{release}-release-manifest.json");
     let manifest_bytes = provider.fetch_metadata(&manifest_name)?;
     let digest = checksum_for(&checksums, &manifest_name)?;
     verify_bytes(&manifest_name, &manifest_bytes, &digest)?;
@@ -1041,6 +1055,18 @@ fn resolve_selection(
         .components
         .select(platform, Selection::Names(names))
         .map(|plan| plan.components)
+}
+
+/// The published files of these components on one platform.
+fn component_asset_names<'a>(
+    manifest: &'a ReleaseManifest,
+    platform: &'a str,
+    components: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    components
+        .iter()
+        .flat_map(move |name| &manifest.components.components[name].platforms[platform].assets)
+        .map(|asset| asset.name.as_str())
 }
 
 fn component_download_bytes(
