@@ -188,3 +188,80 @@ fn an_answer_in_a_child_selects_only_the_exact_ancestor_filing() {
         json!(next.intents[0].occurrence.scope);
     assert!(select(&plan, &sibling).is_err());
 }
+
+#[path = "../../../registry-flow-core/tests/support/findings.rs"]
+mod findings;
+
+#[test]
+fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
+    use registry_review_protocol::ContentDigest;
+    let (files, case) = findings::question();
+    let plan = load_sources(files).unwrap().plan;
+    let run = Uuid::new_v4();
+    let begin = plan
+        .begin(&run.to_string(), "enquiry", &case["input"], 0)
+        .unwrap();
+    let mut next = plan.decide(&begin, 0, Stimulus::Wake).unwrap();
+    let mut history = json!({});
+    let mut answer_key = String::new();
+    for step in ["read", "inspect"] {
+        let intent = &next.intents[0];
+        let ticket = request(&plan, run, intent, json!({}));
+        let key = ticket.step.clone();
+        let data = case["responses"][step].clone();
+        let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
+            "procedure":intent.process,"occurrence":intent.occurrence,"output":data,"evidence":{"verified":true}});
+        if step == "inspect" {
+            answer_key = key.clone();
+            let op = plan
+                .operation(&plan.processes[&intent.process].steps[step])
+                .unwrap();
+            prior["workId"] = ticket.protected["workId"].clone();
+            prior["round"] = json!(1);
+            let accepted = json!({
+                "requestId":Uuid::new_v4(),
+                "subject":{"source":"licensing","type":"licence","id":Uuid::new_v4(),"version":"2","digest":ContentDigest::for_bytes(b"filing")},
+                "policy":{"id":"premises_inspection","version":"1","digest":op.native.as_ref().unwrap().revision},
+                "submissionDigest":ContentDigest::for_bytes(b"question")
+            });
+            prior["acceptance"] = json!({"binding":{"receipt":{"accepted":accepted,"createdAt":"2026-03-15T10:00:00Z",
+                 "recoveryDeadline":"2026-03-18T10:00:00Z"}}});
+        }
+        history[&key] = prior;
+        next = plan
+            .decide(
+                &next.state,
+                1,
+                Stimulus::Verified {
+                    key,
+                    output: data,
+                    receipt: format!("{step}-verified"),
+                },
+            )
+            .unwrap();
+    }
+    let mut decision = request(&plan, run, &next.intents[0], history);
+    decision.protected["process"] = json!("enquiry");
+    let selected =
+        select(&plan, &decision).expect("the exact reviewed child returns a finding to its role");
+    assert_eq!(
+        selected.protected["findings"]["file"],
+        json!([decision.protected["steps"][&answer_key]])
+    );
+    assert_eq!(selected.protected["steps"].as_object().unwrap().len(), 1);
+    for path in [
+        "/occurrence/scope/0/site",
+        "/occurrence/scope/0/digest",
+        "/procedure",
+        "/operation",
+        "/acceptance/binding/receipt/accepted/policy/id",
+    ] {
+        let mut other = decision.clone();
+        *other.protected["steps"][&answer_key]
+            .pointer_mut(path)
+            .unwrap() = json!("unrelated");
+        assert!(select(&plan, &other).is_err(), "{path}");
+    }
+    decision.protected["roles"]["file"] = json!([&answer_key, &answer_key]);
+    assert!(select(&plan, &decision).is_err());
+}

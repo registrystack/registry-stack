@@ -42,3 +42,48 @@ fn parent_filing_is_selected_privately_by_the_child() {
         assert!(load_sources(files.clone()).is_err());
     }
 }
+
+#[path = "support/findings.rs"]
+mod findings;
+
+#[test]
+fn the_decision_requires_the_childs_exact_verified_role() {
+    let (mut files, case) = findings::question();
+    let plan = load_sources(files.clone()).unwrap().plan;
+    let begin = plan.begin("enrol", "enquiry", &case["input"], 0).unwrap();
+    let mut next = plan.decide(&begin, 0, Stimulus::Wake).unwrap();
+    let mut history = Vec::new();
+    for step in ["read", "inspect"] {
+        let key = next.intents[0].occurrence.key().unwrap();
+        history.push(key.clone());
+        next = plan
+            .decide(
+                &next.state,
+                1,
+                Stimulus::Verified {
+                    key,
+                    output: case["responses"][step].clone(),
+                    receipt: format!("{step}-verified"),
+                },
+            )
+            .unwrap();
+    }
+    let review = &next.intents[0];
+    assert_eq!(review.call.step, "review");
+    assert_eq!(review.roles["file"], [history[1].clone()]);
+    assert_eq!(review.producers.len(), 2);
+    assert!(review.call.values.get("file").is_none());
+    let name = "processes/service.bpmn";
+    let source = String::from_utf8(files[name].clone()).unwrap();
+    for bad in [
+        source.replace("source=\"finding\"", "source=\"wrong\""),
+        source.replace("role=\"file\"", "role=\"other\""),
+        source.replace(
+            "visit.outcome = \"clear\"",
+            "visit.outcome = \"inspect_cancelled\"",
+        ),
+    ] {
+        files.insert(name.into(), bad.into_bytes());
+        assert!(load_sources(files.clone()).is_err());
+    }
+}
