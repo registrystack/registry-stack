@@ -427,7 +427,7 @@ def verify_source(repository_root: Path, openapi: dict) -> None:
         if retired in rendered:raise ValueError(f"retired Casework contract remains: {retired}")
 
 def cargo_example(repository_root: Path, package: str, example: str, output: Path, features: str | None = None, extra: list[str] | None = None, capture_output: bool = False) -> None:
-    command=["cargo","run","--locked","--offline","-q","-j","2","-p",package]
+    command=["cargo","run","--locked","--offline","-q","-p",package]
     if features:command += ["--features",features]
     command += ["--example",example,"--",*(extra or ["--output",str(output)])]
     subprocess.run(command,cwd=repository_root,check=True,capture_output=capture_output,text=capture_output)

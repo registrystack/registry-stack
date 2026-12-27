@@ -17,7 +17,7 @@ def main() -> int:
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="casework-reports-") as directory:
         generated = Path(directory)
-        subprocess.run(["cargo", "run", "--locked", "--offline", "-q", "-j2", "-p", "registry-caseworkctl", "--features", "schema", "--example", "report-schemas", "--", "--output", str(generated)], cwd=ROOT, check=True)
+        subprocess.run(["cargo", "run", "--locked", "--offline", "-q", "-p", "registry-caseworkctl", "--features", "schema", "--example", "report-schemas", "--", "--output", str(generated)], cwd=ROOT, check=True)
         expected = {path.name: path.read_bytes() for path in generated.glob("*.schema.json")}
         actual = {path.name: path.read_bytes() for path in OUTPUT.glob("*.schema.json")}
         if arguments.check:
