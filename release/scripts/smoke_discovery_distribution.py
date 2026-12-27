@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -532,11 +533,26 @@ def _write_project(project: Path, catalog_url: str, format_version: str) -> None
     )
 
 
+# Sockets that keep each chosen port until the smoke test ends.
+_RESERVED_PORTS: list[socket.socket] = []
+
+
 def _available_port() -> int:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
-    port = server.server_address[1]
-    server.server_close()
-    return int(port)
+    """Choose a port that the runtime started later listens on by number.
+
+    On Linux a bound socket that never listens keeps the port from outgoing
+    connections, and the runtime may still listen because both sides set
+    SO_REUSEADDR. Other systems refuse that second bind.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind(("127.0.0.1", 0))
+    port = int(probe.getsockname()[1])
+    if sys.platform == "linux":
+        _RESERVED_PORTS.append(probe)
+    else:
+        probe.close()
+    return port
 
 
 def _write_runtime_config(path: Path, package: Path, port: int, product_version: str) -> None:

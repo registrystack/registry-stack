@@ -296,7 +296,23 @@ class ContractTarget:
         pytest.fail(f"target did not become ready at {self.base_url}: {last_error}")
 
 
+# Sockets that keep each chosen port until the test run ends.
+RESERVED_PORTS: list[socket.socket] = []
+
+
 def unused_loopback_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+    """Choose a port that the simulator started later listens on by number.
+
+    On Linux a bound socket that never listens keeps the port from outgoing
+    connections, and the simulator may still listen because both sides set
+    SO_REUSEADDR. Other systems refuse that second bind.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind(("127.0.0.1", 0))
+    port = int(probe.getsockname()[1])
+    if sys.platform == "linux":
+        RESERVED_PORTS.append(probe)
+    else:
+        probe.close()
+    return port
