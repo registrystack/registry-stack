@@ -128,6 +128,29 @@ Keep the submission unresolved after a missing response, refusal or missing
 receipt. A concurrent create might still commit. Use a successful receipt to
 read the exact result by request ID. A 410 reports lost evidence.
 
+### Ask for independent reviews of the same filing
+
+Use `CaseworkClient::work_review_policy` to check the pinned policy and its
+`Registry-Review-Work: registry.review.work.v1` capability. A policy that
+requires earlier answers or formal corrections cannot accept this contract.
+
+Create a `ReviewWorkSubmission` for each request. Keep the official filing
+in the subject and supply the actual procedure and step with round 1. Choose
+a fresh opaque UUID in `workId` and a fresh random creation key. The optional
+`expiresAfterSeconds` starts at owner admission. Compute `work_submission_digest`
+over the whole submission, including the ID and any deadline. Supply it
+in `Registry-Review-Submission-Digest` with the original `Idempotency-Key`.
+Casework checks the digest before admission. Independent requests for the
+same filing version, policy and step must carry the same subject digest.
+
+Call `create_or_recover_review_work` with that submission, key and digest.
+The route `POST /v1/review-submissions/work` returns the admission and
+recovery window. Use `lookup_review_work_acceptance` to read it without
+redelivery. Use `close_review_work` with the original producer and inputs to
+withdraw. The same key and work ID stay reserved after erasure, so do not
+put personal data in either one. Apply migration 0214 and upgrade every
+replica before submitting independent work.
+
 ### Stop a submission whose acceptance may be lost
 
 Before sending new work, use `CaseworkClient::closable_review_policy` to verify

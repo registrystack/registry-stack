@@ -28,7 +28,8 @@ pub(super) async fn refuse_closed_key(
 ) -> Result<(), ReviewRuntimeError> {
     if tx
         .query_opt(
-            "SELECT 1 FROM casework_review_submission_closures WHERE key_digest=$1",
+            "SELECT 1 FROM casework_review_submission_closures WHERE key_digest=$1
+           UNION SELECT 1 FROM casework_review_work_keys WHERE key_digest=$1",
             &[&key.as_str()],
         )
         .await?
@@ -131,6 +132,16 @@ impl CaseworkService {
                 .await?;
             let (disposition, request_id, receipt) = match rows.as_slice() {
                 [] => {
+                    if tx
+                        .query_opt(
+                            "SELECT 1 FROM casework_review_work_keys WHERE key_digest=$1",
+                            &[&key_digest.as_str()],
+                        )
+                        .await?
+                        .is_some()
+                    {
+                        return Err(ReviewRuntimeError::ResultExpired);
+                    }
                     let current = self.review_policy_description(actor, &selector.policy.id)?;
                     if !selector.policy.matches(&current.binding()) {
                         return Err(ReviewRuntimeError::PolicyMismatch);

@@ -11,6 +11,8 @@ mod maintenance;
 pub(crate) mod operator;
 mod recovery;
 mod required_answers;
+mod work;
+pub(crate) use work::supports_review_work;
 mod source_answers;
 mod staffing;
 mod work_list;
@@ -647,6 +649,7 @@ impl CaseworkService {
             digest,
             None,
             None,
+            None,
             idempotency_key,
         )
         .await
@@ -661,6 +664,7 @@ impl CaseworkService {
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
         let audit = self
@@ -680,6 +684,7 @@ impl CaseworkService {
                 &request,
                 &digest,
                 previous,
+                work_id,
                 idempotency_key,
                 audit,
             )
@@ -697,6 +702,7 @@ impl CaseworkService {
                 digest,
                 expires_after_seconds,
                 previous,
+                work_id,
                 idempotency_key,
                 audit,
             )
@@ -3099,6 +3105,7 @@ impl PostgresStore {
         request: &ReviewCreateRequest,
         digest: &ContentDigest,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewRecovery, ReviewRuntimeError> {
@@ -3126,8 +3133,11 @@ impl PostgresStore {
                 recovered: true,
             })));
         }
-        let binding_digest = review_submission_binding_digest(&producer.id, request);
+        let binding_digest = work::binding_digest(&producer.id, request, work_id);
         closure::refuse_closed_key(&transaction, &key).await?;
+        if work_id.is_some() {
+            work::check_fresh(&transaction, &resource, idempotency_key, &binding_digest).await?;
+        }
         let reservation = transaction
             .query_opt(
                 "SELECT submission_digest,request_id,recovery_deadline
@@ -3189,6 +3199,7 @@ impl PostgresStore {
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
@@ -3196,7 +3207,7 @@ impl PostgresStore {
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
         let key = closure::lock_key(&transaction, &producer.id, idempotency_key).await?;
-        let binding_digest = review_submission_binding_digest(&producer.id, &request);
+        let binding_digest = work::binding_digest(&producer.id, &request, work_id);
         let (work_procedure, work_step, work_round) = stored_work(&request);
         // A resubmission can resume a retained round that was still available
         // when it arrived. The new review's deadline starts only at admission.
@@ -3232,6 +3243,9 @@ impl PostgresStore {
             });
         }
         closure::refuse_closed_key(&transaction, &key).await?;
+        if work_id.is_some() {
+            work::check_fresh(&transaction, &resource, idempotency_key, &binding_digest).await?;
+        }
         let reservation = transaction
             .query_opt(
                 "SELECT submission_digest,request_id,recovery_deadline
@@ -3295,6 +3309,11 @@ impl PostgresStore {
         if !request.policy.matches(&policy_binding(&snapshot)) {
             return Err(ReviewRuntimeError::PolicyMismatch);
         }
+        // Legacy proof selection and predecessor rules have no work ID.
+        // Do not admit an initial opaque request through either contract.
+        if work_id.is_some() && !supports_review_work(&snapshot) {
+            return Err(ReviewRuntimeError::Invalid);
+        }
         if let Some(office) = snapshot.office_controls() {
             if request.work.as_ref().is_none_or(|w| {
                 w.procedure != office.procedure.as_str() || w.step != office.step.as_str()
@@ -3308,7 +3327,8 @@ impl PostgresStore {
         // For fresh named work a later arrival is not evidence of succession.
         // Under the same subject lock as supersession, compare every retained
         // sibling, including settled work and out-of-order legacy histories.
-        // An unchanged filing permits only a higher round. Distinct versions
+        // Independent IDs may share one filing, never change its digest.
+        // On the legacy path an unchanged filing permits only a higher round. Distinct versions
         // must be canonical positive u64 revisions from this trusted producer.
         // Use CASE to keep untrusted opaque text away from numeric casts.
         if request.work.is_some()
@@ -3320,6 +3340,8 @@ impl PostgresStore {
                AND subject_id=$6 AND policy_id=$7
                AND work_procedure=$8 AND work_step=$9
                AND CASE
+                 WHEN $15 OR work_id<>'00000000-0000-0000-0000-000000000000'
+                    THEN subject_version=$10 AND subject_digest<>$11
                  WHEN $13 AND ($14 OR (policy_snapshot->>'format'='registry-casework-review-policy/v5'
                     AND policy_snapshot#>>'{displaySchema,x-registry-office,corrections}'='true')) THEN TRUE
                  WHEN subject_version=$10 THEN subject_digest<>$11 OR work_round >= $12
@@ -3344,6 +3366,7 @@ impl PostgresStore {
                         &work_round,
                         &previous.is_none(),
                         &snapshot.office_controls().is_some_and(|office| office.corrections),
+                        &work_id.is_some(),
                     ],
                 )
                 .await?
@@ -3505,7 +3528,7 @@ impl PostgresStore {
                      WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                        AND source_namespace=$4
                        AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
-                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9
+                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9 AND work_id='00000000-0000-0000-0000-000000000000'
                      ORDER BY created_at DESC,request_id DESC LIMIT 1
                      FOR UPDATE",
                     &[
@@ -3537,7 +3560,7 @@ impl PostgresStore {
                        AND NOT EXISTS(SELECT 1 FROM casework_review_requests later
                          WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
                            AND later.work_procedure=r.work_procedure
-                           AND later.work_step=r.work_step
+                           AND later.work_step=r.work_step AND later.work_id=r.work_id
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
                        AND r.policy_digest=$3 AND r.submission_digest=$4
@@ -3616,8 +3639,8 @@ impl PostgresStore {
                 "INSERT INTO casework_review_submission_reservations(
                     binding_digest,producer_id,source_namespace,subject_source,subject_type,subject_id,
                     subject_version,policy_id,submission_digest,request_id,recovery_deadline,
-                    retained_until,created_at,work_procedure,work_step,work_round)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15)",
+                    retained_until,created_at,work_procedure,work_step,work_round,work_id)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15,$16)",
                 &[
                     &binding_digest,
                     &producer.id,
@@ -3634,6 +3657,7 @@ impl PostgresStore {
                     &work_procedure,
                     &work_step,
                     &work_round,
+                    &work_id.unwrap_or(Uuid::nil()),
                 ],
             )
             .await?;
@@ -3643,7 +3667,7 @@ impl PostgresStore {
                  WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                    AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
                    AND subject_id=$6 AND policy_id=$7
-                   AND work_procedure=$8 AND work_step=$9 AND lifecycle='reviewing'
+                   AND work_procedure=$8 AND work_step=$9 AND work_id=$10 AND lifecycle='reviewing'
                  ORDER BY request_id FOR UPDATE",
                 &[
                     &producer.id,
@@ -3655,6 +3679,7 @@ impl PostgresStore {
                     &request.policy.id,
                     &work_procedure,
                     &work_step,
+                    &work_id.unwrap_or(Uuid::nil()),
                 ],
             )
             .await?;
@@ -3756,10 +3781,10 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round,expires_at)
+                    work_procedure,work_step,work_round,expires_at,work_id)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30,$31)",
+                        $28,$29,$30,$31,$32)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3792,9 +3817,18 @@ impl PostgresStore {
                     &work_step,
                     &work_round,
                     &expires_at,
+                    &work_id.unwrap_or(Uuid::nil()),
                 ],
             )
             .await?;
+        if work_id.is_some() {
+            transaction
+                .execute(
+                    "INSERT INTO casework_review_work_keys(key_digest,work_digest) VALUES ($1,$2)",
+                    &[&key.as_str(), &binding_digest],
+                )
+                .await?;
+        }
         if let Some(predecessor) = previous {
             corrections::link(&transaction, request_id, predecessor).await?;
         }

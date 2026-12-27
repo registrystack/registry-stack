@@ -110,6 +110,7 @@ impl CaseworkService {
                 digest,
                 Some(seconds),
                 None,
+                None,
                 idempotency_key,
             )
             .await?;

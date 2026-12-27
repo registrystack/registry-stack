@@ -149,6 +149,18 @@ resend after the response was erased is `idempotency.expired`.
     crates/registry-casework/src/review.rs, review_idempotent_response();
     crates/registry-casework/src/problem.rs, IdempotencyKeyReused and IdempotencyExpired. */}
 
+### Retain the identity of independent work
+
+When a policy advertises `Registry-Review-Work: registry.review.work.v1`, keep the original creation key and work ID for each independent request.
+Choose fresh random values free of personal data.
+Casework keeps only their producer-specific digests in a permanent reservation after erasing the request.
+Reusing either value cannot create a new request.
+A late close then returns HTTP 410, even if Casework never received an earlier close.
+Keep the admission, closure and result with the producer for as long as you need that evidence.
+
+{/* Evidence: crates/registry-casework/migrations/0214_review_work_ids.sql,
+    crates/registry-casework/tests/support/work_id_http.rs, erased_work_refuses_rebinding_and_never_becomes_a_prevention. */}
+
 ### Withdraw a submission without its acceptance
 
 Before sending work, check that the authenticated policy response advertises

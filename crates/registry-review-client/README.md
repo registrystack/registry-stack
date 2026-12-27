@@ -42,6 +42,11 @@ can check its own clock. A returned result must match the binding and finish
 on the correct side of the deadline. A 410 means the evidence is unavailable.
 Use `cancel_timed_request` for a separately authorized withdrawal.
 
+After verifying `registry.review.work.v1`, submit independent work with
+`create_or_recover_work`, recover a lost acceptance with `lookup_work_acceptance`
+and withdraw it with `close_work`. Preserve the original key, work ID and
+`work_submission_digest` for all three calls.
+
 To withdraw a submission with a missing acceptance, use `close_submission`
 or `close_timed_submission` after verifying the provider's
 `registry.review.close.v1` capability. Supply the original producer, key,

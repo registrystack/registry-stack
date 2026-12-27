@@ -1478,3 +1478,5 @@ async fn lookup_recovers_only_the_exact_recorded_submission_without_creating_or_
 
 #[path = "submission_close_http.rs"]
 mod submission_close_http;
+#[path = "work_id_http.rs"]
+mod work_id_http;

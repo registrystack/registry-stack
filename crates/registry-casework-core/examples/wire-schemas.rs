@@ -61,6 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ReviewCreateRequest,
         TimedReviewCreateRequest,
         TimedReviewRequestAccepted,
+        ReviewWorkSubmission,
         ReviewCloseRequest,
         ReviewCancelRequest,
         CompletionRedeliveryRequest,

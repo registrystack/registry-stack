@@ -10,8 +10,8 @@ use registry_casework_core::{
     OwnReviewDecisionPage, ReviewAcceptance, ReviewCancelRequest, ReviewClockCorrelation,
     ReviewCloseRequest, ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted,
     ReviewRequestView, ReviewResultFeedPage, ReviewSubmissionClosure, ReviewTaskState,
-    TimedReviewCancelResponse, TimedReviewCreateRequest, TimedReviewRequestAccepted,
-    TimedReviewResult,
+    ReviewWorkSubmission, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    TimedReviewRequestAccepted, TimedReviewResult,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -157,6 +157,16 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
     settled["availableUntil"] = result["availableUntil"].clone();
     cancelled["completedAt"] = json!("2026-09-20T00:50:00Z");
     Ok(BTreeMap::from([
+        (
+            "ReviewWorkSubmission",
+            typed_examples::<ReviewWorkSubmission>(vec![json!({
+                "workId":"00000000-0000-4000-8000-000000000009",
+                "request":{"policy":policy,"subject":subject,"requesterReference":"case-2",
+                    "work":{"procedure":"permits","step":"review","round":1},
+                    "context":{"mode":"submitted","snapshot":{"field":"value"}}},
+                "expiresAfterSeconds":3600
+            })])?,
+        ),
         (
             "TimedReviewCreateRequest",
             typed_examples::<TimedReviewCreateRequest>(vec![json!({

@@ -330,6 +330,14 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
     let auth = || CaseworkAuth::new(&token, "staff");
     client.review_policy(auth(), "returned-kind").await.unwrap();
     assert!(matches!(
+        client.work_review_policy(auth(), "returned-kind").await,
+        Err(CaseworkClientError::Protocol {
+            status: 200,
+            failure: CaseworkProtocolFailure::Body,
+            ..
+        })
+    ));
+    assert!(matches!(
         client.closable_review_policy(auth(), "returned-kind").await,
         Err(CaseworkClientError::Protocol {
             status: 200,

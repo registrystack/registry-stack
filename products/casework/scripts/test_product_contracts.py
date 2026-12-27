@@ -66,6 +66,24 @@ class ProductContractTests(unittest.TestCase):
                 required.update({"acceptance", "result"})
             self.assertEqual(set(variant["required"]), required)
 
+    def test_independent_work_declares_a_separate_endpoint_and_capability(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        paths = api["paths"]
+        policy_headers = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertIn("Registry-Review-Work", policy_headers)
+        self.assertEqual(policy_headers["Registry-Review-Work"]["schema"]["const"], "registry.review.work.v1")
+        work = paths["/v1/review-submissions/work"]["post"]
+        required = {p["name"] for p in work["parameters"] if p.get("required")}
+        self.assertIn("Registry-Review-Submission-Digest", required)
+        for code in ("200", "201"):
+            self.assertTrue(work["responses"][code]["headers"]["Registry-Review-Producer"]["required"])
+        schemas = api["components"]["schemas"]
+        body = schemas["ReviewWorkSubmission"]
+        self.assertEqual(set(body["required"]), {"request","workId"})
+        self.assertEqual(set(body["properties"]), {"request","workId","expiresAfterSeconds"})
+        self.assertFalse(body["additionalProperties"])
+        self.assertNotIn("workId", schemas["ReviewCreateRequest"]["properties"])
+
     def test_standalone_example_has_one_submitted_review_policy(self):
         project = (PRODUCT / "examples/standalone-decision/casework.yaml").read_text()
         fixture = (PRODUCT / "examples/standalone-decision/fixtures/standalone-decision.yaml").read_text()

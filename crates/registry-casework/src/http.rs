@@ -8,7 +8,7 @@ use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -295,6 +295,7 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
             "/v1/review-submissions/close",
             post(close_review_submission),
         )
+        .route("/v1/review-submissions/work", post(create_review_work))
         .route("/v1/review-results", get(review_result_feed))
         .route("/v1/review-requests/{request_id}", get(get_review_request))
         .route(
@@ -958,6 +959,26 @@ async fn create_timed_review_request(
     Ok(review_acceptance(outcome))
 }
 
+async fn create_review_work(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    ReviewCreateJson(request): ReviewCreateJson<ReviewWorkSubmission>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    let outcome = state
+        .service
+        .create_review_work(
+            &actor,
+            request,
+            idempotency_key(&headers)?,
+            &submission_digest_header(&headers)?,
+        )
+        .await?;
+    Ok(review_acceptance(outcome))
+}
+
 fn review_acceptance(outcome: crate::ReviewCreateOutcome<impl serde::Serialize>) -> Response {
     let status = if outcome.recovered {
         StatusCode::OK
@@ -993,14 +1014,23 @@ async fn review_policy_description(
     let policy = state
         .service
         .review_policy_description(&actor, &policy_id)?;
-    Ok((
-        [
-            (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
-            (REVIEW_CLOSE_HEADER, REVIEW_CLOSE_CONTRACT),
-        ],
-        Json(policy),
-    )
-        .into_response())
+    let mut response = Json(&policy).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        REVIEW_EXPIRY_HEADER,
+        HeaderValue::from_static(REVIEW_EXPIRY_CONTRACT),
+    );
+    headers.insert(
+        REVIEW_CLOSE_HEADER,
+        HeaderValue::from_static(REVIEW_CLOSE_CONTRACT),
+    );
+    if crate::review::supports_review_work(&policy) {
+        headers.insert(
+            REVIEW_WORK_HEADER,
+            HeaderValue::from_static(REVIEW_WORK_CONTRACT),
+        );
+    }
+    Ok(response)
 }
 
 #[derive(serde::Deserialize)]

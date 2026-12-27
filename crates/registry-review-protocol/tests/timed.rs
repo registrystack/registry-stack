@@ -161,3 +161,61 @@ fn closing_the_original_key_correlates_without_a_copy_of_the_snapshot() {
     contradictory["result"] = json!(null);
     assert!(serde_json::from_value::<ReviewSubmissionClosure>(contradictory).is_err());
 }
+#[test]
+fn the_entire_work_envelope_participates_in_the_canonical_digest() {
+    let mut timed = timed();
+    timed.request.work = Some(ReviewWork {
+        procedure: "service".into(),
+        step: "inspect".into(),
+        round: 1,
+    });
+    let mut work = ReviewWorkSubmission {
+        work_id: Uuid::new_v4(),
+        request: timed.request.clone(),
+        expires_after_seconds: Some(timed.expires_after_seconds),
+    };
+    let digest =
+        |w: &ReviewWorkSubmission| work_submission_digest("worker", "registry", w).unwrap();
+    let first = digest(&work);
+    assert_ne!(
+        first,
+        timed_submission_digest("worker", "registry", &timed).unwrap()
+    );
+    assert_ne!(
+        first,
+        work_submission_digest("other", "registry", &work).unwrap()
+    );
+    assert_ne!(
+        first,
+        work_submission_digest("worker", "other", &work).unwrap()
+    );
+    work.expires_after_seconds = None;
+    let untimed = digest(&work);
+    assert_ne!(first, untimed);
+    assert_ne!(
+        untimed,
+        submission_digest("worker", "registry", &timed.request).unwrap()
+    );
+    work.work_id = Uuid::new_v4();
+    assert_ne!(untimed, digest(&work));
+    let wire = json!(work);
+    for (field, change) in [
+        ("/workId", json!(Uuid::nil())),
+        ("/request/work/round", json!(2)),
+        ("/request/work", json!(null)),
+        ("/request/policy", json!({"id":"permit"})),
+    ] {
+        let mut bad = wire.clone();
+        *bad.pointer_mut(field).unwrap() = change;
+        assert!(
+            !serde_json::from_value::<ReviewWorkSubmission>(bad).is_ok_and(|w| w.check().is_ok())
+        );
+    }
+    for key in ["expiresAfterSeconds", "previous", "answerRoles", "group"] {
+        let mut bad = wire.clone();
+        bad[key] = json!(null);
+        assert!(serde_json::from_value::<ReviewWorkSubmission>(bad).is_err());
+    }
+    work.request.changed_inputs = Some(vec![]);
+    assert!(work.check().is_err());
+}

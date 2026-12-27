@@ -67,6 +67,11 @@ reason. Check delivery separately even if the command succeeds.
   Removing either permission also invalidates cursors for those entries.
   When a create response is lost, `GET /v1/review-submissions/acceptance` requires the original profile, idempotency key and submission digest.
   Casework releases a matching receipt only after audit. A missing receipt leaves the submission unresolved.
+- **Independent work on one filing** uses a fresh opaque UUID for each request.
+  Casework authenticates the producer and binds that ID in the submission digest.
+  The original key is required for recovery.
+  IDs cannot replace earlier work, advance a round or serve as evidence in a legacy answer policy (`CASEWORK-SEC-67`).
+  {/* Evidence: crates/registry-casework/tests/support/work_id_http.rs, separate_work_ids_keep_the_same_filing_and_policy_while_legacy_work_remains_open. */}
 - **Closing by creation key** requires the trusted producer, current source and policy grants, the original key and the submission digest.
   Casework serialises closes with creation and checks the retained admission before closing an open review.
   A close that arrives first permanently prevents that producer from creating work under that key.

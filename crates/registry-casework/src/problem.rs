@@ -1028,6 +1028,15 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
     },
     OperationContract {
         method: "POST",
+        path: "/v1/review-submissions/work",
+        success_statuses: &[200, 201],
+        extracts_path: false,
+        extracts_query: false,
+        accepts_json: true,
+        problems: MUTATION,
+    },
+    OperationContract {
+        method: "POST",
         path: "/v1/review-requests/{request_id}/expire",
         success_statuses: &[200, 202, 404, 410],
         extracts_path: true,

@@ -25,6 +25,14 @@ payload-free and is distinct from HTTP 410, which means the evidence is no
 longer retained. `ReviewAcceptance` separates the original receipt recovery
 deadline from result retention, which starts at settlement.
 
+A policy that accepts independent initial work advertises
+`Registry-Review-Work: registry.review.work.v1`. Post `ReviewWorkSubmission`
+to `/v1/review-submissions/work`. It includes a fresh opaque `workId` UUID,
+the pinned `request` naming its procedure, step and first round, and
+optionally `expiresAfterSeconds`. Keep the actual case in `request.subject`.
+The admission and result both carry the digest of the complete submission
+computed by `work_submission_digest`. Preserve the key for recovery.
+
 An authenticated single-policy response advertises close by creation key
 with `Registry-Review-Close: registry.review.close.v1`. The producer posts a
 `ReviewCloseRequest` with `producer`, `source` and the original `policy` selector

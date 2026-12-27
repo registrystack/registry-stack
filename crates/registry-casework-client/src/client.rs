@@ -395,6 +395,73 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Stop an independent submission by key, including before acceptance.
+    pub async fn close_review_work(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_work(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Read the existing admission for an independent piece of work.
+    pub async fn lookup_review_work_acceptance(
+        &self,
+        auth: CaseworkAuth<'_>,
+
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .lookup_work_acceptance(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Create independent work or recover it under its original key.
+    pub async fn create_or_recover_review_work(
+        &self,
+        auth: CaseworkAuth<'_>,
+
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .create_or_recover_work(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     /// Read the creation receipt window separately from terminal retention.
     pub async fn review_acceptance(
         &self,
@@ -719,6 +786,25 @@ impl CaseworkClient {
             auth,
             policy_id,
             &[(crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT)],
+        )
+        .await
+    }
+
+    /// Verify that this policy accepts independent work IDs, exact elapsed
+    /// deadlines and safe close before submitting a request.
+    pub async fn work_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[
+                (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+            ],
         )
         .await
     }
