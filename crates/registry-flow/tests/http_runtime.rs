@@ -1,53 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Start the shipped binary and exercise its private listener and worker.
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64, Engine};
+#[path = "support/machine.rs"]
+mod machine;
+use machine::{access, start};
 use registry_flow::{Admission, Status};
-use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
-use registry_platform_testing::ReservedPort;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
-    process::{Child, Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
-
-fn access(key: &PrivateJwk, scope: &str) -> String {
-    let now = chrono::Utc::now().timestamp();
-    let part = |v: Value| BASE64.encode(v.to_string());
-    let header = part(json!({"alg":"ES256","typ":"at+jwt","kid":key.kid}));
-    let claims = part(
-        json!({"iss":"https://issuer.example/flow","aud":"registry-flow","sub":"counter",
-        "client_id":"counter","scope":scope,"iat":now,"exp":now+120,"jti":uuid::Uuid::new_v4(),"actor_kind":"service"}),
-    );
-    let input = format!("{header}.{claims}");
-    let signature = BASE64.encode(sign(input.as_bytes(), key).unwrap());
-    format!("{input}.{signature}")
-}
-struct Service(Child);
-impl Drop for Service {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-async fn start(mut cmd: Command, url: &str, client: &Client) -> Service {
-    let mut child = Service(cmd.arg("serve").stdout(Stdio::null()).spawn().unwrap());
-    let now = Instant::now();
-    loop {
-        assert!(
-            child.0.try_wait().unwrap().is_none(),
-            "Flow exited during startup"
-        );
-        if let Ok(resp) = client.get(url).send().await {
-            assert_eq!(resp.status(), 401);
-            return child;
-        }
-        assert!(now.elapsed() < Duration::from_secs(30));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
 
 #[tokio::test]
 async fn standalone_quote_via_machine_http_after_restart() {

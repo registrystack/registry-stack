@@ -1,0 +1,8 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "pause",
+  "input": {},
+  "events": [{"advanceSeconds":4}],
+  "expect": {"calls":[], "end":"elapsed", "output":{}}
+}

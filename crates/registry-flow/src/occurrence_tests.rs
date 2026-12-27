@@ -244,7 +244,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     let caller = Principal {
         subject: "synthetic-clerk".into(),
         role: "intake".into(),
-        permissions: vec![Permission::Start, Permission::ReadOwn],
+        permissions: vec![Permission::Start, Permission::ReadOwn, Permission::Cancel],
     };
     let input = json!({"finding":"clear"});
     assert!(matches!(
@@ -289,13 +289,19 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     let second = client.query_one(query, &[&run]).await.unwrap();
     assert_eq!(load(&first)["scopes"], load(&second)["scopes"]);
     assert_eq!(load(&first)["completed"], load(&second)["completed"]);
-    client
-        .execute(
-            "UPDATE flow_runs SET stopping='cancel',revision=revision+1 WHERE run_id=$1",
-            &[&run],
-        )
-        .await
-        .unwrap();
+    let status = flow.status(&caller, run).await.unwrap();
+    let command = Command {
+        action: Action::Cancel,
+        command_id: uuid::Uuid::new_v4(),
+        expected_revision: status.revision,
+        reason_code: "requested".into(),
+    };
+    assert!(
+        flow.command(&caller, run, &command).await.is_ok(),
+        "a live v2 wait must enter Stop on authorized cancellation"
+    );
+    assert_eq!(status.waiting_for.as_deref(), Some("timer"));
+    assert_eq!(status.next_action.as_deref(), Some("await-time"));
     assert!(matches!(
         flow.tick(ticket(3), false, 5000, INTERPRETER_VERSION_V2)
             .await
@@ -314,4 +320,21 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         .unwrap()
         .get(0);
     assert_eq!(state, "cancelled");
+    let other = flow
+        .admit(
+            &caller,
+            "accept",
+            "other",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    assert!(db.inspect().await.unwrap().blocked.is_empty());
+    client.execute("UPDATE flow_execution SET state=jsonb_set(state,'{root}','null'::jsonb) WHERE run_id=$1",&[&other]).await.unwrap();
+    let review = db.inspect().await.unwrap();
+    assert_eq!(review.blocked.len(), 1);
+    assert_eq!(review.blocked[0].reason, "stored-work-mismatch");
+    assert_eq!(review.blocked[0].run, other);
 }
