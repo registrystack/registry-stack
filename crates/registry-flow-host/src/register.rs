@@ -22,6 +22,8 @@ use config::*;
 mod action;
 mod approval;
 mod collection;
+#[cfg(test)]
+mod group_tests;
 mod proposal;
 mod read;
 #[cfg(test)]
