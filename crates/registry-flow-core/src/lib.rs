@@ -49,10 +49,17 @@ pub use review::Review;
 use registry_platform_yaml::{Diagnostic as Finding, Source};
 use serde::Serialize;
 
+/// Keep detailed authoring failures off the success path of every checked operation.
+pub type Diagnostic = Box<DiagnosticData>;
+
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "Diagnostic")
+)]
 #[serde(rename_all = "camelCase")]
-pub struct Diagnostic {
+pub struct DiagnosticData {
     #[serde(flatten)]
     pub finding: Box<Finding>,
     pub object_id: String,
@@ -68,7 +75,7 @@ pub struct Diagnostic {
     pub counterexample: Option<Box<serde_json::Value>>,
 }
 
-impl std::ops::Deref for Diagnostic {
+impl std::ops::Deref for DiagnosticData {
     type Target = Finding;
     fn deref(&self) -> &Finding {
         &self.finding
@@ -77,7 +84,7 @@ impl std::ops::Deref for Diagnostic {
 
 impl From<Finding> for Diagnostic {
     fn from(finding: Finding) -> Self {
-        Self {
+        Box::new(DiagnosticData {
             object_id: finding.artifact.clone().unwrap_or_default(),
             file: finding
                 .source
@@ -90,12 +97,12 @@ impl From<Finding> for Diagnostic {
             mapping: None,
             affected: None,
             counterexample: None,
-        }
+        })
     }
 }
 
-impl Diagnostic {
-    fn position(mut self, pos: roxmltree::TextPos) -> Self {
+impl DiagnosticData {
+    fn position(mut self: Box<Self>, pos: roxmltree::TextPos) -> Diagnostic {
         self.finding.source = Some(Source {
             file: self.file.clone(),
             line: Some(pos.row as usize),
@@ -104,7 +111,7 @@ impl Diagnostic {
         self
     }
 
-    fn at(mut self, file: &str) -> Self {
+    fn at(mut self: Box<Self>, file: &str) -> Diagnostic {
         self.file = file.into();
         self.finding
             .source
