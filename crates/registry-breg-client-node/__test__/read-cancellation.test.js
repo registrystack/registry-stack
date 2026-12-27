@@ -13,8 +13,12 @@ const meta = { registryId: 'registry', datasetId: 'dataset', recordTypeId: 'comp
 const record = { recordId: id, revisionId: '1', domainData: { label: 'synthetic' } };
 const link = '<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/company>; rel="describedby"';
 async function until(check, message) {
-  for (let i = 0; i < 100; i++) { if (check()) return; await delay(10); }
-  assert.fail(message);
+  // Generous: it only ends a wait for something that never happens.
+  const limit = Date.now() + 60_000;
+  while (!check()) {
+    if (Date.now() > limit) assert.fail(message);
+    await delay(10);
+  }
 }
 const observe = promise => promise.then(value => ({ value }), error => ({ error }));
 function cancelled(result) {

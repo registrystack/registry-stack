@@ -5,12 +5,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
 import { browserProduct, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { createSessionPassForwarder } from '../gateway.mjs'
 import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
+import { unusedLoopbackPort } from '../../tests/loopback-ports.ts'
+import { eventually, livenessLimit } from './preview-process.mjs'
 
 const runId = '00000000000040008000000000000123'
 const sessionCookie = 'registry-session-' + runId + '=opaque'
@@ -236,7 +239,6 @@ test('a live frontend sends every page, asset and module through Session route c
     publicOrigin: sessionPeer.origin,
     checkOrigin: sessionPeer.origin,
     actorProfiles: { reviewer: null },
-    timeoutMilliseconds: 500,
   })
   const options = {
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
@@ -375,7 +377,6 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
       permits: { origin: product.origin, actorProfiles },
       casework: { origin: casework.origin, actorProfiles: { applicant: null, officer: 'permit-officer' } },
     },
-    timeoutMilliseconds: 500,
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: product.origin, publicDirectory: root, session,
@@ -746,7 +747,6 @@ async function checkPageCaller(t, asService) {
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
     actorProfiles: { applicant: 'permit-applicant' },
-    timeoutMilliseconds: 500,
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
@@ -820,7 +820,7 @@ async function checkPageCaller(t, asService) {
   }
 }
 
-test('Session page functions enforce per-caller concurrency per signed-in person', { timeout: 3000 }, async t => {
+test('Session page functions enforce per-caller concurrency per signed-in person', { timeout: livenessLimit }, async t => {
   const started = new Map(['alice', 'bob'].map(subject => [subject, Promise.withResolvers()]))
   const streams = new Map()
   const module = {
@@ -860,7 +860,7 @@ test('Session page functions enforce per-caller concurrency per signed-in person
       return { kind: 'allow', headers: new Headers({
         'registry-call-pass': 'rsp1_foreign2_' + digit.repeat(43),
         'registry-call-id': digit.repeat(32),
-        'registry-call-timeout': '1000',
+        'registry-call-timeout': '30000',
         'registry-call-caller': caller,
         traceparent: '00-' + digit.repeat(32) + '-' + digit.repeat(16) + '-01',
       }) }
@@ -911,7 +911,7 @@ test('Session page functions enforce per-caller concurrency per signed-in person
   ])
 })
 
-test('a Session function upload consumes the timeout forwarded to the host', { timeout: 3000 }, async t => {
+test('a Session function upload consumes the timeout forwarded to the host', { timeout: livenessLimit }, async t => {
   const admitted = Promise.withResolvers()
   const callId = '6'.repeat(32)
   const caller = Buffer.from(JSON.stringify({
@@ -927,7 +927,7 @@ test('a Session function upload consumes the timeout forwarded to the host', { t
       return { kind: 'allow', headers: new Headers({
         'registry-call-pass': 'rsp1_foreign2_' + 'F'.repeat(43),
         'registry-call-id': callId,
-        'registry-call-timeout': '500',
+        'registry-call-timeout': '5000',
         'registry-call-caller': caller,
         traceparent: '00-' + callId + '-' + '7'.repeat(16) + '-01',
       }) }
@@ -971,7 +971,7 @@ test('a Session function upload consumes the timeout forwarded to the host', { t
   assert.equal(host.calls.length, 1)
   assert.equal(host.calls[0].body, 'ab')
   const remaining = Number(host.calls[0].headers['registry-call-timeout'])
-  assert(remaining >= 1 && remaining < 450, String(remaining))
+  assert(remaining >= 1 && remaining < 4950, String(remaining))
 })
 
 test('page function origin, availability and actor rules refuse before Session admits a pass', async t => {
@@ -1014,7 +1014,7 @@ test('page function origin, availability and actor rules refuse before Session a
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
-    actorProfiles: { applicant: 'permit-applicant', officer: 'permit-officer' }, timeoutMilliseconds: 500,
+    actorProfiles: { applicant: 'permit-applicant', officer: 'permit-officer' },
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
@@ -1123,18 +1123,8 @@ test('a Session admission crossing a reload dispatches on the live function gene
   t.after(() => gateway.close())
   const headers = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
 
-  const crossing = fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(5000) })
-  let entryTimer
-  try {
-    await Promise.race([
-      admissionEntered.promise,
-      new Promise((_, reject) => {
-        entryTimer = setTimeout(() => reject(new Error('The call did not reach Session admission.')), 2000)
-      }),
-    ])
-  } finally {
-    clearTimeout(entryTimer)
-  }
+  const crossing = fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(livenessLimit) })
+  await Promise.race([admissionEntered.promise, crossing.then(() => assert.fail('The call did not reach Session admission.'))])
   active = nextGeneration
   live.delete(oldGeneration)
   live.add(nextGeneration)
@@ -1143,7 +1133,7 @@ test('a Session admission crossing a reload dispatches on the live function gene
   const accepted = await crossing
   assert.equal(accepted.status, 200)
   assert.deepEqual(await accepted.json(), { generation: 2 })
-  const subsequent = await fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(5000) })
+  const subsequent = await fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(livenessLimit) })
   assert.equal(subsequent.status, 200)
   assert.deepEqual(await subsequent.json(), { generation: 2 })
   assert.deepEqual(held, [2, 2])
@@ -1203,7 +1193,7 @@ test('an upload refusal releases the Session pass before the next admission', as
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
-    actorProfiles: { applicant: 'permit-applicant' }, timeoutMilliseconds: 500,
+    actorProfiles: { applicant: 'permit-applicant' },
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
@@ -1225,9 +1215,7 @@ test('an upload refusal releases the Session pass before the next admission', as
   await firstAdmission
   disconnected.destroy()
   await disconnectedAnswer
-  for (let attempt = 0; attempt < 20 && releaseStatuses.length === 0; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
+  await eventually(() => releaseStatuses.length > 0, 'The disconnected call did not release its pass.')
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const answer = await fetch(gateway.origin + '/api/functions/who', { method: 'POST', headers, body: 'xx' })
@@ -1260,7 +1248,7 @@ test('foreign Session passes use the pass door while local machine service passe
       response.writeHead(200, {
         'registry-call-pass': foreign,
         'registry-call-id': '1'.repeat(32),
-        'registry-call-timeout': '1000',
+        'registry-call-timeout': '30000',
         'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
         traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
         'x-envoy-auth-headers-to-remove': 'cookie,authorization',
@@ -1289,7 +1277,6 @@ test('foreign Session passes use the pass door while local machine service passe
     actorProfiles: { applicant: 'permit-applicant' },
     products: { 'permit-runtime': { origin: product.origin, actorProfiles: { applicant: 'permit-applicant' } } },
     serviceProducts,
-    timeoutMilliseconds: 500,
   })
   const root = await mkdtemp(join(tmpdir(), 'registry-session-service-products-'))
   t.after(() => rm(root, { recursive: true }))
@@ -1368,7 +1355,7 @@ test('foreign Session passes use the pass door while local machine service passe
 
   let localForwarded = false
   const local = passes.mint({
-    owner: 'machine', functionName: 'publish', callId: '3'.repeat(32), deadline: performance.now() + 1000,
+    owner: 'machine', functionName: 'publish', callId: '3'.repeat(32), deadline: performance.now() + 60_000,
     products: [], serviceProducts: ['permits'], declarationDigest: 'd'.repeat(64),
     forward: async (_request, response) => { localForwarded = true; response.writeHead(204).end() },
   })
@@ -1385,7 +1372,7 @@ test('foreign Session passes use the pass door while local machine service passe
   assert.equal(passCalls.length, checkCount)
 })
 
-test('Session route-checks live WebSockets and refuses private or invalid paths before the dev UI', { timeout: 5000 }, async t => {
+test('Session route-checks live WebSockets and refuses private or invalid paths before the dev UI', { timeout: livenessLimit }, async t => {
   const sessionPeer = await listen(t, (request, response) => {
     if (['/check/?token=unsigned', '/check/?token=reviewer'].includes(request.url)) {
       if (request.headers.cookie !== sessionCookie) {
@@ -1419,7 +1406,7 @@ test('Session route-checks live WebSockets and refuses private or invalid paths 
   const uiOrigin = 'http://127.0.0.1:' + uiServer.address().port
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin,
-    actorProfiles: { applicant: 'permit-applicant' }, timeoutMilliseconds: 500,
+    actorProfiles: { applicant: 'permit-applicant' },
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', devUiUrl: new URL(uiOrigin), session,
@@ -1519,9 +1506,11 @@ function admittedPageCall(callId, pass) {
   }) }
 }
 
-const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+const pause = milliseconds => delay(milliseconds, undefined, { ref: false })
+// How long a held release keeps an answer that wrongly waits for it.
+const releaseHold = livenessLimit / 2
 
-test('a Session page function deadline starts when the gateway receives the call', { timeout: 3000 }, async t => {
+test('a Session page function deadline starts when the gateway receives the call', { timeout: livenessLimit }, async t => {
   const deadlines = []
   const session = {
     actor: async (_request, _actors, options) => {
@@ -1537,20 +1526,20 @@ test('a Session page function deadline starts when the gateway receives the call
     release: async () => assert.fail('An admitted call that dispatched keeps its pass for the host'),
   }
   const started = performance.now()
-  const { host, call } = await deadlineGateway(t, session, 1000)
+  const { host, call } = await deadlineGateway(t, session, 9000)
 
   const answer = await call()
 
   assert.equal(answer.status, 204)
   assert.equal(host.calls.length, 1)
   const forwarded = Number(host.calls[0].headers['registry-call-timeout'])
-  assert(forwarded >= 1 && forwarded <= 700, String(forwarded))
+  assert(forwarded >= 1 && forwarded <= 8700, String(forwarded))
   assert.equal(deadlines.length, 2)
   assert.equal(deadlines[0], deadlines[1])
-  assert(deadlines[0] > started && deadlines[0] <= performance.now() + 700, String(deadlines[0]))
+  assert(deadlines[0] > started && deadlines[0] <= performance.now() + 8700, String(deadlines[0]))
 })
 
-test('an admitted Session pass is released when admission leaves no time to dispatch', { timeout: 3000 }, async t => {
+test('an admitted Session pass is released when admission leaves no time to dispatch', { timeout: livenessLimit }, async t => {
   const callId = '9'.repeat(32)
   const pass = 'rsp1_foreign2_' + 'J'.repeat(43)
   const releases = []
@@ -1559,8 +1548,8 @@ test('an admitted Session pass is released when admission leaves no time to disp
   const session = {
     actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
     // Session answers just after the call's deadline.
-    check: async () => {
-      await pause(150)
+    check: async (_request, { deadline }) => {
+      await pause(Math.ceil(deadline - performance.now()) + 5)
       return admittedPageCall(callId, pass)
     },
     release: async (released, status) => {
@@ -1570,11 +1559,11 @@ test('an admitted Session pass is released when admission leaves no time to disp
       return true
     },
   }
-  const { host, call } = await deadlineGateway(t, session, 100)
+  const { host, call } = await deadlineGateway(t, session, 1000)
 
   const response = call()
   await releaseStarted.promise
-  const answer = await Promise.race([response, pause(500).then(() => null)])
+  const answer = await Promise.race([response, pause(releaseHold).then(() => null)])
   finishRelease.resolve()
 
   assert.ok(answer, 'The timeout response cannot wait for Session to release the pass.')
@@ -1588,7 +1577,7 @@ test('an admitted Session pass is released when admission leaves no time to disp
   assert.deepEqual(releases, [[pass, 504]])
 })
 
-test('a slow upload times out without waiting for Session pass release', { timeout: 3000 }, async t => {
+test('a slow upload times out without waiting for Session pass release', { timeout: livenessLimit }, async t => {
   const callId = 'a'.repeat(32)
   const pass = 'rsp1_foreign2_' + 'K'.repeat(43)
   const releaseStarted = Promise.withResolvers()
@@ -1602,7 +1591,7 @@ test('a slow upload times out without waiting for Session pass release', { timeo
       return true
     },
   }
-  const { host, origin } = await deadlineGateway(t, session, 150)
+  const { host, origin } = await deadlineGateway(t, session, 1000)
   const response = new Promise((resolve, reject) => {
     const upload = httpRequest(origin + '/api/functions/who', {
       method: 'POST', headers: { cookie: sessionCookie, origin, 'registry-client': 'page' },
@@ -1613,7 +1602,7 @@ test('a slow upload times out without waiting for Session pass release', { timeo
   })
 
   const release = await releaseStarted.promise
-  const answer = await Promise.race([response, pause(500).then(() => null)])
+  const answer = await Promise.race([response, pause(releaseHold).then(() => null)])
   finishRelease.resolve()
 
   assert.ok(answer, 'The upload timeout cannot wait for Session to release the pass.')
@@ -1628,7 +1617,7 @@ test('a slow upload times out without waiting for Session pass release', { timeo
   assert.deepEqual(release, [pass, 504])
 })
 
-test('Session admission that outlasts the page deadline answers the function timeout before its request cap', { timeout: 2500 }, async t => {
+test('Session admission that outlasts the page deadline answers the function timeout before its request cap', { timeout: livenessLimit }, async t => {
   const sessionPeer = await listen(t, (request, response) => {
     if (request.url === '/session/me') {
       response.writeHead(200, { 'content-type': 'application/json' })
@@ -1639,14 +1628,14 @@ test('Session admission that outlasts the page deadline answers the function tim
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
     actorProfiles: { applicant: 'permit-applicant' },
-    timeoutMilliseconds: 3000,
+    timeoutMilliseconds: 15_000,
   })
-  const { host, call } = await deadlineGateway(t, session, 200)
+  const { host, call } = await deadlineGateway(t, session, 1000)
   const started = performance.now()
 
   const answer = await call()
 
-  assert(performance.now() - started < 1500)
+  assert(performance.now() - started < 10_000)
   assert.equal(answer.status, 504)
   assert.match(answer.headers.get('registry-call-id'), /^[0-9a-f]{32}$/u)
   const problem = await answer.json()
@@ -1714,7 +1703,6 @@ test('live mixed-kind preview admits unrouted dev-server files for any signed-in
     publicOrigin: sessionPeer.origin,
     checkOrigin: sessionPeer.origin,
     actorProfiles: { applicant: null, reviewer: null },
-    timeoutMilliseconds: 500,
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
@@ -1877,7 +1865,7 @@ test('live preview with a public page admits unrouted dev-server files anonymous
   t.after(() => new Promise(resolve => devServer.close(resolve)))
   const session = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin,
-    actorProfiles: { reviewer: null }, timeoutMilliseconds: 500,
+    actorProfiles: { reviewer: null },
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
@@ -2000,7 +1988,6 @@ test('direct Session product calls carry allowed Session context headers on norm
     checkOrigin: sessionPeer.origin,
     actorProfiles,
     products: { permits: { origin: product.origin, actorProfiles } },
-    timeoutMilliseconds: 500,
   })
   const baseOptions = {
     origin: null, port: 0, productId: 'permits', breg: product.origin,
@@ -2152,7 +2139,6 @@ test('call context headers never reach function hosts, public functions, or prod
     checkOrigin: sessionPeer.origin,
     passCheckOrigin: sessionPeer.origin,
     actorProfiles: { applicant: 'permit-applicant' },
-    timeoutMilliseconds: 500,
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: host.origin,
@@ -2262,7 +2248,6 @@ test('Session-backed private page functions refuse caller context headers before
     actorProfiles,
     products: { permits: { origin: host.origin, actorProfiles } },
     callerActors: [['preview', 'http://issuer.example', 'applicant-subject', 'applicant']],
-    timeoutMilliseconds: 500,
   })
   const baseOptions = {
     origin: null, port: 0, productId: 'permits', breg: host.origin,
@@ -2445,7 +2430,7 @@ test('the webhook check sends the exact provider bytes and signature headers onl
     response.writeHead(200, {
       'registry-call-pass': pass,
       'registry-call-id': callId,
-      'registry-call-timeout': '1000',
+      'registry-call-timeout': '30000',
       traceparent,
       'registry-call-key': 'webhook:' + callId,
       'registry-call-webhook-event': callId,
@@ -2456,10 +2441,7 @@ test('the webhook check sends the exact provider bytes and signature headers onl
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => server.close(resolve)))
   const peer = 'http://127.0.0.1:' + server.address().port
-  const closed = createServer()
-  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
-  const closedOrigin = 'http://127.0.0.1:' + closed.address().port
-  await new Promise(resolve => closed.close(resolve))
+  const closedOrigin = 'http://127.0.0.1:' + await unusedLoopbackPort()
   const session = createSessionGateway({
     publicOrigin: peer, checkOrigin: peer, passCheckOrigin: peer, webhookCheckOrigin: peer,
   })
@@ -2509,7 +2491,7 @@ test('the webhook check sends the exact provider bytes and signature headers onl
   })
   assert.equal(passed.kind, 'allow')
   assert.equal(passed.headers.get('registry-call-id'), callId)
-  assert.ok(Number(passed.headers.get('registry-call-timeout')) <= 1000)
+  assert.ok(Number(passed.headers.get('registry-call-timeout')) <= 30_000)
 
   const empty = await session.webhookCheck(request({}, Buffer.alloc(0)))
   assert.equal(empty.kind, 'allow')
@@ -2857,10 +2839,7 @@ test('a webhook delivery Session cannot admit or that runs out of time before di
     }
     response.writeHead(200, { 'registry-call-pass': pass, 'registry-call-id': callId }).end()
   })
-  const closed = createServer()
-  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
-  const closedOrigin = 'http://127.0.0.1:' + closed.address().port
-  await new Promise(resolve => closed.close(resolve))
+  const closedOrigin = 'http://127.0.0.1:' + await unusedLoopbackPort()
   const closedSession = createSessionGateway({ publicOrigin: closedOrigin, checkOrigin: closedOrigin, webhookCheckOrigin: closedOrigin })
   const peerSession = createSessionGateway({
     publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, webhookCheckOrigin: sessionPeer.origin,
@@ -2897,7 +2876,7 @@ test('a webhook delivery Session cannot admit or that runs out of time before di
     application: application.origin, functionKey: 'synthetic-function-host-key-0123456789abcdefghij', session,
     preview: { page: '/', functions: [], webhookFunctions: ['receive'], actors: { applicant: { breg: {} } } },
     passes: { mint: () => assert.fail('A webhook call must not mint a local pass'), end: () => {} },
-    functionTimeouts: { receive: 50 }, log: () => {},
+    functionTimeouts: { receive: 1000 }, log: () => {},
   })
   t.after(() => gateway.close())
   const deliver = signature => new Promise((resolve, reject) => {

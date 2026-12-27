@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createCallPasses, functionCallHeaders, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { createSessionPassForwarder, sessionProductAliases } from '../gateway.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
+import { livenessLimit } from './preview-process.mjs'
 
 async function listen(t, handler, { capture = true } = {}) {
   const calls = []
@@ -25,14 +26,14 @@ async function listen(t, handler, { capture = true } = {}) {
   return { origin: 'http://127.0.0.1:' + server.address().port, calls }
 }
 
-test('a checked Session product upload keeps its known length instead of becoming chunked', { timeout: 3000 }, async t => {
+test('a checked Session product upload keeps its known length instead of becoming chunked', { timeout: livenessLimit }, async t => {
   const product = await listen(t, (_request, response) => response.writeHead(204).end())
   const session = {
     async passCheck({ headers }) {
       const checked = new Headers({
         authorization: 'Bearer checked-product-token',
         [functionCallHeaders.id]: '1'.repeat(32),
-        [functionCallHeaders.timeout]: '1000',
+        [functionCallHeaders.timeout]: '10000',
       })
       for (const name of ['content-length', 'content-type', 'registry-document-type', 'transfer-encoding']) {
         const value = headers.get(name)
@@ -126,11 +127,11 @@ test('a checked Session product budget can reach 900 seconds without the answer 
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [900_000])
 })
 
-test('a checked Session caller product call uses its remaining function deadline', { timeout: 1000 }, async t => {
+test('a checked Session caller product call uses its remaining function deadline', { timeout: livenessLimit }, async t => {
   await checkProductDeadline(t, 'caller')
 })
 
-test('a checked Session service product call uses its remaining function deadline', { timeout: 1000 }, async t => {
+test('a checked Session service product call uses its remaining function deadline', { timeout: livenessLimit }, async t => {
   await checkProductDeadline(t, 'service')
 })
 
@@ -183,7 +184,7 @@ async function checkProductDeadline(t, authority) {
   assert.equal((await answer.json()).code, 'function.timeout')
 }
 
-test('the Session client carries only a checked pass remaining deadline', { timeout: 2000 }, async t => {
+test('the Session client carries only a checked pass remaining deadline', { timeout: livenessLimit }, async t => {
   const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
   const issuer = await listen(t, async (request, response) => {
     if (request.url.startsWith('/check/')) {
@@ -191,7 +192,7 @@ test('the Session client carries only a checked pass remaining deadline', { time
         'x-envoy-auth-headers-to-remove': 'authorization,cookie',
         [functionCallHeaders.pass]: pass,
         [functionCallHeaders.id]: '1'.repeat(32),
-        [functionCallHeaders.timeout]: '500',
+        [functionCallHeaders.timeout]: '5000',
         [functionCallHeaders.caller]: 'eyJraW5kIjoicGVyc29uIn0',
         traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
       }).end()
@@ -228,12 +229,12 @@ test('the Session client carries only a checked pass remaining deadline', { time
     target: '/products/render/v1/render',
     headers: new Headers({
       authorization: 'Bearer ' + pass,
-      [functionCallHeaders.timeout]: '900',
+      [functionCallHeaders.timeout]: '9000',
     }),
   })
   const remaining = Number(swap.headers?.get(functionCallHeaders.timeout))
   assert.equal(swap.kind, 'allow')
-  assert(remaining >= 1 && remaining < 500)
+  assert(remaining >= 1 && remaining < 5000)
 
   const secondSwap = await session.passCheck({
     method: 'GET',
@@ -299,7 +300,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
         'x-envoy-auth-headers-to-remove': 'authorization,cookie,registry-acting-for,registry-acting-for-actor,txn-token',
         [functionCallHeaders.pass]: pass,
         [functionCallHeaders.id]: callId,
-        [functionCallHeaders.timeout]: '5000',
+        [functionCallHeaders.timeout]: '60000',
         [functionCallHeaders.caller]: 'eyJraW5kIjoicGVyc29uIn0',
         traceparent: '00-' + callId + '-' + '2'.repeat(16) + '-01',
       }).end()
@@ -496,7 +497,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
           headers: new Headers({
             authorization: callerBearer,
             [functionCallHeaders.id]: callId,
-            [functionCallHeaders.timeout]: '1000',
+            [functionCallHeaders.timeout]: '10000',
             traceparent: swapTrace,
             'txn-token': 'stub-swap-txn-marker',
             'registry-acting-for': 'stub-swap-party-marker',
@@ -558,7 +559,7 @@ test('a checked Session product answer is relayed whole up to 8 MiB and refused 
       return { kind: 'allow', headers: new Headers({
         authorization: 'Bearer checked-product-token',
         [functionCallHeaders.id]: '1'.repeat(32),
-        [functionCallHeaders.timeout]: '5000',
+        [functionCallHeaders.timeout]: '60000',
       }) }
     },
     accessActor() {

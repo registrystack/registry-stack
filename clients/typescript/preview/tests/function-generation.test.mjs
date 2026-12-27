@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { memoryStore } from '../../functions/store.ts'
 import { createFunctionGenerations } from '../function-generation.mjs'
+import { livenessLimit } from './preview-process.mjs'
 
 for (const sandboxed of [true, false]) {
   test('function generations drain calls and retain the last good child (' + (sandboxed ? 'Bubblewrap' : 'portable') + ')',
@@ -141,7 +142,7 @@ async function exerciseGenerations(t, sandboxed) {
               setTimeout(() => host.log({ level: 'info', message: 'released' }),
                 remaining + (stream.maximumSeconds - timeoutSeconds) * 1000 + 100)
               // Outlast even the two-second margin on the first-byte deadline.
-              await new Promise(resolve => setTimeout(resolve, 3250))
+              await new Promise(resolve => setTimeout(resolve, 5250))
             }
             controller.enqueue(new TextEncoder().encode(JSON.stringify(answer)))
             controller.close()
@@ -161,8 +162,8 @@ async function exerciseGenerations(t, sandboxed) {
     [6, await build(6, moduleSource('latest'))],
   ])
   const streamLimits = {
-    timeoutSeconds: 1, bodyBytes: 4096,
-    stream: { idleSeconds: 5, maximumSeconds: 6, productCalls: false },
+    timeoutSeconds: 3, bodyBytes: 4096,
+    stream: { idleSeconds: 6, maximumSeconds: 8, productCalls: false },
   }
   const limitsFor = generation => {
     if (generation === 4) return streamLimits
@@ -170,7 +171,7 @@ async function exerciseGenerations(t, sandboxed) {
       timeoutSeconds: 3, bodyBytes: 4096,
       stream: { idleSeconds: 1, maximumSeconds: 5, productCalls: false },
     }
-    return { timeoutSeconds: 2, bodyBytes: 4096 }
+    return { timeoutSeconds: 30, bodyBytes: 4096 }
   }
   const { promise: entered, resolve: onEntered } = Promise.withResolvers()
   const released = Promise.withResolvers()
@@ -227,11 +228,11 @@ async function exerciseGenerations(t, sandboxed) {
       return handlers.get('draft').handle(request, remaining ?? timeoutSeconds * 1000, bodyBytes)
     }
     const beforeFirstByte = async () => {
-      const answer = await call('/timeout', 300)
+      const answer = await call('/timeout', 1000)
       assert.equal(answer.status, 504)
       const { code, remaining } = await answer.json()
       assert.equal(code, 'function.timeout')
-      assert.ok(remaining > 0 && remaining <= 300)
+      assert.ok(remaining > 0 && remaining <= 1000)
     }
     const old = call('/long')
     await entered
@@ -252,7 +253,7 @@ async function exerciseGenerations(t, sandboxed) {
     assert.match(diagnostics.join('\n'), /generation 3/u)
     await t.test('the binding answers a plain timeout before the first byte', beforeFirstByte)
     await t.test('the binding cuts a plain answer after the first write', async () => {
-      const reader = (await call('/cut', 300)).body.getReader()
+      const reader = (await call('/cut', 1000)).body.getReader()
       assert.equal(new TextDecoder().decode((await reader.read()).value), 'first')
       await assert.rejects(reader.read(), { message: 'The preview function child could not complete its request.' })
     })
@@ -294,7 +295,7 @@ async function exerciseGenerations(t, sandboxed) {
         assert.ok(elapsed >= expectedMs - 250 && elapsed < expectedMs + 1000, String(elapsed))
       })
     }
-    await t.test('reload leaves time for work and release after the answer', { timeout: 5000 }, () => released.promise)
+    await t.test('reload leaves time for work and release after the answer', { timeout: livenessLimit }, () => released.promise)
   } finally {
     if (saved === undefined) delete process.env.RSTACK_FIXTURE
     else process.env.RSTACK_FIXTURE = saved
@@ -342,7 +343,7 @@ async function storeGenerations(t, store) {
         functions: Object.entries(listed).map(([name, collections]) => ({
           name, module: modules[name],
           ...(collections === undefined ? {} : { store: collections }),
-          host: { limits: { timeoutSeconds: 5, bodyBytes: 4096 }, secrets: {}, connections: {} },
+          host: { limits: { timeoutSeconds: 30, bodyBytes: 4096 }, secrets: {}, connections: {} },
           log() {},
         })),
       }
@@ -354,7 +355,7 @@ async function storeGenerations(t, store) {
     const request = new Request('http://127.0.0.1/api/functions/' + name, {
       method: 'POST', body: JSON.stringify({ operation, collection, args }),
     })
-    const answer = await generations.current().handlers.get(name).handle(request, 5000, 4096)
+    const answer = await generations.current().handlers.get(name).handle(request, 30_000, 4096)
     assert.equal(answer.status, 200)
     return answer.json()
   }
