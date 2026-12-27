@@ -29,8 +29,8 @@ fn limits() -> PackageLimits {
 
 // The package writer can create missing parents. Resolve the nearest existing
 // ancestor before it runs. A missing component before `..` makes this ambiguous.
-fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
-    let invalid = |error: std::io::Error| {
+pub(crate) fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
+    let invalid = || {
         vec![problem(
             "package.output",
             "",

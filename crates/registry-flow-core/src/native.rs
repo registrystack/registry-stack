@@ -325,6 +325,13 @@ fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Erro
 /// Check an in-memory editor snapshot. File names are project relative and all
 /// references resolve against these bytes alone. No filesystem access occurs.
 pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
+    load_nested(files, 0, &mut crate::imports::Budget::default())
+}
+pub(crate) fn load_nested(
+    files: Index<Vec<u8>>,
+    depth: usize,
+    budget: &mut crate::imports::Budget,
+) -> Result<Project, Errors> {
     let fail = || vec![file_error(ROOT)];
     if files.len() > 512
         || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
@@ -596,6 +603,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         return Err(diagnostics);
     }
     if v2 {
+        crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
         plan.prepare_composition().map_err(|d| {
             let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
             vec![match source {
