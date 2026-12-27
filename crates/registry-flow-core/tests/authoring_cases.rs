@@ -220,6 +220,37 @@ fn blocked_downstream_point_never_invents_eligible_fields() {
 }
 
 #[test]
+fn earlier_points_in_a_broken_process_cannot_claim_a_false_empty_result() {
+    let valid = renewal();
+    let mut broken = valid.clone();
+    replace(&mut broken, "review.receipt", "read.licence");
+    let mut misleading = Vec::new();
+    for id in ["read", "review"] {
+        let expected = inspect(&valid, id).authoring.at.unwrap();
+        assert!(expected.complete && !expected.eligible_inputs.is_empty());
+        let upstream = inspect(&broken, id);
+        assert!(upstream.project.is_err());
+        assert!(upstream.authoring.partial);
+        let at = upstream.authoring.at.unwrap();
+        assert_eq!(
+            at.references.keys().collect::<Vec<_>>(),
+            expected.references.keys().collect::<Vec<_>>()
+        );
+        if at.complete {
+            if at.eligible_inputs != expected.eligible_inputs {
+                misleading.push(id);
+            }
+        } else {
+            assert!(at.blocker.is_some());
+        }
+    }
+    assert!(
+        misleading.is_empty(),
+        "Incorrect complete results at {misleading:?}"
+    );
+}
+
+#[test]
 fn approval_receipt_is_offered_only_on_the_approved_edge() {
     let files = renewal();
     let approved = inspect(&files, "path7");
