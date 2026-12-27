@@ -119,6 +119,43 @@ features a cited test needs, so check that yourself when you cite one. The
 check reads commands, not results, so keep the guard that expects the exact
 number of passing tests beside a filtered command.
 
+Feature-gated tests are held to the same rule. `check_gated_test_runs.py`
+refuses a test that no CI command builds, so when you put a test behind a
+feature, name the command that enables it.
+
+### Checks drawn from past bugs
+
+Three checks run on every pull request. Each message names the line and what
+to write instead. Run them locally with:
+
+```bash
+python3 .github/scripts/check_new_code.py
+```
+
+```bash
+uv run --no-project --with PyYAML==6.0.2 python .github/scripts/check_gated_test_runs.py
+```
+
+```bash
+python3 .github/scripts/check_cli_references.py
+```
+
+- `check_new_code.py` reads only the lines a change adds. It refuses shapes
+  that past fixes had to remove, such as an error whose cause is thrown away
+  or a test that waits a fixed second. When a line is right as it stands, write
+  `// new-code: allow(<rule>): <reason>` beside it.
+- `check_gated_test_runs.py` reads the Cargo features of every CI command.
+- `check_cli_references.py` compares each command written in source, scripts and
+  documentation with the command catalog. Mark a deliberate mention of an old
+  command with `cli-reference: allow <reason>`.
+
+When you fix a bug that a rule could have caught, add the rule and the old line
+as its test. Use a type or a Clippy lint when one can hold it. Try a new
+`check_new_code.py` rule on recent history first, and drop it if it is often
+wrong.
+
+### Jobs and shared suites
+
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the
 procedure drafts, and the package tests run the rest. Other parts of that job

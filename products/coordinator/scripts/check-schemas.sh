@@ -18,3 +18,5 @@ cargo run --locked --quiet -p registry-coordinator --features schema --example o
 diff -ru products/coordinator/generated/operations "$schema_dir/operations"
 cargo run --locked --quiet -p registry-coordinator --bin coordinatorctl -- openapi >"$schema_dir/coordinator.openapi.json"
 diff -u products/coordinator/generated/openapi/coordinator.openapi.json "$schema_dir/coordinator.openapi.json"
+# Unfiltered, because schema tests live throughout the crate and its targets.
+cargo test --locked -p registry-coordinator --features schema

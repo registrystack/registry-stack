@@ -245,6 +245,8 @@ class JobPostgresGateTests(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             'printf "openssl:%s\\n" "$*" >> "$PROBE_LOG"\n'
+            # Read the piped input, as `dgst` does. Without it the writer can get SIGPIPE.
+            'if [[ "$1" == dgst ]]; then cat >/dev/null; fi\n'
             "while (( $# > 0 )); do\n"
             '  case "$1" in\n'
             '    -out|-keyout) shift; : > "$1" ;;\n'

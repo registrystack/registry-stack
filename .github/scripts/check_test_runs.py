@@ -31,6 +31,7 @@ Limits, stated so nobody trusts this for more than it reads:
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import shlex
 import sys
@@ -67,7 +68,7 @@ RUNNERS: dict[str, frozenset[str]] = {
     "products/messaging/scripts/check-role-assignment.sh": frozenset(),
 }
 
-COMMAND = re.compile(r'\bcargo(?:\}")?(?: \+\S+)? test\b')
+COMMAND = re.compile(r'\bcargo(?:\}")?(?: \+\S+)? (?:test|llvm-cov(?= --locked| -p))\b')
 DISABLED = re.compile(r"^\s*(?:- )?if:\s*(?:\$\{\{\s*)?false\b", re.MULTILINE)
 PYTHON_COMMAND = re.compile(r'\[\s*"cargo", "test",.*?\]', re.DOTALL)
 SCRIPT = re.compile(r"products/[\w./-]+\.(?:sh|py)")
@@ -76,7 +77,7 @@ TARGET_FLAGS = {"--test": "test", "--bin": "bin", "--example": "example"}
 KIND_FLAGS = {"--lib": ("lib",), "--bins": ("bin",), "--tests": ("lib", "bin", "test"), "--examples": ("example",)}
 VALUE_FLAGS = {
     "--target-dir", "--jobs", "-j", "--test-threads", "--color", "--profile", "--target", "--config",
-    "--format", "--message-format",
+    "--format", "--message-format", "--fail-under-lines", "--output-path",
 }
 OTHER_FLAGS = {
     "--", "--locked", "--offline", "--frozen", "--quiet", "-q", "--verbose", "-v", "--release", "--workspace",
@@ -91,7 +92,7 @@ DOCUMENT_CITATION = re.compile(r"(crates/[\w./-]+\.rs)((?:(?:::|#|,|\s)+(?:and\s
 
 @dataclass(frozen=True)
 class Command:
-    """One `cargo test` that runs ignored tests."""
+    """One `cargo test`, or one `cargo llvm-cov` that runs tests."""
 
     source: str
     packages: tuple[str, ...]
@@ -106,14 +107,23 @@ class Command:
     exact: bool
     # Every word of the source file, to resolve a shell variable.
     words: frozenset[str]
+    # `--ignored` leaves out every test that is not ignored.
+    only_ignored: bool = False
 
     def names(self, pattern: str, name: str) -> bool:
         if "$" not in pattern:
-            return pattern == name
+            return fnmatch.fnmatchcase(name, pattern)
         fixed = re.split(r"\$\{?\w+\}?", pattern)
         return name.startswith(fixed[0]) and name.endswith(fixed[-1]) and name in self.words
 
     def runs(self, test: RustTest) -> bool:
+        requested = test.features if self.all_features else [
+            feature.removeprefix(f"{test.package}/") for feature in self.features
+        ]
+        return self.picks(test) and test.builds_with(requested, default_features=self.default_features)
+
+    def picks(self, test: RustTest) -> bool:
+        """Whether the command names the test, whatever features the test needs."""
         if self.packages and not any(self.names(p, test.package) for p in self.packages):
             return False
         if test.package in self.excluded:
@@ -122,11 +132,6 @@ class Command:
             kind == test.kind and (name is None or self.names(name, test.target))
             for kind, name in self.targets
         ):
-            return False
-        requested = test.features if self.all_features else [
-            feature.removeprefix(f"{test.package}/") for feature in self.features
-        ]
-        if not test.builds_with(requested, default_features=self.default_features):
             return False
         if self.filters and not any(self.selects(f, test) for f in self.filters):
             return False
@@ -181,8 +186,9 @@ def command_words(source: str, text: str) -> Iterator[list[str]]:
             yield words[:-1] if words and words[-1].isdigit() else words
 
 
-def read_commands(source: str, text: str) -> Iterator[Command]:
-    """Read the commands of one file that run ignored tests."""
+def read_commands(source: str, text: str, *, ignored: bool = True) -> Iterator[Command]:
+    """Read the commands of one file that run ignored tests, or those that run the others."""
+    wanted = {"--ignored", "--include-ignored"}
     if source == WORKFLOW and DISABLED.search(text):
         raise SourceError(f"{source}: a disabled job or step cannot count as a run; remove it")
     code = re.sub(r"(?m)(?:^|\s)#.*$", "", text)
@@ -231,11 +237,12 @@ def read_commands(source: str, text: str) -> Iterator[Command]:
                 flags.add(word)
             else:
                 filters.append(word)
-        if flags & {"--ignored", "--include-ignored"} and not flags & NO_RUN_FLAGS:
+        runs = flags & wanted if ignored else "--ignored" not in flags
+        if runs and not flags & NO_RUN_FLAGS:
             yield Command(
                 source, tuple(packages), tuple(excluded), tuple(targets), tuple(features),
                 "--no-default-features" not in flags, "--all-features" in flags,
-                tuple(filters), tuple(skipped), "--exact" in flags, spelled,
+                tuple(filters), tuple(skipped), "--exact" in flags, spelled, "--ignored" in flags,
             )
 
 

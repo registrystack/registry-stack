@@ -301,6 +301,9 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "Base Registry Engine gated test selection",
         "run: python3 .github/scripts/check_breg_gated_tests.py",
     ),
+    ("Feature-gated tests run", "python .github/scripts/check_gated_test_runs.py"),
+    ("Bug shapes in added lines", 'run: python3 .github/scripts/check_new_code.py --base "${BASE}"'),
+    ("Written commands exist", "run: python3 .github/scripts/test_check_cli_references.py"),
     (
         "Base Registry Engine gated test selection tests",
         "run: python3 .github/scripts/test_check_breg_gated_tests.py",
