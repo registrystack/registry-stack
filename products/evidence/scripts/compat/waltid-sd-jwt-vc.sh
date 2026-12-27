@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 exec "$script_directory/wallet-verifier-harness.sh" \
   walt-id/waltid-identity \
   https://github.com/walt-id/waltid-identity.git \

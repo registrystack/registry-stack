@@ -175,6 +175,7 @@ def _run(cwd, binaries, command, *args):
         env={**os.environ, "EVIDENCE_BIN": str(binaries / "evidence")},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        check=False,
     )
     if completed.returncode:
         raise RuntimeError(f"{command} {args[0]} failed (exit {completed.returncode})")

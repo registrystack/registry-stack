@@ -114,7 +114,7 @@ class ConnectionsTest(unittest.TestCase):
                 "python3", "-B", str(RECIPE / "render-connections.py"),
                 "--manifest", str(manifest_path), "--mapping", str(path),
                 "--credential-directory", str(credential_directory or tmp), *placement,
-            ], capture_output=True, text=True, env=env)
+            ], capture_output=True, text=True, env=env, check=False)
 
     def mapping(self, overlay, relay):
         # Compose reads each mapping from a file: the application is read-only.
@@ -632,7 +632,7 @@ class ConnectionsTest(unittest.TestCase):
                 return json.loads(command[index + 1])["static_resources"]
             if token.startswith("--config-yaml="):
                 return json.loads(token.split("=", 1)[1])["static_resources"]
-        self.fail("relay command does not carry --config-yaml")
+        raise AssertionError("relay command does not carry --config-yaml")
 
     def assert_relay(self, relay, *, networks, upstream, listen_port=15432, cluster_type=None):
         self.assertIsInstance(relay["networks"], dict)

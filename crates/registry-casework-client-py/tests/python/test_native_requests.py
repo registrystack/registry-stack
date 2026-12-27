@@ -775,7 +775,9 @@ class NativeRequestTests(unittest.TestCase):
             "queue": ["reviews"], "requestId": [OTHER_ITEM_ID], "state": ["decided"],
             "limit": ["10"], "accessProfile": ["supervisor"],
         }
-        for observation, params in zip(_Handler.observations, (expected, {**expected, "cursor": [SUPERVISORY_CURSOR]})):
+        for observation, params in zip(
+            _Handler.observations, (expected, {**expected, "cursor": [SUPERVISORY_CURSOR]}), strict=True
+        ):
             self.assertEqual(observation["route"], "/tenant/v1/review-tasks/supervision")
             self.assertEqual(parse_qs(urlsplit(observation["path"]).query), params)
             self.assertEqual(observation["source_profile"], "source-one")

@@ -208,7 +208,7 @@ def runner_files(script, profile, candidate, claim, *, scratch="/scratch", confi
     if image:
         env[image] = IMAGE_ID
     listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
-                            text=True)
+                            text=True, check=False)
     if listed.returncode:
         raise AssertionError(listed.stderr)
     return tuple(Path(line) for line in listed.stdout.splitlines())
@@ -244,7 +244,7 @@ const { parse } = await import(pathToFileURL(process.argv[1]))
 console.log(JSON.stringify(process.argv.slice(2).map(path => parse(readFileSync(path, 'utf8')))))
 """
     parsed = subprocess.run([NODE, "--input-type=module", "-e", program, str(YAML_MODULE), *map(str, paths)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, check=False)
     if parsed.returncode:
         raise AssertionError(parsed.stderr)
     return json.loads(parsed.stdout)
@@ -277,7 +277,7 @@ console.log(JSON.stringify(results))
 """
     result = subprocess.run([NODE, "--input-type=module", "-e", program,
                              str(RECIPE / "tests" / "function-host-routes.mjs")],
-                            input=json.dumps(jobs), capture_output=True, text=True)
+                            input=json.dumps(jobs), capture_output=True, text=True, check=False)
     if result.returncode:
         raise AssertionError(result.stderr)
     return json.loads(result.stdout)
@@ -347,7 +347,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
                                              TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="coordinator-image"))
+                                             REFERENCE_PROFILE="coordinator-image"), check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             args = (root / "build").read_text().splitlines()
             self.assertIn("--load", args)
@@ -367,7 +367,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
                                              TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="workflow-image"))
+                                             REFERENCE_PROFILE="workflow-image"), check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "proof").read_text().splitlines(), [
                 IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(programs),
@@ -389,7 +389,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
         with tempfile.TemporaryDirectory() as stage:
             result = subprocess.run([BASH, str(RECIPE / "tests/run-reviewed-notice.sh"), stage, "/yaml", stage + "/receipt"],
                                     env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID,
-                                             REFERENCE_COMPACT_IMAGE=IMAGE_ID), capture_output=True, text=True)
+                                             REFERENCE_COMPACT_IMAGE=IMAGE_ID), capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("either", result.stderr)
 
@@ -405,7 +405,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
                     str(runner), *args, stage + "/receipt",
                 ], env=dict(os.environ, **{variable: pin}, INSPECT=json.dumps([{
                     "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
-                }])), capture_output=True, text=True)
+                }])), capture_output=True, text=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
 
@@ -427,7 +427,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
                     env[variable] = image
                 args = ["--candidate", stage] if candidate else [stage, "/yaml"]
                 return subprocess.run([BASH, "-c", 'docker() { echo "$INSPECT"; }\n' + runner, "test",
-                                       *args, stage + "/receipt"], env=env, capture_output=True, text=True)
+                                       *args, stage + "/receipt"], env=env, capture_output=True, text=True, check=False)
 
             for result in (select("1"), select("1", IMAGE_ID, candidate=True), select("other", IMAGE_ID)):
                 self.assertNotEqual(result.returncode, 0)
@@ -546,7 +546,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
                 (root / "inspected").write_text("")
                 result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
                                         env=dict(os.environ, scratch=scratch, wrong=wrong, runtime_id=IMAGE_ID,
-                                                 **{variable: IMAGE_ID}))
+                                                 **{variable: IMAGE_ID}), check=False)
                 if wrong:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(wrong, result.stderr)
@@ -563,7 +563,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
             # The native runner still produces the original receipt without inspecting runtime images.
             (root / "inspected").write_text("")
             native = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
-                                    env=dict(os.environ, scratch=scratch, runtime_id="", wrong=""))
+                                    env=dict(os.environ, scratch=scratch, runtime_id="", wrong=""), check=False)
             self.assertEqual(native.returncode, 0, native.stderr)
             self.assertEqual((root / "inspected").read_text(), "")
             self.assertEqual(set(json.loads((root / "proof").read_text())),
@@ -574,7 +574,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
         fragment = script[script.index("if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x}"):script.index('[[ -z "$(docker volume ls')]
         for variable in ("REFERENCE_SERVICE_RUNTIME_IMAGE", "REFERENCE_COMPACT_IMAGE"):
             result = subprocess.run([BASH, "-euc", 'compose=(echo)\n' + fragment], capture_output=True, text=True,
-                                    env=dict(os.environ, **{variable: IMAGE_ID}))
+                                    env=dict(os.environ, **{variable: IMAGE_ID}), check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "--profile setup down --volumes --remove-orphans")
 
@@ -621,7 +621,7 @@ restarted=false
                                                  REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID,
                                                  REGISTRY_FUNCTIONS_BUNDLE_SHA256="a" * 64,
                                                  REGISTRY_FUNCTIONS_MANIFEST_SHA256="b" * 64,
-                                                 REGISTRY_FUNCTIONS_DECLARATION_SHA256="c" * 64))
+                                                 REGISTRY_FUNCTIONS_DECLARATION_SHA256="c" * 64), check=False)
                 if change != "application":
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("restart", result.stderr)
@@ -647,7 +647,7 @@ restarted=false
                     str(RECIPE / "tests/run-reference.sh"), *args,
                 ], env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=pin, INSPECT=json.dumps([{
                     "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
-                }])), capture_output=True, text=True)
+                }])), capture_output=True, text=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
                 self.assertNotIn("sensitive-canary", result.stderr + result.stdout)
@@ -666,7 +666,7 @@ class FunctionHostNetwork(unittest.TestCase):
         missing = None
         if not DOCKER:
             missing = "Docker Compose is needed to render the reference"
-        elif subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+        elif subprocess.run([DOCKER, "compose", "version"], capture_output=True, check=False).returncode:
             missing = "The Docker Compose plugin is unavailable"
         elif not BASH:
             missing = "Bash is needed to read the runners' file lists"
@@ -696,6 +696,7 @@ class FunctionHostNetwork(unittest.TestCase):
         rendered = subprocess.run(
             [DOCKER, "compose", "--env-file", "/dev/null", *args, "--profile", "setup", "config", "--format", "json"],
             env=env, capture_output=True, text=True,
+            check=False,
         )
         if rendered.returncode:
             raise AssertionError(rendered.stderr)
@@ -761,6 +762,7 @@ class FunctionHostNetwork(unittest.TestCase):
                  "--mapping", str(mapping), "--credential-directory", str(Path(tmp) / "credentials"),
                  "--mapping-directory", str(Path(tmp) / "connection-mappings")],
                 capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             overlay = Path(tmp) / "overlay.json"
@@ -803,6 +805,7 @@ class FunctionHostNetwork(unittest.TestCase):
                  "--credential-directory", config / "connection-credentials",
                  "--mapping-directory", config / "connection-mappings"],
                 capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, "could not render the provided ledger")
             (config / "connections.compose.json").write_text(result.stdout)
@@ -853,7 +856,7 @@ class FunctionHostNetwork(unittest.TestCase):
                          "the BReg reference host job runs the Docker connection proof")
     def test_postgres_tls_and_unmapped_destinations_on_the_isolated_bridge(self):
         result = subprocess.run([BASH, str(RECIPE / "tests" / "test-connections-network.sh")],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("named PostgreSQL relay passed with verified TLS", result.stdout)
 
@@ -1202,7 +1205,7 @@ class FunctionRelayConfig(unittest.TestCase):
             sources[name, "upstreams"] = source(composition.upstreams_config)
             if composition.machine_clients:
                 sources[name, "backend"] = source(GENERATED_BACKEND)
-        parsed = dict(zip(sources, parse_yaml(sources.values())))
+        parsed = dict(zip(sources, parse_yaml(sources.values()), strict=True))
         cls.relays = {name: parsed[name, "relay"] for name in COMPOSITIONS}
         cls.products = {name: (parsed[name, "upstreams"], parsed.get((name, "backend")))
                         for name in COMPOSITIONS}
@@ -1215,7 +1218,7 @@ class FunctionRelayConfig(unittest.TestCase):
             (root / folder).mkdir(parents=True, exist_ok=True)
         (root / "trust" / "postgres-ca.pem").write_text("synthetic CA\n")
         script, args = relay_generator(runner, profile, claim, root)
-        generated = subprocess.run([NODE, RECIPE / script, *map(str, args)], capture_output=True, text=True)
+        generated = subprocess.run([NODE, RECIPE / script, *map(str, args)], capture_output=True, text=True, check=False)
         if generated.returncode:
             raise AssertionError(generated.stderr)
         return root
@@ -1422,7 +1425,7 @@ admin:
         for index, text in enumerate(fixtures.values()):
             paths.append(self.scratch / f"fixture-{index}.yaml")
             paths[-1].write_text(text)
-        for label, config in zip(fixtures, parse_yaml(paths)):
+        for label, config in zip(fixtures, parse_yaml(paths), strict=True):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self.assert_relay_keys(config)
 
@@ -1527,7 +1530,7 @@ console.log(JSON.stringify(results))
 """
         result = subprocess.run([NODE, "--input-type=module", "-e", program,
                                  str(RECIPE / "tests" / "function-host-routes.mjs")],
-                                input=json.dumps(configs), capture_output=True, text=True)
+                                input=json.dumps(configs), capture_output=True, text=True, check=False)
         if result.returncode:
             raise AssertionError(result.stderr)
         return json.loads(result.stdout)
@@ -1867,7 +1870,7 @@ class FunctionHostDoors(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         missing = None
-        if not DOCKER or subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+        if not DOCKER or subprocess.run([DOCKER, "compose", "version"], capture_output=True, check=False).returncode:
             missing = "Docker Compose is needed to render the reference"
         elif not NODE:
             missing = "Node.js is needed to read the relay configs"
@@ -2013,7 +2016,7 @@ class FunctionHostDoors(unittest.TestCase):
             with self.subTest(composition=name):
                 services = c["services"]
                 relay_sources = {mount[0] for mount in mounts(services[RELAY])}
-                for service, config in zip(("upstreams", BACKEND_RELAY), c["products"]):
+                for service, config in zip(("upstreams", BACKEND_RELAY), c["products"], strict=True):
                     for listener in config["static_resources"]["listeners"]:
                         socket = listener["address"].get("pipe", {}).get("path")
                         if socket is None:

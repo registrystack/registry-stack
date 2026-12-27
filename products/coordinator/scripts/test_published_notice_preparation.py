@@ -131,6 +131,7 @@ exit "$status"
             text=True,
             env=env,
             timeout=10,
+            check=False,
         )
 
     def assert_prepared(self, result, wheel, *, macos):
@@ -169,7 +170,7 @@ exit "$status"
                 self.assertEqual(command.read_bytes(), executable(tool, bundled=False))
                 self.assertEqual(stat.S_IMODE(command.stat().st_mode), 0o755)
             invocation = subprocess.run([command, "argument with spaces"], capture_output=True,
-                                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=10)
+                                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=10, check=False)
             self.assertEqual(invocation.returncode, 0, invocation.stderr)
             self.assertEqual(invocation.stderr, b"")
             self.assertEqual(invocation.stdout, expected_output)

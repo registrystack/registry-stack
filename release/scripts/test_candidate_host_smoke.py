@@ -804,6 +804,7 @@ class CandidateHostSmokeTest(TestCase):
                     env={"REFERENCE_HOST_COORDINATOR": opt_in, "REQUEST_UNIT": unit,
                          "release_image_names": images},
                     capture_output=True, text=True,
+                    check=False,
                 )
                 if expected is None:
                     self.assertEqual(result.returncode, 1)

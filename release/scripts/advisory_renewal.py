@@ -379,7 +379,7 @@ def describe_changes(before: Any, after: Any, path: str = "") -> list[str]:
         if labels is not None and labels == _item_labels(after):
             return [
                 line
-                for label, old, new in zip(labels, before, after)
+                for label, old, new in zip(labels, before, after, strict=True)
                 for line in describe_changes(old, new, f"{path}[{label}]")
             ]
     if before == after:

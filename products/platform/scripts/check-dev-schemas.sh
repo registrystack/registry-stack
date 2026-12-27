@@ -46,4 +46,4 @@ MESSAGE
 fi
 
 cargo test --manifest-path "$repository_root/Cargo.toml" --locked \
-  -p registry-rstack-dev --features schema --test dev_schema
+  -p registry-rstack-dev --features schema --lib --test dev_schema

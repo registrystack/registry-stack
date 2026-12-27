@@ -57,13 +57,21 @@ class PostgresGateTest(unittest.TestCase):
             for line in probes:
                 self.assertIn(" -h 127.0.0.1 ", line)
             cargo_calls = [line for line in calls if line.startswith("cargo:")]
-            self.assertEqual(len(cargo_calls), 2, "build the matching CLI before feature tests")
-            self.assertEqual(cargo_calls[0], "cargo:build --locked -p registry-adapterctl|ctl:absent")
+            adapterctl = f"|ctl:{root / 'target' / 'debug' / 'adapterctl'}"
             self.assertEqual(
-                cargo_calls[1],
-                "cargo:test --locked -p registry-adapter --features postgres-test|ctl:"
-                + str(root / "target" / "debug" / "adapterctl"),
+                cargo_calls[1:],
+                [
+                    "cargo:build --locked -p registry-adapterctl|ctl:absent",
+                    "cargo:test --locked -p registry-adapter -p registry-adapter-engine"
+                    f" --features postgres-test{adapterctl}",
+                    "cargo:test --locked -p registry-adapter --features job-file,job-postgres,postgres-test"
+                    f" --test camel_sql{adapterctl}",
+                ],
+                "build the matching CLI before feature tests",
             )
+            # The native BReg fixture binaries come first, after the server answers.
+            self.assertTrue(cargo_calls[0].startswith("cargo:build "), cargo_calls[0])
+            self.assertIn("-p registry-breg ", cargo_calls[0])
             self.assertGreater(calls.index(cargo_calls[0]), max(calls.index(line) for line in probes))
 
 

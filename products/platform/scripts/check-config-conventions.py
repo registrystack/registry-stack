@@ -375,7 +375,8 @@ def covers(mapped: str, registered: str) -> bool:
         theirs == ours
         or theirs in ("*", "**")
         or (not any(mark in ours for mark in "*?{") and glob_regex(theirs).fullmatch(ours) is not None)
-        for theirs, ours in zip(reversed(wide), reversed(narrow))
+        # `wide` may name more directories above the tail that both name.
+        for theirs, ours in zip(reversed(wide), reversed(narrow), strict=False)
     )
 
 
@@ -2115,8 +2116,8 @@ class Lint:
             kinds = [branch_kind(root, parts) for parts in resolved]
             if all(kind == "unit" for kind in kinds):
                 continue
-            objects = [parts for parts, kind in zip(resolved, kinds) if kind == "object"]
-            units = [parts for parts, kind in zip(resolved, kinds) if kind == "unit"]
+            objects = [parts for parts, kind in zip(resolved, kinds, strict=True) if kind == "object"]
+            units = [parts for parts, kind in zip(resolved, kinds, strict=True) if kind == "unit"]
             tags = discriminators(root, objects)
             single = bool(objects) and all(single_key(root, parts[0]) for parts in objects)
             if objects and tags:

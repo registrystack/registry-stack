@@ -353,11 +353,11 @@ def main() -> int:
         return 1
 
     (seed_dir / "establishment-ids.txt").write_text(
-        "".join(f"{identifier} {record['establishmentCode']}\n" for identifier, record in zip(establishment_ids, establishments)),
+        "".join(f"{identifier} {record['establishmentCode']}\n" for identifier, record in zip(establishment_ids, establishments, strict=True)),
         encoding="utf-8",
     )
     (seed_dir / "business-ids.txt").write_text(
-        "".join(f"{identifier} {record['businessCode']}\n" for identifier, record in zip(business_ids, businesses)),
+        "".join(f"{identifier} {record['businessCode']}\n" for identifier, record in zip(business_ids, businesses, strict=True)),
         encoding="utf-8",
     )
     if arguments.count >= 100_000:

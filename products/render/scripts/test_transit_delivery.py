@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: Gap: no job starts OpenBao and a time-stamping server for it.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyhanko==0.38.1"]

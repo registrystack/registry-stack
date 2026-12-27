@@ -401,7 +401,7 @@ class SourceChangeTests(unittest.TestCase):
         fields = ["previous-parent", "current-parent"]
         self.configure("holding", "holding-moved-v1", fields)
         previous, current = "previous-parent-canary", "current-parent-canary"
-        headers, body = signed_event(self.key, self.contract, dict(zip(fields, [previous, current])))
+        headers, body = signed_event(self.key, self.contract, dict(zip(fields, [previous, current], strict=True)))
         self.responses.extend([202, 429, 202, None])
         output = StringIO()
         with redirect_stdout(output), redirect_stderr(output):

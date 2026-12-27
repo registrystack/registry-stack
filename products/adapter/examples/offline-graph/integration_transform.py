@@ -35,6 +35,7 @@ class TransformGraphTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 timeout=10,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, b"")

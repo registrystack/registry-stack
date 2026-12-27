@@ -91,7 +91,7 @@ def database_urls(directory, destination):
     expect(rm[:3] == rr[:3] and dm[:3] == dr[:3] and rm[:2] == dm[:2] and rm[2] != dm[2]
            and rm[3] == dm[3] and rr[3] == dr[3] and dm[3] != dr[3],
            "the rehearsal and deployment must be separate databases using the same split roles")
-    for name, (*_, data) in zip(URL_FILES, databases):
+    for name, (*_, data) in zip(URL_FILES, databases, strict=True):
         private_write(destination / name, data)
     return {"migration": dm[3], "runtime": dr[3]}
 

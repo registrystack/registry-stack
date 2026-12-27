@@ -1413,6 +1413,7 @@ cp "$source" "$destination"
                     env=environment,
                     text=True,
                     capture_output=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"/blob/{tag}/release/NIGHTLY.md", result.stdout)
@@ -1429,7 +1430,7 @@ cp "$source" "$destination"
                         ).strip(),
                         expected,
                     )
-        result = subprocess.run([sys.executable, str(SCRIPTS / "nightly_release.py"), "smoke", str(output)], env=os.environ | {"PATH": environment["PATH"]}, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(SCRIPTS / "nightly_release.py"), "smoke", str(output)], env=os.environ | {"PATH": environment["PATH"]}, capture_output=True, text=True, check=False)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_pinned_installers_follow_the_arm64_platform_rosters(self):
@@ -1475,6 +1476,7 @@ cp "$source" "$destination"
                         env=environment,
                         text=True,
                         capture_output=True,
+                        check=False,
                     )
                     if binaries is None:
                         # A refused platform is rejected before any asset is
@@ -1541,6 +1543,7 @@ cp "$source" "$destination"
                 env=environment,
                 text=True,
                 capture_output=True,
+                check=False,
             )
 
         def installed(destination, binaries):
@@ -1655,6 +1658,7 @@ cp "$source" "$destination"
                     env=environment,
                     text=True,
                     capture_output=True,
+                    check=False,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -34,7 +34,7 @@ for name in {" ".join(names)}; do run_page "$name"; done
 declare -p REPO WORK RECIPE REFERENCE_ARTIFACTS BREG_PACKAGE_DIGEST 2>/dev/null || true
 '''
     return subprocess.run([BASH, "-c", script], cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          env={"PATH": os.environ["PATH"], "HOME": str(root), **{k: str(v) for k, v in environment.items()}})
+                          env={"PATH": os.environ["PATH"], "HOME": str(root), **{k: str(v) for k, v in environment.items()}}, check=False)
 
 
 class PageBlocks(unittest.TestCase):
@@ -46,7 +46,7 @@ class PageBlocks(unittest.TestCase):
         for name in names:
             script = (f'refuse() {{ exit 1; }}; recipe={RECIPE}; source "$recipe/tests/reviewed-notice-steps.sh"; '
                       f'set -o pipefail; page_block {name} | {BASH} -n')
-            result = subprocess.run([BASH, "-c", script], capture_output=True, text=True)
+            result = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
             self.assertEqual((result.returncode, result.stderr), (0, ""), name)
 
     def test_a_missing_block_stops_the_run(self):
@@ -75,7 +75,7 @@ esac
                   'compose=(docker compose --project-name notice); operate "$@"')
         result = subprocess.run([BASH, "-c", script, "bash", *arguments], capture_output=True, text=True, env={
             "PATH": f"{scratch}:{os.environ['PATH']}", "REPO": "/running", "REFERENCE_ARTIFACTS": "/tools",
-            "REFERENCE_CONFIG": "/config", "REFERENCE_UID": "1000", "REFERENCE_GID": "1000", **environment})
+            "REFERENCE_CONFIG": "/config", "REFERENCE_UID": "1000", "REFERENCE_GID": "1000", **environment}, check=False)
         return result, Path(scratch, "calls").read_text(), Path(scratch, "stdin").read_text()
 
     def test_the_operations_tool_hands_over_its_token_and_the_exit_code(self):
@@ -141,7 +141,7 @@ esac
                            "programs_commit=; new_changes=[]; new_version=0.2.0; old_image=c; new_image=d; "
                            "old_programs=e; new_programs=f; breg_digest=g; coordinator_digest=h; backup_kind=stopped; "
                            f"downtime=1; coordinator_layout={layout}; declare -A breg_says=([second]={answer})\n")
-                result = subprocess.run([BASH, "-c", prelude + report], capture_output=True, text=True)
+                result = subprocess.run([BASH, "-c", prelude + report], capture_output=True, text=True, check=False)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 written = json.loads(Path(scratch, "report.json").read_text())
             self.assertEqual(written["coordinator"], coordinator)
@@ -356,7 +356,7 @@ source "$recipe/tests/reviewed-notice-steps.sh"
 block() {{ run_page "$1"; }}
 {commands}"""
     return subprocess.run([BASH, "-c", script], cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          env={"PATH": os.environ["PATH"], "HOME": str(root), **{k: str(v) for k, v in environment.items()}})
+                          env={"PATH": os.environ["PATH"], "HOME": str(root), **{k: str(v) for k, v in environment.items()}}, check=False)
 
 
 class Values(unittest.TestCase):
@@ -542,7 +542,7 @@ block shell; block same-instance
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "notice-2 /old\n", ""))
 
 
-SUDO = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 if shutil.which("sudo") else False
+SUDO = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0 if shutil.which("sudo") else False
 
 
 @unittest.skipUnless(SUDO and shutil.which("openssl"), "needs openssl and sudo without a password")
@@ -630,7 +630,7 @@ block """ + block, **self.values)
 
     def ends_after(self, name, seconds):
         return subprocess.run(["sudo", "-n", "openssl", "x509", "-in", str(self.config / name), "-noout", "-checkend", str(seconds)],
-                              capture_output=True).returncode == 0
+                              capture_output=True, check=False).returncode == 0
 
     def test_the_renewal_changes_the_dates_and_no_owner_or_key(self):
         before = self.state()
@@ -746,7 +746,7 @@ class SendBackup(unittest.TestCase):
                 self.assertEqual(shell(root, "block check-sent", GNUPGHOME=root / "private", file=sent).returncode, 0)
                 sent.write_bytes(sent.read_bytes()[:-40])
                 self.assertNotEqual(shell(root, "block check-sent", GNUPGHOME=root / "private", file=sent).returncode, 0)
-            subprocess.run(["gpgconf", "--homedir", str(root / "private"), "--kill", "all"], capture_output=True)
+            subprocess.run(["gpgconf", "--homedir", str(root / "private"), "--kill", "all"], capture_output=True, check=False)
 
 
 @unittest.skipUnless(YAML, "REFERENCE_YAML_MODULE names the yaml package")
@@ -979,7 +979,7 @@ phase 'drive the journey'
                 [BASH, str(tests / "rehearse-upgrade.sh"), "v0.1.0", str(old), "old-image", str(new), DIGEST,
                  str(root / "yaml.js"), str(root / "report.json")],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL, umask=0o022,
-                env={"PATH": os.environ["PATH"], "HOME": scratch, "TMPDIR": str(temporary)})
+                env={"PATH": os.environ["PATH"], "HOME": scratch, "TMPDIR": str(temporary)}, check=False)
             return result, os.listdir(temporary)
 
     def test_containers_can_read_the_clone_and_it_stays_until_the_teardown(self):

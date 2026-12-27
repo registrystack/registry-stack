@@ -26,7 +26,7 @@ class CoordinatorPrepare(unittest.TestCase):
             key = root / "coordinator" / "machine-client.jwk"
             key.write_text("synthetic private JWK")
             result = subprocess.run([NODE, str(EXAMPLE / "coordinator" / "prepare.mjs"), str(root), DIGEST],
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout + result.stderr, "")
 

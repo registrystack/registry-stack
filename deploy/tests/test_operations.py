@@ -667,7 +667,7 @@ class CoordinatorLifecycleTest(unittest.TestCase):
                 record = json.loads(data)
                 record["metadata"]["uid"] = "receipt-uid"
                 raise OperationError("Lost create response")
-            self.fail(f"Unexpected kubectl call: {command} {args}")
+            raise AssertionError(f"Unexpected kubectl call: {command} {args}")
 
         installation.kubectl = Mock(side_effect=kubectl)
         evidence = Installation.coordinator_activation_evidence.__get__(installation)

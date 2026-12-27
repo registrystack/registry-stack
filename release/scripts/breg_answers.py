@@ -720,7 +720,7 @@ def is_text_with_identifiers(before: Any, after: Any, here: Here) -> bool:
         return False
     old, new = UUID.findall(before), UUID.findall(after)
     return (bool(old) and len(old) == len(new) and UUID.sub("", before) == UUID.sub("", after)
-            and all(here.correspond(*pair) for pair in zip(old, new)))
+            and all(here.correspond(*pair) for pair in zip(old, new, strict=True)))
 
 
 def is_time(before: Any, after: Any, _here: Here) -> bool:
@@ -896,7 +896,8 @@ def compare(before: list[dict[str, Any]], after: list[dict[str, Any]], point: st
             elif isinstance(was, list) and isinstance(now, list):
                 if len(was) != len(now):
                     report(place, was, now, f"has {len(now)} entries, had {len(was)}")
-                for number, pair in enumerate(zip(was, now)):
+                # A length difference is reported above; compare the entries both have.
+                for number, pair in enumerate(zip(was, now, strict=False)):
                     visit(f"{place}/{number}", *pair)
             elif was != now or type(was) is not type(now):
                 # A status and a refusal code are fixed words of the product.

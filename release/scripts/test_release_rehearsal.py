@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from itertools import pairwise
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 env={**os.environ, "python_root": str(root)},
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), str(binary.resolve()))
@@ -52,6 +54,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 env={**os.environ, "python_root": str(root)},
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertNotEqual(result.returncode, 0)
 
@@ -88,6 +91,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     },
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
@@ -237,12 +241,14 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     ["bash", "-c", bootstrap["run"]], cwd=root,
                     env={**env, "REHEARSAL_ADVISORY_EVIDENCE": advisory},
                     capture_output=True, text=True,
+                    check=False,
                 )
                 self.assertEqual(code, result.returncode, result.stderr)
         result = subprocess.run(
             ["bash", "-c", strict["run"]], cwd=root,
             env={**env, "REHEARSAL_ADVISORY_EVIDENCE": "true"},
             capture_output=True, text=True,
+            check=False,
         )
         self.assertNotEqual(0, result.returncode)
         self.assertIn("casework advisory baseline is missing", result.stderr)
@@ -252,6 +258,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         result = subprocess.run(
             ["bash", "-c", strict["run"]], cwd=root, env=env,
             capture_output=True, text=True,
+            check=False,
         )
         self.assertEqual(0, result.returncode, result.stderr)
 
@@ -617,7 +624,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
             "Setup Node",
             "Build, package, and smoke Linux Node clients",
         )
-        for earlier, later in zip(ordered_steps, ordered_steps[1:]):
+        for earlier, later in pairwise(ordered_steps):
             self.assertLess(step_names.index(earlier), step_names.index(later))
         setup_go = next(
             step
@@ -747,6 +754,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     },
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(expected, result.returncode, result.stderr)
 

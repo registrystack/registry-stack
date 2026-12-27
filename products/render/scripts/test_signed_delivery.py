@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: Gap: no job passes a built registry-render and the pyhanko validator to it.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyhanko==0.38.1"]
@@ -286,6 +287,7 @@ signing:
         [binary, "check", "--bundle", directory / "package", "--runtime-config", runtime,
          "--environment", "--posture", posture, "--format", "json"],
         capture_output=True, timeout=30,
+        check=False,
     )
     report = json.loads(checked.stdout)
     assert checked.returncode == 0 and report["ok"], report
@@ -390,6 +392,7 @@ def verify_delivery(directory, headers, pdf, expected_certificate, *, tsa_root=N
              *roots, "--document-digest",
              headers["X-Registry-Document-Digest"]],
             capture_output=True, timeout=30,
+            check=False,
         )
         return result.returncode, json.loads(result.stdout)
 

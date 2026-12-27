@@ -298,7 +298,7 @@ def container_receipts(root, invocation):
 
 def docker_engine(command, environment):
     result = subprocess.run([*command, "info", "--format", "{{.ID}}"], env=environment,
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, check=False)
     identity = result.stdout.strip()
     if result.returncode != 0 or not re.fullmatch(r"[A-Za-z0-9:_-]+", identity):
         raise RuntimeError("Docker engine identity is unavailable")
@@ -345,7 +345,7 @@ def discover_docker(environment):
     host = environment.get("DOCKER_HOST")
     if not host:
         command = [program, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
-        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30, check=False)
         if result.returncode != 0:
             raise RuntimeError("Docker context endpoint is unavailable")
         host = result.stdout.strip()
@@ -382,7 +382,7 @@ def ensure_images(images, environment):
     command, scoped = verified_docker(discover_docker(environment), environment)
     for image, *options in images:
         held = subprocess.run([*command, "image", "inspect", "--format", "{{.Id}}", image], env=scoped,
-                              capture_output=True, timeout=30)
+                              capture_output=True, timeout=30, check=False)
         # The inspect does not say for which platform Docker holds the image.
         if held.returncode == 0 and not scoped.get("DOCKER_DEFAULT_PLATFORM"):
             continue
@@ -390,7 +390,7 @@ def ensure_images(images, environment):
               file=sys.stderr, flush=True)
         try:
             pulled = subprocess.run([*command, "pull", *options, image], env=scoped,
-                                    stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode == 0
+                                    stdin=subprocess.DEVNULL, stdout=sys.stderr, check=False).returncode == 0
         except KeyboardInterrupt:
             pulled = False
         if not pulled:
@@ -520,7 +520,7 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
     def docker(*args, timeout=30):
         command, scoped = verified_docker(binding, environment)
         result = subprocess.run([*command, *args], env=scoped, capture_output=True,
-                                text=True, timeout=timeout)
+                                text=True, timeout=timeout, check=False)
         if result.returncode < 0:
             raise RuntimeError("Docker cleanup command completion is unconfirmed")
         return result
@@ -919,7 +919,7 @@ def cargo_metadata(environment):
 
 def cargo_build(command, log_path, environment):
     with log_path.open("w") as log:
-        result = subprocess.run(command, cwd=REPO, env=environment, stdout=log)
+        result = subprocess.run(command, cwd=REPO, env=environment, stdout=log, check=False)
     lines = log_path.read_text().splitlines()
     if result.returncode:
         # Cargo's JSON stream contains rendered rustc diagnostics. Replay them
@@ -1162,8 +1162,8 @@ class Journey:
         self.env["RSTACK_BREG_BIN"] = str(self.bin / "breg")
         if (self.bin / "caseworkctl").is_file():
             self.env["RSTACK_CASEWORKCTL_BIN"] = str(self.bin / "caseworkctl")
-        self.ports = dict(zip(["casework", "jwks"], free_ports(2)))
-        self.ports.update(zip(["breg", "issuer", "bregdb", "caseworkdb"], free_ports(4, published=True)))
+        self.ports = dict(zip(["casework", "jwks"], free_ports(2), strict=True))
+        self.ports.update(zip(["breg", "issuer", "bregdb", "caseworkdb"], free_ports(4, published=True), strict=True))
         self.urls = {key: f"http://127.0.0.1:{port}" for key, port in self.ports.items()}
 
     def settled_launches(self):
@@ -1191,7 +1191,7 @@ class Journey:
         launches["tool"] = tool
         write_launches(self.root, self.invocation, launches)
         try:
-            result = subprocess.run(command, **options)
+            result = subprocess.run(command, **options, check=False)
         except FileNotFoundError:
             result = None
         except (OSError, subprocess.TimeoutExpired):

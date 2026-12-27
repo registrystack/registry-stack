@@ -121,7 +121,7 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
                         f"K6_SUMMARY_PATH={summary}",
                         str(profile),
                     ]
-                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
                 sample_summary = evidence._sample_summary(samples)
                 self.assertIsNone(sample_summary["tagViolation"])

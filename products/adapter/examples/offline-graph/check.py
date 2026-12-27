@@ -70,6 +70,7 @@ def verify(mapped: bytes, source: bytes):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=TIMEOUT_SECONDS,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return refusal("timeout")

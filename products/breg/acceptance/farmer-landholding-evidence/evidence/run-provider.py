@@ -281,9 +281,9 @@ def main():
                     with urlopen(origin + "/ready", timeout=1) as response:
                         if response.status == 200:
                             break
-                except OSError:
+                except OSError as error:
                     if time.monotonic() >= deadline:
-                        raise RuntimeError("Evidence readiness deadline expired")
+                        raise RuntimeError("Evidence readiness deadline expired") from error
                     time.sleep(0.05)
             request = Request(origin + "/v1/evidence-definitions", headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
             with urlopen(request, timeout=5) as response:

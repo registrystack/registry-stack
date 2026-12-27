@@ -70,6 +70,7 @@ class Harness:
             capture_output=True,
             text=True,
             timeout=180,
+            check=False,
         )
         safe_out, safe_err = result.stdout, result.stderr
         for secret in self.redactions:
@@ -249,9 +250,10 @@ class Harness:
         deadline = time.monotonic() + 120
         while True:
             result = subprocess.run(
-                ["docker", "exec", container, "pg_isready", "-U", "postgres"], capture_output=True
+                ["docker", "exec", container, "pg_isready", "-U", "postgres"], capture_output=True,
+                check=False,
             )
-            logs_result = subprocess.run(["docker", "logs", container], capture_output=True)
+            logs_result = subprocess.run(["docker", "logs", container], capture_output=True, check=False)
             logs = logs_result.stdout + logs_result.stderr
             if result.returncode == 0 and logs.count(b"database system is ready to accept connections") >= 2:
                 break
@@ -309,6 +311,7 @@ sed -i 's/^host /hostssl /' /var/lib/postgresql/data/pg_hba.conf
                 ["psql", "-X", "-q", "-c", "SELECT 1"],
                 env=dict(self.pg_env, PGDATABASE="postgres", PGSSLMODE="disable"),
                 capture_output=True,
+                check=False,
             ).returncode
             != 0,
         )

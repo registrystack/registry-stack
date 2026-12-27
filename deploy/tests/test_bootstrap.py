@@ -12,6 +12,7 @@ class BootstrapTest(unittest.TestCase):
             ["bash", "-c", command, "bootstrap-test", BOOTSTRAP, distribution, version],
             capture_output=True,
             text=True,
+            check=False,
         )
         if supported:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -29,6 +30,7 @@ class BootstrapTest(unittest.TestCase):
     def test_rejects_incomplete_join_before_host_checks(self):
         result = subprocess.run(
             ["bash", BOOTSTRAP, "--join", "https://k3s.example.test:6443"], capture_output=True, text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("Usage:", result.stderr)
@@ -47,6 +49,7 @@ class BootstrapTest(unittest.TestCase):
             ["bash", "-c", command, "bootstrap-test", BOOTSTRAP, hostname],
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_node_name_is_the_lowercased_full_hostname(self):

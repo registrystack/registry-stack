@@ -67,7 +67,7 @@ def b64(value: bytes) -> str:
 
 
 def run(*command: object, **options) -> str:
-    done = subprocess.run([str(part) for part in command], capture_output=True, text=True, **options)
+    done = subprocess.run([str(part) for part in command], capture_output=True, text=True, **options, check=False)
     if done.returncode:
         raise SystemExit(f"{command[0]} failed ({done.returncode}): {done.stdout[-2000:]}{done.stderr[-2000:]}")
     return done.stdout

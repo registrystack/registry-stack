@@ -1,4 +1,12 @@
-from . import auth, breg, casework, discovery, evidence, messaging, scheduling
+from . import (
+    auth as auth,
+    breg as breg,
+    casework as casework,
+    discovery as discovery,
+    evidence as evidence,
+    messaging as messaging,
+    scheduling as scheduling,
+)
 
 __all__: list[str]
 __version__: str

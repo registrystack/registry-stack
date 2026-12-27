@@ -652,6 +652,7 @@ def run(
         env=env,
         cwd=cwd,
         timeout=COMMAND_TIMEOUT_SECONDS,
+        check=False,
     )
     if check and result.returncode != 0:
         raise command_failure(command, result)

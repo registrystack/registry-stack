@@ -36,6 +36,7 @@ class ServingImageGuideTests(unittest.TestCase):
                     ["bash", "-c", script],
                     env={**os.environ, "tag": "v0.61.0", "manifest": "/dev/stdin"},
                     input=json.dumps({"images": entries}), capture_output=True, text=True,
+                    check=False,
                 )
                 if entries == [item]:
                     self.assertEqual(result.returncode, 0, result.stderr)

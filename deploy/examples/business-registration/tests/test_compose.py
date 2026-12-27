@@ -117,7 +117,7 @@ class PostgresInitialization(unittest.TestCase):
         script.write_text((EXAMPLE / "init-postgres.sh").read_text().replace("/run/postgres", str(inputs)))
         env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", PSQL_RECORD=str(record))
         result = subprocess.run(["bash", str(script)], env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, check=False)
         return result, inputs, record
 
     def fixture(self):
@@ -139,7 +139,7 @@ class PostgresInitialization(unittest.TestCase):
             "REVOKE CONNECT ON DATABASE session FROM PUBLIC;",
             "GRANT CONNECT ON DATABASE session TO session_runtime;",
         ])
-        for file, variable in zip(self.PASSWORDS, self.VARIABLES):
+        for file, variable in zip(self.PASSWORDS, self.VARIABLES, strict=True):
             with self.subTest(variable=variable):
                 self.assertTrue((record / variable).read_text() == (inputs / file).read_text(),
                                 f"psql must read {variable} from {file}")
@@ -169,7 +169,7 @@ class PostgresInitialization(unittest.TestCase):
 class ComposeReference(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+        if subprocess.run([DOCKER, "compose", "version"], capture_output=True, check=False).returncode:
             raise unittest.SkipTest("The Docker Compose plugin is unavailable")
         cls.compose = cls.render()
         cls.services = cls.compose["services"]
@@ -187,6 +187,7 @@ class ComposeReference(unittest.TestCase):
         return subprocess.run(
             [DOCKER, "compose", *files, "--profile", "setup", "config", "--format", "json"],
             env=env, capture_output=True, text=True,
+            check=False,
         )
 
     @classmethod
@@ -397,7 +398,7 @@ class ComposeReference(unittest.TestCase):
                 "--mapping", str(mapping),
                 "--credential-directory", "/reference/credentials",
                 "--mapping-directory", str(Path(tmp) / "connection-mappings"),
-            ], capture_output=True, text=True)
+            ], capture_output=True, text=True, check=False)
             self.assertEqual(rendered.returncode, 0, rendered.stderr)
             overlay = Path(tmp) / "connections.compose.json"
             overlay.write_text(rendered.stdout)

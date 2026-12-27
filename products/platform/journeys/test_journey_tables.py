@@ -214,6 +214,7 @@ walk_product scheduling
                     ["bash", "-eu", "-c", "\n".join(functions) + driver,
                      "scheduling-proof", issuer, str(catalogue), str(hook)],
                     capture_output=True, text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 self.assertIn(diagnostic, result.stdout + result.stderr)
@@ -266,6 +267,7 @@ printf '%s\n' "$appointment"
                 result = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", driver, "scheduling-booking", str(TABLES), directory, mode],
                     capture_output=True, text=True, timeout=10,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), steps)
@@ -507,6 +509,7 @@ class KeycloakRecipe(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", function.group(0) + '\nbreg_claims_refused_at_trace "$@"',
                      "breg-control-trace", trace, str(log)], capture_output=True, text=True, timeout=5,
+                     check=False,
                 )
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
@@ -519,6 +522,7 @@ class KeycloakRecipe(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", match.group(0) + '\nbreg_keycloak_mappers "$1" "$2"',
                  "breg-keycloak-mappers", principal, zone], capture_output=True, text=True, timeout=5,
+                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             mappings = json.loads(result.stdout)
@@ -631,6 +635,7 @@ start_composed_scheduling "$2/runtime.yaml" http://127.0.0.1:9
                  "composed-scheduling-start", str(TABLES), directory],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=30,
+                check=False,
             )
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertFalse(re.search(r"[0-9a-f]{64}", result.stderr), "stderr exposed a synthetic credential")
@@ -692,6 +697,7 @@ sys.exit(1)
                  "documents-hook-start", str(TABLES), directory],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=15,
+                check=False,
             )
         self.assertEqual(result.returncode, 3)
         self.assertNotIn("receiver stdout", result.stdout + result.stderr)
@@ -930,6 +936,7 @@ time.sleep(8)
                         status = subprocess.run(
                             ["ps", "-o", "stat=", "-p", pid_file.read_text()],
                             capture_output=True, text=True,
+                            check=False,
                         ).stdout.strip()
                         self.assertEqual(
                             ((fixture / "term").exists(), bool(status and not status.startswith("Z"))),
@@ -1335,6 +1342,7 @@ class AdapterJourneyPrepare(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-eu", "-c", shell, "bash", str(project), str(work), str(REPO)],
                 capture_output=True, text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             document = (project / "runtime.yaml").read_text(encoding="utf-8")
@@ -1357,6 +1365,7 @@ class AdapterJourneyPrepare(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-eu", "-c", helper + 'diagnostic_code "$1"', "bash", str(log)],
                 capture_output=True, text=True,
+                check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "adapter.runtime.invalid-audit")
@@ -1453,6 +1462,7 @@ class ThunderIdRecipe(unittest.TestCase):
                      "bash", str(runtime_file)],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(result.returncode, 0, f"{label} should have failed closed")
 
@@ -1467,6 +1477,7 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
                     ["bash", str(script), "--out", str(out), *args],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
 
@@ -1483,6 +1494,7 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
                     ["bash", str(script), "--out", str(out), *args],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
 
@@ -1499,6 +1511,7 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
                 ["bash", str(script), "--from", str(prev), "--out", str(out)],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("keycloak", result.stderr)
@@ -1633,6 +1646,7 @@ bind_casework_producer "$1" http://127.0.0.1:19000/realms/registry fixture-subje
                 result = subprocess.run(
                     ["bash", "-eu", "-c", "\n".join(functions) + driver, "casework-producer", str(path)],
                     capture_output=True, text=True, timeout=10,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(yaml.safe_load(path.read_text(encoding="utf-8"))["trustedProducers"]["requester"], {
@@ -1876,6 +1890,7 @@ journey_finish
                  "local-hook-walk", str(TABLES), directory, product, delivered],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=15,
+                check=False,
             )
             cells = (scratch / "run" / "cells.tsv").read_text(encoding="utf-8")
             outcomes = [tuple(row.split("\t")[1:3]) for row in cells.splitlines()[1:]]
@@ -1939,6 +1954,7 @@ exit "$status"
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", functions + driver, "failed-ask", str(path), directory],
                 capture_output=True, text=True, timeout=10,
+                check=False,
             )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "")
@@ -2066,6 +2082,7 @@ journey_finish
                  "own-provider-t1", str(TABLES), directory],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=15,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             cell = json.loads((Path(directory) / "run/breg/cell.json").read_text())
@@ -2109,7 +2126,7 @@ class DevelopmentAttachments(unittest.TestCase):
             accepted = subprocess.run(command, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(accepted.stdout)["rolesPinned"], ["runtime", "migration"])
             (root / "migration").write_text("postgresql://test:test@172.20.0.5:5432/fixture?sslmode=disable")
-            refused = subprocess.run(command, capture_output=True, text=True)
+            refused = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertNotEqual(refused.returncode, 0)
             self.assertNotIn("postgresql://", refused.stderr)
 
@@ -2213,6 +2230,7 @@ finally:
                     for pid in pids.read_text(encoding="utf-8").split():
                         status = subprocess.run(
                             ["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True,
+                            check=False,
                         ).stdout.strip()
                         if status and not status.startswith("Z"):
                             live.append(pid)
@@ -2240,6 +2258,7 @@ finally:
                     # fake launcher and child when running against a broken runner.
                     subprocess.run(
                         ["kill", "-TERM", "--", f"-{process.pid}"], capture_output=True,
+                        check=False,
                     )
 
     def test_startup_timeout_reaches_launcher_and_waits_for_child(self):
@@ -2321,6 +2340,7 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
                      "bash", str(log_path)],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 if expected_rc == 0:
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -2387,11 +2407,11 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
                        "--agent-subject", "fixture-agent", "--status-key", str(key)]
             rejected = command.copy()
             rejected[rejected.index(jwks)] = "http://127.0.0.1:18009/oauth2/jwks"
-            result = subprocess.run(rejected, capture_output=True, text=True)
+            result = subprocess.run(rejected, capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("same-origin JWKS", result.stderr)
             key.chmod(0o640)
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("owner-only fixture status key", result.stderr)
             self.assertFalse((project / "fixture").exists())
@@ -2466,6 +2486,7 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                      "bash", sample],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
 
@@ -2488,6 +2509,7 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                      "bash", sample],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
 
@@ -2514,6 +2536,7 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                      "bash", self._encode_payload_for_parser_test(payload),
                      "" if control else "synthetic-directory-editor", "" if control else "zone-a"],
                     capture_output=True, text=True, timeout=5,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
@@ -2551,6 +2574,7 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                      "bash", str(root), str(fake_bin), str(tid_root), str(root / "conn.json")],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: stdout={result.stdout!r} stderr={result.stderr!r}")
 
@@ -2574,6 +2598,7 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                      "bash", str(log_path)],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
 
@@ -2591,6 +2616,7 @@ class FirstHourReceiptTests(unittest.TestCase):
              "bash", str(HERE), path],
             input=receipt, capture_output=True, text=True,
             env={**os.environ, "JOURNEY_TABLES_DIR": str(tables)},
+            check=False,
         )
 
     def cell(self, column="rstackDev", **fields):
@@ -2799,6 +2825,7 @@ class FirstHourReceiptTests(unittest.TestCase):
                  + 'JOURNEY_LIB_DIR="$2"; journey__first_hour_receipt own-provider /dev/stdin',
                  "bash", str(HERE), temp],
                 input="{}", capture_output=True, text=True,
+                check=False,
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("comparison failure", result.stderr)

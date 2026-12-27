@@ -8,7 +8,7 @@ set -eu
 # `check-contracts.sh`: the two directories carry different promises, and one
 # script covering both would blur a boundary worth keeping legible.
 
-repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 committed_root="$repository_root/crates/registry-evidencectl/schemas/authoring"
 temporary_root=$(mktemp -d)
 trap 'rm -rf "$temporary_root"' EXIT HUP INT TERM

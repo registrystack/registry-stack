@@ -13,6 +13,7 @@ const recordId = '95fadb45-0176-4623-a5ea-094115934d51'
 const proof = 'ABCDEFGHIJ'
 const upstreamTrace = 'a'.repeat(32)
 
+// manual-test: Gap: no job exports this preview and starts the reference host for it.
 // Use the directory from rstack dev export-preview and the installed reference
 // host.mjs. The loopback peer answers as Session's product door.
 test('generated claim function preserves refusals and deadline outcomes', { skip: !bundle }, async t => {

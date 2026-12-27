@@ -106,7 +106,7 @@ class Layouts(unittest.TestCase):
         for count in (2, 3, 4):
             layouts = LAYOUTS[:count]
             positions = [order(layouts, pair) for pair in range(2 * count)]
-            for group in zip(*positions):
+            for group in zip(*positions, strict=True):
                 self.assertEqual(sorted(group), sorted(layouts * 2))
 
     def test_offered_load_covers_every_product_once_per_cycle(self):

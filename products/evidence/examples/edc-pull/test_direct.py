@@ -1,3 +1,4 @@
+# manual-test: Gap: no job runs it after building evidence and evidencectl.
 """Exercise the standalone residence definition and its offline verifier."""
 
 import base64
@@ -60,6 +61,7 @@ class Run:
             env=self.env,
             capture_output=True,
             timeout=90,
+            check=False,
         )
         if refusal:
             if not result.returncode or b"verification failed" not in result.stderr:

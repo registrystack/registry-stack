@@ -61,6 +61,7 @@ class PreviewCleanup(unittest.TestCase):
             ["bash", str(RECIPE / "tests/cleanup-preview.sh"), state],
             env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", TEST_ROOT=str(root), PREVIEW_STATE=state),
             capture_output=True, text=True,
+            check=False,
         )
 
     def test_removes_only_the_disposable_preview_resources(self):

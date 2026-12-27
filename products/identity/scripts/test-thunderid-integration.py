@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# manual-test: By design: a person selects its cases, and some need other repositories.
 """Real-container ThunderID acceptance launcher for Registry Stack.
 
 Selects the fixed acceptance cases by ``--case`` (repeatable) or ``--all``,
@@ -121,6 +122,7 @@ def run_subcase(case: str, subcase: str, args: argparse.Namespace) -> bool:
         [str(driver), "--case", f"{case}.{subcase}", "--state", str(args.state)],
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode != 0:
         print(f"FAIL {case}.{subcase}: {result.stderr.strip()}", file=sys.stderr)

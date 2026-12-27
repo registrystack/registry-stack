@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import pairwise
 from unittest import mock
 from pathlib import Path
 
@@ -1463,7 +1464,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             "Setup Node",
             "Smoke Node client packages",
         )
-        for earlier, later in zip(ordered_steps, ordered_steps[1:]):
+        for earlier, later in pairwise(ordered_steps):
             self.assertLess(step_names.index(earlier), step_names.index(later))
         cargo_cache = next(
             step
@@ -3557,6 +3558,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     result = subprocess.run(
                         ["bash", "-c", check], env={**os.environ, "RUNNER_TEMP": directory},
                         capture_output=True, text=True,
+                        check=False,
                     )
                     self.assertEqual(result.returncode == 0, not change, result.stderr)
 
@@ -3592,6 +3594,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     result = subprocess.run(
                         ["bash", "-c", check], env={**os.environ, "RUNNER_TEMP": directory},
                         capture_output=True, text=True,
+                        check=False,
                     )
                     self.assertEqual(result.returncode == 0, accepted, result.stderr)
 

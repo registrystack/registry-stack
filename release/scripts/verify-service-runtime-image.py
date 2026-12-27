@@ -136,7 +136,8 @@ def smoke(name, application, media_type, config, layers, version):
 
     for image_id in (manifest_id, config_id):
         inspected = subprocess.run(
-            ["docker", "image", "inspect", image_id], capture_output=True, timeout=30
+            ["docker", "image", "inspect", image_id], capture_output=True, timeout=30,
+            check=False,
         )
         if inspected.returncode == 0:
             break

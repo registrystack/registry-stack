@@ -59,6 +59,7 @@ def postgres(root):
             probe = subprocess.run(
                 ["docker", "exec", container, "pg_isready", "-U", "postgres", "-h", "127.0.0.1"],
                 capture_output=True,
+                check=False,
             )
             if probe.returncode == 0:
                 break
@@ -158,6 +159,7 @@ def activate(ctl, root, address, admin, port):
             [ctl, name, "--format", "json", "--posture", "development", *args],
             capture_output=True,
             timeout=90,
+            check=False,
         )
         if result.returncode == 0:
             return

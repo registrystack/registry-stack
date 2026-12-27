@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# manual-test: Gap: no job builds BReg, bregctl and rstack beside the Adapter PostgreSQL suite.
 
 # Run the fixed GovStack Write journey through real Adapter and BReg
 # processes. The Rust harness owns a fresh bregctl project and isolated

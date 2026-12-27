@@ -260,7 +260,7 @@ def literal_assignments(path: Path) -> dict[str, Any]:
         if isinstance(node, ast.Name) and node.id in values:
             return values[node.id]
         if isinstance(node, ast.Dict):
-            return {literal(key): literal(value) for key, value in zip(node.keys, node.values)}
+            return {literal(key): literal(value) for key, value in zip(node.keys, node.values, strict=True)}
         if isinstance(node, ast.Set):
             return {literal(item) for item in node.elts}
         if isinstance(node, ast.List):

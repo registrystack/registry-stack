@@ -49,7 +49,7 @@ def main() -> None:
     provider = None
 
     def sql(database: str, text: str) -> str:
-        result = subprocess.run([psql, "-X", "-q", "-v", "ON_ERROR_STOP=1"], input=text, text=True, capture_output=True, env=dict(admin_env, PGDATABASE=database))
+        result = subprocess.run([psql, "-X", "-q", "-v", "ON_ERROR_STOP=1"], input=text, text=True, capture_output=True, env=dict(admin_env, PGDATABASE=database), check=False)
         if result.returncode:
             (root / "database-error.log").write_text(result.stderr)
             raise RuntimeError("disposable database provisioning failed; inspect owner-only evidence")

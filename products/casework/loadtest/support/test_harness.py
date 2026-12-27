@@ -185,7 +185,7 @@ class RegistryCaseworkHarnessTests(unittest.TestCase):
                 ):
                     command += ["-e", variable]
                 command.append(str(LOADTEST / "profiles/steady.js"))
-                return subprocess.run(command, capture_output=True, text=True, timeout=60)
+                return subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
 
             def rates(*variables: str) -> tuple[int, int]:
                 result = inspect(*variables)
@@ -243,7 +243,7 @@ class RegistryCaseworkHarnessTests(unittest.TestCase):
                     f"K6_SUMMARY_PATH={summary}",
                     str(LOADTEST / "profiles/smoke.js"),
                 ]
-                result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
                 sample_text = samples.read_text(encoding="utf-8")
                 self.assertIsNone(evidence._sample_summary(samples)["tagViolation"])

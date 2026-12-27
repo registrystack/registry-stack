@@ -28,7 +28,7 @@ class ReviewedNoticeOverlay(unittest.TestCase):
                 env.pop(name, None)
         arguments = [arg for path in files for arg in ("-f", str(RECIPE / path))]
         rendered = subprocess.run([DOCKER, "compose", "--env-file", "/dev/null", *arguments, "config", "--format", "json"],
-                                  env=env, capture_output=True, text=True)
+                                  env=env, capture_output=True, text=True, check=False)
         if rendered.returncode:
             raise AssertionError(rendered.stderr)
         return json.loads(rendered.stdout)["services"]

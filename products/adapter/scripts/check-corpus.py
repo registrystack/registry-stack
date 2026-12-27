@@ -375,7 +375,7 @@ def main(argv: list[str]) -> int:
     for member in members:
         directory = CORPUS / "bad" / member
         command = member_command(bin_path, directory)
-        run = subprocess.run(command, capture_output=True, text=True)
+        run = subprocess.run(command, capture_output=True, text=True, check=False)
         if run.returncode == 0:
             failures.append(f"FAIL: {member}: the check passed, expected refusal")
             continue
@@ -395,6 +395,7 @@ def main(argv: list[str]) -> int:
         [bin_path, "--format=json", "check", str(control / "project.yaml")],
         capture_output=True,
         text=True,
+        check=False,
     )
     if run.returncode != 0:
         failures.append(f"FAIL: base: the control exited {run.returncode}, expected pass")
@@ -410,7 +411,8 @@ def main(argv: list[str]) -> int:
 
     job_control = CORPUS / "base-job"
     run = subprocess.run(
-        member_command(bin_path, job_control), capture_output=True, text=True
+        member_command(bin_path, job_control), capture_output=True, text=True,
+        check=False,
     )
     if run.returncode != 0:
         try:

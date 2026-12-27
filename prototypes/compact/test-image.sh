@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# manual-test: By design: it checks a prototype image, and needs a built Linux registry-compact.
 set -euo pipefail
 
 here="$(dirname "$(realpath "$0")")"

@@ -19,7 +19,8 @@ from bench import PRODUCTS, environment, launches, servers
 
 def expect_refusal(command, reason, **extra_env):
     result = subprocess.run(
-        command, env={**os.environ, **extra_env}, capture_output=True, timeout=40
+        command, env={**os.environ, **extra_env}, capture_output=True, timeout=40,
+        check=False,
     )
     if (
         result.returncode != 1

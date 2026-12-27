@@ -686,6 +686,7 @@ def consume(h, project, profile, label, expected):
         env=h.env,
         capture_output=True,
         timeout=30,
+        check=False,
     )
     assert completed.returncode == 0, "prepared Evidence request failed"
     h.run(

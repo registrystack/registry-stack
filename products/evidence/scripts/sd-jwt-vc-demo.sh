@@ -12,7 +12,7 @@
 # offline against a policy built from the accepted transaction.
 set -euo pipefail
 
-repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 state_root="$repository_root/products/evidence/.sd-jwt-vc-demo"
 # The demo runs from the repository root, so the printed commands use paths
 # relative to it and can be pasted into another terminal unchanged.

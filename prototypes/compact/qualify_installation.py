@@ -34,7 +34,7 @@ def replace(path, contents):
 
 
 def invoke(command, refuse=None):
-    run = subprocess.run(command, capture_output=True, timeout=40)
+    run = subprocess.run(command, capture_output=True, timeout=40, check=False)
     if refuse is not None:
         if run.returncode != 1 or refuse.encode() not in run.stderr or run.stdout:
             raise RuntimeError("Expected installation refusal: " + refuse)

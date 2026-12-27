@@ -45,7 +45,7 @@ def proxy(origin, mutation_path, observe_only):
     def observed(self):
         if not available:
             self.send_error(503)
-            return
+            return None
         length = int(self.headers.get("Content-Length", "0"))
         assert 0 <= length <= 131_072
         body = self.rfile.read(length)
@@ -119,12 +119,12 @@ def run(env_file, citizen=False):
         environment["COORDINATOR_MESSAGINGCTL_BIN"] = str(Path(target) / "debug/messagingctl")
         result = subprocess.run(["cargo", "test", "--locked", "-p", "registry-coordinator", "--features", "postgres-test",
             "--test", "breg_action_native", "--test", "breg_event_native", "--test", "document_job_native", "--test", "order_receiver_native",
-            "--", "--ignored", "--nocapture"], cwd=REPO, env=environment)
+            "--", "--ignored", "--nocapture"], cwd=REPO, env=environment, check=False)
         if result.returncode or not citizen:
             raise SystemExit(result.returncode)
         environment["BREG_REVIEW_NATIVE_BIN"] = str(Path(target) / "debug/breg-review")
         result = subprocess.run(["cargo", "test", "--locked", "-p", "registry-breg-mcp",
-            "--test", "native_citizen", "--", "--ignored", "--nocapture"], cwd=REPO, env=environment)
+            "--test", "native_citizen", "--", "--ignored", "--nocapture"], cwd=REPO, env=environment, check=False)
         raise SystemExit(result.returncode)
 
 

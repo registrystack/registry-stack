@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Verify delivery, authorization and fresh key loading with a stock issuer.
+# manual-test: Gap: the Messaging job runs test-dev.sh, and builds no journey-issuer fixture.
 set -euo pipefail
 dev_name=test-dev-shared-issuer
 # shellcheck source=products/messaging/scripts/dev-session.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/dev-session.sh"
+# shellcheck disable=SC2119 # This journey builds with the default Cargo profile and takes no arguments.
 dev_prepare
 fixture=${JOURNEY_ISSUER_BIN:-"${CARGO_TARGET_DIR:-$dev_repo_root/target}/debug/examples/journey-issuer"}
 if [[ ! -x "$fixture" ]]; then

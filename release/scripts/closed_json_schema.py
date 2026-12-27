@@ -55,7 +55,8 @@ def json_value_equal(actual: Any, expected: Any) -> bool:
             and isinstance(expected, list)
             and len(actual) == len(expected)
             and all(
-                json_value_equal(left, right) for left, right in zip(actual, expected)
+                json_value_equal(left, right)
+                for left, right in zip(actual, expected, strict=True)
             )
         )
     if isinstance(actual, dict) or isinstance(expected, dict):
@@ -171,7 +172,7 @@ def validate_against_schema(
         if rule.get("format") == "uri":
             try:
                 parsed = urllib.parse.urlsplit(value)
-                parsed.port
+                _ = parsed.port  # Reading the port checks it.
             except ValueError:
                 raise SchemaValidationError(f"{label} has an invalid URI") from None
             if not parsed.scheme or not parsed.netloc:

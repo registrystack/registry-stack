@@ -85,6 +85,7 @@ for key in sys.argv[1].split("."):
 print(value)' "$1"
 }
 
+# shellcheck disable=SC2034 # The sourcing script reads dev_api, dev_mailpit and dev_metrics.
 dev_start() {
   local ready config metrics
   if ! ready=$("$rstack_bin" --format json dev start "$dev_project" 2>"$dev_work/dev.err"); then

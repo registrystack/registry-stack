@@ -64,7 +64,7 @@ def setUpModule():
 
 
 def run(command, **kwargs):
-    return subprocess.run(command, capture_output=True, text=True, **kwargs)
+    return subprocess.run(command, capture_output=True, text=True, **kwargs, check=False)
 
 
 def helm_template(args, show_only=None, values=(FIXTURE,), release=RELEASE, namespace=NAMESPACE):
@@ -4529,7 +4529,7 @@ class OperatorCommandTest(OperatorValues):
         if command == "get":
             self.assertEqual(args[6:8], ["values", RELEASE])
             return json.dumps(self.release)
-        self.fail(f"Unexpected Helm command {command}")
+        raise AssertionError(f"Unexpected Helm command {command}")
 
     def report(self, kind):
         if kind == "plan":
@@ -4604,7 +4604,7 @@ class OperatorCommandTest(OperatorValues):
                 return json.dumps({"items": []})
             case ["get", "configmap", *_]:
                 return ""
-        self.fail(f"Unexpected kubectl call {args}")
+        raise AssertionError(f"Unexpected kubectl call {args}")
 
     def run_command(self, *command, refused=None):
         """Run stack_operator.main for one command and return its standard output.
