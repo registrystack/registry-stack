@@ -43,3 +43,4 @@ ureq = { workspace = true, features = ["rustls"] }
 [dev-dependencies]
 base64.workspace = true
 jsonschema.workspace = true
+registry-platform-testing.workspace = true

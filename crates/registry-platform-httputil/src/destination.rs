@@ -10234,16 +10234,12 @@ mod tests {
 
     #[tokio::test]
     async fn refused_connection_is_reported_not_sent() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind a port to release");
-        let address = listener.local_addr().expect("released port address");
-        drop(listener);
+        let closed = registry_platform_testing::RefusingPort::new();
 
-        let error = loopback_send_policy(address)
+        let error = loopback_send_policy(closed.address())
             .send(post_send_request(), Duration::from_secs(2))
             .await
-            .expect_err("nothing listens on the released port");
+            .expect_err("nothing listens on the held port");
         assert_eq!(error, DestinationSendError::TransportFailed);
         assert_eq!(
             error.delivery_certainty(),
