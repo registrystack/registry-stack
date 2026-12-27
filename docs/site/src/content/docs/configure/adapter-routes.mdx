@@ -17,8 +17,8 @@ Registry Adapter packs declare routes in platform YAML modelled on Apache Camel 
 
 ## Exchange, routes, and templates
 
-An exchange has an `exchangeId`, `InOut` pattern, one message (case-insensitive bounded headers
-and a size-bounded JSON body, as `http` and `graphql` marshal JSON directly), exchange properties,
+An exchange has an `exchangeId`, `InOut` pattern, one message (case-insensitive bounded headers,
+which a script reads by lower-case name, and a size-bounded JSON body, as `http` and `graphql` marshal JSON directly), exchange properties,
 and an exception slot. Only declared inputs enter from `rest` ([exchange contract](../adapter/#exchange-contract)).
 Outbound/inbound HTTP headers follow `requestHeaders`/response allowlists. Credentials and base
 URLs never enter the exchange. Engine properties (`CamelSplit*`, `CamelLoop*`) and headers
@@ -180,6 +180,67 @@ A [source projection](../../security/evidence/#review-source-projections-before-
     crates/registry-adapter-engine/src/processor/handoff.rs, handoff_compares_rendered_path_query_and_post_on_every_attempt;
     crates/registry-adapter-engine/src/evidence/tests/handoff.rs, handoff_rechecks_the_nested_post_and_preserves_acquisition_limits;
     products/evidence/examples/linked-lookups/README.md. */}
+
+## Answer no match for a 404
+
+Many APIs answer HTTP 404 when no record has the requested identifier. An Evidence source route
+treats that answer as a source failure until the pack says what it means. Declare it when the
+provider documents both the 404 and the member that says "no such record".
+
+Use this only on the request that looks up the person. A 404 on a later request stays a failure.
+
+Accept that one status on the send, and answer `no-match` only for the documented member:
+
+```yaml
+steps:
+  - to:
+      uri: "http:register"
+      parameters:
+        httpMethod: GET
+        path: "/people/{id}"
+        pathParameters:
+          id:
+            jsonpath: "$.recordId"
+        okStatusCodeRange: "200-299,404"
+  - setBody:
+      rhai:
+        file: scripts/lookup.rhai
+        entrypoint: person
+```
+
+```rust
+// The provider documents {"code": "person-not-found"} for an unknown identifier.
+fn person(exchange) {
+    let body = exchange.body;
+    if exchange.headers["camelhttpresponsecode"] == 404 {
+        if body.type_of() == "map" && body.contains("code") && body.code == "person-not-found" {
+            return #{lookup: "no-match"};
+        }
+        throw "undocumented-404";
+    }
+    #{lookup: "matched", facts: #{valid_until: body.validUntil}}
+}
+```
+
+Replace `code` and `person-not-found` with the member and value your provider documents. The check
+matters: a wrong path or a gateway can also answer 404, and that must not read as "no such person".
+When the provider sends an exact Problem document (`application/problem+json`), the
+`registry-lookup-v1` host protocol can check it instead of a script.
+
+- A script reads header names in lower case. `CamelHttpResponseCode` finds nothing.
+- Other failure statuses, such as 401 or 500, still stop the route. Do not set
+  `throwExceptionOnFailure: false` for this: it also passes those answers to the script as records.
+- A body that is present must be JSON, also on the 404.
+- When the route has a `validateSchema` step, test for the 404 in a `choice` after the send and put
+  that step under `otherwise`, because the 404 body does not fit the record's schema.
+- If the provider's 404 has no such member, leave it a failure.
+
+Evidence answers `evidence.unavailable` for a no-match, never a signed "no". Add a fixture case that
+records the documented 404 with `lookup: no_match`, and update the script digest in `pack.yaml`.
+
+{/* Evidence: crates/registry-evidence/tests/cli.rs, a_pack_can_answer_no_match_for_a_404;
+    crates/registry-adapter-engine/src/egress.rs, OkStatusCodeRanges, decode_script_json;
+    crates/registry-adapter-core/src/route.rs, ToParameters. */}
 
 ## Error handling
 

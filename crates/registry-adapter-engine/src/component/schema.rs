@@ -56,4 +56,9 @@ impl ProviderSchema {
     pub fn validate(&self, body: &Value) -> bool {
         self.checked.validate(body)
     }
+
+    /// Where one body breaks this schema, in the schema's own names.
+    pub(crate) fn fault_locations(&self, body: &Value) -> Vec<String> {
+        self.checked.fault_locations(body)
+    }
 }

@@ -6,7 +6,7 @@
 
 use registry_adapter_core::{ErrorClass, ScriptReference};
 
-use crate::route::{Flow, RouteFailure, Run};
+use crate::route::{EvidenceRouteDiagnostic, Flow, RouteFailure, Run};
 
 pub(crate) fn run(
     run: &mut Run<'_, '_>,
@@ -26,6 +26,12 @@ pub(crate) fn run(
         auth: None,
         code: Some("adapter.source.response-schema"),
         record: None,
-        evidence_diagnostic: None,
+        evidence_diagnostic: Some(Box::new(EvidenceRouteDiagnostic::Schema {
+            path: reference.path.clone(),
+            locations: run
+                .context
+                .scripts
+                .provider_schema_fault_locations(reference, &run.exchange.message.body),
+        })),
     })
 }

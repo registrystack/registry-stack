@@ -2089,6 +2089,7 @@ fn a_reference_case_whose_response_is_refused_records_a_failed_acquisition() {
         std::str::from_utf8(&output.stderr).expect("stderr is UTF-8"),
         concat!(
             "case positive: the source response broke its contract (source_protocol_error, source.unavailable) and the case declares no `error` or `publicProblem` expectation (expected class boolean-true, observed absent)\n",
+            "  the body does not satisfy the `validateSchema` schema `schemas/evidence-adult-provider.json` at `/total`\n",
             "evidence: the source response broke its contract (source_protocol_error, source.unavailable) and the case declares no `error` or `publicProblem` expectation\n",
         )
     );
@@ -2168,9 +2169,95 @@ fn a_reference_case_whose_source_answers_an_undeclared_404_names_the_endpoint_an
         acquire_details_when_the_source_answers(404),
         json!([concat!(
             "endpoint `events` answered 404 with an undeclared shape; ",
-            "declare the not-found answer in the pack, or correct the recorded response"
+            "correct the recorded response, or declare the not-found answer in the pack ",
+            "(https://docs.registrystack.org/configure/adapter-routes/#answer-no-match-for-a-404)"
         )])
     );
+}
+
+/// The documented way to read a 404 as "no such record", run with the script
+/// the page publishes: accept that one status, then answer `no-match` when the
+/// body carries the provider's not-found member. A 404 without that member and
+/// every other failure status still stop the acquisition.
+#[test]
+fn a_pack_can_answer_no_match_for_a_404() {
+    let page = include_str!("../../../docs/site/src/content/docs/configure/adapter-routes.mdx");
+    let published = page
+        .split_once("## Answer no match for a 404")
+        .and_then(|(_, section)| section.split_once("```rust\n"))
+        .and_then(|(_, code)| code.split_once("```"))
+        .map(|(script, _)| script)
+        .expect("the page publishes the not-found script");
+    assert!(published.contains("fn person(exchange)"), "{published}");
+    let documented = json!({"code": "person-not-found"});
+    for (status, body, passes) in [
+        (404, &documented, true),
+        (404, &json!({"title": "not found"}), false),
+        (404, &json!({"code": "route-not-found"}), false),
+        (404, &json!([]), false),
+        (500, &documented, false),
+    ] {
+        let project = ReferenceProject::stage();
+        let bundle = project.root.path().join("bundle");
+        let source = "registered-birth-date";
+        let root = source_pack_root(&bundle, source);
+        let script = fs::read_to_string(root.join("scripts/evidence.rhai"))
+            .expect("read the reviewed script")
+            + r#"
+fn is_missing(exchange) {
+    exchange.headers["camelhttpresponsecode"] == 404
+}
+
+"# + published;
+        repin_source_pack_artifact(&bundle, source, "scripts/evidence.rhai", script.as_bytes());
+
+        let pack_path = source_pack_root(&bundle, source).join("pack.yaml");
+        let mut pack: Value =
+            serde_norway::from_slice(&fs::read(&pack_path).expect("read staged source pack"))
+                .expect("parse staged source pack");
+        let steps = pack["sourceRoutes"]
+            .as_array_mut()
+            .expect("the pack carries source routes")
+            .iter_mut()
+            .find(|route| route["id"] == json!("evidence-birth-date"))
+            .expect("the pack carries the birth-date route")["steps"]
+            .as_array_mut()
+            .expect("the route carries steps");
+        let send = steps
+            .iter()
+            .position(|step| step.get("to").is_some())
+            .expect("the route sends one request");
+        steps[send]["to"]["parameters"]["okStatusCodeRange"] = json!("200-299,404");
+        let answered = steps.split_off(send + 1);
+        steps.push(json!({"choice": {
+            "when": [{
+                "rhai": {"file": "scripts/evidence.rhai", "entrypoint": "is_missing"},
+                "steps": [{"setBody": {
+                    "rhai": {"file": "scripts/evidence.rhai", "entrypoint": "person"}
+                }}]
+            }],
+            "otherwise": {"steps": answered}
+        }}));
+        repin_source_pack(&bundle, source, &pack);
+
+        project.mutate_yaml("bundle/fixtures/adult-status-cases.yaml", |fixture| {
+            let case = fixture_case_mut(fixture, "no-match");
+            case["acquisition"]["exchanges"][1]["response"] =
+                json!({"status": status, "body": body});
+        });
+        let output = project.sealed(|runtime| {
+            invoke(
+                runtime,
+                &["evaluate", "--fixture", "fixtures/adult-status-cases.yaml"],
+            )
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.success(),
+            passes,
+            "status {status} with {body}: {stderr}"
+        );
+    }
 }
 
 /// A 409 or 422 is the source answering, not a protocol fault: the trace names
@@ -2187,10 +2274,100 @@ fn a_reference_case_whose_source_answers_another_4xx_names_a_client_error() {
     }
 }
 
+/// A recorded request that differs from the one the pack sends names the
+/// header, never its value, so the author knows which side to correct.
+#[test]
+fn a_reference_case_whose_recorded_request_differs_names_the_header() {
+    let project = ReferenceProject::stage();
+    let details = acquire_details(&project, |exchange| {
+        exchange["request"]["headers"] = json!({"x-recorded-only": "PRIVATE-HEADER-CANARY"});
+    });
+    assert_eq!(
+        details,
+        json!([concat!(
+            "the recording does not fit: the outgoing header names or values differ ",
+            "from the next recorded send: `accept`, `x-recorded-only`"
+        )])
+    );
+}
+
+/// A pack script that throws is named by file and entrypoint. The thrown text
+/// can carry a response value, so it is never repeated.
+#[test]
+fn a_reference_case_whose_pack_script_fails_names_the_script() {
+    let project = ReferenceProject::stage();
+    let bundle = project.root.path().join("bundle");
+    let script = source_pack_root(&bundle, "registered-birth-date").join("scripts/evidence.rhai");
+    let source = fs::read_to_string(&script).expect("read the reviewed script");
+    repin_source_pack_artifact(
+        &bundle,
+        "registered-birth-date",
+        "scripts/evidence.rhai",
+        source
+            .replace(
+                "fn lookup_date(exchange) {",
+                "fn lookup_date(exchange) {\n    throw exchange.body.results[0].trackingId;",
+            )
+            .as_bytes(),
+    );
+    assert_eq!(
+        acquire_details(&project, |_| {}),
+        json!(["script `scripts/evidence.rhai` failed in `lookup_date` with error class `script`"])
+    );
+}
+
+/// A response or fact that breaks a reviewed schema is named by the schema and
+/// the member, never by its value.
+#[test]
+fn a_reference_case_that_breaks_a_pack_schema_names_the_member() {
+    let project = ReferenceProject::stage();
+    assert_eq!(
+        acquire_details(&project, |exchange| {
+            exchange["response"]["body"]["results"][0]["dateOfEvent"] =
+                json!("PRIVATE-DATE-CANARY");
+        }),
+        json!([concat!(
+            "the body does not satisfy the `validateSchema` schema ",
+            "`schemas/evidence-adult-provider.json` at `/results/0/dateOfEvent`"
+        )])
+    );
+
+    let project = ReferenceProject::stage();
+    let bundle = project.root.path().join("bundle");
+    let script = source_pack_root(&bundle, "registered-birth-date").join("scripts/evidence.rhai");
+    let source = fs::read_to_string(&script).expect("read the reviewed script");
+    repin_source_pack_artifact(
+        &bundle,
+        "registered-birth-date",
+        "scripts/evidence.rhai",
+        source
+            .replace(
+                "date_of_birth: record.dateOfEvent",
+                "invented: record.dateOfEvent",
+            )
+            .as_bytes(),
+    );
+    assert_eq!(
+        acquire_details(&project, |_| {}),
+        json!([concat!(
+            "the returned facts do not satisfy the route's `factsSchema` ",
+            "at the top level, `/date_of_birth`"
+        )])
+    );
+}
+
 /// Run the reference `positive` case with its source exchange answering
 /// `status`, and return the details of the failed acquire stage.
 fn acquire_details_when_the_source_answers(status: u16) -> Value {
-    let project = ReferenceProject::stage();
+    acquire_details(&ReferenceProject::stage(), |exchange| {
+        exchange["response"]["status"] = json!(status);
+    })
+}
+
+/// Run the reference `positive` case after `change` edits its source exchange,
+/// and return the details of the failed acquire stage. A run without
+/// `--explain` prints the same lines under the failing case.
+fn acquire_details(project: &ReferenceProject, change: impl FnOnce(&mut Value)) -> Value {
     project.mutate_yaml("bundle/fixtures/adult-status-cases.yaml", |fixture| {
         let case = fixture_case_mut(fixture, "positive");
         let exchange = case["acquisition"]["exchanges"]
@@ -2205,7 +2382,7 @@ fn acquire_details_when_the_source_answers(status: u16) -> Value {
                     && exchange.pointer("/request/tokenRequest").is_none()
             })
             .expect("the reference case carries its source exchange");
-        exchange["response"]["status"] = json!(status);
+        change(exchange);
     });
     let output = project.sealed(|runtime| {
         invoke(
@@ -2221,7 +2398,9 @@ fn acquire_details_when_the_source_answers(status: u16) -> Value {
         )
     });
 
-    assert!(!output.status.success(), "the {status} was accepted");
+    assert!(!output.status.success(), "the changed case was accepted");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("CANARY"), "a value was printed: {stderr}");
     let stdout = std::str::from_utf8(&output.stdout).expect("stdout is UTF-8");
     let report: Value = serde_json::from_str(stdout).unwrap_or_else(|error| {
         panic!(
@@ -2244,6 +2423,16 @@ fn acquire_details_when_the_source_answers(status: u16) -> Value {
         json!(["source registered-birth-date, pack opencrvs-events, route evidence-birth-date"]),
         "ids are written as authored, not as Rust values"
     );
+    for detail in refused["stages"][1]["details"]
+        .as_array()
+        .expect("the refused stage carries details")
+    {
+        let detail = detail.as_str().expect("a detail is text");
+        assert!(
+            stderr.contains(detail),
+            "stderr misses {detail:?}: {stderr}"
+        );
+    }
     refused["stages"][1]["details"].clone()
 }
 
@@ -8481,7 +8670,7 @@ fn repin_source_pack_artifact(bundle: &Path, source_id: &str, artifact: &str, co
 
     let pack_path = old_root.join("pack.yaml");
     let mut pack: Value =
-        serde_json::from_slice(&fs::read(&pack_path).expect("read staged source pack document"))
+        serde_norway::from_slice(&fs::read(&pack_path).expect("read staged source pack document"))
             .expect("parse staged source pack document");
     let artifact_digest = registry_platform_config::sha256_uri(contents);
     assert_eq!(
@@ -8512,11 +8701,16 @@ fn repin_source_pack(bundle: &Path, source_id: &str, pack: &Value) {
     let mut document: Value =
         serde_norway::from_slice(&fs::read(&configuration).expect("read staged Evidence bundle"))
             .expect("parse staged Evidence bundle");
-    let binding = document["sources"][source_id]["pack"]
+    // Sources that share the moved closure follow it.
+    for source in document["sources"]
         .as_object_mut()
-        .unwrap_or_else(|| panic!("the staged source {source_id:?} carries a pack binding"));
-    binding.insert("digest".to_owned(), json!(pack_digest));
-    binding.insert("artifactPrefix".to_owned(), json!(new_prefix));
+        .expect("the staged bundle carries sources")
+        .values_mut()
+        .filter(|source| source["pack"]["artifactPrefix"] == json!(old_prefix))
+    {
+        source["pack"]["digest"] = json!(pack_digest);
+        source["pack"]["artifactPrefix"] = json!(new_prefix);
+    }
     fs::write(
         &configuration,
         serde_norway::to_string(&document).expect("serialize staged Evidence bundle"),

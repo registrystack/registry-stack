@@ -1276,6 +1276,14 @@ pub enum EvidenceRouteDiagnostic {
         endpoint: String,
         cause: crate::component::sqlite_extract::SqliteExtractError,
     },
+    /// The reviewed script call that failed, never what the script threw.
+    Script { file: String, entrypoint: String },
+    /// The pinned schema a `validateSchema` step refused a message under, and
+    /// where, in the schema's own names.
+    Schema {
+        path: String,
+        locations: Vec<String>,
+    },
 }
 
 /// Closed HTTP response facts retained only for the embedding Evidence host.
@@ -1306,6 +1314,23 @@ impl EvidenceRouteDiagnostic {
             Self::Http { endpoint, cause } => Some((endpoint, *cause)),
             #[cfg(feature = "sqlite-extract")]
             Self::Sqlite { .. } => None,
+            Self::Script { .. } | Self::Schema { .. } => None,
+        }
+    }
+
+    /// The pack file and entrypoint of the script call that failed.
+    pub fn script_parts(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Script { file, entrypoint } => Some((file, entrypoint)),
+            _ => None,
+        }
+    }
+
+    /// The pinned response schema that refused a message, and where.
+    pub fn schema_parts(&self) -> Option<(&str, &[String])> {
+        match self {
+            Self::Schema { path, locations } => Some((path, locations)),
+            _ => None,
         }
     }
 
@@ -1325,7 +1350,7 @@ impl EvidenceRouteDiagnostic {
         &self,
     ) -> Option<(&str, crate::component::sqlite_extract::SqliteExtractError)> {
         match self {
-            Self::Http { .. } => None,
+            Self::Http { .. } | Self::Script { .. } | Self::Schema { .. } => None,
             Self::Sqlite { endpoint, cause } => Some((endpoint, *cause)),
         }
     }
@@ -1341,6 +1366,12 @@ impl fmt::Debug for EvidenceRouteDiagnostic {
             #[cfg(feature = "sqlite-extract")]
             Self::Sqlite { .. } => {
                 formatter.write_str("EvidenceRouteDiagnostic::Sqlite(<governed>)")
+            }
+            Self::Script { .. } => {
+                formatter.write_str("EvidenceRouteDiagnostic::Script(<governed>)")
+            }
+            Self::Schema { .. } => {
+                formatter.write_str("EvidenceRouteDiagnostic::Schema(<governed>)")
             }
         }
     }
@@ -2796,7 +2827,15 @@ impl Run<'_, '_> {
                         &self.exchange.as_script_value(),
                         self.deadline.into_std(),
                     )
-                    .map_err(script_failure)
+                    .map_err(|failure| {
+                        let mut failure = script_failure(failure);
+                        failure.evidence_diagnostic =
+                            Some(Box::new(EvidenceRouteDiagnostic::Script {
+                                file: script.file.clone(),
+                                entrypoint: script.entrypoint.clone(),
+                            }));
+                        failure
+                    })
             }
             Expression::JsonPath(selector) => {
                 let compiled = compile_selector(selector)

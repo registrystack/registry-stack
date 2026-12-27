@@ -402,7 +402,7 @@ fn check_coverage(
                     "evidence.fixture.unresolved-not-declared",
                     &pointer,
                     "a case replays declaredUnresolved, but the requirement's initial source declares no unresolved outcome",
-                    "Remove `declaredUnresolved`, or declare the unresolved outcome on the source.",
+                    "Remove `declaredUnresolved`, and record the answer the pack route reads as `no-match` or `unresolved` under `acquisition`.",
                 ));
             }
             Some(_) => {
