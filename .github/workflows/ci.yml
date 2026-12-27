@@ -348,6 +348,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/bin"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors \
             --output "${RUNNER_TEMP}/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_LINUX_X64_SHA256}  ${RUNNER_TEMP}/actionlint.tar.gz" | \
@@ -406,8 +407,7 @@ jobs:
       - name: Lint the source proof scripts
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y shellcheck shfmt
+          bash .github/scripts/install-apt-packages.sh shellcheck shfmt
           scripts=(
             deploy/examples/business-registration/tests/run-reviewed-source.sh
             deploy/helm/registry-stack/tests/cluster/run-one-host.sh
@@ -468,6 +468,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/bin"
           curl --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors \
             --output "${RUNNER_TEMP}/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_LINUX_X64_SHA256}  ${RUNNER_TEMP}/gitleaks.tar.gz" | sha256sum -c -
@@ -2047,7 +2048,7 @@ jobs:
       - name: Install the fixed-target TLS tunnel
         run: |
           set -euo pipefail
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends stunnel4
+          bash .github/scripts/install-apt-packages.sh stunnel4
           stunnel4 -version
 
       - name: Build the matching native Adapter and rstack binaries
@@ -2140,7 +2141,7 @@ jobs:
           node-version: 24.11.0
 
       - name: Install the fixture YAML tool
-        run: sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends yq
+        run: bash .github/scripts/install-apt-packages.sh yq
 
       - name: Run native payment acceptance with an owned TLS fixture
         env:
@@ -2268,13 +2269,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
-          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
-            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
-            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends postgresql-client-17
+          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-client-17
       - name: Hold Coordinator back after a restored backup
         if: matrix.part == 'recovery'
         shell: bash
@@ -2344,13 +2339,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
-          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
-            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
-            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends lua5.4
+          bash .github/scripts/install-apt-packages.sh lua5.4
           lua5.4 -v
 
       # One test loads a signed-in page twice in Chromium through Envoy, with
@@ -3992,13 +3981,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
-          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
-            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
-            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends postgresql-18 postgresql-18-postgis-3
+          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-18 postgresql-18-postgis-3
           /usr/lib/postgresql/18/bin/postgres --version
 
       - name: Verify the combined licensing development run with native PostgreSQL
@@ -4553,13 +4536,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
-          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
-            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
-            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo apt-get update
-          sudo apt-get install --yes zsh
+          bash .github/scripts/install-apt-packages.sh zsh
 
       - name: Assert docs shell dependencies
         shell: bash
@@ -4583,6 +4560,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/bin"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors \
             --output "${RUNNER_TEMP}/vale.tar.gz" \
             "https://github.com/vale-cli/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
           echo "${VALE_LINUX_X64_SHA256}  ${RUNNER_TEMP}/vale.tar.gz" | \

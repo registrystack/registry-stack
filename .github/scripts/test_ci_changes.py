@@ -2671,7 +2671,7 @@ class CiChangesTest(unittest.TestCase):
 
         # The tests' lua() helper looks for lua5.4 first, and Ubuntu's lua5.4
         # package installs exactly that name.
-        lua = index_of(lambda step: "apt-get install" in step.get("run", ""))
+        lua = index_of(lambda step: "install-apt-packages.sh" in step.get("run", ""))
         self.assertIn("lua5.4", steps[lua]["run"].split())
         self.assertIn("lua5.4 -v", steps[lua]["run"])
         helper = Path("crates/registry-session/src/gateway.rs").read_text()
@@ -7993,6 +7993,93 @@ class ChromiumInstallTest(unittest.TestCase):
                     'APT::Update::Error-Mode "any";',
                     'APT::Get::List-Cleanup "false";',
                 ])
+
+
+class AptInstallTest(unittest.TestCase):
+    """Hold every package installation to the archives it needs."""
+
+    SCRIPT = Path(".github/scripts/install-apt-packages.sh")
+
+    def run_script(
+        self, *arguments: str, sources: bool = True
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        # Run unprivileged against a disposable APT tree and show the sources
+        # that apt-get would read.
+        stub = r"""
+        sudo() { "$@"; }
+        env() { shift; "$@"; }
+        apt-get() {
+          printf '%s\n' "$*" >>calls
+          local option
+          for option in "$@"; do
+            if [[ $option == Dir::Etc::sourceparts=* ]]; then
+              (cd "${option#*=}" && printf 'source %s\n' *) >>calls
+            fi
+          done
+        }
+        """
+        with tempfile.TemporaryDirectory() as work:
+            parts = Path(work, "apt/sources.list.d")
+            parts.mkdir(parents=True)
+            (parts / "microsoft-prod.list").write_text("deb https://packages.example.invalid x y\n")
+            if sources:
+                (parts / "ubuntu.sources").write_text("Types: deb\n")
+            Path(work, "key.asc").write_text("key\n")
+            script = self.SCRIPT.read_text().replace("/etc/apt/", "apt/").replace(
+                "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc", "key.asc"
+            )
+            completed = subprocess.run(
+                ["bash", "-c", stub + script, "install-apt-packages.sh", *arguments],
+                cwd=work, capture_output=True, text=True,
+            )
+            calls = Path(work, "calls")
+            return completed, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_only_the_needed_archives_are_read(self) -> None:
+        for arguments, expected in (
+            (("zsh",), ["ubuntu.sources"]),
+            (("--postgresql", "postgresql-18"), ["pgdg.sources", "ubuntu.sources"]),
+        ):
+            with self.subTest(arguments=arguments):
+                completed, calls = self.run_script(*arguments)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                read = [f"source {name}" for name in expected]
+                update, install = calls[0], calls[1 + len(read)]
+                self.assertEqual(calls, [update, *read, install, *read])
+                self.assertTrue(update.endswith(" update"), update)
+                self.assertIn("-o APT::Update::Error-Mode=any", update)
+                self.assertTrue(
+                    install.endswith(f" install --yes --no-install-recommends {arguments[-1]}"),
+                    install,
+                )
+
+    def test_missing_sources_or_packages_install_nothing(self) -> None:
+        for arguments, sources, status in ((("zsh",), False, 1), ((), True, 2), (("--postgresql",), True, 2)):
+            with self.subTest(arguments=arguments, sources=sources):
+                completed, calls = self.run_script(*arguments, sources=sources)
+                self.assertEqual(completed.returncode, status, completed.stderr)
+                self.assertEqual(calls, [])
+
+    def test_no_workflow_reads_every_archive_of_the_runner(self) -> None:
+        for path in (
+            *sorted(Path(".github/workflows").glob("*.yml")),
+            Path(".github/scripts/prepare-preview-sandbox.sh"),
+        ):
+            with self.subTest(path=path):
+                text = path.read_text()
+                self.assertNotIn("apt-get", text)
+                self.assertNotIn("apt.postgresql.org.sh", text)
+
+    def test_pinned_downloads_survive_a_lost_connection(self) -> None:
+        # Each download is checked against a pinned digest, so repeating it
+        # cannot change what is installed.
+        for path in sorted(Path(".github/workflows").glob("*.yml")):
+            for line, command in enumerate(
+                re.sub(r"\\\n\s*", " ", path.read_text()).splitlines(), 1
+            ):
+                if re.match(r"\s*curl .*releases/download/", command):
+                    with self.subTest(path=path, line=line):
+                        self.assertIn("--retry 5 --retry-all-errors", command)
 
 
 class DocsInstallTest(unittest.TestCase):

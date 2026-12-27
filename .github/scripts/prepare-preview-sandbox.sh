@@ -19,8 +19,7 @@ if [[ -r "$userns_policy" ]] && [[ $(<"$userns_policy") == 1 ]]; then
 fi
 
 if ((${#packages[@]})); then
-  sudo apt-get update
-  sudo apt-get install -y --no-install-recommends "${packages[@]}"
+  bash "$(dirname "${BASH_SOURCE[0]}")/install-apt-packages.sh" "${packages[@]}"
 fi
 if [[ -n "$profile" ]]; then
   sudo apparmor_parser --replace "$profile"

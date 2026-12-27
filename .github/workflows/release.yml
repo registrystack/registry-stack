@@ -672,7 +672,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             -o "${RUNNER_TEMP}/crane.tar.gz"
           echo "${CRANE_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/crane.tar.gz" \
@@ -835,7 +835,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             -o "${RUNNER_TEMP}/crane.tar.gz"
           echo "${CRANE_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/crane.tar.gz" \
@@ -849,7 +849,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
             -o "${RUNNER_TEMP}/cosign"
           echo "${COSIGN_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/cosign" \
@@ -1180,7 +1180,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             -o "${RUNNER_TEMP}/crane.tar.gz"
           echo "${CRANE_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/crane.tar.gz" \
@@ -1194,7 +1194,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
             -o "${RUNNER_TEMP}/cosign"
           echo "${COSIGN_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/cosign" \
@@ -1383,14 +1383,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${HOME}/.local/bin"
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             -o "${RUNNER_TEMP}/crane.tar.gz"
           echo "${CRANE_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/crane.tar.gz" \
             | sha256sum --check --strict
           tar -xzf "${RUNNER_TEMP}/crane.tar.gz" \
             -C "${HOME}/.local/bin" crane
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
             -o "${RUNNER_TEMP}/cosign"
           echo "${COSIGN_LINUX_AMD64_SHA256}  ${RUNNER_TEMP}/cosign" \
