@@ -1147,6 +1147,42 @@ mod tests {
         }
     }
 
+    /// A mounted route without a template is counted as `unmatched`, among
+    /// the requests for paths that do not exist.
+    #[test]
+    fn every_mounted_route_has_a_template() {
+        let server = include_str!("server.rs");
+        let (_, templates) = server.split_once("ROUTE_TEMPLATES").expect("the templates");
+        let (templates, _) = templates.split_once("];").expect("the templates end");
+        let named = |source: &str| {
+            source
+                .split(|character: char| !(character.is_ascii_uppercase() || character == '_'))
+                .find(|word| word.len() > 1)
+                .map(str::to_owned)
+        };
+        let templates: Vec<_> = templates.lines().filter_map(named).collect();
+        let mut mounted = 0;
+        for source in [server, include_str!("status_operator_routes.rs")] {
+            let source = source
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .expect("code");
+            for (_, route) in source
+                .match_indices(".route(")
+                .map(|(at, call)| (at, &source[at + call.len()..]))
+            {
+                let route = route
+                    .split(',')
+                    .next()
+                    .and_then(named)
+                    .expect("a route constant");
+                assert!(templates.contains(&route), "{route} has no template");
+                mounted += 1;
+            }
+        }
+        assert_eq!(mounted, crate::server::ROUTE_TEMPLATES.len());
+    }
+
     #[test]
     fn rate_limiter_tracked_keys_gauge_is_a_single_unlabeled_series() {
         let metrics = Metrics::default();
