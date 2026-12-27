@@ -743,10 +743,11 @@ impl Flow {
                                 t < accepted.created_at || accepted.due_at.is_some_and(|d| t >= d)
                             })
                         }) || output["status"] == "expired"
-                            || output.get("completedAt").is_some_and(|t| {
-                                serde_json::from_value::<DateTime<Utc>>(t.clone()).ok()
-                                    != completed_at
-                            }))
+                            || super::conflicting_projection(
+                                &output,
+                                completed_at,
+                                self.owner.completion_field(&a.request),
+                            ))
                 {
                     return hold(tx, ticket, key, "evidence-mismatch").await;
                 }
