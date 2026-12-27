@@ -1385,3 +1385,45 @@ fn typed_selector_fields_round_trip_and_compile_without_presentation() {
         }
     }
 }
+
+/// The runtime refuses a representation outside the binding ceiling, so the
+/// project check names it without needing a target.
+#[test]
+fn a_representation_the_subject_binding_does_not_offer_is_refused_in_the_project() {
+    for (binding, representations, accepted) in [
+        (
+            "holder-bound",
+            json!(["sd-jwt-vc", "sd-jwt-vc-batch"]),
+            true,
+        ),
+        ("holder-bound", json!(["sd-jwt-vc", "signed-jws"]), false),
+        ("holder-bound", json!(["unsigned-json"]), false),
+        (
+            "audience-scoped",
+            json!(["signed-jws", "unsigned-json", "sd-jwt-vc"]),
+            true,
+        ),
+        (
+            "audience-scoped",
+            json!(["signed-jws", "sd-jwt-vc-batch"]),
+            false,
+        ),
+    ] {
+        let mut document = serde_json::to_value(project()).unwrap();
+        let definition = &mut document["assertionDefinitions"]["active-status"];
+        definition["subjectBinding"] = json!(binding);
+        definition["representations"] = representations.clone();
+        let project: project::EvidenceProject = serde_json::from_value(document).unwrap();
+        let findings = project::validate_project(&project)
+            .into_iter()
+            .filter(|finding| finding.code == "representation-binding")
+            .map(|finding| finding.field.to_json_pointer())
+            .collect::<Vec<_>>();
+        let expected: &[&str] = if accepted {
+            &[]
+        } else {
+            &["/assertionDefinitions/active-status/representations"]
+        };
+        assert_eq!(findings, expected, "{binding} {representations}");
+    }
+}
