@@ -303,7 +303,7 @@ impl Runtime {
         let p = self.plan.package();
         let mut report = json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
             "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
-            "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+            "interpreterVersion":self.plan.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
             "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
         let plan = self.plan.checked();
         if plan.capability_version.is_some() {
@@ -366,7 +366,9 @@ impl Runtime {
     }
 
     pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
-        let mut inventory = db.inspect().await?;
+        let inventory = db
+            .inspect_for(Some(self.plan.clone()), &self.activation_priors)
+            .await?;
         let mut value = self.capabilities()?;
         if !self.activation_priors.is_empty() {
             let mut revisions = self
@@ -377,22 +379,16 @@ impl Runtime {
             revisions.sort_unstable();
             value["priorBindingRevisions"] = json!(revisions);
         }
-        if !inventory.open.is_empty() {
-            let client = db.client().await?;
-            let mut blocked =
-                db::incompatible_priors(&**client, self.plan.package(), &self.activation_priors)
-                    .await?;
-            // Only report runs in this inventory. Activation checks new admissions under lock.
-            blocked.retain(|run| inventory.open.binary_search(run).is_ok());
-            if !blocked.is_empty() {
-                value["openRunConflict"] = json!("prior-installation-mismatch");
-                value["openRunRecovery"] = json!(
-                    "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
-                );
-                inventory.incompatible.extend(blocked);
-                inventory.incompatible.sort_unstable();
-                inventory.incompatible.dedup();
-            }
+        if !inventory.incompatible.is_empty() {
+            value["openRunConflict"] = json!("prior-installation-mismatch");
+            value["openRunRecovery"] = json!(
+                "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
+            );
+        }
+        if !inventory.blocked.is_empty() {
+            value["blockedRunRecovery"] = json!(
+                "Apply fences the listed runs and keeps their original deployments and effects. Restore the exact supported worker, prior bindings, grants and protected data before authorized reconciliation. Only an unstarted run with canCancel may be cancelled directly."
+            );
         }
         value["inventory"] = json!(inventory);
         let retention = &self.loaded.config.retention;
@@ -432,13 +428,16 @@ impl Runtime {
             .map_err(Error::audit_unavailable)?;
         let p = self.plan.package();
         let id = db
-            .activate_with_priors(
+            .activate_reviewed(
                 p,
                 &p.binding_revision()?,
                 c.database_id.as_str(),
                 inventory.active,
                 &actor,
-                &self.activation_priors,
+                db::upgrade::Approval {
+                    priors: &self.activation_priors,
+                    blocked: &inventory.blocked,
+                },
             )
             .await?;
         Ok(json!({"activation":id,"version":p.version}))

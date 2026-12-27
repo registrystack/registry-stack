@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    db::{audit, intent, NEEDS_DEPLOYMENT},
+    db::{audit, intent},
     model::{digest, identity},
     *,
 };
@@ -39,31 +39,15 @@ impl Flow {
         journal: AuditWriter,
         hasher: AuditKeyHasher,
     ) -> Result<Self> {
+        if !engine::supported(ENGINE_VERSION, current.interpreter_version()) {
+            return Err(Error::Incompatible);
+        }
         let active = db.verify(current.package(), database_id).await?;
         let scopes = ownership::read(&db, active, current.package()).await?;
-        let mut plans = HashMap::from([(active, current.clone())]);
-        let client = db.client().await?;
-        let open = client
-            .query(
-                &format!("SELECT DISTINCT p.activation_id,p.package,p.bindings,p.version,p.binding_revision,
-            p.institution,p.project,a.package_digest,r.engine_version,r.interpreter_version
-            FROM flow_runs r JOIN flow_packages p USING (activation_id)
-            JOIN flow_activations a USING (activation_id) WHERE {NEEDS_DEPLOYMENT}"),
-                &[],
-            )
-            .await?;
-        for row in open {
-            if row.get::<_, String>("engine_version") != ENGINE_VERSION
-                || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
-            {
-                return Err(Error::Incompatible);
-            }
-            let plan = std::iter::once(&current)
-                .chain(&prior)
-                .find(|plan| db::matches_activation(plan.package(), &row))
-                .ok_or(Error::Incompatible)?;
-            plans.insert(row.get("activation_id"), plan.clone());
-        }
+        let mut client = db.client().await?;
+        let tx = client.transaction().await?;
+        let plans = db::upgrade::startup(&tx, active, current, &prior).await?;
+        tx.commit().await?;
         Ok(Self {
             db,
             plans: Arc::new(plans),
@@ -78,6 +62,10 @@ impl Flow {
     pub fn package(&self) -> &Package {
         self.plans[&self.active].package()
     }
+    pub(crate) fn interpreter_version(&self) -> &'static str {
+        self.plans[&self.active].interpreter_version()
+    }
+
     pub(crate) fn pseudonym(&self, class: &str, value: &str) -> Result<String> {
         let active = self.plans[&self.active].package();
         self.hasher
@@ -258,7 +246,7 @@ impl Flow {
             .db
             .client()
             .await?
-            .query_opt(&format!("{SELECT} WHERE r.run_id=$1"), &[&run])
+            .query_opt(&format!("{} WHERE r.run_id=$1", select()), &[&run])
             .await?
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
@@ -273,7 +261,10 @@ impl Flow {
             .client()
             .await?
             .query(
-                &format!("{SELECT} WHERE r.reference_key=$1 ORDER BY r.admitted_at"),
+                &format!(
+                    "{} WHERE r.reference_key=$1 ORDER BY r.admitted_at",
+                    select()
+                ),
                 &[&self.reference_key(reference)?],
             )
             .await?;
@@ -349,7 +340,7 @@ impl Flow {
         loop {
             let mut client = self.db.client().await?;
             let tx = client.transaction().await?;
-            let select = format!("{SELECT} WHERE r.run_id=$1 FOR UPDATE OF r");
+            let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select());
             let row = tx
                 .query_opt(&select, &[&run])
                 .await?
@@ -397,13 +388,19 @@ impl Flow {
                 if before.revision != command.expected_revision {
                     return Err(Error::Conflict);
                 }
+                let held = row.get::<_, bool>("upgrade_hold");
+                if held {
+                    db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
+                        .await?;
+                }
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
-                let start = row.get::<_, bool>("interrupted");
+                let start = !held && row.get::<_, bool>("interrupted");
                 if start {
                     generation += 1;
                 }
                 match command.action {
+                    Action::Cancel if held => {}
                     Action::Reconcile => {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
@@ -481,12 +478,14 @@ impl Flow {
                         }
                     }
                 }
-                let part = if start {
-                    format!("start:{generation}")
-                } else {
-                    format!("wake:{generation}:{}", Uuid::new_v4())
-                };
-                intent(&tx, run, &part).await?;
+                if !held || start {
+                    let part = if start {
+                        format!("start:{generation}")
+                    } else {
+                        format!("wake:{generation}:{}", Uuid::new_v4())
+                    };
+                    intent(&tx, run, &part).await?;
+                }
             }
             let result = status(&tx.query_one(&select, &[&run]).await?);
             tx.execute(
@@ -525,12 +524,15 @@ fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
     }
 }
 
-const SELECT:&str="SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+fn select() -> String {
+    format!("SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,
+    ({}) AS upgrade_hold,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
     (SELECT kind FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed') LIMIT 1) AS pending
-    FROM flow_runs r JOIN flow_packages p USING (activation_id)";
+    FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
+}
 
 fn visible_status(row: &Row, caller: &Principal) -> Status {
     let mut result = status(row);
@@ -564,6 +566,7 @@ fn disclose(mut result: Status, caller: &Principal) -> Status {
 fn status(row: &Row) -> Status {
     let state: String = row.get("state");
     let next_action = match state.as_str() {
+        "blocked" if row.get::<_, bool>("upgrade_hold") => Some("operator-restore".to_owned()),
         "blocked" => Some("operator-reconcile".to_owned()),
         "waiting" => Some("await-owner".to_owned()),
         _ => None,

@@ -15,7 +15,7 @@ mod retention;
 mod service;
 mod worker;
 
-pub use db::{Database, Inventory, Migration};
+pub use db::{upgrade::BlockedRun, Database, Inventory, Migration};
 pub use engine::{Engine, Sweep};
 pub use http::{verify_event, Api, HookField, HookSource, HookSubject, Machine};
 pub use model::*;

@@ -129,11 +129,15 @@ async fn independent_pending_and_frozen_proofs() {
             invocation,
         };
         assert!(matches!(
-            flow.tick(ticket(1), false, 5000).await.unwrap(),
+            flow.tick(ticket(1), false, 5000, INTERPRETER_VERSION)
+                .await
+                .unwrap(),
             Turn::Continue
         ));
         assert!(matches!(
-            flow.tick(ticket(2), false, 5000).await.unwrap(),
+            flow.tick(ticket(2), false, 5000, INTERPRETER_VERSION)
+                .await
+                .unwrap(),
             Turn::Continue
         ));
         let db = db.protected_session().await.unwrap();
@@ -151,7 +155,9 @@ async fn independent_pending_and_frozen_proofs() {
         db.execute("INSERT INTO flow_effects(run_id,step,operation_key,request_digest,request,kind,phase,recovery_until,evidence,output)
            SELECT run_id,'sibling',$2,$3,$4,kind,$5,recovery_until,CASE WHEN $5='confirmed' THEN evidence END,CASE WHEN $5='confirmed' THEN output END
            FROM flow_effects WHERE run_id=$1 AND step='read'", &[&run,&req["operationKey"].as_str().unwrap(),&hash,&req,&phase]).await.unwrap();
-        flow.tick(ticket(3), false, 5000).await.unwrap();
+        flow.tick(ticket(3), false, 5000, INTERPRETER_VERSION)
+            .await
+            .unwrap();
         reasons.push(flow.status(&user, run).await.unwrap().reason);
     }
     // These remain refusals for the legacy interpreter. The v2 handback
@@ -256,10 +262,16 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         generation: 1,
         invocation,
     };
-    let wait = flow.tick(ticket(1), false, 5000).await.unwrap();
+    let wait = flow
+        .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
+        .await
+        .unwrap();
     assert!(matches!(wait, Turn::Wait(1_209_590_000..=1_209_600_000)));
     assert_eq!(
-        json!(flow.tick(ticket(1), false, 5000).await.unwrap()),
+        json!(flow
+            .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
+            .await
+            .unwrap()),
         json!(wait)
     );
     let client = db.protected_session().await.unwrap();
@@ -269,7 +281,9 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     let load = |r: &tokio_postgres::Row| r.get::<_, Value>(0);
     assert_eq!(load(&first)["completed"].as_object().unwrap().len(), 6);
     assert!(matches!(
-        flow.tick(ticket(2), false, 5000).await.unwrap(),
+        flow.tick(ticket(2), false, 5000, INTERPRETER_VERSION_V2)
+            .await
+            .unwrap(),
         Turn::Wait(_)
     ));
     let second = client.query_one(query, &[&run]).await.unwrap();
@@ -283,11 +297,15 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         .await
         .unwrap();
     assert!(matches!(
-        flow.tick(ticket(3), false, 5000).await.unwrap(),
+        flow.tick(ticket(3), false, 5000, INTERPRETER_VERSION_V2)
+            .await
+            .unwrap(),
         Turn::Finalize
     ));
     assert!(matches!(
-        flow.tick(ticket(4), true, 5000).await.unwrap(),
+        flow.tick(ticket(4), true, 5000, INTERPRETER_VERSION_V2)
+            .await
+            .unwrap(),
         Turn::Done(_)
     ));
     let state: String = client

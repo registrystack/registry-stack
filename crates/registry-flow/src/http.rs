@@ -504,7 +504,7 @@ async fn capabilities(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result
     Ok(Json(
         json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
         "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
-        "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+        "interpreterVersion":api.flow.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
         "eventTriggers":api.hooks.keys().collect::<Vec<_>>() }),
     ))
 }

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{db::audit, Error, Flow, Result, INTERPRETER_VERSION};
+use crate::{
+    db::audit, Error, Flow, Result, ENGINE_VERSION, INTERPRETER_VERSION, INTERPRETER_VERSION_V2,
+};
 use duroxide::{
-    runtime::{registry::ActivityRegistry, Runtime, RuntimeOptions},
+    runtime::{
+        registry::{ActivityRegistry, VersionPolicy},
+        Runtime, RuntimeOptions,
+    },
     Client, OrchestrationContext, OrchestrationRegistry, OrchestrationStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +20,37 @@ const PROCESS: &str = "RegistryFlow";
 const ACTIVITY: &str = "flow-advance-v1";
 const FINALIZE: &str = "flow-finalize-v1";
 const WAKE: &str = "flow-wake-v1";
+
+// Keep registration, activation and the worker on the same exact pairs.
+// The definition interpreter evolves separately from Duroxide replay.
+const SUPPORTED: &[(&str, &str)] = &[
+    (ENGINE_VERSION, INTERPRETER_VERSION),
+    (ENGINE_VERSION, INTERPRETER_VERSION_V2),
+];
+
+pub(crate) fn supported(engine: &str, interpreter: &str) -> bool {
+    SUPPORTED.contains(&(engine, interpreter))
+}
+
+pub(crate) fn recorded(row: &tokio_postgres::Row) -> Option<&str> {
+    let interpreter = row.get("interpreter_version");
+    supported(row.get("engine_version"), interpreter).then_some(interpreter)
+}
+
+fn registry() -> OrchestrationRegistry {
+    let mut builder = OrchestrationRegistry::builder();
+    for &(_, version) in SUPPORTED {
+        builder = builder.register_versioned_typed(PROCESS, version, orchestrate);
+    }
+    let registry = builder.build();
+    // Duroxide defaults to Latest for an unversioned start. Flow has never
+    // issued one. Resolve such a message to no registration, never to v2.
+    registry.set_version_policy(
+        PROCESS,
+        VersionPolicy::Exact("0.0.0".parse().expect("static semver")),
+    );
+    registry
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Ticket {
@@ -143,19 +179,21 @@ impl Engine {
         let mut builder = ActivityRegistry::builder();
         for (name, finalizing) in [(ACTIVITY, false), (FINALIZE, true)] {
             let handler = flow.clone();
-            builder = builder.register_typed(name, move |_, ticket: Ticket| {
+            builder = builder.register_typed(name, move |ctx, ticket: Ticket| {
                 let handler = handler.clone();
                 async move {
+                    if ctx.instance_id() != ticket.instance() || ctx.orchestration_name() != PROCESS
+                    {
+                        return Err(Error::Incompatible.to_string());
+                    }
                     handler
-                        .tick(ticket, finalizing, margin_ms)
+                        .tick(ticket, finalizing, margin_ms, ctx.orchestration_version())
                         .await
                         .map_err(|e| e.to_string())
                 }
             });
         }
-        let registry = OrchestrationRegistry::builder()
-            .register_versioned_typed(PROCESS, INTERPRETER_VERSION, orchestrate)
-            .build();
+        let registry = registry();
         let runtime = Runtime::prepare(
             provider.clone(),
             builder.build(),
@@ -188,9 +226,29 @@ impl Engine {
     /// The outbox holds only a start or a nudge. Both tolerate redelivery.
     /// No transaction spans a provider call. Pending starts look up the same
     /// instance first, including after a lost enqueue acknowledgement.
-    async fn relay(&self, ticket: Ticket, part: &str, obsolete: bool) -> Result<bool> {
+    async fn relay(
+        &self,
+        ticket: Ticket,
+        part: &str,
+        obsolete: bool,
+        version: Option<&str>,
+    ) -> Result<bool> {
         let instance = ticket.instance();
-        if !obsolete {
+        if obsolete && part.starts_with("retire:") {
+            if matches!(
+                self.client
+                    .get_orchestration_status(&instance)
+                    .await
+                    .map_err(|_| Error::Unavailable)?,
+                OrchestrationStatus::Running { .. }
+            ) {
+                self.client
+                    .enqueue_event(&instance, WAKE, "")
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+            }
+        } else if !obsolete {
+            let version = version.ok_or(Error::Incompatible)?;
             let observed = self
                 .client
                 .get_orchestration_status(&instance)
@@ -199,12 +257,7 @@ impl Engine {
             if part.starts_with("start:") {
                 if observed == OrchestrationStatus::NotFound {
                     self.client
-                        .start_orchestration_versioned_typed(
-                            instance,
-                            PROCESS,
-                            INTERPRETER_VERSION,
-                            ticket,
-                        )
+                        .start_orchestration_versioned_typed(instance, PROCESS, version, ticket)
                         .await
                         .map_err(provider_unavailable)?;
                     // Queue acceptance is not evidence that the worker has
@@ -248,10 +301,20 @@ impl Engine {
     /// fires process timers. Missing or overdue work is fenced, never advanced.
     pub async fn sweep(&self) -> Result<Sweep> {
         let mut report = Sweep::default();
-        let pending=self.flow.db.client().await?.query("SELECT o.run_id,intent,r.generation,
-            r.ended_at IS NOT NULL OR r.interrupted FROM flow_outbox o JOIN flow_runs r USING(run_id)
+        let pending = self
+            .flow
+            .db
+            .client()
+            .await?
+            .query(
+                "SELECT o.run_id,intent,r.generation,
+            r.ended_at IS NOT NULL OR r.interrupted, r.engine_version, r.interpreter_version
+            FROM flow_outbox o JOIN flow_runs r USING(run_id)
             WHERE o.state='pending' AND next_attempt_at<=clock_timestamp()
-            ORDER BY next_attempt_at LIMIT 128",&[]).await?;
+            ORDER BY next_attempt_at LIMIT 128",
+                &[],
+            )
+            .await?;
         for row in pending {
             let part: String = row.get(1);
             let generation = part
@@ -269,6 +332,7 @@ impl Engine {
                     ticket,
                     &part,
                     row.get::<_, bool>(3) || generation != row.get::<_, i64>(2),
+                    recorded(&row),
                 )
                 .await
             {
@@ -336,5 +400,26 @@ impl Engine {
             report.unavailable += 1;
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_registry_does_not_select_latest() {
+        let registry = registry();
+        assert!(registry.resolve_version(PROCESS).is_none());
+        for v in ["1.0.0", "2.0.0"] {
+            assert!(supported(ENGINE_VERSION, v));
+            assert!(registry
+                .resolve_handler_exact(PROCESS, &v.parse().unwrap())
+                .is_some());
+        }
+        for v in ["", "latest", "1.0", "1.0.1", "2.0.0-rc.1", "3.0.0"] {
+            assert!(!supported(ENGINE_VERSION, v));
+        }
+        assert!(!supported("duroxide-0.2.1/pg-0.2.1", "2.0.0"));
     }
 }

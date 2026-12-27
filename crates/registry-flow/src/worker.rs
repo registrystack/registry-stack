@@ -237,6 +237,7 @@ impl Flow {
         ticket: Ticket,
         finalizing: bool,
         margin_ms: i64,
+        interpreter: &str,
     ) -> Result<Turn> {
         let run = ticket.run;
         let mut client = self.db.client().await?;
@@ -274,10 +275,11 @@ impl Flow {
             return block(tx, ticket, "missing-package").await;
         };
         let p = plan.package();
-        if row.get::<_, String>("engine_version") != ENGINE_VERSION
-            || row.get::<_, String>("interpreter_version") != plan.interpreter_version()
+        if engine::recorded(&row) != Some(interpreter) || plan.interpreter_version() != interpreter
         {
-            return block(tx, ticket, "unsupported-history").await;
+            db::upgrade::hold(&tx, run, revision, "unsupported-history", "worker").await?;
+            tx.commit().await?;
+            return Ok(Turn::Fenced);
         }
         tx.execute(
             "UPDATE flow_runs SET started_at=COALESCE(started_at,clock_timestamp()),
