@@ -743,3 +743,6 @@ async fn independent_work_and_named_legacy_work_share_the_exact_subject_digest()
         );
     }
 }
+
+#[path = "group_http.rs"]
+mod group_http;
