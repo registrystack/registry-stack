@@ -113,6 +113,24 @@ class RenewalCandidateTests(unittest.TestCase):
             del process["routes"]["to_done"]["condition"]
             self.assertEqual(licensing.renewal_route(plan), route)
 
+    def test_approved_route_may_recheck_its_matching_outcome(self):
+        plan = candidate()
+        process = plan["processes"][NAMES[2]]
+        steps, routes = process["steps"], process["routes"]
+        routes["to_update"]["target"] = "verify"
+        steps["verify"] = dict(id="verify", kind="split", reference="", outgoing=["yes", "no"])
+        for edge, code, target in (("yes", "renew", "update"), ("no", "decline", "stopped")):
+            routes[edge] = dict(id=edge, source="verify", target=target,
+                                condition=dict(field="decide.outcome", code=code))
+        with licensing.renewal_bindings(*NAMES):
+            self.assertEqual(licensing.renewal_route(plan), licensing.renewal_route(candidate()))
+            for edge, field, value in (("yes", "field", "lookup.outcome"),
+                                       ("yes", "code", "other"), ("no", "code", "renew")):
+                with patch.dict(routes[edge]["condition"], {field: value}), self.assertRaises(ValueError):
+                    licensing.renewal_route(plan)
+            with patch.dict(routes["no"], target="update"), self.assertRaises(ValueError):
+                licensing.renewal_route(plan)
+
     def test_installed_plan_must_use_the_pinned_profiles_and_files(self):
         with licensing.renewal_bindings(*NAMES) as names:
             route = licensing.renewal_route(candidate())
