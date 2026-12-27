@@ -1534,7 +1534,6 @@ dependencies = [
  "getrandom 0.4.3",
  "registry-platform-crypto",
  "registry-platform-x509",
- "serde",
  "serde_json",
  "sha2",
  "thiserror",

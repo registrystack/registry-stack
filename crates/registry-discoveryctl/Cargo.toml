@@ -30,7 +30,6 @@ clap.workspace = true
 registry-cli-api.workspace = true
 hex.workspace = true
 jsonschema.workspace = true
-oxiri = { version = "0.3.1" }
 oxjsonld = { version = "0.2.5" }
 oxrdf = { version = "0.3" }
 percent-encoding = "2"
