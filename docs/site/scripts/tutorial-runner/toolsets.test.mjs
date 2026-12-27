@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { prepareManagedRstack } from '../managed-rstack.mjs';
-import { TOOLSETS, cargoBuild, clientEnvironment, npmEnvironment, serveBinaries, serveNpmPackages, workspaceReleaseTag, coordinatorTutorialEnvironment } from './toolsets.mjs';
+import { TOOLSETS, cargoBuild, clientEnvironment, npmEnvironment, runTogether, serveBinaries, serveNpmPackages, workspaceReleaseTag, coordinatorTutorialEnvironment } from './toolsets.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -253,6 +253,24 @@ test('the breg toolset installs the client packages only for a journey that runs
   }
   for (const code of ['rstack dev start tutorial-work/project', 'cd registry-stack-client-demo', 'ls crates/registry-stack-client-node']) {
     assert.equal(clients.test(code), false, `must not match: ${code}`);
+  }
+});
+
+test('the two halves of the client packages build at once, and a failure waits for the other half', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'run-together-'));
+  try {
+    const step = (name, script) => [name, 'bash', ['-c', script], { cwd: root }];
+    // Each half waits for the other one, so neither could finish alone.
+    const meet = (own, other) => `echo ${own}; touch ${own}; for _ in $(seq 200); do [ -e ${other} ] && exit 0; sleep 0.05; done; exit 1`;
+    await runTogether([step('first', meet('one', 'two'))], [step('second', meet('two', 'one'))], join(root, 'log'));
+    assert.equal(readFileSync(join(root, 'log'), 'utf8'), '# second\ntwo\n');
+
+    const slow = [step('slow', 'sleep 0.5; touch slow'), step('later', 'touch later')];
+    await assert.rejects(runTogether([step('broken', 'exit 3'), step('never', 'touch never')], slow, join(root, 'log')), /failed: broken/u);
+    assert.deepEqual((await readdir(root)).sort(), ['later', 'log', 'one', 'slow', 'two']);
+    await assert.rejects(runTogether([], [['absent', 'no-such-command', [], {}]], join(root, 'log')), /failed: absent: .*ENOENT/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 
