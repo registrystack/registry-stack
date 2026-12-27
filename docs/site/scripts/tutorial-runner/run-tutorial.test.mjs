@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -7,10 +8,11 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { workspaceReleaseTag } from './toolsets.mjs';
+import { serveNpmPackages, workspaceReleaseTag } from './toolsets.mjs';
 
 const execFileAsync = promisify(execFile);
 const runner = resolve(dirname(fileURLToPath(import.meta.url)), '../run-tutorial.mjs');
@@ -210,16 +212,22 @@ test('the discovery toolset refuses an incomplete supplied binary set', async ()
   });
 });
 
+// A new directory holding one packed npm package with this manifest.
+async function packNpmPackage(dir, name, manifest) {
+  const packages = join(dir, name);
+  const source = join(dir, `${name}-source`);
+  await mkdir(packages);
+  await mkdir(source);
+  await writeFile(join(source, 'package.json'), JSON.stringify(manifest));
+  await writeFile(join(source, 'index.js'), "module.exports = 'assembled';\n");
+  await execFileAsync('npm', ['pack', '--ignore-scripts', '--pack-destination', packages], { cwd: source });
+  return packages;
+}
+
 // A directory holding a packed npm package and a stand-in wheel, as
 // release/scripts/assemble-registry-client-packages.py leaves its output.
 async function fakeClientPackages(dir) {
-  const packages = join(dir, 'packages');
-  const source = join(dir, 'client-source');
-  await mkdir(packages);
-  await mkdir(source);
-  await writeFile(join(source, 'package.json'), JSON.stringify({ name: '@registrystack/client-node', version: '0.0.0-tutorial', main: 'index.js' }));
-  await writeFile(join(source, 'index.js'), "module.exports = 'assembled';\n");
-  await execFileAsync('npm', ['pack', '--ignore-scripts', '--pack-destination', packages], { cwd: source });
+  const packages = await packNpmPackage(dir, 'packages', { name: '@registrystack/client-node', version: '0.0.0-tutorial', main: 'index.js' });
   await writeFile(join(packages, 'registry_stack_client-0.0.0-py3-none-any.whl'), '');
   return packages;
 }
@@ -241,6 +249,34 @@ test('the breg toolset serves the client packages to a journey that installs the
     });
     assert.equal(code, 0, output);
     assert.match(output, /tutorial PASS/u);
+  });
+});
+
+test('a notice of npm about its own version never decides a journey, and an npm warning still does', async () => {
+  const command = 'npm init -y >/dev/null';
+  const page = (code) => '## Work\n\n' + fence('sh', `${code}\necho done`) + fence('text test-expect', 'done');
+  await withPage(page(command), async ({ dir, page: quiet }) => {
+    // The registry names a newer npm. npm asks it when it has not asked within
+    // a week of this cache and is not in CI, and prints the notice.
+    const registry = await serveNpmPackages(await packNpmPackage(dir, 'npm-release', { name: 'npm', version: '999.0.0' }));
+    try {
+      const machine = (cache) => ({ CI: 'false', npm_config_registry: registry.url, npm_config_cache: join(dir, cache, 'npm-cache') });
+      for (const cache of ['bare', 'quiet', 'warning', 'bare-directory']) await mkdir(join(dir, cache));
+      const bare = await execFileAsync('npm', ['init', '-y'], { cwd: join(dir, 'bare-directory'), env: { ...process.env, ...machine('bare') } });
+      assert.match(bare.stderr, /New .*version of npm available!.*999\.0\.0/u);
+
+      const passed = await run([quiet], machine('quiet'));
+      assert.equal(passed.code, 0, passed.output);
+      assert.doesNotMatch(passed.output, /version of npm available/u);
+
+      const warning = join(dir, 'warning.mdx');
+      await writeFile(warning, `---\ntitle: t\n---\n\n${page(`${command} --unknown-npm-option`)}`);
+      const failed = await run([warning], machine('warning'));
+      assert.equal(failed.code, 1, failed.output);
+      assert.match(failed.output, /npm warn Unknown cli config/u);
+    } finally {
+      await registry.close();
+    }
   });
 });
 
@@ -737,27 +773,28 @@ test('teardown stops only run IDs and ignores retained project state', async () 
 });
 
 test('an interrupt stops the whole journey and shows what the running fence printed', async () => {
-  const body = '## Wait\n\n' + fence('sh', 'echo started\nsleep 30\necho never');
-  await withPage(body, async ({ page }) => {
+  const body = (marker) => '## Wait\n\n' + fence('sh', `echo started\n: >'${marker}'\nsleep 300\necho never`);
+  await withPage('', async ({ dir, page }) => {
+    const marker = join(dir, 'started');
+    await writeFile(page, `---\ntitle: t\n---\n\n${body(marker)}`);
     const child = spawn(process.execPath, [runner, page], { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    const seen = new Promise((resolvePromise) => {
-      child.stdout.on('data', (chunk) => {
-        output += chunk;
-        if (output.includes('==>')) resolvePromise();
-      });
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
     });
     child.stderr.on('data', (chunk) => {
       output += chunk;
     });
     const closed = new Promise((resolvePromise) => child.on('close', resolvePromise));
-    await seen;
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+    while (!existsSync(marker)) {
+      assert.equal(child.exitCode, null, output);
+      await sleep(10);
+    }
     const sent = Date.now();
     child.kill('SIGINT');
     const code = await closed;
     assert.equal(code, 130, output);
-    assert.ok(Date.now() - sent < 10000, 'the fence must be stopped, not waited for');
+    assert.ok(Date.now() - sent < 60_000, 'the fence must be stopped, not waited for');
     assert.match(output, /tutorial interrupted during the sh fence at line 7 \(Wait\)/u);
     assert.match(output, /^started$/mu);
     assert.doesNotMatch(output, /^never$/mu);
@@ -1015,13 +1052,23 @@ test('a gate dry run builds nothing and starts nothing', async () => {
   });
 });
 
-// A loopback port nothing listens on right now.
+// A loopback port nothing listens on, for a page to name before its command
+// binds it. The kernel gives a listener that asks for any port one from its
+// ephemeral range, which starts at 32768 on Linux and higher on macOS, so no
+// such listener takes a port below it between this check and the command.
 async function freePort() {
-  const server = createServer();
-  await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
-  const { port } = server.address();
-  await new Promise((resolvePromise) => server.close(resolvePromise));
-  return port;
+  for (;;) {
+    const port = randomInt(24_000, 32_768);
+    const server = createServer();
+    try {
+      await new Promise((resolvePromise, reject) => server.once('error', reject).listen(port, '127.0.0.1', resolvePromise));
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      continue;
+    }
+    await new Promise((resolvePromise) => server.close(resolvePromise));
+    return port;
+  }
 }
 
 const alive = (pid) => {
@@ -1202,7 +1249,7 @@ test('an expectation on a background fence checks what it printed while it ran',
   const url = `http://127.0.0.1:${port}/`;
   const body =
     '## Serve\n\n' +
-    fence(`sh test-background="${url}"`, `echo "ready on ${port}"\nexec python3 -m http.server ${port} --bind 127.0.0.1 2>/dev/null`) +
+    fence(`sh test-background="${url}"`, `echo "ready on ${port}"\nexec python3 -m http.server ${port} --bind 127.0.0.1 >/dev/null 2>&1`) +
     fence('text test-expect', 'ready on <port>') +
     fence('sh', `curl -fsS -o /dev/null ${url}`);
   await withPage(body, async ({ page }) => {
@@ -1220,9 +1267,9 @@ test('a background command that exits on its own before it is stopped fails the 
     '## Serve\n\n' +
     fence(
       `sh test-background="${url}"`,
-      `${serve} &\nserver=$!\nsleep 1\nkill "$server"\nwait "$server" 2>/dev/null || true\necho "the flaky server has exited"`,
+      `echo "$BASHPID" >group\n${serve} &\nserver=$!\nuntil [ -e stop ]; do sleep 0.1; done\nkill "$server"\nwait "$server" 2>/dev/null || true\necho "the flaky server has exited"`,
     ) +
-    fence('sh', 'sleep 1.5\necho after');
+    fence('sh', ': >stop\nwhile kill -0 "$(cat group)" 2>/dev/null; do sleep 0.1; done\necho after');
   await withPage(body, async ({ page }) => {
     const { code, output } = await run([page]);
     assert.equal(code, 1, output);
