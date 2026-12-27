@@ -91,6 +91,12 @@
       ],
       "type": "string"
     },
+    "Body": {
+      "enum": [
+        "text"
+      ],
+      "type": "string"
+    },
     "Bounds": {
       "additionalProperties": false,
       "properties": {
@@ -952,6 +958,59 @@
       ],
       "type": "object"
     },
+    "HttpRead": {
+      "additionalProperties": false,
+      "properties": {
+        "afterBudget": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Only the worker may apply this status after exhausting its budget."
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Parameter"
+          },
+          "default": {},
+          "description": "Only the read-only transport's Accept header may be supplied.",
+          "propertyNames": {
+            "enum": [
+              "Accept"
+            ]
+          },
+          "type": "object"
+        },
+        "method": {
+          "$ref": "#/$defs/ReadMethod"
+        },
+        "path": {
+          "description": "Origin-relative path. A substitution occupies one complete segment.",
+          "type": "string"
+        },
+        "query": {
+          "default": [],
+          "description": "Preserve order, including repeated names. Omit for no query.",
+          "items": {
+            "$ref": "#/$defs/Query"
+          },
+          "type": "array"
+        },
+        "responses": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ReadResponse"
+          },
+          "description": "Exact response codes and an optional default for successful responses.",
+          "propertyNames": {
+            "pattern": "^(2[0-9]{2}|404|410|default)$"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "method",
+        "path",
+        "responses"
+      ],
+      "type": "object"
+    },
     "Import": {
       "additionalProperties": false,
       "properties": {
@@ -1089,6 +1148,38 @@
       },
       "required": [
         "roles"
+      ],
+      "type": "object"
+    },
+    "MappedField": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Body",
+          "description": "The complete UTF-8 text body."
+        },
+        "codes": {
+          "description": "Narrow the declared code set for this response. Omit to inherit it.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "header": {
+          "description": "One occurrence of a reviewed response header.",
+          "type": "string"
+        },
+        "pointer": {
+          "description": "Select exactly one source. A pointer addresses a JSON value.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "type"
       ],
       "type": "object"
     },
@@ -1235,6 +1326,20 @@
     },
     "Operation": {
       "additionalProperties": false,
+      "else": {
+        "not": {
+          "required": [
+            "http"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "activity": {
+            "const": "call-external"
+          }
+        }
+      },
       "properties": {
         "activity": {
           "$ref": "#/$defs/Activity"
@@ -1344,6 +1449,19 @@
         "origins",
         "recovery"
       ],
+      "then": {
+        "properties": {
+          "settings": {
+            "required": [
+              "version"
+            ]
+          }
+        },
+        "required": [
+          "http",
+          "settings"
+        ]
+      },
       "type": "object"
     },
     "Origin": {
@@ -1456,6 +1574,34 @@
         "procedures"
       ],
       "type": "object"
+    },
+    "Parameter": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Pending": {
       "enum": [
@@ -1910,6 +2056,50 @@
         "acceptance-deadline"
       ],
       "type": "string"
+    },
+    "Query": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Parameter"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ReadMethod": {
+      "enum": [
+        "GET"
+      ],
+      "type": "string"
+    },
+    "ReadResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MappedField"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
     },
     "Recovery": {
       "additionalProperties": false,
