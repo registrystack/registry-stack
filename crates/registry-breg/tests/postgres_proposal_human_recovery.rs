@@ -31,6 +31,22 @@ fn unique_name_registry() -> registry_breg::CompiledRegistry {
     compiled(source)
 }
 
+/// The automatic registry with one contact of each name in any period.
+fn non_overlapping_name_registry() -> registry_breg::CompiledRegistry {
+    let mut source = source(true);
+    let contact = &mut source["recordTypes"]["contact"];
+    contact["fields"].as_array_mut().unwrap().extend([
+        json!({"id":"starts","type":"date","required":true,"classification":"internal"}),
+        json!({"id":"ends","type":"date","classification":"internal"}),
+    ]);
+    contact["temporal"] = json!({"startField":"starts","endField":"ends"});
+    contact["constraints"] = json!([{"id":"one-at-a-time","type":"temporal-non-overlap",
+        "scopeFields":["name"],"startField":"starts","endField":"ends"}]);
+    source["accessProfiles"]["operator"]["permissions"]["records"][0]["writableFields"] =
+        json!(["name", "jurisdiction", "starts", "ends"]);
+    compiled(source)
+}
+
 fn compiled(source: Value) -> registry_breg::CompiledRegistry {
     compile_project(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
@@ -115,11 +131,19 @@ async fn send(
 }
 
 async fn submitted(fixture: &client_http::ClientFixture) -> (String, Value, String) {
+    submitted_for(fixture, json!({"name":"Before","jurisdiction":"zone-a"})).await
+}
+
+/// Create the contact that `data` describes and submit its correction.
+async fn submitted_for(
+    fixture: &client_http::ClientFixture,
+    data: Value,
+) -> (String, Value, String) {
     let (status, record, _) = send(
         &fixture.http,
         Method::POST,
         "/v1/records/contacts?accessProfile=operator",
-        json!({"data":{"name":"Before","jurisdiction":"zone-a"}}),
+        json!({"data":data}),
         Some("recovery-create"),
         None,
     )
@@ -729,16 +753,41 @@ async fn an_automatic_apply_refused_for_a_moved_target_blocks_for_rebase() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_automatic_apply_refused_for_a_unique_conflict_blocks_for_revise() {
-    let fixture =
-        client_http::ClientFixture::start(unique_name_registry(), claims(Some(ActorKind::Human)))
-            .await;
-    let (_, frozen, etag) = submitted(&fixture).await;
+    a_name_taken_before_the_apply_blocks_for_revise(
+        unique_name_registry(),
+        json!({"jurisdiction":"zone-a"}),
+    )
+    .await;
+}
+
+/// The period of the other record stays out of the answer, as the value of a
+/// unique field does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatic_apply_refused_for_an_overlapping_period_blocks_for_revise() {
+    a_name_taken_before_the_apply_blocks_for_revise(
+        non_overlapping_name_registry(),
+        json!({"jurisdiction":"zone-a","starts":"2026-01-01"}),
+    )
+    .await;
+}
+
+async fn a_name_taken_before_the_apply_blocks_for_revise(
+    registry: registry_breg::CompiledRegistry,
+    data: Value,
+) {
+    let named = |name: &str| {
+        let mut data = data.clone();
+        data["name"] = json!(name);
+        data
+    };
+    let fixture = client_http::ClientFixture::start(registry, claims(Some(ActorKind::Human))).await;
+    let (_, frozen, etag) = submitted_for(&fixture, named("Before")).await;
     let id = frozen["id"].as_str().unwrap();
     let (status, record, _) = send(
         &fixture.http,
         Method::POST,
         "/v1/records/contacts?accessProfile=operator",
-        json!({"data":{"name":"After","jurisdiction":"zone-a"}}),
+        json!({"data":named("After")}),
         Some("take-the-name"),
         None,
     )
