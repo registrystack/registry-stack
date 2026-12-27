@@ -193,6 +193,7 @@ POSTGRES_TLS_ENTRYPOINT = (
 COMMAND_TIMEOUT_SECONDS = 600
 READY_TIMEOUT_SECONDS = 90
 HTTP_TIMEOUT_SECONDS = 30
+DOWNLOAD_ATTEMPTS = 4
 
 
 class RehearsalError(RuntimeError):
@@ -3819,6 +3820,26 @@ def published_tags() -> list[str]:
     return [entry["tagName"] for entry in json.loads(output)]
 
 
+def download_assets(tag: str, download: Path, patterns: list[str],
+                    pause: Callable[[float], None] = time.sleep) -> None:
+    """Download release assets, again when GitHub answers with an error.
+
+    The caller authenticates every file, so a repeated download cannot change
+    what it accepts.
+    """
+
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            run(["gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", str(download),
+                 "--clobber",
+                 *[argument for pattern in patterns for argument in ("--pattern", pattern)]])
+            return
+        except RehearsalError:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            pause(5 * attempt)
+
+
 def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
                   binaries: tuple[str, ...], *, require_provenance: bool = False,
                   also: tuple[str, ...] = ()) -> None:
@@ -3839,8 +3860,7 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
     if require_provenance:
         patterns.append(provenance)
     patterns.extend([*assets.values(), *also])
-    run(["gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", str(download),
-         *[argument for pattern in patterns for argument in ("--pattern", pattern)]])
+    download_assets(tag, download, patterns)
     checksums = download / "SHA256SUMS"
     run(["cosign", "verify-blob", str(checksums), "--bundle", str(download / bundle),
          "--certificate-identity", SIGNER_IDENTITY, "--certificate-oidc-issuer", SIGNER_ISSUER])

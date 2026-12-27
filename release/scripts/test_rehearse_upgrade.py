@@ -734,7 +734,8 @@ class ForwardPathFloorTest(unittest.TestCase):
             commands = [call.args[0] for call in run.call_args_list]
             self.assertEqual(commands[1], [
                 "gh", "release", "download", tag, "--repo", "registrystack/registry-stack",
-                "--dir", str(download), "--pattern", "SHA256SUMS", "--pattern", signature,
+                "--dir", str(download), "--clobber",
+                "--pattern", "SHA256SUMS", "--pattern", signature,
                 "--pattern", provenance, "--pattern", assets[0], "--pattern", assets[1],
             ])
             self.assertEqual(commands[2:], [
@@ -749,6 +750,18 @@ class ForwardPathFloorTest(unittest.TestCase):
             ])
             for binary, asset in zip(("breg", "bregctl"), assets, strict=True):
                 self.assertEqual((installed / binary).read_bytes(), asset.encode())
+
+    def test_a_failed_asset_download_is_repeated_a_bounded_number_of_times(self) -> None:
+        for failures, succeeds in ((0, True), (3, True), (4, False)):
+            with self.subTest(failures=failures):
+                pauses: list[float] = []
+                results = [Error("HTTP 500")] * failures + [unittest.mock.Mock()]
+                with unittest.mock.patch.object(MODULE, "run", side_effect=results) as run, \
+                        contextlib.nullcontext() if succeeds else self.assertRaises(Error):
+                    MODULE.download_assets("v0.53.0", Path("/download"), ["SHA256SUMS"], pauses.append)
+                attempts = failures + 1 if succeeds else MODULE.DOWNLOAD_ATTEMPTS
+                self.assertEqual(run.call_count, attempts)
+                self.assertEqual(len(pauses), attempts - 1)
 
     def fetch_compact_set(self, *, change=None, images=None, signature=True):
         """Run --fetch-only --compact-set against a stand-in release."""
