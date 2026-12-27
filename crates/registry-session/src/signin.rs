@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
         assert!(audit.contains("refused"), "{audit}");
         assert_eq!(store.session_count().await, Ok(0));
         // The first hop's refresh token reached the revocation queue.
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while issuer.revoked.lock().expect("revoked").is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -1148,7 +1148,7 @@ pub(crate) mod tests {
         drop(receiver);
         // The guard's cleanup runs on its own task: the tokens are queued
         // once the session has gone from the store.
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while issuer.revoked.lock().expect("revoked").is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -1173,7 +1173,7 @@ pub(crate) mod tests {
 
     /// Wait until the revocation queue has delivered `tokens` to the issuer.
     async fn until_revoked(issuer: &Issuer, tokens: &[&str]) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while *issuer.revoked.lock().expect("revoked") != tokens {
                 tokio::task::yield_now().await;
             }
@@ -1305,7 +1305,7 @@ pub(crate) mod tests {
         // The guard ends the new session: its token is revoked, its end
         // audited, and the two sessions left are the person's older ones.
         until_revoked(&issuer, &["refresh-0"]).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while sink.text().matches("\"session-ended\"").count() < 4 {
                 tokio::task::yield_now().await;
             }

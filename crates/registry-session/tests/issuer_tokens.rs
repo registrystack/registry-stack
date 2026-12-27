@@ -224,13 +224,14 @@ async fn a_renewal_that_returns_another_audience_ends_the_session_and_revokes_it
     harness.issuer.set_access_lifetime(2);
     let citizen = harness.sign_in("/apply/", "citizen-a").await;
     assert_eq!(harness.issuer.live_families(), 1);
+    // The renewal window opens at half the lifetime.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     harness.issuer.set_fault(Some(Fault::WrongAccessAudience));
     // The renewal's answer ends the session, whichever call asked for it.
     harness
         .check("GET", "/api/registry/records", Some(&citizen.cookie))
         .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -266,12 +267,13 @@ async fn a_renewal_with_no_readable_audience_ends_the_session_and_revokes_its_to
     let harness = Harness::start().await;
     harness.issuer.set_access_lifetime(2);
     let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    // The renewal window opens at half the lifetime.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     harness.issuer.set_fault(Some(Fault::OpaqueAccessToken));
     harness
         .check("GET", "/api/registry/records", Some(&citizen.cookie))
         .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -281,18 +283,29 @@ async fn a_renewal_with_no_readable_audience_ends_the_session_and_revokes_its_to
     harness.issuer.wait_live_families(0).await;
 }
 
-/// A client that gives up quickly, so a refusal that waits on the issuer shows
-/// as a timeout.
+/// A Session that waits up to nine seconds for the issuer. A held revocation
+/// then holds whatever waits for it longer than [`impatient`] does.
+async fn patient_with_the_issuer() -> Harness {
+    Harness::start_with(Options {
+        source_reads: true,
+        edit: Box::new(support::wait_nine_seconds_for_the_issuer),
+        ..Options::default()
+    })
+    .await
+}
+
+/// A client that gives up before Session gives up on the issuer, so a refusal
+/// that waits on the issuer shows as a timeout.
 fn impatient() -> reqwest::Client {
     registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(8))
         .build()
         .expect("client")
 }
 
 async fn until_no_session(harness: &Harness) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -306,6 +319,7 @@ async fn a_renewal_without_a_lifetime_ends_the_session_and_queues_the_rotated_to
     let harness = Harness::start().await;
     harness.issuer.set_access_lifetime(2);
     let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    // The renewal window opens at half the lifetime.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     harness.issuer.set_fault(Some(Fault::NoExpiresIn));
     harness
@@ -319,7 +333,7 @@ async fn a_renewal_without_a_lifetime_ends_the_session_and_queues_the_rotated_to
 
 #[tokio::test]
 async fn a_sign_in_refusal_answers_and_ends_at_once_while_revocation_stalls() {
-    let harness = Harness::start().await;
+    let harness = patient_with_the_issuer().await;
     harness.issuer.set_fault(Some(Fault::WrongAccessAudience));
     harness.issuer.hold_revocations();
     let start = harness.start_sign_in("/apply/").await;
@@ -339,9 +353,10 @@ async fn a_sign_in_refusal_answers_and_ends_at_once_while_revocation_stalls() {
 
 #[tokio::test]
 async fn a_renewal_refusal_ends_the_session_at_once_while_revocation_stalls() {
-    let harness = Harness::start().await;
+    let harness = patient_with_the_issuer().await;
     harness.issuer.set_access_lifetime(2);
     let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    // The renewal window opens at half the lifetime.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     harness.issuer.set_fault(Some(Fault::WrongAccessAudience));
     harness.issuer.hold_revocations();

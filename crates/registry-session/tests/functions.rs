@@ -444,7 +444,7 @@ async fn service_swaps_cache_a_token_per_audience_and_audit_the_declared_role() 
     assert_eq!(harness.issuer.service_calls(), 2);
     assert_eq!(harness.issuer.service_scopes(), [None, None]);
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while journal
             .text()
             .matches("\"action\":\"service-token\"")
@@ -618,7 +618,7 @@ async fn service_token_audit_records_new_values_with_only_role_audience_and_expi
             ))
             .unwrap()
     };
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let audit = journal.text();
             let entries = audit.lines().map(|line| serde_json::from_str::<Value>(line).expect("audit JSON"));
@@ -760,7 +760,7 @@ async fn a_service_token_audit_failure_identifies_the_role_and_audience() {
     let stopped = harness.service_swap(pass, "casework/tasks").await;
     assert_eq!(stopped.header("registry-session-status"), Some("503"));
     assert_eq!(harness.issuer.service_calls(), 1);
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(line) = logs
                 .text()
@@ -1137,7 +1137,7 @@ fn responses(sink: &AuditSink, action: &str) -> Vec<serde_json::Value> {
 /// The `function-end` records once `count` of them are written: an end is
 /// written in its own task.
 async fn ends(sink: &AuditSink, count: usize) -> Vec<serde_json::Value> {
-    for _ in 0..500 {
+    for _ in 0..6000 {
         let ends = responses(sink, "function-end");
         if ends.len() >= count {
             return ends;

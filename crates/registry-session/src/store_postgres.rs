@@ -2244,25 +2244,32 @@ mod tests {
             };
             assert!(gave_up, "{table}: a sweep past its deadline is unavailable");
             assert!(started.elapsed() < Duration::from_secs(2), "{table}");
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The holder keeps the table all the while, so the statement stops
+            // waiting only when the database ends it.
             let probe = schema.connect().await;
-            let waiting: i64 = ok(
-                guarded(
-                    probe.query_one(
-                        "SELECT count(*) FROM pg_locks WHERE NOT granted \
-                         AND relation = to_regclass($1)",
-                        &[&table],
-                    ),
-                    "count waiting locks in time",
-                )
-                .await,
-                "count waiting locks",
+            guarded(
+                async {
+                    loop {
+                        let waiting: i64 = ok(
+                            probe
+                                .query_one(
+                                    "SELECT count(*) FROM pg_locks WHERE NOT granted \
+                                     AND relation = to_regclass($1)",
+                                    &[&table],
+                                )
+                                .await,
+                            "count waiting locks",
+                        )
+                        .get(0);
+                        if waiting == 0 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                },
+                "the database ends the abandoned statement",
             )
-            .get(0);
-            assert_eq!(
-                waiting, 0,
-                "{table}: the database ended the abandoned statement"
-            );
+            .await;
             ok(
                 guarded(held.rollback(), "free the table in time").await,
                 "free the table",

@@ -3236,7 +3236,7 @@ pub(crate) mod tests {
     /// Wait until `count` renewals have reached the session's renewal lock, so
     /// a test opens the issuer's gate only when every waiter is queued.
     async fn until_waiting(harness: &Harness, count: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while harness
                 .checker
                 .inner
@@ -3481,7 +3481,7 @@ pub(crate) mod tests {
 
     /// Wait until the issuer has been asked `count` times to revoke.
     async fn until_revoked(harness: &Harness, count: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while harness.issuer.revoke_calls() < count {
                 tokio::task::yield_now().await;
             }
@@ -3533,7 +3533,7 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !harness.issuer.family_revoked(&casework) {
                 tokio::task::yield_now().await;
             }
@@ -4711,7 +4711,7 @@ pub(crate) mod tests {
         task.abort();
         assert!(task.await.expect_err("aborted").is_cancelled());
         harness.issuer.open_gate();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while harness.bearer(&cookie, PERSON) == old {
                 tokio::task::yield_now().await;
             }

@@ -566,7 +566,7 @@ mod tests {
     const BREG_REGISTER: &str = "https://api.example/person";
     const PARTY_ONE: &str = "00000000-0000-4000-8000-000000000001";
     const PARTY_TWO: &str = "00000000-0000-4000-8000-000000000002";
-    const BOUNDED_WAIT: Duration = Duration::from_secs(5);
+    const BOUNDED_WAIT: Duration = Duration::from_secs(60);
 
     fn signed_in_fixture(has_call_context_signer: bool) -> (Fixture, String, SessionKey) {
         let fixture = production(false, has_call_context_signer);

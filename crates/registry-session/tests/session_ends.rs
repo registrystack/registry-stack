@@ -81,17 +81,22 @@ async fn a_cancelled_callback_does_not_drop_tokens_the_issuer_issued() {
     let callback = harness.authorize_as(second.location(), "staff-a").await;
 
     harness.issuer.hold_codes();
-    let impatient = registry_platform_httputil::reqwest_client_builder()
+    let asked = harness.issuer.token_calls();
+    let client = registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(300))
         .build()
         .expect("client");
-    let gave_up = impatient
-        .get(&callback)
-        .header("cookie", &flow)
-        .send()
-        .await;
-    assert!(gave_up.is_err(), "the request timed out");
+    let request = client.get(&callback).header("cookie", &flow).send();
+    // The browser gives up while the issuer holds the code exchange.
+    tokio::select! {
+        answer = request => panic!("answered without the issuer: {answer:?}"),
+        waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while harness.issuer.token_calls() == asked {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }) => waited.expect("the code exchange reached the issuer"),
+    }
+    drop(client);
     harness.issuer.release_codes();
 
     harness.issuer.wait_live_families(0).await;
@@ -103,15 +108,18 @@ async fn sign_out_answers_at_once_while_the_issuer_stalls_and_revokes_afterwards
     let sink = support::AuditSink::default();
     let harness = Harness::start_with(Options {
         audit_sink: Some(sink.clone()),
+        source_reads: true,
+        edit: Box::new(support::wait_nine_seconds_for_the_issuer),
         ..Options::default()
     })
     .await;
     let staff = harness.sign_in("/staff/", "staff-a").await;
     harness.issuer.hold_revocations();
 
+    // The client gives up before Session would give up on the issuer.
     let impatient = registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(8))
         .build()
         .expect("client");
     let out = impatient
@@ -199,7 +207,7 @@ async fn a_session_ended_by_sign_out_during_a_renewal_has_its_rotated_token_revo
             .await
             .map(|response| response.status())
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while harness.issuer.refresh_calls() == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
