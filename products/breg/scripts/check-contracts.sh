@@ -18,6 +18,7 @@ python3 -m unittest \
   "$script_dir/test_postgres_runner.py" \
   "$script_dir/test_generated_gates.py" \
   "$script_dir/test_convert_display.py" \
+  "$script_dir/test_reserve_port.py" \
   "$script_dir/test_quickstart.py" \
   "$script_dir/../examples/webhook-receiver/test_receiver.py"
 python3 "$script_dir/../examples/external-views/test_source.py"
