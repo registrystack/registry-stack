@@ -1385,10 +1385,7 @@ fn grouped_approval_pins_a_bounded_authorized_relationship() {
         // An unconditional hook projection would reject a withheld record before
         // the compiler can check whether the invoking profile sees the whole set.
         if id == "application" {
-            record["hooks"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("projection");
+            record.as_object_mut().unwrap().remove("hooks");
         }
         record["fields"].as_array_mut().unwrap().push(json!({
             "id":"concealed", "type":"boolean", "classification":"restricted"
