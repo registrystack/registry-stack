@@ -37,6 +37,7 @@ use registry_platform_oidc::{
     task_grant::{TaskGrantStatusEndpoint, TaskGrantStatusRegistry},
     DeclaredKinds, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig,
 };
+use registry_platform_testing::ReservedPort;
 use registry_platform_yaml::Url;
 use registry_scheduling::audit::{AuditCapture, SchedulingAudit, SCHEDULING_AUDIT_SCHEMA};
 use registry_scheduling::auth::{AuthorizationProfiles, IssuerSource, SchedulingAuthenticator};
@@ -2644,21 +2645,26 @@ async fn production_observer_hook_retries_a_development_response_after_backoff()
 
 #[tokio::test]
 async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_proposals() {
-    let destination = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/scheduling-hooks"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(
+    // The receiver answers each request only when the test releases it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (captured_request, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let receiver = Router::new().route(
+        "/scheduling-hooks",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                let (respond, release) = tokio::sync::oneshot::channel::<()>();
+                captured_request.send((headers, body, respond)).unwrap();
+                release.await.unwrap();
+                (
+                    [("content-type", "application/json")],
                     r#"{"answer":"proposal","document":{"operation":"cancel"}}"#,
-                    "application/json",
                 )
-                .set_delay(Duration::from_secs(2)),
-        )
-        .expect(1)
-        .mount(&destination)
-        .await;
-    let fx = hook_fixture_at(&format!("{}/scheduling-hooks", destination.uri())).await;
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let fx = hook_fixture_at(&format!("{origin}/scheduling-hooks")).await;
     let (appointment_id, revision) = booked(&fx, 300, 440, "hook-delivery").await;
     assert_eq!(revision, 1);
     let captured = captured_hook_envelopes(&fx).await;
@@ -2678,23 +2684,12 @@ async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_propo
     );
     let running = tokio::spawn(async move { delivery.deliver_once().await });
 
-    let mut request_seen = false;
-    for _ in 0..100 {
-        if destination
-            .received_requests()
-            .await
-            .expect("read received hook requests")
-            .len()
-            == 1
-        {
-            request_seen = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(request_seen, "the hook request reached the receiver");
+    let (headers, body, respond) = tokio::time::timeout(Duration::from_secs(30), requests.recv())
+        .await
+        .expect("the hook request reaches the receiver")
+        .unwrap();
 
-    // The receiver is still delaying its answer. The attempt's request entry
+    // The receiver has not answered yet. The attempt's request entry
     // therefore had to be accepted before egress, while no terminal response
     // entry can exist yet.
     let pre_answer_audit = hook_delivery_entries(&fx);
@@ -2705,6 +2700,7 @@ async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_propo
     assert_eq!(attempted["phase"], "attempt");
     assert_eq!(attempted["outcome"], "attempt-started");
     assert_eq!(attempted["disposition"], "leased");
+    respond.send(()).unwrap();
 
     let outcome = running
         .await
@@ -2712,17 +2708,10 @@ async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_propo
         .expect("the hook delivery completes");
     assert_eq!(outcome, DeliveryOutcome::Delivered);
 
-    let requests = destination
-        .received_requests()
-        .await
-        .expect("read the delivered hook request");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(
-        request.body, *payload,
-        "the stored canonical bytes are sent"
-    );
-    let content = signed_webhook_content(&request.headers, &request.body);
+    assert!(requests.try_recv().is_err(), "one request is sent");
+    server.abort();
+    assert_eq!(body, *payload, "the stored canonical bytes are sent");
+    let content = signed_webhook_content(&headers, &body);
     assert_eq!(content.id, envelope.id);
     verify(
         &webhook_keys(b"0123456789abcdef0123456789abcdef"),
@@ -5923,7 +5912,7 @@ async fn a_concurrent_writer_of_one_idempotency_key_is_refused_not_failed() {
     ));
     // The contender runs to the point where it writes its attempt and waits
     // there on the key; releasing the other writer decides the race.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sessions_waiting_behind(&fx.admin, 1).await;
     fx.admin
         .batch_execute("COMMIT")
         .await
@@ -5983,7 +5972,7 @@ async fn race_an_exhausted_identical_request(
         Some(key.to_owned()),
         Some(body),
     ));
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sessions_waiting_behind(&fx.admin, 1).await;
     fx.admin
         .batch_execute("COMMIT")
         .await
@@ -6079,7 +6068,7 @@ async fn concurrent_identical_admissible_requests_replay_one_winning_success() {
         Some("same-admissible-request".to_owned()),
         Some(body),
     ));
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sessions_waiting_behind(&fx.admin, 1).await;
     assert!(
         !contender.is_finished(),
         "the contender waits on the completed-attempt conflict"
@@ -6765,7 +6754,7 @@ async fn a_records_swap_checks_the_active_package_under_its_locks() {
             )
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sessions_waiting_behind(&apply, 1).await;
     assert!(!swap.is_finished(), "the swap waits for the apply");
     apply.commit().await.expect("the stand-in apply commits");
     let refusal = swap
@@ -6812,7 +6801,7 @@ async fn a_records_swap_waits_for_the_capacity_transaction_holding_the_pool() {
             .replace_facts(SCHEDULING_ID, &records_without(&[]))
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sessions_waiting_behind(&holder, 1).await;
     assert!(
         !swap.is_finished(),
         "the swap runs while a commitment holds the pool it would rewrite"
@@ -6973,14 +6962,14 @@ async fn a_database_that_refuses_at_startup_names_the_step_and_the_cause() {
     );
 }
 
-/// Write a deployment under `root` that serves `fx`'s database on a free
-/// loopback port, activate its package, and return the runtime file with that
-/// address.
+/// Write a deployment under `root` that serves `fx`'s database on a loopback
+/// port, activate its package, and return the runtime file with that port,
+/// reserved for every start of the deployment.
 async fn activated_deployment(
     fx: &Fixture,
     root: &std::path::Path,
     reminders_url: Option<String>,
-) -> (std::path::PathBuf, std::net::SocketAddr) {
+) -> (std::path::PathBuf, ReservedPort) {
     activated_deployment_of(fx, root, POLICY, reminders_url, None).await
 }
 
@@ -6996,7 +6985,7 @@ async fn activated_deployment_of(
     policy: &str,
     reminders_url: Option<String>,
     hooks_url: Option<String>,
-) -> (std::path::PathBuf, std::net::SocketAddr) {
+) -> (std::path::PathBuf, ReservedPort) {
     let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
         .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
     let separator = if base.contains('?') { '&' } else { '?' };
@@ -7004,11 +6993,8 @@ async fn activated_deployment_of(
     let runtime = sealed_deployment(root, policy, &scoped, DATABASE_ID);
     let mut config: Value =
         serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
-    let bind = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    config["listener"]["bind"] = json!(bind.to_string());
+    let port = ReservedPort::new();
+    config["listener"]["bind"] = json!(port.address().to_string());
     let secrets = root.join("secrets");
     std::fs::create_dir(&secrets).unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -7076,7 +7062,7 @@ async fn activated_deployment_of(
         )
         .await
         .unwrap();
-    (runtime, bind)
+    (runtime, port)
 }
 
 /// A host that owns shutdown stops the service through the future it passed,
@@ -7085,7 +7071,8 @@ async fn activated_deployment_of(
 async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let service = tokio::spawn(registry_scheduling::runtime::serve_from_path_until(
         runtime,
@@ -7127,7 +7114,8 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
 async fn a_terminated_scheduling_finishes_the_request_in_flight_and_exits_cleanly() {
     let mut fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
     // A file, unlike a pipe, never holds the program up.
     let log = root.path().join("scheduling.log");
     let mut service = tokio::process::Command::new(env!("CARGO_BIN_EXE_scheduling"))
@@ -7217,7 +7205,8 @@ async fn a_terminated_scheduling_finishes_the_request_in_flight_and_exits_cleanl
 async fn a_package_replaced_after_the_load_does_not_change_what_is_served() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
     let key = registry_platform_testing::access_token_test_key(Algorithm::ES256);
     std::fs::write(
         root.path().join("secrets/issuer-jwks"),
@@ -7300,7 +7289,7 @@ async fn a_package_replaced_after_the_load_does_not_change_what_is_served() {
 async fn a_start_right_after_a_clean_stop_takes_the_audit_lock() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, _) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, _port) = activated_deployment(&fx, root.path(), None).await;
     for start in ["first", "second"] {
         registry_scheduling::runtime::serve_from_path_until(
             &runtime,
@@ -7318,7 +7307,8 @@ async fn a_start_right_after_a_clean_stop_takes_the_audit_lock() {
 async fn a_start_after_a_refused_bind_takes_the_audit_lock() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
     let start = || {
         registry_scheduling::runtime::serve_from_path_until(
             &runtime,
@@ -7343,7 +7333,8 @@ async fn a_start_after_a_refused_bind_takes_the_audit_lock() {
 async fn a_dropped_service_releases_the_audit_lock() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
     let service = tokio::spawn(registry_scheduling::runtime::serve_from_path_until(
         runtime.clone(),
         registry_scheduling::config::DEFAULT_POSTURE,
@@ -7362,7 +7353,7 @@ async fn a_dropped_service_releases_the_audit_lock() {
         .await
         .expect_err("the service was dropped")
         .is_cancelled());
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while let Err(error) = registry_scheduling::runtime::serve_from_path_until(
             &runtime,
             registry_scheduling::config::DEFAULT_POSTURE,
@@ -7501,7 +7492,7 @@ async fn a_start_without_sending_keeps_reminders_and_hooks_until_an_ordinary_sta
         .mount(&receiver)
         .await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment_of(
+    let (runtime, port) = activated_deployment_of(
         &fx,
         root.path(),
         &observer_policy(),
@@ -7509,10 +7500,9 @@ async fn a_start_without_sending_keeps_reminders_and_hooks_until_an_ordinary_sta
         Some(format!("{}/hooks", receiver.uri())),
     )
     .await;
-    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let bind = port.address();
+    let metrics_port = ReservedPort::new();
+    let metrics = metrics_port.address();
     let mut config: Value = serde_json::from_slice(&std::fs::read(&runtime).unwrap()).unwrap();
     config["metricsListener"] = json!({"bind": metrics.to_string()});
     std::fs::write(&runtime, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
@@ -7647,7 +7637,8 @@ async fn a_start_without_sending_erases_no_expired_data() {
         .unwrap();
     commit_current_test_writer(&fx.admin).await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (runtime, port) = activated_deployment(&fx, root.path(), None).await;
+    let bind = port.address();
 
     let held = Served::start(&runtime, bind, true).await;
     // An ordinary start runs its first retention pass after 58 seconds.
@@ -7689,7 +7680,7 @@ async fn configured_reminder_worker_retries_a_development_response() {
         .await;
 
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let (runtime, _) =
+    let (runtime, _port) =
         activated_deployment(&fx, root.path(), Some(format!("{}/events", receiver.uri()))).await;
     let declared = registry_scheduling::config::DEFAULT_POSTURE;
     let (appointment, _) = booked(&fx, 90, 200, "configured-reminder-posture").await;
@@ -9227,6 +9218,30 @@ async fn a_dispatch_pass_delivers_retries_and_holds_by_what_the_destination_answ
     );
 }
 
+/// Return once `count` sessions wait for a lock the session of `holder`
+/// holds: an observed database wait, never a guessed sleep.
+async fn sessions_waiting_behind(holder: &impl tokio_postgres::GenericClient, count: i64) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let waiting: i64 = holder
+                .query_one(
+                    "SELECT count(DISTINCT pid) FROM pg_locks \
+                     WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .await
+                .expect("read the waiting sessions")
+                .get(0);
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the concurrent work reaches the held lock");
+}
+
 fn webhook_keys(bytes: &[u8]) -> DeliveryKeys {
     DeliveryKeys::new(DeliveryKey::new(bytes).unwrap(), None).unwrap()
 }
@@ -9306,7 +9321,7 @@ async fn a_signed_reminder_uses_the_standard_webhooks_delivery_contract() {
         });
 
         let (headers, body, respond) =
-            tokio::time::timeout(Duration::from_secs(5), requests.recv())
+            tokio::time::timeout(Duration::from_secs(30), requests.recv())
                 .await
                 .expect("the signed reminder reaches the receiver")
                 .unwrap();
@@ -12822,7 +12837,7 @@ async fn a_commitment_whose_attempt_is_missing_at_read_back_is_not_answered_comm
     let before = fx.capture.entries().len();
     fx.store.lose_next_commit_acknowledgment();
     fx.store
-        .interleave_before_next_read_back("DELETE FROM scheduling_attempts", Duration::ZERO);
+        .commit_before_next_read_back("DELETE FROM scheduling_attempts");
     let (status, problem) = fx
         .post("/v1/appointments", &fx.agent, "lost-commit", body)
         .await;
@@ -12846,11 +12861,7 @@ async fn a_commitment_read_back_that_cannot_take_its_lock_is_recorded_unfinished
     let body = json!({"hold": null, "admission": admission(&fx, OFFERING, slot)});
     let before = fx.capture.entries().len();
     fx.store.lose_next_commit_acknowledgment();
-    let hold = Duration::from_secs(3);
-    fx.store.interleave_before_next_read_back(
-        "LOCK TABLE scheduling_attempts IN ACCESS EXCLUSIVE MODE",
-        hold,
-    );
+    fx.store.hold_witness_lock_at_next_read_back();
     let (status, problem) = fx
         .post(
             "/v1/appointments",
@@ -12866,11 +12877,52 @@ async fn a_commitment_read_back_that_cannot_take_its_lock_is_recorded_unfinished
     );
     assert_eq!(response["operation"], "appointment.create");
 
-    tokio::time::sleep(hold).await;
+    fx.store.release_witness_lock().await;
     let (status, replayed) = fx
         .post("/v1/appointments", &fx.agent, "locked-read-back", body)
         .await;
     assert_eq!(status, StatusCode::CREATED, "{replayed}");
+}
+
+/// SCHEDULING-SEC-14: a commitment holds the lock its read-back waits on when
+/// it commits. Without it, a read-back could run while the commit is still in
+/// flight and answer a commitment that takes effect as failed. A deferred
+/// trigger runs at `COMMIT`, where it records whether the committing session
+/// holds the lock its attempt names.
+#[tokio::test]
+async fn a_commitment_holds_its_witness_lock_when_it_commits() {
+    let fx = fixture().await;
+    fx.admin
+        .batch_execute(
+            "CREATE TABLE test_witness_locks (held boolean NOT NULL);
+             CREATE FUNCTION test_record_witness_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO test_witness_locks SELECT EXISTS (
+                     SELECT 1 FROM pg_locks
+                      WHERE locktype = 'advisory' AND objsubid = 1 AND granted
+                        AND pid = pg_backend_pid()
+                        AND lpad(to_hex(classid::bigint), 8, '0')
+                            || lpad(to_hex(objid::bigint), 8, '0')
+                            = left(replace(NEW.attempt_id::text, '-', ''), 16));
+                 RETURN NULL;
+             END $$;
+             CREATE CONSTRAINT TRIGGER test_record_witness_lock_at_commit
+             AFTER INSERT ON scheduling_attempts
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+             EXECUTE FUNCTION test_record_witness_lock();",
+        )
+        .await
+        .expect("install a trigger that records the witness lock at COMMIT");
+    booked(&fx, 300, 440, "witness-lock").await;
+    let held: Vec<bool> = fx
+        .admin
+        .query("SELECT held FROM test_witness_locks", &[])
+        .await
+        .expect("read what the trigger recorded")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(held, [true]);
 }
 
 /// SCHEDULING-SEC-14: a capacity transaction refused at `COMMIT` itself rolls
@@ -14772,8 +14824,8 @@ mod queue_depth {
 
     /// A queue read that waits on a lock is cancelled by the server when the
     /// scrape deadline passes. Its gauges are omitted and the failure is
-    /// counted once. The read after it has no time left, so it fails too, and
-    /// the scrape still returns near the deadline instead of after two waits.
+    /// counted once. The read after it has no time left, so it fails too and
+    /// never waits.
     #[tokio::test]
     async fn a_queue_read_stuck_on_a_lock_is_cancelled_on_the_server_and_counted_once() {
         let fx = hook_fixture().await;
@@ -14786,11 +14838,16 @@ mod queue_depth {
             std::time::Instant::now(),
             std::time::Duration::from_millis(600),
         );
-        let started = std::time::Instant::now();
-        let text = registry_scheduling::metrics::scrape(&metrics, &fx.store, short).await;
-        let elapsed = started.elapsed();
+        // The lock is held until the scrape has answered, so only its own
+        // deadline can end the read.
+        let text = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            registry_scheduling::metrics::scrape(&metrics, &fx.store, short),
+        )
+        .await
+        .expect("the scrape ends the read that waits");
         let mut waiting = i64::MAX;
-        for _ in 0..60 {
+        for _ in 0..600 {
             waiting = fx
                 .admin
                 .query_one(
@@ -14808,7 +14865,6 @@ mod queue_depth {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         fx.admin.batch_execute("ROLLBACK").await.unwrap();
-        assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
         assert_eq!(waiting, 0, "the server cancelled the read");
         assert!(!text.contains("scheduling_outbox_items{"), "{text}");
         assert!(

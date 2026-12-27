@@ -1302,8 +1302,10 @@ mod tests {
     async fn a_requested_stop_finishes_the_request_in_flight() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        // Reserved, so nothing else answers on it once the service stops.
+        let port = registry_platform_testing::ReservedPort::new();
+        let address = port.address();
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let app = axum::Router::new().route(

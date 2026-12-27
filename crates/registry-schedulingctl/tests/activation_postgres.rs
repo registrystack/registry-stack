@@ -788,7 +788,8 @@ async fn activation_reports_retained_hook_deliveries_a_changed_destination_block
         &successor_package,
         ConfigOptions::default(),
     );
-    let changed_bind = free_loopback_address();
+    let changed_listener = registry_platform_testing::ReservedPort::new();
+    let changed_bind = changed_listener.address().to_string();
     let changed_config = deployment.config(
         "changed.yaml",
         &changed_package,
@@ -1749,15 +1750,6 @@ async fn startup_refuses_a_database_the_ledger_does_not_name_for_this_package() 
     deployment.drop().await;
 }
 
-/// A loopback address no listener held a moment ago.
-fn free_loopback_address() -> String {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string()
-}
-
 /// Start the service from `config` and require it to report ready on `bind`.
 async fn assert_serves(config: &Path, bind: &str) {
     let server = tokio::spawn({
@@ -1809,7 +1801,8 @@ async fn http_status(address: &str, path: &str) -> Option<u16> {
 async fn split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves() {
     let deployment = Deployment::split("activation_split").await;
     let package = deployment.package("package", POLICY);
-    let bind = free_loopback_address();
+    let listener = registry_platform_testing::ReservedPort::new();
+    let bind = listener.address().to_string();
     let config = deployment.config(
         "runtime.yaml",
         &package,

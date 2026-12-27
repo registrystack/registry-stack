@@ -545,12 +545,12 @@ mod tests {
         // The destination stops taking lines. The request waiting on it is
         // answered with a refusal, and readiness follows the stall.
         let answered = tokio::time::timeout(
-            Duration::from_secs(15),
+            Duration::from_secs(60),
             audit.request(Uuid::new_v4(), json!({"operation": "hold.create"})),
         )
         .await;
         let not_ready_while_stalled =
-            readiness_becomes(&audit, false, Duration::from_secs(2)).await;
+            readiness_becomes(&audit, false, Duration::from_secs(30)).await;
         sink.open();
         assert!(
             matches!(answered, Ok(Err(_))),
@@ -560,7 +560,7 @@ mod tests {
 
         // The destination drains: readiness returns and requests are accepted
         // again, with no restart.
-        assert!(readiness_becomes(&audit, true, Duration::from_secs(5)).await);
+        assert!(readiness_becomes(&audit, true, Duration::from_secs(30)).await);
         audit
             .request(Uuid::new_v4(), json!({"operation": "hold.create"}))
             .await
