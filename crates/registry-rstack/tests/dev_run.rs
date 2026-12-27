@@ -119,11 +119,14 @@ fn canonical_casework_names_its_breg_pair_before_starting_postgresql() {
             .unwrap()
     };
     let checked = invoke("check");
-    assert!(checked.status.success(), "{checked:?}");
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let refused = report["diagnostics"][0]["message"].as_str().unwrap();
     let started = invoke("start");
     let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     assert_eq!(started.status.code(), Some(1), "{report}");
     let message = report["error"]["message"].as_str().unwrap();
+    assert!(message.contains(refused), "{message}");
     assert!(
         message.contains("facility-registry BReg project"),
         "{message}"
@@ -393,11 +396,15 @@ fn product_starters_write_plans_that_pass_dev_check() {
             .env_remove("REGISTRY_STACK_POSTURE")
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{product}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let errors = String::from_utf8_lossy(&output.stderr);
+        if options.contains(&"canonical-review") {
+            // It reviews the changes of a BReg project that its author still pairs.
+            assert_eq!(output.status.code(), Some(1), "{errors}");
+            assert!(errors.contains("caseworkctl provider pair"), "{errors}");
+            assert!(errors.contains("1 error, 0 warnings"), "{errors}");
+            continue;
+        }
+        assert!(output.status.success(), "{product}: {errors}");
         if product == "evidence" {
             let output = Command::new(&tool)
                 .arg("check")
@@ -589,6 +596,13 @@ journeyFile: dev-journeys.yaml\n\
     fs::write(
         root.join("dev-journeys.yaml"),
         "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/journeys.yaml"),
+        include_str!(
+            "../../../products/platform/conformance/projects/breg-project-dev/registry/tests/journeys.yaml"
+        ),
     )
     .unwrap();
 }
@@ -1910,6 +1924,7 @@ fn check_and_start_report_an_explicit_assignment_with_no_fixture_file() {
         scratch.path(),
         "schemaTestPeople:\n  real-journey:\n    real-step: operator\n",
     );
+    fs::remove_file(scratch.path().join("tests/journeys.yaml")).unwrap();
 
     let checked = check(scratch.path(), &state, true);
 
@@ -1942,6 +1957,30 @@ fn check_and_start_report_an_explicit_assignment_with_no_fixture_file() {
         error.contains("Create a readable tests/journeys.yaml"),
         "{error}"
     );
+    assert!(!state.exists());
+}
+
+#[test]
+fn check_and_start_refuse_a_breg_project_with_no_fixture_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    project(scratch.path(), "");
+    fs::remove_file(scratch.path().join("tests/journeys.yaml")).unwrap();
+
+    let checked = check(scratch.path(), &state, true);
+
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "/products/breg/projects/breg/path");
+    let message = diagnostic["message"].as_str().unwrap();
+
+    let started = start(scratch.path(), &state);
+
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let error = report["error"]["message"].as_str().unwrap();
+    assert!(error.contains(message), "{error}");
     assert!(!state.exists());
 }
 

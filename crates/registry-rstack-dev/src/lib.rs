@@ -1734,7 +1734,7 @@ fn start(
     if !strict && plan::application_ui(&project, &plan, &loaded.authored_digests)?.is_some() {
         preview::helper(&project)?;
     }
-    let schema_people = products::schema_people(&project, &plan, true)?;
+    let schema_people = products::schema_people(&project, &plan)?;
     let inspection = products::inspect(
         &project,
         &plan,
