@@ -237,18 +237,28 @@ fn show_scope(out: &mut impl Write, body: &Value, at: &Value) -> io::Result<()> 
         }
     }
     if let (Some(process), Some(id)) = (at["process"].as_str(), at["id"].as_str()) {
-        let step = &body["plan"]["processes"][process]["steps"][id];
-        if let Some(reference) = step["reference"].as_str().filter(|reference| {
-            let choices = &body["authoring"];
-            ["starts", "activities"].iter().any(|group| {
-                choices[*group]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|c| c["provider"].is_string() && c["reference"] == *reference)
+        let p = &body["plan"]["processes"][process];
+        let step = &p["steps"][id];
+        let start = p["start"] == id;
+        let group = if start { "starts" } else { "activities" };
+        let offers = body["authoring"][group]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| {
+                c["provider"].is_string()
+                    && (start || at["edge"] == true || step["reference"] == c["reference"])
             })
-        }) {
-            writeln!(out,"  From the project directory, run flow inspect . --at {process} {id} --scaffold {reference}")?;
+            .filter_map(|c| c["reference"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !offers.is_empty() {
+            writeln!(out, "Preview a selection from the project directory.")?;
+            for reference in offers {
+                writeln!(
+                    out,
+                    "  flow inspect . --at {process} {id} --scaffold {reference}"
+                )?;
+            }
         }
     }
     Ok(())
@@ -356,14 +366,15 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
         }
         for (process, points) in guide["processes"].as_object().into_iter().flatten() {
             for (node, edges) in points.as_object().into_iter().flatten() {
-                let outgoing = edges
+                writeln!(out, "  flow inspect . --at {process} {node}")?;
+                for edge in edges
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(out, "  flow inspect . --at {process} {node} · {outgoing}")?;
+                {
+                    writeln!(out, "    flow inspect . --at {process} {edge}")?;
+                }
             }
         }
         writeln!(out,"The local exports describe choices. Installation and live authority still need checking.")?;
