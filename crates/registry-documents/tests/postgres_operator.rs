@@ -2269,6 +2269,26 @@ async fn apply_fails_closed_on_an_unwritable_audit_journal() {
 }
 
 #[tokio::test]
+async fn a_held_audit_file_is_refused_with_what_to_do_and_not_its_path() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    let config = config(&deployment);
+    let companion = config
+        .audit
+        .destination()
+        .unwrap()
+        .for_process("documentsctl")
+        .unwrap();
+    let _held = AuditWriter::open_without_posture(companion).await.unwrap();
+    let refused = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, RuntimeError::AuditJournal(_)));
+    let refused = refused.to_string();
+    assert!(refused.contains("wait for it to finish"), "{refused}");
+    assert!(!refused.contains("audit.documentsctl"), "{refused}");
+}
+
+#[tokio::test]
 async fn replay_fails_closed_on_an_unwritable_audit_journal() {
     let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
     deployment.migrate().await;

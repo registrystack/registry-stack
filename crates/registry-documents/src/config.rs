@@ -312,53 +312,6 @@ impl AuditConfig {
     }
 }
 
-/// The member an audit destination refusal concerns, as a JSON pointer.
-fn audit_pointer(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::FileOnlyField {
-            field: "rotateBytes",
-        }
-        | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-        AuditDestinationError::MissingRetainDays
-        | AuditDestinationError::FileOnlyField {
-            field: "retainDays",
-        }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
-        _ => "/audit",
-    }
-}
-
-/// An audit destination refusal in the runtime document's own spelling.
-fn audit_message(error: &AuditDestinationError) -> String {
-    match error {
-        AuditDestinationError::FileOnlyField {
-            field: "retainDays",
-        } => "audit.retentionDays applies only when audit.destination is file".to_owned(),
-        AuditDestinationError::RetainDaysOutOfRange { maximum } => {
-            format!("audit.retentionDays must be between 1 and {maximum}")
-        }
-        error => error.to_string(),
-    }
-}
-
-fn audit_action(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::FileOnlyField { .. } => {
-            "Remove the member, or set audit.destination: file."
-        }
-        AuditDestinationError::MissingRetainDays => {
-            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
-        }
-        AuditDestinationError::RotateBytesOutOfRange { .. } => {
-            "Write a value within the range the message names, or remove the member to use its default."
-        }
-        AuditDestinationError::RetainDaysOutOfRange { .. } => {
-            "Write a value within the range the message names."
-        }
-        _ => "Write audit.path as an absolute file path for destination file, or choose destination stdout.",
-    }
-}
-
 /// The largest document version held in PostgreSQL, and the default
 /// ceiling for either storage type: 16 MiB, in line with BReg.
 pub const DATABASE_MAXIMUM_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -1118,9 +1071,9 @@ impl RuntimeConfig {
         if let Err(error) = self.audit.destination() {
             findings.push(Finding::new(
                 "documents.runtime.invalid-audit",
-                audit_pointer(&error),
-                audit_message(&error),
-                audit_action(&error),
+                &error.pointer(),
+                error.to_string(),
+                error.suggested_action(),
             ));
         }
     }
@@ -3406,7 +3359,7 @@ pub(crate) mod tests {
         };
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].code, "documents.runtime.invalid-audit");
-        assert_eq!(findings[0].pointer, "/audit/retentionDays");
+        assert_eq!(findings[0].pointer, "/audit");
 
         let config = parse(&with_audit("file", "  retentionDays: 90\n")).unwrap();
         let AuditDestination::File(file) = config.audit.destination().unwrap() else {
@@ -3446,6 +3399,23 @@ pub(crate) mod tests {
         ] {
             parse(&with_audit("file", member)).expect(member);
         }
+    }
+
+    #[test]
+    fn a_reserved_audit_file_name_is_refused_at_the_path_with_its_rule() {
+        let text = with_audit("file", "  retentionDays: 90\n")
+            .replace("registry-documents/audit.ndjson", "canary.lock");
+        let RuntimeConfigError::Refused(findings) = parse(&text).unwrap_err() else {
+            panic!("a runtime refusal");
+        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].pointer, "/audit/path");
+        assert!(findings[0].message.contains("`.lock`"), "{findings:?}");
+        assert!(!findings[0].message.contains("canary"), "{findings:?}");
+        assert_eq!(
+            findings[0].suggested_action,
+            "Choose an unused audit file name that meets the stated rule."
+        );
     }
 
     #[test]

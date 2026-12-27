@@ -3850,16 +3850,6 @@ impl RuntimeAuditConfig {
     }
 }
 
-/// The key the runtime file writes for a file-only setting the audit writer
-/// names. The writer's own name for the retention period differs from the
-/// key.
-fn audit_member(field: &str) -> &str {
-    match field {
-        "retainDays" => "retentionDays",
-        other => other,
-    }
-}
-
 /// How a refused audit destination is reported: the fixed cause, the member
 /// it concerns, and the fix.
 struct AuditRefusal {
@@ -3895,9 +3885,9 @@ fn audit_refusal(error: &AuditDestinationError) -> AuditRefusal {
             false,
             ABSOLUTE_PATH_ACTION,
         ),
-        AuditDestinationError::FileOnlyField { field } => refusal(
+        AuditDestinationError::FileOnlyField { .. } => refusal(
             "audit path, rotateBytes, and retentionDays apply only when audit destination is file",
-            &format!("/audit/{}", audit_member(field)),
+            &error.pointer(),
             true,
             "Remove the key, or write destination: file.",
         ),
@@ -3919,11 +3909,15 @@ fn audit_refusal(error: &AuditDestinationError) -> AuditRefusal {
                 "",
             )
         },
+        // The cause is fixed text, so the action states the rule the path breaks.
         _ => refusal(
             "audit destination is invalid",
-            "/audit/path",
+            &error.pointer(),
             false,
-            "Write the absolute path of the audit file, ending in a short file name.",
+            &format!(
+                "Correct the audit path: {error}. {}",
+                error.suggested_action()
+            ),
         ),
     }
 }
@@ -11736,6 +11730,27 @@ outboundTls:
         );
     }
 
+    #[test]
+    fn an_audit_file_name_refusal_states_the_rule_and_not_the_name() {
+        for name in ["canary.lock", "canary journal"] {
+            let error = registry_platform_audit::FileDestination::new(format!("/var/lib/{name}"))
+                .unwrap_err();
+            let refusal = audit_refusal(&error);
+            assert_eq!(refusal.pointer, "/audit/path");
+            assert!(
+                refusal.action.contains(&error.to_string()),
+                "{}",
+                refusal.action
+            );
+            assert!(
+                refusal.action.ends_with(error.suggested_action()),
+                "{}",
+                refusal.action
+            );
+            assert!(!refusal.action.contains("canary"), "{}", refusal.action);
+        }
+    }
+
     /// The metrics listener is opt-in operator surface. It must be absent
     /// unless an operator asks for it, must obey the same private-address rule
     /// as the evidence listener, and must not be able to reuse the evidence
@@ -12637,10 +12652,8 @@ outboundTls:
             error.to_string().contains("retentionDays"),
             "the cause names the key as written: {error}"
         );
-        // The audit writer names the setting its own way; the finding points
-        // at the key the file wrote.
         let refusal = audit_refusal(&AuditDestinationError::FileOnlyField {
-            field: "retainDays",
+            field: "retentionDays",
         });
         assert_eq!(refusal.pointer, "/audit/retentionDays");
         assert!(refusal.at_key);

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
+  codes stay the same.
 - Fixed: a migration of `adapter-job` stops after 5 seconds when another session
   holds a lock on one of its tables. Before, it could wait without limit and
   block every query that came after it. End the other session and run

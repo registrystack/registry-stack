@@ -1755,14 +1755,14 @@ fn a_v060_runtime_audit_block_is_refused_naming_the_member_to_add() {
     let missing_path =
         check("audit:\n  hashKeyRef: secret:env/CASE_AUDIT_KEY\n  retentionDays: 90\n");
     assert_eq!(missing_path["code"], "adapter.runtime.invalid-audit");
-    assert_eq!(missing_path["path"], "/audit/path");
+    assert_eq!(missing_path["path"], "/audit");
     assert_eq!(
         missing_path["message"],
-        "audit.path is required when audit.destination is file"
+        "audit.path is required when audit.destination is file or omitted"
     );
     assert_eq!(
         missing_path["suggestedAction"],
-        "Add audit.path, the absolute path of the active audit file, or set audit.destination to stdout."
+        "Add audit.path, the absolute path of the active audit file, or set audit.destination: stdout."
     );
 }
 

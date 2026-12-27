@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: when another process holds the audit file, or the file cannot be opened, the
+  refusal says what to do and no longer prints the configured path.
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. A
+  `rotateBytes` out of range, or a file name that cannot be used, is reported at
+  that member instead of `/audit`. The codes stay the same.
+
 ## 0.61.0
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever

@@ -1800,7 +1800,7 @@ pub enum RuntimeConfigError {
         #[source]
         error: ConfigBlockError,
     },
-    #[error("{}", audit_message(.0))]
+    #[error("{0}")]
     InvalidAuditDestination(AuditDestinationError),
     #[error("the operated runtime path {0} must be absolute")]
     RelativeOperatedPath(&'static str),
@@ -1917,9 +1917,7 @@ impl RuntimeConfigError {
             Self::InvalidIdentity => "/identity/databaseId".to_owned(),
             Self::ProviderIdCollision => "/providers".to_owned(),
             Self::TlsTrustProfileIdCollision => "/tlsTrustProfiles".to_owned(),
-            Self::InvalidAuditDestination(error) => {
-                pointer_to(&audit_field(error).split('.').collect::<Vec<_>>())
-            }
+            Self::InvalidAuditDestination(error) => error.pointer(),
             Self::RelativeOperatedPath(path) => pointer_to(&path.split('.').collect::<Vec<_>>()),
             Self::InvalidSecretProviders => "/secretProviders".to_owned(),
             Self::InvalidListener => "/listener".to_owned(),
@@ -2031,7 +2029,7 @@ impl RuntimeConfigError {
             Self::TlsTrustProfileIdCollision => {
                 "Rename one TLS trust profile identifier so the definitions remain distinct after separator normalization."
             }
-            Self::InvalidAuditDestination(error) => audit_action(error),
+            Self::InvalidAuditDestination(error) => error.suggested_action(),
             Self::RelativeOperatedPath(path) => {
                 return format!("Write {path} as an absolute path.");
             }
@@ -2162,74 +2160,6 @@ impl RuntimeConfigError {
     /// diagnostic carries its position and the entry it involves.
     fn is_shared_issuer_rule(&self) -> bool {
         matches!(self, Self::Issuer(_))
-    }
-}
-
-/// The member an audit destination refusal concerns, spelled with dots.
-fn audit_field(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::FileOnlyField {
-            field: "rotateBytes",
-        }
-        | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::MissingRetainDays
-        | AuditDestinationError::FileOnlyField {
-            field: "retainDays",
-        }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
-        AuditDestinationError::InvalidProcessRole
-        | AuditDestinationError::ProcessRoleOverlapsStream => "audit",
-        _ => "audit.path",
-    }
-}
-
-/// An audit destination refusal in the runtime document's own spelling, never
-/// naming a configured value.
-fn audit_message(error: &AuditDestinationError) -> String {
-    match error {
-        AuditDestinationError::FileOnlyField { .. } => format!(
-            "{} applies only when audit.destination is file",
-            audit_field(error)
-        ),
-        AuditDestinationError::RetainDaysOutOfRange { maximum } => {
-            format!("audit.retentionDays must be between 1 and {maximum}")
-        }
-        AuditDestinationError::PathNamesReservedCompanion {
-            suffix, companion, ..
-        } => format!(
-            "audit.path names the {companion} of another audit stream: a file name ending in \
-             `{suffix}` is reserved for it"
-        ),
-        error => error.to_string(),
-    }
-}
-
-fn audit_action(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::MissingPath => {
-            "Add audit.path, the absolute path of the active audit file, or set audit.destination: stdout."
-        }
-        AuditDestinationError::RelativePath | AuditDestinationError::InvalidPathComponent => {
-            "Write audit.path as an absolute path without `.` or `..` segments."
-        }
-        AuditDestinationError::NoFileName
-        | AuditDestinationError::FileNameTooLong { .. }
-        | AuditDestinationError::PathNamesReservedCompanion { .. } => {
-            "End audit.path in a file name within the bound, without a suffix the audit writer reserves."
-        }
-        AuditDestinationError::FileOnlyField { .. } => {
-            "Remove the member, or set audit.destination: file."
-        }
-        AuditDestinationError::MissingRetainDays => {
-            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
-        }
-        AuditDestinationError::RotateBytesOutOfRange { .. } => {
-            "Write a value within the range the message names, or remove the member to use its default."
-        }
-        AuditDestinationError::RetainDaysOutOfRange { .. } => {
-            "Write a value within the range the message names."
-        }
-        _ => "Correct the audit block as the message describes.",
     }
 }
 
@@ -3462,7 +3392,7 @@ pub(crate) mod tests {
             "{error}"
         );
         assert_eq!(error.code(), "messaging.runtime.invalid-audit");
-        assert_eq!(error.pointer(), "/audit/retentionDays");
+        assert_eq!(error.pointer(), "/audit");
 
         value["audit"].as_object_mut().unwrap().remove("path");
         value["audit"]["destination"] = json!("stdout");

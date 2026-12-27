@@ -255,11 +255,11 @@ impl VerifierService {
             config.posture.posture(),
         )
         .await
-        .map_err(|_: AuditFailure| {
+        .map_err(|error: AuditFailure| {
             StartupError::new(
                 "evidence.oid4vp.audit-unavailable",
                 "/audit",
-                "the audit destination could not be opened",
+                error.to_string(),
                 "Check the audit destination is writable and not locked by another process.",
             )
         })?;

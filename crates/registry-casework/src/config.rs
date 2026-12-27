@@ -2771,6 +2771,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_audit_file_name_refusal_states_the_rule_and_not_the_name() {
+        let error = RuntimeConfigError::InvalidAuditDestination(
+            registry_platform_audit::FileDestination::new("/var/lib/canary.lock").unwrap_err(),
+        );
+        assert_eq!(error.code(), "casework.runtime.invalid-audit");
+        assert_eq!(error.pointer(), "/audit/path");
+        assert!(error.to_string().contains("`.lock`"), "{error}");
+        assert!(!error.to_string().contains("canary"), "{error}");
+        assert!(!error.suggested_action().is_empty());
+    }
+
+    #[test]
     fn read_report_accessors_select_the_first_error() {
         let report = RuntimeConfigError::ReadReport(Report::new(vec![
             Diagnostic::warning("example.warning", "/warning", "warning", "warning action"),
@@ -6241,7 +6253,7 @@ pub enum RuntimeConfigError {
         "database.runtimeUrlRef and database.migrationUrlRef must be non-empty secret references"
     )]
     InvalidDatabaseReference,
-    #[error("{}", audit_message(.0))]
+    #[error("{0}")]
     InvalidAuditDestination(#[source] AuditDestinationError),
     #[error("contextProviders contains a deploymentRef casework.yaml does not declare")]
     InvalidContextProviders,
@@ -6312,7 +6324,7 @@ impl RuntimeConfigError {
             Self::InvalidDatabaseReference => "database",
             Self::DatabaseTransport(error) => error.database_field(),
             Self::DevelopmentOnly(_) => "authentication.oidc.issuers",
-            Self::InvalidAuditDestination(error) => audit_field(error),
+            Self::InvalidAuditDestination(error) => error.member(),
             Self::InvalidContextProviders => "contextProviders",
             Self::MissingTaskStatusClient { .. } => "taskAuthority.statusClients",
             Self::UnconfiguredReviewCompletionDestination => "destinations.hooks",
@@ -6537,7 +6549,7 @@ impl RuntimeConfigError {
             Self::InvalidDatabaseReference => {
                 "Write database.runtimeUrlRef and database.migrationUrlRef as secret references."
             }
-            Self::InvalidAuditDestination(error) => audit_action(error),
+            Self::InvalidAuditDestination(error) => error.suggested_action(),
             Self::InvalidContextProviders => {
                 "Remove the unrecognized contextProviders key, or declare its deploymentRef in casework.yaml. Omitted providers remain unavailable to their current-source reviews."
             }
@@ -6610,68 +6622,6 @@ impl RuntimeConfigError {
                 | Self::OidcJwksSecret { .. }
                 | Self::PrincipalClaimConflict
         )
-    }
-}
-
-fn audit_field(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::FileOnlyField {
-            field: "rotateBytes",
-        }
-        | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::MissingRetainDays
-        | AuditDestinationError::FileOnlyField {
-            field: "retainDays",
-        }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
-        AuditDestinationError::InvalidProcessRole
-        | AuditDestinationError::ProcessRoleOverlapsStream => "audit",
-        _ => "audit.path",
-    }
-}
-
-/// An audit destination refusal in Casework's own member names. Casework
-/// names the retention member `retentionDays` (CFG-NAME-5), so this and
-/// [`audit_field`] say so rather than repeat the shared text.
-fn audit_message(error: &AuditDestinationError) -> String {
-    match error {
-        AuditDestinationError::FileOnlyField { .. } => format!(
-            "{} applies only when audit.destination is file",
-            audit_field(error)
-        ),
-        AuditDestinationError::RetainDaysOutOfRange { maximum } => {
-            format!("audit.retentionDays must be between 1 and {maximum}")
-        }
-        error => error.to_string(),
-    }
-}
-
-fn audit_action(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::MissingPath => {
-            "Add audit.path, the absolute path of the active audit file, or set audit.destination: stdout."
-        }
-        AuditDestinationError::RelativePath | AuditDestinationError::InvalidPathComponent => {
-            "Write audit.path as an absolute path without `.` or `..` segments."
-        }
-        AuditDestinationError::NoFileName
-        | AuditDestinationError::FileNameTooLong { .. }
-        | AuditDestinationError::PathNamesReservedCompanion { .. } => {
-            "End audit.path in a file name within the bound, without a suffix the audit writer reserves."
-        }
-        AuditDestinationError::FileOnlyField { .. } => {
-            "Remove the member, or set audit.destination: file."
-        }
-        AuditDestinationError::MissingRetainDays => {
-            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
-        }
-        AuditDestinationError::RotateBytesOutOfRange { .. } => {
-            "Write a value within the range the message names, or remove the member to use its default."
-        }
-        AuditDestinationError::RetainDaysOutOfRange { .. } => {
-            "Write a value within the range the message names."
-        }
-        _ => "Correct the audit block as the message describes.",
     }
 }
 

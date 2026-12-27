@@ -600,18 +600,7 @@ async fn assemble_package(
     let authenticator =
         Arc::new(build_authenticator(config, &secrets, loaded.package.access_profiles()).await?);
 
-    let audit_secret = resolve_audit_secret(&secrets, config.audit.key.hash_key_ref.as_str())?;
-    let audit_profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
-        audit_secret.expose_secret().to_vec(),
-    ))
-    .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
-    let writer = AuditWriter::open(
-        config.audit.destination()?,
-        config.posture_report().posture(),
-    )
-    .await
-    .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
-    let audit = Arc::new(MessagingAudit::new(writer, audit_profile.key_hasher()));
+    let audit = Arc::new(open_audit(config, &secrets, None).await?);
     let schema = store
         .current_schema()
         .await
@@ -876,7 +865,7 @@ async fn open_audit(
     }
     let writer = AuditWriter::open(destination, config.posture_report().posture())
         .await
-        .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
+        .map_err(|error| RuntimeError::AuditJournal(error.operator_description()))?;
     Ok(MessagingAudit::new(writer, profile.key_hasher()))
 }
 

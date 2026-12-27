@@ -1006,7 +1006,7 @@ async fn open_audit(
     }
     let writer = AuditWriter::open(destination, config.declared_posture().posture)
         .await
-        .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
+        .map_err(|error| RuntimeError::AuditJournal(error.operator_description()))?;
     Ok(DocumentsAudit::new(writer, profile.key_hasher()))
 }
 
