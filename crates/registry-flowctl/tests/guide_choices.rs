@@ -329,4 +329,12 @@ fn changing_the_start_exposes_the_confirmed_fields_on_the_named_edge() {
     );
     assert!(before.contains("register.application_submitted"));
     assert!(after.contains("start.recordId") && after.contains("start.revision"));
+    for (output, point) in [(before, "start"), (after, "finish")] {
+        assert!(
+            [".", "draft"]
+                .iter()
+                .any(|name| output.contains(&format!("flow inspect {name} --at request {point}"))),
+            "missing a copyable command for request/{point}"
+        );
+    }
 }
