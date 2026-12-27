@@ -23,6 +23,10 @@
   and member the data does not satisfy. It prints no value.
 - The refusal for a source's undeclared 404 links to
   [the pack steps that answer `no-match`](https://docs.registrystack.org/configure/adapter-routes/#answer-no-match-for-a-404).
+- A lookup whose value a source's request path cannot carry is no longer logged
+  and counted as a changed source response, nor counted in
+  `evidence_source_requests_total`. The operator log says that no source request
+  was sent. The caller still receives `source.unavailable`.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
