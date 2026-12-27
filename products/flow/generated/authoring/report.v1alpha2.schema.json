@@ -639,6 +639,133 @@
       },
       "type": "string"
     },
+    "ExpectedInput": {
+      "additionalProperties": false,
+      "description": "The input definition with the evidence required by this particular call.",
+      "properties": {
+        "allowEmpty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "default": "unclassified"
+        },
+        "codes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "constant": {
+          "default": false,
+          "type": "boolean"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "items": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "maximum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumLength": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumText": {
+          "type": "string"
+        },
+        "maximumUtf8Bytes": {
+          "description": "Additional limit on the decoded string, in UTF-8 bytes.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minimum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "minimumLength": {
+          "description": "Minimum Unicode scalar count. Omit for the original allowEmpty rule.",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minimumText": {
+          "type": "string"
+        },
+        "nonblankWithoutControls": {
+          "description": "Require a non-whitespace character and reject Unicode control characters.",
+          "type": "boolean"
+        },
+        "on": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "publish": {
+          "default": false,
+          "type": "boolean"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "scale": {
+          "format": "uint32",
+          "maximum": 18,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
     "ExternalId": {
       "description": "An identifier another system issues, written exactly as its issuer gives it.",
       "maxLength": 512,
@@ -1006,16 +1133,13 @@
           "type": "array"
         },
         "expected": {
-          "$ref": "#/$defs/Field"
+          "$ref": "#/$defs/ExpectedInput"
         },
         "from": {
           "type": "string"
         },
         "input": {
           "type": "string"
-        },
-        "origin": {
-          "$ref": "#/$defs/Origin"
         },
         "process": {
           "type": "string"

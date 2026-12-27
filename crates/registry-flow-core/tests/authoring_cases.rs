@@ -149,7 +149,7 @@ fn swapped_dates_are_two_distinct_positioned_failures_not_a_guessed_edit() {
         let advice = d.mapping.as_ref().unwrap();
         assert_eq!(advice.input, name);
         assert_eq!(advice.from.as_deref(), Some(actual));
-        assert_eq!(advice.origin.as_ref().unwrap().field, expected);
+        assert_eq!(advice.expected.origin.as_ref().unwrap().field, expected);
         assert!(advice.eligible_inputs.is_empty());
         assert!(!advice.complete);
         assert!(advice.reason.contains("Several inputs"));

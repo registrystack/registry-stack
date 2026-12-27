@@ -18,6 +18,17 @@ pub use wiring::Wiring;
 const TRIALS: usize = 16_384;
 const NARROW:&str="The selection search reached its limit. Inspect one process and step with --at or narrow the upstream projection.";
 
+/// The input definition with the evidence required by this particular call.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedInput {
+    #[serde(flatten)]
+    pub field: Field,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Box<Origin>>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +38,7 @@ pub struct MappingAdvice {
     pub input: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    pub expected: Field,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Box<Origin>>,
+    pub expected: ExpectedInput,
     pub eligible_inputs: Vec<String>,
     pub complete: bool,
     pub reason: String,
@@ -779,7 +788,7 @@ impl Query {
             }
             d.finding.path = format!("/{}/{name}", step.id);
             let candidates = choices.get(&name).cloned().unwrap_or_default();
-            let expected = op.inputs[&name].clone();
+            let mut expected = op.inputs[&name].clone();
             let origin = op.origins.get(&name).cloned();
             let mut required = match origin.as_ref() {
                 Some(o) => {
@@ -813,12 +822,17 @@ impl Query {
                 }
                 None => String::new(),
             };
-            if let Some(on) = candidates
-                .first()
-                .and_then(|s| state.get(s))
-                .map(|f| &f.on)
-                .filter(|on| !on.is_empty())
+            // Expose an availability condition only when all verified
+            // substitutions agree. No first-choice inference across roles.
+            let mut conditions = candidates
+                .iter()
+                .filter_map(|s| state.get(s))
+                .map(|f| &f.on);
+            if let Some(on) = conditions
+                .next()
+                .filter(|on| !on.is_empty() && conditions.all(|other| other == *on))
             {
+                expected.on.clone_from(on);
                 required.push_str(&format!(
                     " on {}",
                     on.iter()
@@ -858,8 +872,10 @@ impl Query {
                 step: step.id.clone(),
                 input: name.clone(),
                 from,
-                expected,
-                origin: origin.map(Box::new),
+                expected: ExpectedInput {
+                    field: expected,
+                    origin: origin.map(Box::new),
+                },
                 eligible_inputs: candidates,
                 complete,
                 reason,
