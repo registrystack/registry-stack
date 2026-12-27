@@ -745,7 +745,7 @@ async fn serve_inputs(
     let package_digest = package.digest().to_owned();
     tracing::info!(package_digest = %package_digest, "verified Casework package");
     let project = package.project();
-    let secrets = secret_resolver(&config, loaded.development.as_ref())?;
+    let secrets = Arc::new(secret_resolver(&config, loaded.development.as_ref())?);
     let call_context = config
         .call_context_verifier(&secrets)
         .map_err(RuntimeError::ConfigurationRefused)?;
@@ -852,10 +852,22 @@ async fn serve_inputs(
             warning.message
         );
     }
-    let service = CaseworkService::new(store.clone(), project.clone(), providers)?
+    let mut service = CaseworkService::new(store.clone(), project.clone(), providers)?
         .with_task_authority(task_authority)
         .with_document_store(document_store)
         .with_completion_destinations(targets.keys().cloned());
+    service.group_sources = Arc::new(
+        config
+            .group_sources
+            .iter()
+            .map(|(policy, binding)| {
+                let reader = binding
+                    .reader(Arc::clone(&secrets), declared.posture)
+                    .map_err(|_| RuntimeError::ContextProviderConfiguration(policy.clone()))?;
+                Ok((policy.clone(), reader))
+            })
+            .collect::<Result<_, RuntimeError>>()?,
+    );
     let completion_worker = review_completion_worker(store.clone(), targets).await?;
 
     // Acquire both sockets before the first maintenance or delivery side effect.

@@ -104,6 +104,7 @@ pub struct CaseworkService {
     pub(crate) store: PostgresStore,
     pub(crate) providers: Arc<BTreeMap<String, Arc<dyn ReviewContextProvider>>>,
     pub(crate) project: Arc<CaseworkProject>,
+    pub(crate) group_sources: Arc<BTreeMap<String, registry_casework_breg::GroupReader>>,
     pub(crate) task_authority: Option<Arc<crate::task_grants::TaskAuthority>>,
     pub(crate) completion_destinations: Arc<[String]>,
     pub(crate) document_store: Option<Arc<crate::DocumentStore>>,
@@ -157,6 +158,7 @@ impl CaseworkService {
             store: store
                 .with_current_configuration(Arc::clone(&project), Arc::new(registered.clone())),
             providers: Arc::new(registered),
+            group_sources: Arc::default(),
             project,
             task_authority: None,
             completion_destinations: Arc::default(),
