@@ -187,4 +187,32 @@ fn import_is_an_explicit_pin_in_a_new_project_only() {
         digest
     );
     assert!(tested["trace"].to_string().contains("assess"));
+    let inspected = report(
+        &[
+            "inspect",
+            draft.to_str().unwrap(),
+            "--at",
+            "accept",
+            "assess",
+        ],
+        0,
+    );
+    let mut children = inspected["authoring"]["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|choice| choice["reference"] == "classify");
+    let child = children.next().unwrap();
+    assert!(children.next().is_none());
+    assert_eq!(child["kind"], "call");
+    assert_eq!(child["element"], "callActivity");
+    assert_eq!(child["source"], "vendor/classify.flowpkg");
+    assert_eq!(child["digest"], digest);
+    assert!(child["syntax"]
+        .as_str()
+        .unwrap()
+        .contains(r#"calledElement="classify""#));
+    for outcome in ["pass", "refer"] {
+        assert!(child["description"].as_str().unwrap().contains(outcome));
+    }
 }

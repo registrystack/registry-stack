@@ -76,6 +76,13 @@ fn failed_call_returns_the_verified_receipt_substitution() {
         1,
     );
     assert_eq!(partial["authoring"]["partial"], true);
+    let at = &partial["authoring"]["at"];
+    assert_eq!(at["current"]["approval"], "read.application");
+    assert_eq!(
+        at["eligibleInputs"]["approval"],
+        d["mapping"]["eligibleInputs"]
+    );
+    assert_eq!(at["complete"], d["mapping"]["complete"]);
     assert!(partial["authoring"]["activities"]
         .as_array()
         .unwrap()
@@ -108,6 +115,30 @@ fn inquiry_uses_edge_scope_without_affecting_the_package() {
         valid["authoring"]["at"]["references"]["review.receipt"]["type"],
         "reference"
     );
+    for (edge, receipt, reason) in [
+        ("s10", true, false),
+        ("s11", false, true),
+        ("changed_while_waiting", false, false),
+        ("withdrawn_while_waiting", false, false),
+    ] {
+        let view = report(root, &["inspect", "draft", "--at", "permit_issue", edge], 0);
+        assert_eq!(view["digest"], init["digest"]);
+        let at = &view["authoring"]["at"];
+        assert_eq!(at["edge"], true);
+        assert_eq!(at["id"], edge);
+        for (field, available) in [("review.receipt", receipt), ("review.publicReason", reason)] {
+            assert_eq!(
+                at["references"].get(field).is_some(),
+                available,
+                "{edge} {field}"
+            );
+            assert_eq!(
+                at["unavailable"].get(field).is_some(),
+                !available,
+                "{edge} {field}"
+            );
+        }
+    }
     let review = report(root, &["review", "draft"], 0);
     assert_eq!(review["review"]["digest"], init["digest"]);
     assert!(review["review"].get("summary").is_some());
