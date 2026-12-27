@@ -85,7 +85,7 @@ spec:
           securityContext:
             {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
           resources:
-            {{- toYaml .Values.application.relay.resources | nindent 12 }}
+            {{- toYaml .Values.application.egressProxy.resources | nindent 12 }}
           volumeMounts:
             - name: config-private
               mountPath: /run/reference
@@ -105,6 +105,18 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 16Mi
+      {{- with .Values.application.egressProxy.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.application.egressProxy.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.application.egressProxy.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

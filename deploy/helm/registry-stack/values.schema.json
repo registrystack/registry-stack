@@ -186,7 +186,13 @@
         "egressProxy": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"image": {"$ref": "#/definitions/digestImageWithPolicy"}}
+          "properties": {
+            "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+            "resources": {"$ref": "#/definitions/resources"},
+            "nodeSelector": {"$ref": "#/definitions/stringMap"},
+            "tolerations": {"type": "array", "items": {"type": "object"}},
+            "affinity": {"type": "object"}
+          }
         },
         "bundle": {
           "type": "object",
