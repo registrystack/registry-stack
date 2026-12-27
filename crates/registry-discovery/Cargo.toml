@@ -73,7 +73,6 @@ url.workspace = true
 registry-platform-buildinfo.workspace = true
 
 [dev-dependencies]
-axum-test.workspace = true
 futures.workspace = true
 registry-platform-testing.workspace = true
 tempfile.workspace = true

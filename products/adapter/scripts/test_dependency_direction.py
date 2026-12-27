@@ -162,7 +162,6 @@ def metadata(**changes: list) -> dict:
             "dep:registry-platform-httputil",
             "dep:time",
             "dep:tokio",
-            "dep:zeroize",
         ],
     }
     return {

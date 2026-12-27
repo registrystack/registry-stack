@@ -2614,7 +2614,6 @@ class CiChangesTest(unittest.TestCase):
                 "registry-transform",
                 "registry-adapter-core",
                 "registry-adapter-engine",
-                "registry-adapter-connectors",
                 "registry-adapter-job",
                 "registry-adapter",
                 "registry-adapterctl",
