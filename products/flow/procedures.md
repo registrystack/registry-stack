@@ -117,3 +117,38 @@ The ordinary caller view, lookup lists and command receipts omit this
 detail. v2 leaves `lastConfirmedStep` empty to keep the private occurrence
 address out of responses. Reading a terminal output still requires
 `read-result`. Earlier flows keep their existing status fields.
+
+## Check opening hours through a fixed read
+
+From the repository root, try the [district hours project](examples/district-hours/flow.yaml).
+
+```sh
+flow inspect products/flow/examples/district-hours --at opening lookup
+flow test products/flow/examples/district-hours --trace
+flow summary products/flow/examples/district-hours
+```
+
+The [provider export](examples/district-hours/contracts/providers/partner.hours.json)
+defines a named GET operation. A caller supplies the district and time period.
+The operator pins the endpoint, the export digest, the allowed network,
+the response size and the operation grant in a separate
+[installation](examples/installation-v2/installation.yaml). Use the
+[v1alpha2 installation schema](generated/installation/installation.v1alpha2.schema.json).
+Replace the example address with an approved test peer and restrict the
+allowed address range to that peer.
+
+The three examples simulate these routes. Only the installed test sends requests.
+
+| Peer reply | Declared result | Ending |
+| --- | --- | --- |
+| 200 with a Boolean at `/available` | `found` supplies `open` | `listed` |
+| 404 | `absent` | `unlisted` |
+| 503 twice, exhausting the approved attempts | `not-checked` supplies no opening information | `follow_up` |
+
+The read can disclose both inputs on each attempt. A failed reply cannot
+establish that the recipient saw nothing. Count up to two attempts for
+one request. The provider explicitly reserves `http.afterBudget` for
+exhaustion. A missing grant, invalid response or denial cannot establish
+a business result. Map 404 and 410 explicitly. A default mapping applies
+to otherwise unmapped 2xx responses. The operation cannot return
+an approval receipt or grant authority to change a record.
