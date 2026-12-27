@@ -1252,9 +1252,34 @@ fn dependency_check_fails_closed_when_the_jwks_endpoint_is_unavailable() {
         &output,
         3,
         "evidence.deployment.dependency-unavailable",
-        "a required runtime dependency is unavailable",
+        "a required runtime dependency is unavailable: the key set of an access-token \
+         issuer could not be fetched",
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains(&origin));
+}
+
+/// A missing secret file is this host's fault. The check names the source
+/// that needs it and does not send the operator to the issuer or the source.
+#[test]
+fn dependency_check_names_the_source_whose_credential_is_missing() {
+    let key_server = JwksServer::start();
+    let deployment = Deployment::stage("all-definitions");
+    deployment.stage_acceptance_secrets();
+    deployment.point_authentication_to(key_server.origin());
+    fs::remove_file(deployment.path("secrets/source-b-token")).expect("remove a staged secret");
+
+    let output = deployment.check_with_runtime_dependencies();
+
+    assert_one_check_error(
+        &output,
+        3,
+        "evidence.deployment.dependency-unavailable",
+        "a required runtime dependency is unavailable: the credential of source source-b is not \
+         usable",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Provision the secret files"), "{stderr}");
+    assert!(!stderr.contains("source-b-token"), "{stderr}");
 }
 
 /// An issuer whose key set is served under a private certificate authority is
@@ -1273,7 +1298,8 @@ fn dependency_check_trusts_a_private_ca_issuer_only_through_its_named_profile() 
         &refused,
         3,
         "evidence.deployment.dependency-unavailable",
-        "a required runtime dependency is unavailable",
+        "a required runtime dependency is unavailable: the key set of an access-token \
+         issuer could not be fetched",
     );
 
     deployment.trust_issuer_through("issuer-pki", &authority);
@@ -1303,7 +1329,8 @@ fn dependency_check_refuses_an_issuer_the_named_profile_does_not_vouch_for() {
         &output,
         3,
         "evidence.deployment.dependency-unavailable",
-        "a required runtime dependency is unavailable",
+        "a required runtime dependency is unavailable: the key set of an access-token \
+         issuer could not be fetched",
     );
 }
 
