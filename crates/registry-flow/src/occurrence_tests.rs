@@ -619,3 +619,34 @@ async fn revocation_after_preparation_suppresses_the_unsent_request() {
     assert_eq!(row.get::<_, i16>(1), 0);
     assert!(owner.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn one_owner_wake_rechecks_a_wait_once_without_dispatch() {
+    let owner = Arc::new(Controlled {
+        review: true,
+        ..Controlled::default()
+    });
+    let (flow, mut caller, run, _dir) = customer_run(owner.clone()).await;
+    caller.permissions.push(Permission::Wake);
+    for invocation in [2, 3] {
+        assert!(matches!(
+            step(&flow, run, invocation, false).await,
+            Turn::Continue
+        ));
+    }
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+    flow.wake(&caller, run, "owner-one").await.unwrap();
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    flow.wake(&caller, run, "owner-one").await.unwrap();
+    assert!(matches!(step(&flow, run, 6, false).await, Turn::Wait(_)));
+    assert_eq!(
+        owner
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, m)| *m)
+            .collect::<Vec<_>>(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup]
+    );
+}
