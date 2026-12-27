@@ -300,6 +300,17 @@ impl Flow {
                 .await?
                 == 1
         {
+            // The verified hint advances an eligible lookup only. The run
+            // lock and signal identity make duplicate hints inert. Never
+            // shorten a retry, reset a cutoff or bypass an operator hold.
+            tx.execute(
+                "UPDATE flow_effects SET next_check=clock_timestamp()
+                WHERE run_id=$1 AND occurrence_id IS NOT NULL AND phase='accepted'
+                AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
+                AND recovery_until>clock_timestamp() AND reason IS NULL",
+                &[&run],
+            )
+            .await?;
             intent(
                 &tx,
                 run,

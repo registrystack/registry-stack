@@ -73,7 +73,7 @@ async fn independent_pending_and_frozen_proofs() {
     db.migrate_with(&[]).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let journal = AuditWriter::open(
-        AuditDestination::File(FileDestination::new(&dir.path().join("audit.jsonl")).unwrap()),
+        AuditDestination::File(FileDestination::new(dir.path().join("audit.jsonl")).unwrap()),
         Posture::Development,
     )
     .await
@@ -211,7 +211,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     db.migrate_with(&[]).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let journal = AuditWriter::open(
-        AuditDestination::File(FileDestination::new(&dir.path().join("audit.jsonl")).unwrap()),
+        AuditDestination::File(FileDestination::new(dir.path().join("audit.jsonl")).unwrap()),
         Posture::Development,
     )
     .await
