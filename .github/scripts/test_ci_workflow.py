@@ -276,6 +276,18 @@ class SelectionTest(unittest.TestCase):
                     if "registry-breg" in packages:
                         self.assertEqual(1, len(library_owners(outputs)))
 
+    def test_a_job_and_its_dependency_may_share_a_selector(self) -> None:
+        # Main uploads coverage with the output that measures it. Reuse on main
+        # must not bring both back when neither is selected.
+        selected = classify(self.workspace, ("crates/registry-breg/src/lib.rs",), main_push=True)
+        self.assertFalse(selected["platform_coverage"])
+        outputs = remaining_outputs(
+            WORKFLOW, selected, WORKFLOW.units(selected, "push") - {"config-schemas"}, "push"
+        )
+        self.assertEqual(
+            {"config-conformance", "config-schemas"}, WORKFLOW.units(outputs, "push")
+        )
+
     def test_the_queue_adds_only_the_heavy_tier_to_a_reviewed_tree(self) -> None:
         paths = ("crates/registry-breg/src/lib.rs",)
         reviewed = classify(self.workspace, paths, pull_request=True)

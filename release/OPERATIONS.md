@@ -1576,8 +1576,8 @@ The command prints the exact candidate run ID and URL immediately after the
 dispatch is correlated. Candidate builds start alongside protected-main CI.
 A separate candidate job waits for successful `ci.yml` from a push to `main`
 at the exact source SHA; attestation cannot run until that job succeeds.
-That push run is short when a merge queue run already tested the same push: it
-verifies the queue run, links it in the `Changed paths` summary, and runs only
+That push run is short when merge queue runs already tested the same push: it
+verifies the run of each entry, links it in the `Changed paths` summary, and runs only
 what the queue leaves out. Otherwise it runs every selected job itself.
 The queue run can in turn leave out a job that a successful review run did at
 the exact pull request head it merges, when the difference between the two

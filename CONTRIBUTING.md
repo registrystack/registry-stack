@@ -218,9 +218,13 @@ The merge queue pushes the commit it tested, so a main push does not repeat that
 run. `Changed paths` looks for a successful `RegistryStack CI` merge queue run
 of the pushed commit, built on the commit `main` left. When it finds one, the
 push runs only what the queue leaves out, today platform line coverage, plus the
-checks that run on every event. Its job summary links the queue run. Without
-such a run the push selects its work as before: after a direct push, after
-entries that merged together, or when GitHub does not list the runs.
+checks that run on every event. Its job summary links the queue run. When
+several entries merge together in one push, `Changed paths` follows the queue
+run of each entry back to that commit, for at most ten entries. It repeats a job
+only when a later entry affects it and that entry's run did not do it, or when
+the job compares the push with its base. Without a successful run for every
+entry the push selects its work as before: after a direct push, or when GitHub
+does not list the runs.
 
 A merge queue run leaves out what a review run of the same change already
 proved, and a pull request run leaves out what its previous run proved.

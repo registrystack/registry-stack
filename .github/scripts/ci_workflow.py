@@ -436,8 +436,9 @@ class Workflow:
             outputs.update(dict.fromkeys(missing, True))
 
     def satisfied(self, job: Job, outputs: Outputs) -> Outputs:
-        needed = (output for name in job.needs for output in self.jobs[name].selects)
-        return {**outputs, **dict.fromkeys(needed, True)}
+        """Assume the outputs of the jobs this one needs, but none of its own."""
+        needed = {output for name in job.needs for output in self.jobs[name].selects}
+        return {**outputs, **dict.fromkeys(needed - job.selects, True)}
 
     def producers(self, outputs: Outputs, event: str) -> frozenset[str]:
         """Name the jobs that only build what other selected jobs download."""

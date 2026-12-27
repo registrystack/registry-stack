@@ -8,13 +8,13 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 from typing import Any, Iterable
 
 from ci_changes import LockChange, Workspace, classify, lock_change, write_github_outputs
 from ci_evidence import (
-    CI_WORKFLOW_PATH, EvidenceError, collect, git, proofs, read_collected, selection_record,
+    CI_WORKFLOW_PATH, EvidenceError, collect, collect_queue_runs, git, proofs, queue_chain,
+    read_collected, selection_record,
 )
 from ci_workflow import (
     Outputs, Workflow, WorkflowError, changed_jobs, remaining_outputs, select_jobs, split_unit,
@@ -44,6 +44,17 @@ class ProvenRun:
 
 
 @dataclass(frozen=True)
+class QueueLink:
+    """A merge queue run that tested one entry of a push to main."""
+
+    run_id: int
+    # What the entry changed, and what the later and the earlier entries did.
+    entry: TreeChange
+    later: TreeChange
+    earlier: TreeChange
+
+
+@dataclass(frozen=True)
 class EventSelection:
     paths: tuple[str, ...]
     full_sweep: bool
@@ -59,8 +70,8 @@ class EventSelection:
     # Cargo.lock at the base and head commits when it changed; None marks a
     # side where it is absent or unreadable, which selects the complete matrix.
     lock_texts: tuple[str | None, str | None] | None = None
-    # The merge queue run that already tested exactly this push to main.
-    queue_run: int | None = None
+    # The merge queue runs that together tested exactly this push to main.
+    queue_links: tuple[QueueLink, ...] = ()
     event_name: str = ""
     # ci.yml at both sides of the comparison when it changed, and at its head.
     workflow_texts: tuple[str | None, str | None] | None = None
@@ -79,32 +90,6 @@ class EventSelection:
 BREG_SHAPE_LANE = "contracts"
 BREG_SHAPE_JOBS = frozenset({"breg-postgres-18", "docs"})
 DOCS_SHAPE_JOBS = frozenset({"evidence-anchors"})
-
-
-def queue_run_for_push(runs: Iterable[Any], base: str, head: str) -> int | None:
-    """Return the successful merge queue run of the range `base` to `head`.
-
-    The queue pushes the commit it tested, so `head` is that same commit. GitHub
-    ends a queue branch with the commit it was built on. Comparing it with the
-    commit main left refuses entries merged together, where the last run covers
-    only its own change.
-    """
-    branch = re.compile(rf"gh-readonly-queue/main/pr-[1-9][0-9]*-{re.escape(base)}")
-    for run in runs:
-        if not isinstance(run, dict):
-            continue
-        run_id = run.get("id")
-        if (
-            isinstance(run_id, int)
-            and run.get("path") == CI_WORKFLOW_PATH
-            and run.get("event") == "merge_group"
-            and run.get("head_sha") == head
-            and branch.fullmatch(str(run.get("head_branch")))
-            and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-        ):
-            return run_id
-    return None
 
 
 def read_queue_runs(path: Path | None) -> list[Any]:
@@ -166,6 +151,20 @@ def proven_runs(
             continue
         runs.append(ProvenRun(proof.run_id, proof.units, change, base_change))
     return tuple(runs)
+
+
+def queue_links(repo: Path, runs: Iterable[Any], base: str, head: str) -> tuple[QueueLink, ...]:
+    """Return the runs that tested every entry of the push, or none at all."""
+    links = []
+    for run_id, before, after in queue_chain(runs, base, head):
+        changes = [
+            tree_change(repo, *pair) for pair in ((before, after), (after, head), (base, before))
+        ]
+        if None in changes:
+            print(f"Merge queue run {run_id} cannot be compared with this push")
+            return ()
+        links.append(QueueLink(run_id, *changes))
+    return tuple(links)
 
 
 def select_event(
@@ -233,19 +232,17 @@ def select_event(
         return EventSelection(
             (), True, base_commit, True, "failed event comparison", **flags
         )
-    queue_run = (
-        queue_run_for_push(queue_runs, base_commit, head_commit)
-        if event_name == "push"
-        else None
+    links = (
+        queue_links(repo, queue_runs, base_commit, head_commit) if event_name == "push" else ()
     )
     reason = (
         "affected event paths"
-        if queue_run is None
-        else f"push already tested by merge queue run {queue_run}"
+        if not links
+        else f"push already tested by merge queue runs {[link.run_id for link in links]}"
     )
     return EventSelection(
         change.paths, False, base_commit, True, reason,
-        **flags, lock_texts=change.lock_texts, queue_run=queue_run,
+        **flags, lock_texts=change.lock_texts, queue_links=links,
         workflow_texts=change.workflow_texts,
         workflow_text=file_at(repo, head_commit, CI_WORKFLOW_PATH),
         proven_runs=(
@@ -348,6 +345,26 @@ def reuse_outputs(
     return outputs, {run: units & left_out for run, units in supplied.items() if units & left_out}
 
 
+def queue_proofs(
+    workspace: Workspace, workflow: Workflow, links: Iterable[QueueLink]
+) -> list[ProvenRun]:
+    """Return what the merge queue runs of one push proved.
+
+    A successful queue run stands for everything its entry selects. Where
+    several entries merged together, the last run selects by its own entry
+    only, so each run answers for its entry and a later entry that selects the
+    same work answers for it again.
+    """
+    runs = []
+    for link in links:
+        queued = change_outputs(workspace, link.entry, "merge_group")
+        # Main publishes coverage, whether or not the queue measured it too.
+        queued["platform_coverage"] = False
+        units = workflow.units(queued, "merge_group")
+        runs.append(ProvenRun(link.run_id, units, link.later, link.earlier))
+    return runs
+
+
 def route(
     workspace: Workspace, selection: EventSelection
 ) -> tuple[Outputs, dict[int, frozenset[str]]]:
@@ -364,21 +381,12 @@ def route(
             main_push=selection.main_push,
         )
     supplied: dict[int, frozenset[str]] = {}
-    if selection.queue_run is not None:
-        # Keep only what a push selects and the queue does not.
-        queued = change_outputs(workspace, selection.change, "merge_group")
-        # Main publishes coverage, whether or not the queue measured it too.
-        queued["platform_coverage"] = False
-        unselected = classify(workspace, ())
-        outputs = {
-            name: value if value != queued[name] else unselected[name]
-            for name, value in outputs.items()
-        }
-    elif selection.proven_runs and not selection.full_sweep:
+    if not selection.full_sweep and (selection.proven_runs or selection.queue_links):
         try:
+            workflow = Workflow(selection.workflow_text or "")
+            runs = selection.proven_runs or queue_proofs(workspace, workflow, selection.queue_links)
             outputs, supplied = reuse_outputs(
-                workspace, Workflow(selection.workflow_text or ""), outputs,
-                selection.proven_runs, selection.event_name,
+                workspace, workflow, outputs, runs, selection.event_name
             )
         except WorkflowError as error:
             print(f"Earlier runs are not used: {error}")
@@ -441,11 +449,15 @@ def main() -> None:
         "--collect-evidence", type=Path,
         help="ask GitHub for the earlier runs this event can use, write them here and stop",
     )
+    parser.add_argument(
+        "--collect-queue-runs", type=Path,
+        help="ask GitHub for the merge queue runs of this push, write them here and stop",
+    )
     parser.add_argument("--evidence", type=Path, help="what --collect-evidence wrote")
     parser.add_argument("--record", type=Path, help="where to describe this selection")
     parser.add_argument(
         "--queue-runs", type=Path,
-        help="Actions API answer listing the merge queue runs of a pushed commit",
+        help="what --collect-queue-runs wrote",
     )
     args = parser.parse_args()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -457,6 +469,13 @@ def main() -> None:
         )
         args.collect_evidence.write_text(json.dumps(collected), encoding="utf-8")
         print(f"Earlier runs with a selection record: {[run['run_id'] for run in collected['runs']]}")
+        return
+    if args.collect_queue_runs is not None:
+        runs = collect_queue_runs(
+            os.environ["GITHUB_REPOSITORY"], event["before"], os.environ["GITHUB_SHA"]
+        )
+        args.collect_queue_runs.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+        print(f"Merge queue runs of this push: {[run.get('id') for run in runs]}")
         return
     if args.metadata is None or args.github_output is None:
         parser.error("--metadata and --github-output are required")
@@ -470,7 +489,6 @@ def main() -> None:
         args.github_output,
         {
             **outputs,
-            "queue_run": selection.queue_run or "",
             "evidence_runs": " ".join(map(str, supplied)),
             "left_out": summarize(frozenset().union(*supplied.values())),
         },
