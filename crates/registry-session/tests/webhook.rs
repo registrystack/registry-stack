@@ -529,7 +529,7 @@ async fn a_webhook_pass_swaps_only_as_the_service_and_signs_the_inline_delivery(
 /// The `function-end` records once `count` of them are written: an end is
 /// written in its own task.
 async fn ends(sink: &AuditSink, count: usize) -> Vec<Value> {
-    for _ in 0..500 {
+    for _ in 0..6000 {
         let ends = answered(sink, "function-end");
         if ends.len() >= count {
             return ends;

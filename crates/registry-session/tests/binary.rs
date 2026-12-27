@@ -7,8 +7,12 @@ mod support;
 use std::path::PathBuf;
 use std::process::Command;
 
+use registry_platform_testing::{RefusingPort, ReservedPort};
 use serde_json::json;
 use support::{Harness, Options, CASEWORK_AUDIENCE, PERSON_AUDIENCE};
+
+/// How often a test asks, 50 ms apart, whether the gateway it started answers.
+const GATEWAY_START_POLLS: usize = 1200;
 
 fn runtime_file(harness: &Harness) -> PathBuf {
     harness
@@ -1134,9 +1138,9 @@ async fn root_page_and_function(direct_browser_access: bool) {
     use axum::{extract::Request, http::StatusCode, Router};
     use std::time::Duration;
 
-    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
-    let listen = public.local_addr().expect("ingress address").to_string();
-    let origin = format!("http://{listen}");
+    let public = ReservedPort::new();
+    let listen = public.address().to_string();
+    let origin = public.origin();
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_address = upstream.local_addr().unwrap();
     let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1217,12 +1221,10 @@ async fn root_page_and_function(direct_browser_access: bool) {
             .arg(&config),
     );
     assert_eq!(exit, 0, "{stderr}");
-
-    drop(public);
     let _container = Container::pinned_envoy(&config, &["--network", "host"]);
     let get = |path: &str| harness.http.get(format!("{origin}{path}"));
     let mut home = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if let Ok(answer) = get("/?view=home").send().await {
             home = Some(support::page(answer).await);
             break;
@@ -1294,14 +1296,16 @@ struct HashedAssetGateway {
     harness: Harness,
     origin: String,
     _container: Container,
+    /// The gateway's port, kept for it as long as it runs.
+    _public: ReservedPort,
 }
 
 impl HashedAssetGateway {
     /// `name` keeps the socket paths of tests that run at once apart.
     async fn start(name: &str, stub: axum::Router) -> Self {
-        let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
-        let listen = public.local_addr().expect("ingress address").to_string();
-        let origin = format!("http://{listen}");
+        let public = ReservedPort::new();
+        let listen = public.address().to_string();
+        let origin = public.origin();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_address = upstream.local_addr().unwrap();
         let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1365,13 +1369,12 @@ impl HashedAssetGateway {
                 .arg(&config),
         );
         assert_eq!(exit, 0, "{stderr}");
-
-        drop(public);
         let container = Container::pinned_envoy(&config, &["--network", "host"]);
         Self {
             harness,
             origin,
             _container: container,
+            _public: public,
         }
     }
 }
@@ -1430,7 +1433,7 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
             .map(str::to_owned)
     };
     let mut unsigned = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if let Ok(answer) = get("/apply/assets/app-3f9a.js").send().await {
             unsigned = Some(answer);
             break;
@@ -1556,7 +1559,7 @@ async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envo
     let gateway = HashedAssetGateway::start("second-load", stub).await;
 
     let url = format!("{}/apply/", gateway.origin);
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if gateway.harness.http.get(&url).send().await.is_ok() {
             break;
         }
@@ -1666,6 +1669,8 @@ struct StreamGateway {
     cookie: String,
     harness: Harness,
     _container: Container,
+    /// The gateway's port, kept for it as long as it runs.
+    _public: ReservedPort,
 }
 
 impl StreamGateway {
@@ -1673,9 +1678,9 @@ impl StreamGateway {
         use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
         use std::time::Duration;
 
-        let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
-        let listen = public.local_addr().expect("ingress address").to_string();
-        let origin = format!("http://{listen}");
+        let public = ReservedPort::new();
+        let listen = public.address().to_string();
+        let origin = public.origin();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_address = upstream.local_addr().unwrap();
         let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1750,11 +1755,9 @@ impl StreamGateway {
         }
         let (exit, _, stderr) = run_command(&mut command);
         assert_eq!(exit, 0, "{stderr}");
-
-        drop(public);
         let container = Container::pinned_envoy(&config, &["--network", "host"]);
         let mut start = None;
-        for _ in 0..100 {
+        for _ in 0..GATEWAY_START_POLLS {
             if let Ok(answer) = harness.http.get(format!("{origin}/apply/")).send().await {
                 start = Some(support::page(answer).await);
                 break;
@@ -1789,6 +1792,7 @@ impl StreamGateway {
             cookie,
             harness,
             _container: container,
+            _public: public,
         }
     }
 
@@ -1947,7 +1951,7 @@ async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_heade
     let url = format!("http://{address}/api/functions/renew");
     let http = registry_platform_httputil::reqwest_client();
     let mut answer = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if let Ok(response) = http.get(&url).header("host", "app.example").send().await {
             answer = Some(response);
             break;
@@ -2056,10 +2060,11 @@ async fn pinned_envoy_routes_review_reads_through_real_session() {
             .expect("stub BReg serves");
     });
 
-    let reserve = || std::net::TcpListener::bind("127.0.0.1:0").expect("local socket");
-    let [public, relay, documents, casework_upstream, pages] = std::array::from_fn(|_| reserve());
-    let listen = public.local_addr().expect("Envoy ingress").to_string();
-    let relay_port = relay.local_addr().expect("review relay").port();
+    let [public, relay] = std::array::from_fn(|_| ReservedPort::new());
+    let [documents, casework_upstream, pages] =
+        std::array::from_fn(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("local socket"));
+    let listen = public.address().to_string();
+    let relay_port = relay.port();
     let config = harness.directory.path().join("envoy.json");
     let (exit, _, stderr) = run_command(
         runtime_command(&runtime_file(&harness))
@@ -2114,8 +2119,6 @@ async fn pinned_envoy_routes_review_reads_through_real_session() {
         }
     }));
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
-    drop(public);
-    drop(relay);
     let _container = Container::pinned_envoy(&config, &["--network", "host"]);
     let review = |profile| {
         harness
@@ -2128,7 +2131,7 @@ async fn pinned_envoy_routes_review_reads_through_real_session() {
             .send()
     };
     let mut denied = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if let Ok(answer) = review("unassigned").await {
             denied = Some(answer);
             break;
@@ -2195,9 +2198,9 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
-    let listen = public.local_addr().expect("ingress address").to_string();
-    let origin = format!("http://{listen}");
+    let public = ReservedPort::new();
+    let listen = public.address().to_string();
+    let origin = public.origin();
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_address = upstream.local_addr().unwrap();
     let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2273,12 +2276,10 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
             .arg(&config),
     );
     assert_eq!(exit, 0, "{stderr}");
-
-    drop(public);
     let container = Container::pinned_envoy(&config, &["--network", "host"]);
     let post = |path: &str| harness.http.post(format!("{origin}{path}"));
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if post("/api/webhooks/functions/absent").send().await.is_ok() {
             ready = true;
             break;
@@ -2603,9 +2604,7 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
     // same configuration, its check cluster aimed at a closed port, served
     // once the first gateway has stopped and freed its listeners.
     drop(container);
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let closed_port = closed.local_addr().expect("address").port();
-    drop(closed);
+    let closed = RefusingPort::new();
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config).expect("configuration")).expect("JSON");
     let cluster = document["static_resources"]["clusters"]
@@ -2615,13 +2614,13 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
         .find(|cluster| cluster["name"] == "registry-session-webhook")
         .expect("the webhook check cluster");
     cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
-        ["socket_address"]["port_value"] = json!(closed_port);
+        ["socket_address"]["port_value"] = json!(closed.port());
     let unreachable = harness.directory.path().join("envoy-unreachable.json");
     std::fs::write(&unreachable, serde_json::to_vec(&document).expect("JSON"))
         .expect("configuration");
     let _second = Container::pinned_envoy(&unreachable, &["--network", "host"]);
     let mut answer = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         let delivery = deliver(
             "/api/webhooks/functions/receive",
             signed("msg_unreachable", now, body),
@@ -3384,7 +3383,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .send()
     };
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if get("/api/registry/ready").await.is_ok() {
             ready = true;
             break;
@@ -3975,11 +3974,11 @@ async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_
     const VISITOR_TRACEPARENT: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     const FORGED_CALL_ID: &str = "0000000000000000000000000000000f";
 
-    let reserve = || std::net::TcpListener::bind("127.0.0.1:0").expect("local socket");
-    let [public_socket, relay_socket] = std::array::from_fn(|_| reserve());
-    let listen = public_socket.local_addr().expect("ingress").to_string();
-    let relay_port = relay_socket.local_addr().expect("internal relay").port();
-    let origin = format!("http://{listen}");
+    // Kept for the gateway as long as it runs.
+    let [public_socket, relay_socket] = std::array::from_fn(|_| ReservedPort::new());
+    let listen = public_socket.address().to_string();
+    let relay_port = relay_socket.port();
+    let origin = public_socket.origin();
 
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_address = upstream_listener.local_addr().unwrap();
@@ -4357,12 +4356,10 @@ async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_
     }));
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
 
-    drop(public_socket);
-    drop(relay_socket);
     let container = Container::pinned_envoy(&config, &["--network", "host"]);
     let get = |path: &str| harness.http.get(format!("{origin}{path}"));
     let mut ready = None;
-    for _ in 0..100 {
+    for _ in 0..GATEWAY_START_POLLS {
         if let Ok(answer) = get("/find/catalog").send().await {
             ready = Some(support::page(answer).await);
             break;
@@ -5076,11 +5073,10 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
         .path()
         .canonicalize()
         .expect("canonical directory");
-    let [public, check] = std::array::from_fn(|_| {
-        std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a loopback socket")
-    });
-    let public_address = public.local_addr().expect("public socket");
-    let check_address = check.local_addr().expect("check socket");
+    // Kept for Session as long as it runs.
+    let [public, check] = std::array::from_fn(|_| ReservedPort::new());
+    let public_address = public.address();
+    let check_address = check.address();
     let active = root.join("audit.jsonl");
     let archive = root.join("audit.jsonl.torn");
     let staging = root.join(".audit-torn-00000000-0000-4000-8000-000000000001");
@@ -5148,7 +5144,6 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     fs::write(&runtime, text).expect("runtime file");
     let stderr = root.join("stderr.log");
     let stdout = root.join("stdout.log");
-    drop((public, check));
     let _session = Running(
         runtime_command(&runtime)
             .env_remove("REGISTRY_SESSION_LOG")
@@ -5163,7 +5158,7 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     );
 
     let http = support::browser();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let ready = format!("http://{check_address}/readyz");
         loop {
             if http

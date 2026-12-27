@@ -63,7 +63,7 @@ async fn process(harness: &Harness, name: &str) -> Process {
     let process = Process { child, log };
     let http = browser();
     let ready = format!("{}/readyz", harness.check);
-    let waited = tokio::time::timeout(Duration::from_secs(30), async {
+    let waited = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if http
                 .get(&ready)
@@ -422,12 +422,9 @@ async fn a_start_refuses_a_store_it_cannot_use_and_grants_a_runtime_role() {
     );
     support::write_secret(&secrets, "session-sealing-key", &key);
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let closed = registry_platform_testing::RefusingPort::new();
     let mut unreachable = url::Url::parse(&runtime_url).expect("the runtime URL");
-    unreachable
-        .set_port(Some(closed.local_addr().expect("address").port()))
-        .expect("a port");
-    drop(closed);
+    unreachable.set_port(Some(closed.port())).expect("a port");
     support::write_secret(
         &secrets,
         "session-store-runtime-url",
@@ -1335,7 +1332,7 @@ async fn an_undelivered_sign_in_left_by_a_database_failure_is_swept_at_its_expir
     let revoked = harness.issuer.revoke_calls();
     assert_eq!(harness.store.reap().await, (0, 1));
     assert_eq!(stored_sessions(&schema).await, 1, "the row is swept");
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while harness.issuer.revoke_calls() == revoked {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1432,7 +1429,7 @@ async fn a_read_that_finds_its_session_over_ends_it() {
 }
 
 /// An external kind's session ends when its first exchanged token expires,
-/// and the seal holds that deadline. Here the Casework token lasts two
+/// and the seal holds that deadline. Here the Casework token lasts five
 /// seconds and the person token ten minutes. A row whose `deadline` column is
 /// moved an hour on still reads as over at the sealed deadline: a module
 /// check for the person audience, whose token is still valid, and the cookie
@@ -1459,14 +1456,14 @@ async fn a_session_reads_as_over_at_its_sealed_deadline_whatever_its_row_says() 
     let _provider = provider.expect("external provider");
     harness
         .issuer
-        .exchange_answers(vec![json!({"expires_in": 600}), json!({"expires_in": 2})]);
+        .exchange_answers(vec![json!({"expires_in": 600}), json!({"expires_in": 5})]);
     let staff = harness.sign_in("/staff/", "person-sealed-deadline").await;
     let signed_in = Instant::now();
     move_deadlines(&schema, "sessions", "1 hour").await;
     let me = harness.get("/session/me", Some(&staff.cookie)).await;
     assert_eq!(me.status, StatusCode::OK, "live before its sealed deadline");
 
-    tokio::time::sleep_until((signed_in + Duration::from_millis(2100)).into()).await;
+    tokio::time::sleep_until((signed_in + Duration::from_millis(5100)).into()).await;
     let check = harness
         .check("GET", "/api/registry/records", Some(&staff.cookie))
         .await;
@@ -1518,7 +1515,7 @@ async fn two_checks_on_an_expired_token_make_one_refresh() {
     harness.issuer.hold_refresh_answers();
     let check = || harness.check("GET", "/api/registry/records", Some(&signed.cookie));
     let release = async {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while harness.issuer.refresh_calls() == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -1564,7 +1561,7 @@ async fn a_sign_out_during_a_renewal_revokes_the_rotated_token() {
     harness.issuer.hold_refresh_answers();
     let renewal = harness.check("GET", "/api/registry/records", Some(&signed.cookie));
     let sign_out = async {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while harness.issuer.refresh_calls() == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

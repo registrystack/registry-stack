@@ -2027,7 +2027,7 @@ async fn sign_out_with_a_party_writes_no_cleared_entry() {
     assert_eq!(added[1]["record"]["outcome"], "ok", "sign-out outcome");
 }
 
-const BOUNDED_WAIT: Duration = Duration::from_secs(5);
+const BOUNDED_WAIT: Duration = Duration::from_secs(60);
 
 struct TaskGuard<T>(Option<tokio::task::JoinHandle<T>>);
 

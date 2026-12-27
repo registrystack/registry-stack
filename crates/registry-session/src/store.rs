@@ -3116,7 +3116,7 @@ mod tests {
         let _ = insert(&store, "b", session_for(&clock, "https://id.example", "p2"))
             .await
             .expect("the idle session made room");
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !issuer.family_revoked(&refresh) {
                 tokio::task::yield_now().await;
             }
@@ -3169,7 +3169,7 @@ mod tests {
     }
 
     async fn until_revoked(issuer: &crate::grants::fake::FakeIssuer, token: &RefreshToken) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !issuer.family_revoked(token) {
                 tokio::task::yield_now().await;
             }

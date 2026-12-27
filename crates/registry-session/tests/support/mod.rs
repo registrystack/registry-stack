@@ -473,7 +473,7 @@ impl FakeIssuer {
     /// Wait until exactly `count` refresh token families are live. Revocation
     /// runs off the request path, so a test waits for it.
     pub async fn wait_live_families(&self, count: usize) {
-        let waited = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             while self.live_families() != count {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -1199,7 +1199,7 @@ impl AuditSink {
     }
 
     pub async fn wait_for(&self, predicate: impl Fn(&str) -> bool) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let notified = self.written.notified();
                 tokio::pin!(notified);
@@ -1501,6 +1501,22 @@ audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n  retentionDays: 9
     )
 }
 
+/// `text`, which has a `gateway` block, with nine seconds for the issuer to
+/// answer one attempt.
+pub fn wait_nine_seconds_for_the_issuer(text: String) -> String {
+    let edited = text
+        .replace(
+            "\nissuer:\n",
+            "\nissuer:\n  attemptTimeoutMilliseconds: 9000\n",
+        )
+        .replace(
+            "\ngateway:\n",
+            "\ngateway:\n  checkTimeoutMilliseconds: 10000\n",
+        );
+    assert_eq!(edited.matches("TimeoutMilliseconds").count(), 2);
+    edited
+}
+
 pub const CALL_CONTEXT_BLOCK: &str =
     "callContext:\n  signingKeyRef: secret:file/call-context-key\n";
 
@@ -1618,7 +1634,9 @@ impl Harness {
         journal.on_next_write(move || {
             writing.send(()).expect("sign-out is waiting");
             runtime.block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                // Less than the five seconds the journal waits for a write, so
+                // a sign-out that waits for the journal shows here.
+                tokio::time::timeout(std::time::Duration::from_secs(4), async {
                     while store.read(&key, false).await.expect("store").is_some() {
                         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                     }

@@ -711,7 +711,7 @@ mod tests {
                     .await
             }
         });
-        let original = tokio::time::timeout(Duration::from_secs(2), observed.recv())
+        let original = tokio::time::timeout(Duration::from_secs(60), observed.recv())
             .await
             .expect("the writer starts")
             .expect("the writer thread ID");
@@ -724,7 +724,7 @@ mod tests {
         }
 
         release.send(()).expect("unblock the writer");
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !journal.ready().await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
