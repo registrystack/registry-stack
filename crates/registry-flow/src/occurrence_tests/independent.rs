@@ -44,8 +44,8 @@ impl Owner for Office {
             assert_eq!(a.binding["id"], *work);
         }
         let now = Utc::now();
-        // Like the real Casework adapter, close can only consume a previously
-        // verified acceptance. Missing replies must be looked up by key.
+        // The v2 office can prevent a racing creation by the original key
+        // before any acceptance reaches Flow.
         let result = match (mode, accepted.is_some()) {
             (Mode::Dispatch, false) if self.unsent => Observation::NotDispatched,
             (Mode::Dispatch, false) if self.lost && first => Observation::Unknown,
@@ -61,7 +61,9 @@ impl Owner for Office {
                 evidence: json!({"id":work,"result":"known"}),
                 completed_at: Some(now),
             },
-            (Mode::Close, false) => Observation::Unknown,
+            (Mode::Close, false) => Observation::Closed {
+                evidence: json!({"key":request.operation_key,"prevented":true}),
+            },
             (Mode::Close, true) => Observation::Closed {
                 evidence: json!({"id":work,"result":"cancelled"}),
             },
@@ -108,7 +110,7 @@ async fn expire_lease(flow: &Flow, run: Uuid, office: &Office) {
 }
 
 #[tokio::test]
-async fn withdrawing_after_lost_create_looks_up_then_closes_the_original_acceptance() {
+async fn withdrawing_after_lost_create_settles_by_the_original_key_before_acceptance() {
     let owner = Arc::new(Office {
         lost: true,
         ..Office::default()
@@ -119,19 +121,20 @@ async fn withdrawing_after_lost_create_looks_up_then_closes_the_original_accepta
     step(&flow, run, 3, false).await;
     assert_eq!(
         owner.modes(),
-        [(Mode::Dispatch, false), (Mode::Lookup, false)]
+        [(Mode::Dispatch, false), (Mode::Close, false)]
     );
-    step(&flow, run, 4, false).await;
-    assert_eq!(
-        owner.modes(),
-        [
-            (Mode::Dispatch, false),
-            (Mode::Lookup, false),
-            (Mode::Close, true)
-        ]
-    );
-    assert!(matches!(step(&flow, run, 5, false).await, Turn::Finalize));
-    assert!(matches!(step(&flow, run, 6, true).await, Turn::Done(_)));
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT disposition,evidence->>'key'=operation_key FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "prevented");
+    assert!(row.get::<_, bool>(1));
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Finalize));
+    assert!(matches!(step(&flow, run, 5, true).await, Turn::Done(_)));
     assert_eq!(
         flow.status(&caller, run).await.unwrap().outcome.as_deref(),
         Some("withdrawn")
@@ -324,7 +327,8 @@ async fn inventory_refuses_a_review_misclassified_as_an_abandonable_read() {
 
 #[tokio::test]
 async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() {
-    let (flow, caller, run, _dir) = office_run(Arc::new(Office::default())).await;
+    let owner = Arc::new(Office::default());
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
     step(&flow, run, 2, false).await;
     let revision = flow.status(&caller, run).await.unwrap().revision;
     let mut db = flow.db.protected_session().await.unwrap();
@@ -342,19 +346,202 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
     .await
     .unwrap());
     tx.commit().await.unwrap();
-    command(&flow, &caller, run, Action::Cancel).await;
+    let cancel = Command {
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&caller, run).await.unwrap().revision,
+        action: Action::Cancel,
+        reason_code: "incident".into(),
+    };
+    let stopped = flow.command(&caller, run, &cancel).await.unwrap();
+    assert_eq!(stopped.state, "blocked");
+    assert_eq!(stopped.reason.as_deref(), Some("execution-interrupted"));
+    assert_eq!(stopped.next_action.as_deref(), Some("operator-reconcile"));
+    assert_eq!(
+        flow.command(&caller, run, &cancel).await.unwrap().revision,
+        stopped.revision
+    );
     let row = db
         .query_one(
-            "SELECT state,interrupted,generation,EXISTS(
-        SELECT 1 FROM flow_outbox WHERE run_id=$1 AND intent='start:2' AND state='pending')
+            "SELECT interrupted,generation,stopping,EXISTS(
+        SELECT 1 FROM flow_outbox WHERE run_id=$1 AND intent LIKE 'wake:%')
         FROM flow_runs WHERE run_id=$1",
             &[&run],
         )
         .await
         .unwrap();
-    assert!(
-        row.get::<_, &str>(0) == "blocked"
-            || (!row.get::<_, bool>(1) && row.get::<_, i64>(2) == 2 && row.get::<_, bool>(3)),
-        "an interrupted generation discards wake intents and cannot settle the task"
+    assert!(row.get::<_, bool>(0));
+    assert_eq!(row.get::<_, i64>(1), 1);
+    assert_eq!(row.get::<_, &str>(2), "cancel");
+    assert!(!row.get::<_, bool>(3));
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Fenced));
+    for invocation in 1..=3 {
+        let turn = flow
+            .tick(
+                Ticket {
+                    run,
+                    generation: 2,
+                    invocation,
+                },
+                invocation == 3,
+                5000,
+                INTERPRETER_VERSION_V2,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            (invocation, turn),
+            (1, Turn::Continue) | (2, Turn::Finalize) | (3, Turn::Done(_))
+        ));
+    }
+    assert_eq!(
+        owner.modes(),
+        [(Mode::Dispatch, false), (Mode::Close, true)]
     );
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+}
+
+#[tokio::test]
+async fn inventory_rejects_missing_acceptance_and_changed_procedure_without_touching_the_owner() {
+    let owner = Arc::new(Office::default());
+    let (flow, _caller, run, _dir) = office_run(owner.clone()).await;
+    step(&flow, run, 2, false).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let plan = flow.plans.values().next().unwrap().clone();
+    let row = db
+        .query_one(
+            "SELECT request,acceptance FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    let mut request: Value = row.get(0);
+    let accepted: Value = row.get(1);
+    db.execute(
+        "UPDATE flow_effects SET acceptance=NULL WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let missing = flow.db.inspect().await.unwrap();
+    request["protected"]["procedure"] = json!("uninstalled");
+    db.execute(
+        "UPDATE flow_effects SET acceptance=$2,request=$3,request_digest=$4 WHERE run_id=$1",
+        &[&run, &accepted, &request, &digest(&request).unwrap()],
+    )
+    .await
+    .unwrap();
+    let changed = flow.db.inspect_for(Some(plan), &[]).await.unwrap();
+    assert_eq!((missing.blocked.len(), changed.blocked.len()), (1, 1));
+    for blocked in [missing.blocked, changed.blocked] {
+        assert_eq!(blocked[0].reason, "stored-work-mismatch");
+        assert!(!blocked[0].can_cancel);
+    }
+    assert_eq!(owner.modes(), [(Mode::Dispatch, false)]);
+}
+
+#[tokio::test]
+async fn inventory_isolates_a_missing_completion_instead_of_reporting_database_outage() {
+    let (flow, caller, run, _dir) = office_run(Arc::new(Office::default())).await;
+    let other = flow
+        .admit(
+            &caller,
+            "accept",
+            "other",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    for invocation in 2..=4 {
+        step(&flow, run, invocation, false).await;
+    }
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+    let db = flow.db.protected_session().await.unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET output=NULL WHERE run_id=$1 AND phase='confirmed'",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    let review = flow.db.inspect().await.unwrap();
+    assert!(review.open.contains(&other));
+    assert_eq!(review.blocked.len(), 1);
+    assert_eq!(review.blocked[0].run, run);
+    assert_eq!(review.blocked[0].reason, "stored-work-mismatch");
+}
+
+#[tokio::test]
+async fn stopping_between_business_end_and_finalize_cannot_mix_dispositions() {
+    let (flow, caller, _, _dir) = office_run(Arc::new(Office::default())).await;
+    let run = flow
+        .admit(
+            &caller,
+            "accept",
+            "short",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    for invocation in 1..=3 {
+        step(&flow, run, invocation, false).await;
+    }
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Finalize));
+    let stop = Command {
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&caller, run).await.unwrap().revision,
+        action: Action::Cancel,
+        reason_code: "requested".into(),
+    };
+    let response = flow.command(&caller, run, &stop).await;
+    assert!(matches!(response, Ok(_) | Err(Error::Conflict)));
+    assert!(matches!(step(&flow, run, 5, true).await, Turn::Done(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.outcome.as_deref()),
+        ("completed", Some("referred"))
+    );
+}
+
+#[tokio::test]
+async fn wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_generation() {
+    let owner = Arc::new(Office::default());
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let first = Ticket {
+        run,
+        generation: 1,
+        invocation: 2,
+    };
+    assert!(matches!(
+        flow.tick(first, false, 5000, INTERPRETER_VERSION)
+            .await
+            .unwrap(),
+        Turn::Fenced
+    ));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("unsupported-history"));
+    assert_eq!(status.next_action.as_deref(), Some("operator-restore"));
+    assert!(owner.modes().is_empty());
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(step(&flow, run, 2, false).await, Turn::Fenced));
+    let fresh = Ticket {
+        run,
+        generation: 2,
+        invocation: 1,
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            flow.tick(fresh, false, 5000, INTERPRETER_VERSION_V2)
+                .await
+                .unwrap(),
+            Turn::Continue
+        ));
+    }
+    assert_eq!(owner.modes(), [(Mode::Dispatch, false)]);
 }
