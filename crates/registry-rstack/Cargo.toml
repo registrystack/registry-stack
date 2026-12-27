@@ -26,6 +26,7 @@ registry-platform-config.workspace = true
 registry-platform-yaml.workspace = true
 registry-rstack-service.workspace = true
 registry-thunderid-tooling.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
@@ -43,4 +44,6 @@ ureq = { workspace = true, features = ["rustls"] }
 [dev-dependencies]
 base64.workspace = true
 jsonschema.workspace = true
+rcgen.workspace = true
 registry-platform-testing.workspace = true
+rustls.workspace = true

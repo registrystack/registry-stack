@@ -146,10 +146,12 @@ An earlier `rstack` compares checksums only, so [check the release yourself](../
 
 For a missing component, run `rstack install breg`, replacing `breg` with its name.
 To use files you have already checked, run either command in their directory and insert `--asset-dir "$PWD"` immediately after `rstack`.
+If a download fails with `invalid peer certificate`, a proxy on your network may sign the traffic again. Add its certificate authority to the system trust store, or name its PEM file in `SSL_CERT_FILE`.
 Check `rstack breg --version` before starting the project.
 
 {/* Evidence: crates/registry-rstack/install.sh; crates/registry-rstack/README.md;
     crates/registry-rstack/src/cli.rs; crates/registry-rstack/src/install.rs, install() and update();
+    crates/registry-rstack/src/assets.rs, download_error;
     crates/registry-rstack/src/publisher.rs, check();
     release/VERIFY.md; release/glibc-floor.env; release/scripts/release_candidate.py. */}
 
