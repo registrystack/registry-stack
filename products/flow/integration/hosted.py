@@ -334,6 +334,40 @@ def committed_record(service, event_type, index):
     return str(event), reference, revision
 
 
+def compare_target(root, project, binaries, env, config, command, digest):
+    """Compare an offline prediction with the same installed grants before any filing."""
+    catalogue = [binaries / "flow-host", "--posture", "development", "--installation"]
+    service = ["catalogue", "--service", root / "service.yaml", "--for-check"]
+    target = root / "target.json"
+    revision = run(catalogue + [root / "installation.yaml", *service, target], env)
+    check = [binaries / "flow", "check", project, "--format", "json", "--target"]
+    # No tokens or operator configuration cross to the offline command.
+    report = run(check + [target], {})
+    result = report["target"]
+    assert report["digest"] == digest and report["projectStatus"] == "valid"
+    assert result["status"] == "match" and result["liveChecks"] and not result["findings"]
+    assert revision == {key: result[key] for key in ("build", "installationRevision")}
+    # Withhold the register write while retaining the read. The previous
+    # snapshot still matches, but cannot enable planning on this installation.
+    path = root / "without-action.yaml"
+    missing = json.loads(json.dumps(config))
+    register = next(p for p in missing["providers"].values() if "action" in p.get("operations", {}))
+    del register["operations"]["action"]
+    write(path, missing)
+    other = root / "other.json"
+    run(catalogue + [path, *service, other], env)
+    failed = subprocess.run(check + [other], env={}, capture_output=True, timeout=60)
+    assert failed.returncode == 1 and not failed.stderr
+    mismatch = json.loads(failed.stdout)
+    assert mismatch["projectStatus"] == "valid" and mismatch["target"]["status"] == "mismatch"
+    assert any(f["requirement"] == "operation" and f["status"] == "mismatch"
+               for f in mismatch["target"]["findings"])
+    run(command[:-1] + [path, "plan"], env, denied=True)
+    assert run(check + [target], {})["target"] == result
+    print("Offline target and host plan agree on missing action. Original target",
+          hashlib.sha256(target.read_bytes()).hexdigest(), flush=True)
+
+
 def check_renewal_plan(plan, config, digest, names, route):
     """Compare the installed grants and exports with the exact operator-approved package."""
     assert plan["packageDigest"] == digest and "permit" not in config
@@ -678,6 +712,8 @@ def exercise(args):
         host.cli("migrate")
         if variant == "renewal-business":
             licensing.invalid_installations(root, command, env, config)
+        if variant in ("permits", "renewal") and not args.timed:
+            compare_target(root, project, args.flow_bin_dir, env, config, command, digest)
         plan = host.cli("plan")
         if renewal:
             check_renewal_plan(plan, config, digest, names, renewal)
