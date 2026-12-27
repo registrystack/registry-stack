@@ -36,7 +36,7 @@ def versioned(path):
     return doc
 
 
-def sources(root):
+def sources(root, *, conditional=False):
     """Select operations in native mappings. Never rewrite a provider export."""
     base = Path("examples/renewal")
     write(root / base / "flow.yaml", versioned(base / "flow.yaml"))
@@ -44,7 +44,11 @@ def sources(root):
         path = Path("mappings/renewal", name + ".json")
         mapping = versioned(path)
         if name == "breg":
-            del mapping["operations"]["action"]
+            if conditional:
+                [action] = mapping["operations"]["action"]
+                action["contract"]["recovery"]["settlement"] = "by-key"
+            else:
+                del mapping["operations"]["action"]
         else:
             [review] = mapping["operations"]["review"]
             review["contract"]["recovery"].update(settlement="by-key", reconciliationIntervalSeconds=5)
@@ -53,9 +57,10 @@ def sources(root):
     path = base / "processes/service.bpmn"
     graph = parse(str(FLOW / path))
     nodes = {n.getAttribute("id"): n for n in graph.getElementsByTagName("*")}
-    for name in ("renew", "path8"):
-        nodes[name].parentNode.removeChild(nodes[name])
-    nodes["path7"].setAttribute("targetRef", "done")
+    if not conditional:
+        for name in ("renew", "path8"):
+            nodes[name].parentNode.removeChild(nodes[name])
+        nodes["path7"].setAttribute("targetRef", "done")
     (root / path).parent.mkdir()
     (root / path).write_text(graph.documentElement.toxml() + "\n")
 
@@ -63,18 +68,20 @@ def sources(root):
         path = base / "examples" / (name + ".json")
         example = versioned(path)
         replies = example.pop("responses")
-        example["events"] = [dict(step=step, response=replies[step]) for step in ("read", "review")]
-        example["expect"]["calls"] = example["expect"]["calls"][:2]
+        if not conditional:
+            example["expect"]["calls"] = example["expect"]["calls"][:2]
+        example["events"] = [dict(step=c["step"], response=replies[c["step"]])
+                             for c in example["expect"]["calls"]]
         write(root / path, example)
     return root / base
 
 
-def install(args, root, stack):
+def install(args, root, stack, *, conditional=False):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     env.update(hosted.operator(recovery=True))
     owners = stack.enter_context(launch("renewal", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
     flow = args.bin_dir / "flow"
-    project = licensing.authored(root, sources(root), owners, flow)
+    project = licensing.authored(root, sources(root, conditional=conditional), owners, flow)
     digest = licensing.report(flow, "test", project)["digest"]
     if args.expected_digest and digest != args.expected_digest:
         raise ValueError("unexpected occurrence package")
@@ -84,9 +91,10 @@ def install(args, root, stack):
     assert build["digest"] == verified["digest"] == digest
 
     config, roles, hook = hosted.installation("renewal", owners, project, env, None)
-    # No write operation, profile or token reaches Flow.
-    del config["providers"]["register"]["operations"]["action"], env["WRITE_TOKEN"]
-    roles[office.WORKER]["accessProfiles"]["breg"].remove("licensing_write")
+    if not conditional:
+        # The review-only exercise never grants an action.
+        del config["providers"]["register"]["operations"]["action"], env["WRITE_TOKEN"]
+        roles[office.WORKER]["accessProfiles"]["breg"].remove("licensing_write")
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
     runtime = read(root / "runtime.yaml")
@@ -95,10 +103,15 @@ def install(args, root, stack):
     host.cli("migrate")
     plan = host.cli("plan")
     assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.0.0"
-    assert set(plan["operations"]) == {"register.read", "offices.review"}
+    wanted = {"register.read", "offices.review"}
+    if conditional:
+        wanted.add("register.action")
+    assert set(plan["operations"]) == wanted
     steps = plan["processes"]["renewal"]["steps"]
     assert steps["read"]["settings"] == {"projection": "renewal"}
     assert steps["review"]["recovery"]["settlement"] == "by-key"
+    if conditional:
+        assert steps["renew"]["recovery"]["settlement"] == "by-key"
     for name, alias in [("read", "register"), ("review", "offices")]:
         assert steps[name]["providerDigest"] == config["providers"][alias]["expectedDigest"]
         assert steps[name]["native"]["project"] == "licensing"
@@ -247,6 +260,18 @@ def check_records(ledger, db, first, second):
     print("One review send, two by-key close calls, one owner closure row.", flush=True)
 
 
+def exercise_conditional(args):
+    """Reuse the licensing controls with work IDs and a guarded Action."""
+    if not __debug__:
+        raise RuntimeError("tests require assertions")
+    with tempfile.TemporaryDirectory(prefix="flow-conditional-") as private, ExitStack() as stack:
+        host, owners = install(args, Path(private), stack, conditional=True)
+        with hosted.serving(host.command, host.env, host.origin):
+            licensing.exercise("renewal", host, owners, hosted.committed_record)
+            hosted.check_delivery(owners)
+    print("Two exact guarded renewals and one decline. Teardown passed.")
+
+
 def exercise(args):
     if not __debug__:
         raise RuntimeError("tests require assertions")
@@ -298,6 +323,7 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
+    parser.add_argument("--conditional", action="store_true")
     args = parser.parse_args()
     args.flow_bin_dir = args.bin_dir
-    exercise(args)
+    (exercise_conditional if args.conditional else exercise)(args)
