@@ -7,6 +7,8 @@ use registry_flow_core::{Call, Kind, Plan, Process, Step};
 use registry_review_protocol::ReviewAcceptance;
 use serde_json::Value;
 
+mod occurrence;
+
 fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> Result<()> {
     let receipt: ReviewAcceptance =
         serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
@@ -37,6 +39,13 @@ fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> 
 }
 
 pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
+    let projected;
+    let request = if plan.composition.is_some() {
+        projected = occurrence::project(plan, request)?;
+        &projected
+    } else {
+        request
+    };
     let call = Call {
         step: request.step.clone(),
         operation: request.operation.clone(),

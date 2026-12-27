@@ -122,6 +122,8 @@ async fn freeze(tx: &Transaction<'_>, row: &Row, plan: &dyn Plan, intent: &Inten
             .await?;
         let original = checked_request(&effect, run)?;
         proofs[producer] = json!({"operation":original.operation,"operationKey":original.operation_key,
+            "procedure":original.protected["procedure"],"occurrence":original.protected["occurrence"],
+            "workId":original.protected["workId"],"round":original.protected["round"],
             "output":effect.get::<_,Value>("output"),"acceptance":effect.get::<_,Option<Value>>("acceptance"),
             "evidence":effect.get::<_,Value>("evidence")});
     }

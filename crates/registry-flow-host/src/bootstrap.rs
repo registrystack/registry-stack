@@ -506,11 +506,9 @@ impl Owner for Dispatch {
     fn completion_field(&self, request: &Invocation) -> Option<&str> {
         // Read the immutable binding of this invocation, including prior
         // deployments. Never consult the current selection on replay.
-        self.by_revision
-            .get()?
-            .get(&request.binding_revision)?
-            .owner
-            .completion_field(request)
+        let bound = self.by_revision.get()?.get(&request.binding_revision)?;
+        let selected = crate::selection::select(bound.plan.checked(), request).ok()?;
+        bound.owner.completion_field(&selected)
     }
 
     fn access_profile(&self, operation: &str) -> Option<&str> {
