@@ -27,7 +27,38 @@ temporal:
   endField: valid-to # or lastDayField: valid-through (date intervals only)
 ```
 
-Add a `temporal-non-overlap` constraint over `scopeFields` and the same boundary fields to forbid overlaps.
+To forbid overlapping periods, add a `temporal-non-overlap` constraint with the same boundary fields.
+PostgreSQL then refuses a second Record whose period overlaps while every field in `scopeFields` is equal.
+This example allows one licence per stall at a time:
+
+```yaml title="registry.yaml"
+recordTypes:
+  licence:
+    fields:
+      - id: stall
+        type: reference
+        target: stall
+        required: true
+        classification: internal
+      - id: valid-from
+        type: date
+        required: true
+        classification: internal
+      - id: valid-to
+        type: date
+        classification: internal
+    temporal:
+      startField: valid-from
+      endField: valid-to
+    constraints:
+      - type: temporal-non-overlap
+        scopeFields: [stall]
+        startField: valid-from
+        endField: valid-to
+```
+
+Leave `required: true` off the end field, because an empty end means that the period has no end.
+A write that breaks the rule gets `409` without a field name, so that it does not reveal the other Record.
 Grant `snapshot` explicitly in an access profile (`list` and `revisions` do not grant snapshot access).
 
 Declare an IANA `project.timezone` (for example `Asia/Colombo` or `UTC`) whenever the project resolves "today": `:current` on date intervals, conditions that compare with `today`, derived-field `registry_context.evaluation_date()`, or statistics current periods (`breg.timezone.required` if omitted, `breg.timezone.unknown` if invalid).

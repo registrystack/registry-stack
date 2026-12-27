@@ -242,6 +242,26 @@ fn plan(ctx) {
 The script refuses a postal code that is blank after trimming spaces.
 Otherwise it returns the proposed address fields for review.
 
+To set a reference field, name the input that holds the reference instead of its value.
+A reference to a Record that an earlier effect of the same Plan creates uses `fromEffect` with that effect's `id`.
+Here `licence` is the `id` of a create in the Action's `writes`, which lists `stall` and `valid-from` under `fields`:
+
+```rhai title="plans/grant-licence.rhai"
+fn plan(ctx) {
+    #{
+        effects: [
+            #{
+                id: "licence",
+                set: #{
+                    stall: #{ fromInput: "stall" },
+                    "valid-from": ctx.inputs["valid-from"]
+                }
+            }
+        ]
+    }
+}
+```
+
 The script interface (`registry.action-plan/v1`) has these limits.
 
 - Scalar inputs only (`crs84-point`, `crs84-polygon`, and `structured` fail with

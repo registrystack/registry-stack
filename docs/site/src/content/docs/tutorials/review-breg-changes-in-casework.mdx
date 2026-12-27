@@ -27,7 +27,7 @@ BReg owns submission and application, while Casework records the decision and wr
   outcome="A checked Casework package paired with a registry Action, and Casework bound as that registry's review authority."
   time="About 20 minutes after both projects are ready"
   level="Authoring and package verification"
-  prerequisites={['Matching bregctl and caseworkctl binaries', 'A BReg project whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'For a local run: rstack, both runtimes, Docker, jq and Mike Farah yq version 4']}
+  prerequisites={['rstack with BReg and Casework (rstack install breg casework)', 'A BReg project whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'For a local run: Docker, curl, jq and Mike Farah yq version 4']}
 />
 
 ## Start from two projects built to pair
@@ -35,8 +35,8 @@ BReg owns submission and application, while Casework records the decision and wr
 Create both projects from templates that already agree:
 
 ```sh test-skip="the reader builds and tests the registry package before pairing"
-bregctl init --template facility-registry facility
-caseworkctl init --template canonical-review review
+rstack breg init --template facility-registry facility
+rstack casework init --template canonical-review review
 ```
 
 In `facility`, `correct-address` creates a Proposal requiring review by authority `casework`.
@@ -80,7 +80,7 @@ The BReg package exports the Proposal shape its Action creates, and the Casework
 Preview the match first (this writes nothing):
 
 ```sh
-caseworkctl provider pair "$casework_project" \
+rstack casework provider pair "$casework_project" \
   --provider-id "$provider_id" \
   --breg-package "$breg_package" --action-id "$action_id"
 ```
@@ -89,14 +89,14 @@ A working pair reports `"ok": true`, the verified `contract`, `registryRevision`
 Write the pair into the Casework project:
 
 ```sh
-caseworkctl provider pair "$casework_project" \
+rstack casework provider pair "$casework_project" \
   --provider-id "$provider_id" \
   --breg-package "$breg_package" --action-id "$action_id" --apply
 ```
 
 The report now includes `"applied": true`.
 On mismatch, the command exits `1` with `casework.provider-pair.contract-mismatch`.
-Review the context changes and update the authored pins before pairing again (pass `--bregctl-bin` if the matching `bregctl` is not first on `PATH`).
+Review the context changes and update the authored pins before pairing again (`rstack` gives `caseworkctl` the matching `bregctl`).
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, pair and native_export;
     crates/registry-caseworkctl/src/lib.rs, classify_failure and DOMAIN_REFUSAL_EXIT. */}
@@ -106,8 +106,8 @@ Review the context changes and update the authored pins before pairing again (pa
 Verify offline that both projects agree, then build the Casework package:
 
 ```sh
-caseworkctl check "$casework_project" --against-breg-package "$breg_package"
-caseworkctl package "$casework_project" --output ./paired-casework-package
+rstack casework check "$casework_project" --against-breg-package "$breg_package"
+rstack casework package "$casework_project" --output ./paired-casework-package
 ```
 
 `check` compares the context contract and exact schema bytes (it proves agreement, not network reachability).
@@ -124,7 +124,7 @@ Rebuild and recheck whenever the BReg package changes.
 For your own Proposal-mode Action, generate a paired Casework project directly:
 
 ```sh test-skip="the reader supplies their own Action and BReg deployment package"
-caseworkctl provider add ./action-review \
+rstack casework provider add ./action-review \
   --breg-project ./registry --action <action-id> \
   --pattern two-peer-approval --breg-package <deployment-package>
 ```
@@ -300,7 +300,48 @@ For push wakes, register BReg as a [completion receiver](../../configure/casewor
 
 ## Read the signals
 
-Submit a `correct-address` Proposal.
+Start and submit a `correct-address` Proposal as `author`.
+In the local run above, `facility/dev-journeys.yaml` registered facility `FAC-EXAMPLE`.
+Replace `<run-id>` with the ID from the start report:
+
+```sh test-skip="needs the paired local run"
+run_id=<run-id>
+breg_url=$(rstack --format json dev status "$run_id" | jq -er .products.breg)
+breg_headers_for() {
+  rstack --format json dev token "$run_id" --as "$1" |
+    jq -er '.credentials[] | select(.product == "breg") | .header_file'
+}
+facility_id=$(curl -sS --fail-with-body --header @"$(breg_headers_for reader)" \
+  "$breg_url/v1/records/facilities?accessProfile=facility-reader" |
+  jq -er '.items[0].recordId')
+```
+
+The first request creates a draft from the Action's inputs:
+
+```sh test-skip="needs the paired local run"
+curl -sS --fail-with-body --header @"$(breg_headers_for author)" \
+  --header 'Content-Type: application/json' \
+  --header 'Idempotency-Key: start-address-correction' \
+  --data "{\"input\":{\"facilityId\":\"$facility_id\",\"addressLine\":\"2 Example Road\",\"city\":\"Example city\",\"postalCode\":\"10200\"}}" \
+  --dump-header draft-headers.txt --output draft.json \
+  "$breg_url/v1/actions/correct-address/proposals?accessProfile=facility-correction-author"
+proposal_id=$(jq -er .id draft.json)
+etag=$(sed -n 's/^etag: //Ip' draft-headers.txt | tr -d '\r')
+```
+
+The second submits the draft you just read. Submit takes no input, so its body is `{}`:
+
+```sh test-skip="needs the paired local run"
+curl -sS --fail-with-body --header @"$(breg_headers_for author)" \
+  --header 'Content-Type: application/json' \
+  --header "If-Match: $etag" \
+  --header 'Idempotency-Key: submit-address-correction' \
+  --data '{}' \
+  "$breg_url/v1/proposals/$proposal_id/submit?accessProfile=facility-correction-author" |
+  jq '{id, status, applicationStatus}'
+```
+
+Look for `"status": "in-review"`.
 While review is pending, the Proposal's `apply` link reports `pending-review` with recovery `refresh`.
 
 To inspect the open [ReviewTask](../../reference/glossary/#review-task) (`GET /v1/review-tasks?queue=facility-addresses`) and its live context (`GET /v1/review-tasks/{taskId}/context`), send two separate bearer tokens:

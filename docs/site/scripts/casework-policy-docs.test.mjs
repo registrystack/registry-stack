@@ -259,7 +259,7 @@ test('the paired tutorial uses the active managed BReg package on first start an
     .map(([, body]) => body);
   const setup = commands.find((body) => body.startsWith('casework_project='));
   const start = commands.find((body) => body.startsWith('rstack dev check ./facility'));
-  const pair = commands.find((body) => body.startsWith('caseworkctl provider pair '));
+  const pair = commands.find((body) => body.startsWith('rstack casework provider pair '));
   assert.ok(setup && start && pair, 'show the literal setup, managed start and pairing commands');
   assert.ok(commands.indexOf(setup) < commands.indexOf(start) && commands.indexOf(start) < commands.indexOf(pair),
     'set variables before starting BReg and pair with the package selected by the start');
@@ -283,12 +283,11 @@ rstack() {
   case "$*" in
     'dev check ./facility') ;;
     '--format json dev start ./facility') printf '%s\\n' "$START_REPORT" ;;
+    'casework provider pair '*)
+      test "$#" -eq 10 && test "$7" = --breg-package && test -f "$8/SHA256SUMS" || return 2
+      printf '%s\\n' "$8" ;;
     *) return 2 ;;
   esac
-}
-caseworkctl() {
-  test "$#" -eq 9 && test "$6" = --breg-package && test -f "$7/SHA256SUMS" || return 2
-  printf '%s\\n' "$7"
 }
 ${setup}
 ${start}
