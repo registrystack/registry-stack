@@ -971,7 +971,7 @@ mod tests {
                     async move {
                         counter.fetch_add(1, Ordering::SeqCst);
                         entered.notify_one();
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        tokio::time::sleep(Duration::from_secs(60)).await;
                         Response::builder()
                             .status(StatusCode::OK)
                             .header(CONTENT_TYPE, MEDIA_TYPE)
@@ -1014,16 +1014,17 @@ mod tests {
                 None,
                 Some(OffsetDateTime::UNIX_EPOCH),
                 DNS_TIMEOUT,
-                Duration::from_millis(500),
+                // Leaves a loaded machine time to reach the provider first.
+                Duration::from_secs(3),
             )
             .await
         });
         tokio::select! {
             () = entered.notified() => {}
             result = &mut package => panic!("fetch ended before the provider received it: {result:?}"),
-            () = tokio::time::sleep(Duration::from_secs(5)) => panic!("provider was not reached"),
+            () = tokio::time::sleep(Duration::from_secs(60)) => panic!("provider was not reached"),
         }
-        let result = tokio::time::timeout(Duration::from_secs(5), package)
+        let result = tokio::time::timeout(Duration::from_secs(30), package)
             .await
             .expect("fetch timeout elapsed")
             .expect("package task");

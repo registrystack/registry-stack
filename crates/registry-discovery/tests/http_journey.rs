@@ -154,14 +154,14 @@ logLevel: info
     (temporary, runtime)
 }
 
+fn write_runtime_address(runtime: &std::path::Path, address: std::net::SocketAddr) {
+    let config = fs::read_to_string(runtime).unwrap();
+    fs::write(runtime, config.replace("127.0.0.1:0", &address.to_string())).unwrap();
+}
+
 fn reserve_runtime_address(runtime: &std::path::Path) -> std::net::TcpListener {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = fs::read_to_string(runtime).unwrap();
-    fs::write(
-        runtime,
-        config.replace("127.0.0.1:0", &listener.local_addr().unwrap().to_string()),
-    )
-    .unwrap();
+    write_runtime_address(runtime, listener.local_addr().unwrap());
     listener
 }
 
@@ -172,13 +172,22 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let (_temporary, runtime) = packaged_runtime(&index());
-    let address = reserve_runtime_address(&runtime).local_addr().unwrap();
+    // Bound but never listening, so that no other test is given the port. Linux
+    // lets a listener that reuses addresses, as the service and the check below
+    // do, bind it meanwhile. Other systems refuse that, so there it is released.
+    let reservation = tokio::net::TcpSocket::new_v4().unwrap();
+    reservation.set_reuseaddr(true).unwrap();
+    reservation.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = reservation.local_addr().unwrap();
+    #[cfg(not(target_os = "linux"))]
+    drop(reservation);
+    write_runtime_address(&runtime, address);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let inputs = StartupInputs::load(&runtime, PRODUCTION).unwrap();
     let service = tokio::spawn(inputs.serve_until(async {
         stopped.await.ok();
     }));
-    let mut stream = tokio::time::timeout(Duration::from_secs(30), async {
+    let mut stream = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             assert!(!service.is_finished(), "the service stopped before serving");
             if let Ok(stream) = tokio::net::TcpStream::connect(address).await {
@@ -198,12 +207,21 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
 
     stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(20), service)
+    tokio::time::timeout(Duration::from_secs(60), service)
         .await
         .expect("the service returns after its shutdown future resolves")
         .expect("the service task joins")
         .expect("a requested stop is not a failure");
-    std::net::TcpListener::bind(address).expect("the listener address is free again");
+    // A child that another test is starting holds a copy of this process's
+    // sockets until it runs its own program, so the address can stay taken for
+    // a moment after the service has closed its listener.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while std::net::TcpListener::bind(address).is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the listener address is free again");
 }
 
 #[test]
