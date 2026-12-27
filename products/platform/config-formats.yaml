@@ -23,6 +23,11 @@
 #      (strip the product prefix and a trailing `Config`, split before each
 #      capital, lowercase, join with `-`). `target.apiVersion` is
 #      `id.registrystack.org/formats/<product>/<format>/<version>`.
+#      If a reader supports multiple versions, list the others under
+#      `additionalVersions` on this same entry. Each specifies its own
+#      current, target, schema and example. Reader, conformance, emittedBy,
+#      securityMembers and restrictingMembers inherit unless overridden.
+#      The corpus selects additional versions as <product>/<format>@<version>.
 #   2. Record what the code does today under `current` (the header the reader
 #      accepts and the constant that holds it, or `none`), and the reader
 #      (`crate`, `file`, `function`, and the decoded `type`, or `untyped`).

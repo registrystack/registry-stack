@@ -579,6 +579,40 @@ class BaselineTests(ConventionsTestCase):
 class RegistryAccuracyTests(ConventionsTestCase):
     """CFG-SCHEMA-1: the registry is accurate; inaccuracy is never exceptable."""
 
+    def second_version(self) -> dict:
+        original = self.repo.fmt()
+        second = {key: copy.deepcopy(original[key]) for key in ("current", "target", "schema", "example")}
+        for key in ("current", "target"):
+            second[key]["apiVersion"] = original[key]["apiVersion"].replace("v1alpha1", "v1alpha2")
+        second["current"]["checkedBy"]["symbol"] = "CASEWORK_V2"
+        with (self.repo.root / CONFIG_RS).open("a") as source:
+            source.write(f'pub const CASEWORK_V2: &str = "{second["target"]["apiVersion"]}";\n')
+        schema = second["schema"]
+        schema["path"] = PROJECT_SCHEMA.replace("project.schema", "project.v1alpha2.schema")
+        schema["id"] = schema["id"].replace("v1alpha1", "v1alpha2")
+        self.repo.write(schema["path"], json.dumps(self.repo.project).replace("v1alpha1", "v1alpha2"))
+        second["example"] = EXAMPLE.replace("/demo/", "/demo2/")
+        self.repo.write(second["example"], yaml.safe_dump(self.repo.example).replace("v1alpha1", "v1alpha2"))
+        original["additionalVersions"] = [second]
+        return second
+
+    def test_cfg_schema_3_checks_each_active_version_with_its_own_schema(self) -> None:
+        second = self.second_version()
+        report = self.repo.run()
+        self.assertEqual(report.errors, [])
+        self.assertEqual(keys(report.findings), set())
+        second["current"]["checkedBy"]["symbol"] = "UNKNOWN"
+        self.assertError(self.repo.run(), "does not define UNKNOWN")
+
+    def test_cfg_schema_3_refuses_duplicate_version_and_family_changes(self) -> None:
+        second = self.second_version()
+        self.repo.fmt()["additionalVersions"].append(copy.deepcopy(second))
+        self.assertError(self.repo.run(), "duplicate apiVersion")
+        second["target"]["kind"] = "CaseworkReview"
+        self.assertError(self.repo.run(), "must keep target kind")
+        second["id"] = "casework/other"
+        self.assertError(self.repo.run(), "cannot override id")
+
     def test_cfg_schema_1_refuses_unknown_enum_value(self) -> None:
         self.repo.fmt()["stability"] = "stable"
         self.assertError(self.repo.run(), "casework/project: stability 'stable'")

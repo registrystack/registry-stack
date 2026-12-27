@@ -120,7 +120,8 @@ FORMAT_FIELDS = (
     "target", "schema", "reader", "check", "example", "conformance", "securityMembers",
     "restrictingMembers",
 )
-OPTIONAL_FORMAT_FIELDS = ("emittedBy", "exceptionClass", "topLevel", "buildArtifact", "passiveReport", "notes")
+OPTIONAL_FORMAT_FIELDS = ("emittedBy", "exceptionClass", "topLevel", "buildArtifact", "passiveReport",
+                          "notes", "additionalVersions")
 ENUMS = {
     "syntax": ("yaml", "json", "jsonl", "text"),
     "audience": ("authored", "operator", "generated"),
@@ -1434,7 +1435,8 @@ class Lint:
             self.error(f"{fid}: target needs apiVersion and kind")
             return
         kind = str(target["kind"])
-        kinds[kind].append(fid)
+        if fid not in kinds[kind]:
+            kinds[kind].append(fid)
         prefix = PREFIXES.get(entry["product"], "")
         if not KIND_RE.match(kind) or not kind.startswith(prefix):
             self.error(f"{fid}: target kind {kind} does not match the kind pattern with prefix {prefix}")
@@ -1651,6 +1653,38 @@ class Lint:
             if isinstance(schema, dict) and resolve_member(schema, str(member)) is None:
                 self.error(f"{fid}: restrictingMembers {member} does not resolve in the schema")
 
+    def format_versions(self, fid: str, entry: dict):
+        """One format owns the kind. Check every supported envelope independently."""
+        yield entry
+        if "additionalVersions" not in entry:
+            return
+        versions = entry["additionalVersions"]
+        target = entry["target"]
+        if not isinstance(versions, list) or not versions or not isinstance(target, dict):
+            self.error(f"{fid}: additionalVersions needs a target and a non-empty list")
+            return
+        required = {"target", "current", "schema", "example"}
+        allowed = required | {"reader", "conformance", "securityMembers", "restrictingMembers", "emittedBy"}
+        seen = {str(target.get("apiVersion"))}
+        for index, version in enumerate(versions):
+            where = f"{fid}/additionalVersions/{index}"
+            if not isinstance(version, dict) or not required <= version.keys():
+                self.error(f"{where}: needs target, current, schema and example")
+                continue
+            if unknown := version.keys() - allowed:
+                self.error(f"{where}: cannot override {', '.join(sorted(map(str, unknown)))}")
+                continue
+            other = version["target"]
+            if not isinstance(other, dict) or other.get("kind") != target.get("kind"):
+                self.error(f"{where}: must keep target kind {target.get('kind')}")
+                continue
+            api_version = str(other.get("apiVersion"))
+            if api_version in seen:
+                self.error(f"{where}: duplicate apiVersion {api_version}")
+                continue
+            seen.add(api_version)
+            yield entry | version
+
     def check_registry(self, registry: dict) -> None:
         shared = registry.get("sharedSchemas")
         if not isinstance(shared, list):
@@ -1702,7 +1736,9 @@ class Lint:
                 self.error(f"{fid}: files is not a list")
                 entry["files"] = []
             self.by_id[fid] = entry
-            self.formats.append(entry)
+            self.formats.extend(self.format_versions(fid, entry))
+        for entry in self.formats:
+            fid = str(entry["id"])
             self.check_current(fid, entry)
             self.check_target(fid, entry, kinds)
             self.check_schema_entry(fid, entry)
