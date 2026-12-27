@@ -97,12 +97,8 @@ pub fn command() -> Command {
 /// that would enable a dependency's own debug or trace logging, is refused
 /// rather than silently accepted.
 pub fn operational_log_level(value: Option<&str>) -> Result<LevelFilter, RuntimeError> {
-    match value.unwrap_or("info") {
-        "error" => Ok(LevelFilter::ERROR),
-        "warn" => Ok(LevelFilter::WARN),
-        "info" => Ok(LevelFilter::INFO),
-        _ => Err(RuntimeError::Logging),
-    }
+    registry_platform_config::logging::operational_log_level(value.unwrap_or("info"))
+        .ok_or(RuntimeError::Logging)
 }
 
 /// Run the parsed command. `serve` sends through `transports`, the

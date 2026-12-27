@@ -3121,12 +3121,8 @@ fn map_server_result(
 }
 
 pub fn operational_log_level(value: Option<&str>) -> Result<LevelFilter> {
-    match value.unwrap_or("info") {
-        "error" => Ok(LevelFilter::ERROR),
-        "warn" => Ok(LevelFilter::WARN),
-        "info" => Ok(LevelFilter::INFO),
-        _ => Err(StartupError::Logging),
-    }
+    registry_platform_config::logging::operational_log_level(value.unwrap_or("info"))
+        .ok_or(StartupError::Logging)
 }
 
 /// Select the process environment override, then the authored runtime level.

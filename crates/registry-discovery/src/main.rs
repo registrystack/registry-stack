@@ -4,6 +4,7 @@
 use clap::Parser;
 use registry_discovery::cli::Arguments;
 use registry_discovery::{load_runtime, serve, LogLevel};
+use registry_platform_config::logging::{operational_targets, POSTURE_LOG_TARGET};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::prelude::*;
 
@@ -29,9 +30,9 @@ async fn main() {
             LogLevel::Info => LevelFilter::INFO,
         })
         .unwrap_or(LevelFilter::INFO);
-    let filter = Targets::new()
-        .with_target("registry_discovery", level)
-        .with_target("registry_platform_config::posture", LevelFilter::INFO);
+    // The posture is declared at any level of the service's own.
+    let filter = Targets::from_iter(operational_targets(&["registry_discovery"], level))
+        .with_target(POSTURE_LOG_TARGET, LevelFilter::INFO);
     tracing_subscriber::registry()
         .with(filter)
         .with(

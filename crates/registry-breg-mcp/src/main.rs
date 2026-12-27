@@ -8,48 +8,27 @@ use clap::{CommandFactory, Parser};
 use registry_breg_mcp::{
     check,
     cli::{Cli, Command, GenerateCommand},
-    config::{LogLevel, RuntimeConfig},
+    config::RuntimeConfig,
     runtime,
 };
 use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
-use tracing::Level;
-use tracing_subscriber::{filter::Targets, fmt::writer::MakeWriterExt, prelude::*};
+use registry_platform_config::logging::{self, POSTURE_LOG_TARGET};
+use tracing_subscriber::{
+    filter::{LevelFilter, Targets},
+    fmt::writer::MakeWriterExt,
+    prelude::*,
+};
 
 /// The environment variable holding the operational log level.
 const LOG_VARIABLE: &str = "BREG_MCP_LOG";
 
-/// The operational log level. The vocabulary is closed so a typo cannot
-/// silently turn logging off or turn a dependency's logging on.
-fn operational_log_level(
-    value: Result<String, std::env::VarError>,
-    configured: LogLevel,
-) -> Result<Level, String> {
-    match value {
-        Err(std::env::VarError::NotPresent) => Ok(match configured {
-            LogLevel::Error => Level::ERROR,
-            LogLevel::Warn => Level::WARN,
-            LogLevel::Info => Level::INFO,
-        }),
-        Ok(value) => match value.as_str() {
-            "error" => Ok(Level::ERROR),
-            "warn" => Ok(Level::WARN),
-            "info" => Ok(Level::INFO),
-            _ => Err(format!(
-                "{LOG_VARIABLE} must be one of error, warn, or info"
-            )),
-        },
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-            "{LOG_VARIABLE} must be one of error, warn, or info"
-        )),
-    }
-}
-
-fn operational_targets(level: Level) -> Targets {
-    Targets::new()
-        .with_target("registry_breg_mcp", level)
-        .with_target("registry_mcp_edge", level)
-        .with_target("registry_platform_config::posture", Level::INFO)
-        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+/// The posture is declared at any level of the gateway's own.
+fn operational_targets(level: LevelFilter) -> Targets {
+    Targets::from_iter(logging::operational_targets(
+        &["registry_breg_mcp", "registry_mcp_edge"],
+        level,
+    ))
+    .with_target(POSTURE_LOG_TARGET, LevelFilter::INFO)
 }
 
 fn main() -> ExitCode {
@@ -159,15 +138,12 @@ fn main() -> ExitCode {
         ));
     }
 
-    let environment_level = match std::env::var(LOG_VARIABLE) {
-        Err(std::env::VarError::NotPresent) => None,
-        value => match operational_log_level(value, LogLevel::Info) {
-            Ok(level) => Some(level),
-            Err(error) => {
-                eprintln!("breg-mcp: {error}");
-                return ExitCode::from(2);
-            }
-        },
+    let environment_level = match logging::environment_log_level(LOG_VARIABLE) {
+        Ok(level) => level,
+        Err(error) => {
+            eprintln!("breg-mcp: {error}");
+            return ExitCode::from(2);
+        }
     };
 
     // A refused runtime file is reported in the shared human shape on
@@ -181,7 +157,7 @@ fn main() -> ExitCode {
     };
     let config = loaded.config;
     let level = environment_level.unwrap_or_else(|| {
-        operational_log_level(Err(std::env::VarError::NotPresent), config.log_level)
+        logging::operational_log_level(config.log_level.as_str())
             .expect("the runtime log level was validated")
     });
     // The facade and MCP edge log on stdout. Audit writer notices go to stderr.
@@ -275,62 +251,13 @@ mod tests {
     }
 
     #[test]
-    fn the_log_level_vocabulary_is_closed() {
-        use registry_breg_mcp::config::LogLevel;
-
-        assert_eq!(
-            operational_log_level(Err(std::env::VarError::NotPresent), LogLevel::Info),
-            Ok(Level::INFO)
-        );
-        assert_eq!(
-            operational_log_level(Err(std::env::VarError::NotPresent), LogLevel::Warn),
-            Ok(Level::WARN)
-        );
-        assert_eq!(
-            operational_log_level(Ok("error".to_owned()), LogLevel::Warn),
-            Ok(Level::ERROR)
-        );
-        for (value, level) in [
-            ("error", Level::ERROR),
-            ("warn", Level::WARN),
-            ("info", Level::INFO),
-        ] {
-            assert_eq!(
-                operational_log_level(Ok(value.to_owned()), LogLevel::Info),
-                Ok(level)
-            );
-        }
-        for refused in [
-            "debug",
-            "trace",
-            "off",
-            "Info",
-            "",
-            "registry_breg_mcp=info",
-        ] {
-            assert_eq!(
-                operational_log_level(Ok(refused.to_owned()), LogLevel::Info),
-                Err("BREG_MCP_LOG must be one of error, warn, or info".to_owned()),
-                "{refused:?}"
-            );
-        }
-    }
-
-    #[test]
     fn operational_logs_include_the_facade_and_shared_edge_only() {
-        let targets = operational_targets(Level::INFO);
+        use tracing::Level;
+
+        let targets = operational_targets(LevelFilter::INFO);
         assert!(targets.would_enable("registry_breg_mcp", &Level::INFO));
         assert!(targets.would_enable("registry_mcp_edge::core", &Level::INFO));
         assert!(!targets.would_enable("registry_mcp_edge::core", &Level::DEBUG));
         assert!(!targets.would_enable("reqwest", &Level::ERROR));
-    }
-}
-
-#[cfg(test)]
-mod audit_logging_tests {
-    #[test]
-    fn the_default_filter_reports_audit_warnings() {
-        let filter = super::operational_targets(tracing::Level::INFO);
-        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

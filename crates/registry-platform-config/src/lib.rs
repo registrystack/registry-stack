@@ -17,6 +17,7 @@ mod destination;
 pub mod identity_authoring;
 pub mod identity_facts;
 mod loader;
+pub mod logging;
 mod metrics_bind;
 mod offline;
 pub mod package;

@@ -5,10 +5,11 @@ use clap::Parser;
 use registry_breg::cli::Arguments;
 use registry_breg::startup::{
     map_runtime_config_error, operational_log_level, select_operational_log_level, serve,
-    OperationalEvent, OperationalLogLevel, StartupError, StartupInputs,
+    OperationalEvent, StartupError, StartupInputs,
 };
 use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
-use tracing_subscriber::filter::Targets;
+use registry_platform_config::logging::operational_targets;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
@@ -31,14 +32,14 @@ async fn main() {
         Ok(value) => match operational_log_level(Some(&value)) {
             Ok(_) => Some(value),
             Err(error) => {
-                initialize_logging(OperationalLogLevel::Error);
+                initialize_logging(LevelFilter::ERROR);
                 OperationalEvent::StoppedWithError(error).emit();
                 std::process::exit(2);
             }
         },
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {
-            initialize_logging(OperationalLogLevel::Error);
+            initialize_logging(LevelFilter::ERROR);
             OperationalEvent::StoppedWithError(registry_breg::startup::StartupError::Logging)
                 .emit();
             std::process::exit(2);
@@ -46,7 +47,7 @@ async fn main() {
     };
 
     if !arguments.runtime_config.is_absolute() {
-        initialize_logging_filter(
+        initialize_logging(
             select_operational_log_level(environment_log_level.as_deref(), "info")
                 .expect("the environment log level was validated"),
         );
@@ -56,7 +57,7 @@ async fn main() {
     let inputs = match StartupInputs::load(&arguments.runtime_config, declared) {
         Ok(inputs) => inputs,
         Err(error) => {
-            initialize_logging_filter(
+            initialize_logging(
                 select_operational_log_level(environment_log_level.as_deref(), "info")
                     .expect("the environment log level was validated"),
             );
@@ -89,7 +90,7 @@ async fn main() {
         inputs.config().log_level().as_str(),
     )
     .expect("the environment and runtime log levels were validated");
-    initialize_logging_filter(level);
+    initialize_logging(level);
     OperationalEvent::StartupBegan.emit();
     let clients_unrestricted = inputs
         .config()
@@ -132,24 +133,8 @@ async fn main() {
     }
 }
 
-fn initialize_logging(level: OperationalLogLevel) {
-    let filter = match level {
-        OperationalLogLevel::Info => tracing_subscriber::filter::LevelFilter::INFO,
-        OperationalLogLevel::Warn => tracing_subscriber::filter::LevelFilter::WARN,
-        OperationalLogLevel::Error => tracing_subscriber::filter::LevelFilter::ERROR,
-    };
-    initialize_logging_filter(filter);
-}
-
-fn operational_targets(level: tracing_subscriber::filter::LevelFilter) -> Targets {
-    Targets::new()
-        .with_target("registry_breg", level)
-        .with_target("registry_platform_config::posture", level)
-        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
-}
-
-fn initialize_logging_filter(level: tracing_subscriber::filter::LevelFilter) {
-    let filter = operational_targets(level);
+fn initialize_logging(level: LevelFilter) {
+    let filter = Targets::from_iter(operational_targets(&["registry_breg"], level));
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -165,13 +150,4 @@ fn initialize_logging_filter(level: tracing_subscriber::filter::LevelFilter) {
                 ),
         )
         .init();
-}
-
-#[cfg(test)]
-mod audit_logging_tests {
-    #[test]
-    fn the_default_filter_reports_audit_warnings() {
-        let filter = super::operational_targets(tracing_subscriber::filter::LevelFilter::INFO);
-        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
-    }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `messaging` logs when a development posture loads a secret file that production
+  refuses. Before, the log filter hid this warning.
 - BREAKING: `messagingctl apply` with the package that is already active no longer
   reports `restartRequired: false`. The command cannot know which package the
   running service loaded, so that value could leave the earlier one serving.

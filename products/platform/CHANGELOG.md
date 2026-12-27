@@ -9,6 +9,10 @@
 - On Linux, `rstack dev` keeps each loopback port it chose reserved until the
   product or application on it has stopped. Before, another program could take
   the port just before the start, which then failed with `EADDRINUSE`.
+- Fixed: `registry-compact` and `registry-service-runtime` log at every level when an
+  event hook delivery is blocked or its payload is about to expire. `registry-compact`
+  and `registry-mcp` log when a development posture loads a secret file that
+  production refuses. Before, the log filter hid these warnings.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.

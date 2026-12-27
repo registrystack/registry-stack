@@ -11,6 +11,7 @@ mod refusal;
 mod supervisor;
 
 use packages::{Audit, Member, Verified};
+use registry_platform_config::logging::{operational_targets, POSTURE_LOG_TARGET};
 use registry_platform_config::{sha256_uri, DeclaredPosture};
 use serde_json::{json, Value};
 use std::{
@@ -870,33 +871,25 @@ fn verify_aside(arguments: Arguments, posture: DeclaredPosture) -> Result<Verifi
 /// The products whose own servers log every crate at their level, not only
 /// their own.
 const LOG_EVERY_CRATE: [&str; 2] = ["evidence", "scheduling"];
-/// Where every product declares its posture.
-const POSTURE_LOG_TARGET: &str = "registry_platform_config::posture";
 
 /// What is shown whichever thread writes it.
 fn log_targets() -> Targets {
-    Targets::new()
-        .with_target(module_path!(), LevelFilter::INFO)
-        .with_target(
-            registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
-            LevelFilter::WARN,
-        )
+    Targets::from_iter(operational_targets(&[module_path!()], LevelFilter::INFO))
 }
 
 /// What one product's own server would show.
 fn product_log_targets(product: &str, level: LevelFilter) -> Targets {
-    let targets = log_targets();
+    let own = format!("registry_{product}");
+    let targets = Targets::from_iter(operational_targets(&[&own], level))
+        .with_target(module_path!(), LevelFilter::INFO);
     if LOG_EVERY_CRATE.contains(&product) {
         return targets.with_default(level);
     }
-    // Discovery declares its posture at any level of its own.
-    let posture = match product {
-        "discovery" => LevelFilter::INFO,
-        _ => level,
-    };
-    targets
-        .with_target(format!("registry_{product}"), level)
-        .with_target(POSTURE_LOG_TARGET, posture)
+    match product {
+        // Discovery declares its posture at any level of its own.
+        "discovery" => targets.with_target(POSTURE_LOG_TARGET, LevelFilter::INFO),
+        _ => targets,
+    }
 }
 
 /// Each product at the level and with the crates its own server would show. A
@@ -1222,6 +1215,11 @@ mod tests {
                 registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
                 tracing::Level::WARN
             ));
+            assert!(shows(
+                targets,
+                "registry_platform_hooks::delivery::binding",
+                tracing::Level::WARN
+            ));
             assert!(shows(targets, module_path!(), tracing::Level::INFO));
         }
     }
@@ -1286,6 +1284,7 @@ mod tests {
             [
                 "breg registry_breg_client ERROR",
                 "breg registry_platform_audit::writer WARN",
+                "casework registry_platform_hooks INFO",
                 "casework registry_platform_config::posture INFO",
                 "casework registry_platform_audit::writer WARN",
                 "evidence registry_adapter_engine::route WARN",
@@ -1299,12 +1298,15 @@ mod tests {
                 "discovery registry_platform_config::posture INFO",
                 "discovery registry_platform_audit::writer WARN",
                 "adapter registry_adapter_engine::route WARN",
+                "adapter registry_platform_hooks INFO",
                 "adapter registry_platform_config::posture INFO",
                 "adapter registry_platform_audit::writer WARN",
                 "breg registry_breg_client ERROR",
                 "breg registry_platform_audit::writer WARN",
                 "other registry_adapter_engine::route WARN",
                 "other registry_breg_client ERROR",
+                "other registry_platform_hooks INFO",
+                "other registry_platform_config::posture INFO",
                 "other registry_platform_audit::writer WARN",
             ]
         );
