@@ -350,10 +350,14 @@ struct Controlled {
     revoked: std::sync::atomic::AtomicBool,
     revoke_on_prepare: bool,
     review: bool,
+    project_time: Option<bool>,
 }
 
 #[async_trait]
 impl Owner for Controlled {
+    fn completion_field(&self, _: &Invocation) -> Option<&str> {
+        self.project_time.map(|_| "settled")
+    }
     async fn permits(&self, _: &Invocation) -> bool {
         !self.revoked.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -397,6 +401,16 @@ impl Owner for Controlled {
             }
             (true, Mode::Lookup) => {
                 assert_eq!(accepted.unwrap().binding["id"], request.protected["workId"]);
+                if let Some(matches) = self.project_time {
+                    let time = Utc::now();
+                    let other = time - Duration::minutes(1);
+                    return Observation::Confirmed {
+                        output: json!({"status":"known", "settled":if matches {time} else {other},
+                            "completedAt":if matches {other} else {time}}),
+                        evidence: json!({"key":request.operation_key}),
+                        completed_at: Some(time),
+                    };
+                }
                 Observation::Pending
             }
             (true, Mode::Close) => {
@@ -424,7 +438,16 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
         .unwrap()
         .key_hasher();
-    let source = registry_flow_core::load_sources(recovery::project(owner.review)).unwrap();
+    let mut files = recovery::project(owner.review);
+    if owner.project_time.is_some() {
+        let mut v: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
+        for field in ["settled", "completedAt"] {
+            v["operations"]["check"][0]["outputs"][field] =
+                json!({"type":"instant","basis":"confirmed"});
+        }
+        files.insert(recovery::PROVIDER.into(), serde_json::to_vec(&v).unwrap());
+    }
+    let source = registry_flow_core::load_sources(files).unwrap();
     let package = dir.path().join("package");
     let digest = source.build(&package).unwrap();
     let mut deployment = Deployment {
@@ -649,4 +672,43 @@ async fn one_owner_wake_rechecks_a_wait_once_without_dispatch() {
             .collect::<Vec<_>>(),
         [Mode::Dispatch, Mode::Lookup, Mode::Lookup]
     );
+}
+
+async fn completion_projection(matches: bool) {
+    let owner = Arc::new(Controlled {
+        review: true,
+        project_time: Some(matches),
+        ..Controlled::default()
+    });
+    let (flow, _caller, run, _dir) = customer_run(owner).await;
+    step(&flow, run, 2, false).await;
+    step(&flow, run, 3, false).await;
+    let row = flow
+        .db
+        .client()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT disposition, reason FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<_, Option<&str>>("disposition"),
+        matches.then_some("committed")
+    );
+    assert_eq!(
+        row.get::<_, Option<&str>>("reason"),
+        (!matches).then_some("evidence-mismatch")
+    );
+}
+#[tokio::test]
+async fn v2_ignores_unrelated_completion_field() {
+    completion_projection(true).await;
+}
+
+#[tokio::test]
+async fn v2_refuses_conflicting_bound_completion_field() {
+    completion_projection(false).await;
 }
