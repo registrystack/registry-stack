@@ -1,0 +1,100 @@
+{
+  "required": [
+    {
+      "format": "v1alpha1",
+      "capability": "wait"
+    },
+    {
+      "format": "v1alpha1",
+      "capability": "send"
+    }
+  ],
+  "cases": [
+    {
+      "id": "open-wait",
+      "format": "v1alpha1",
+      "capability": "wait",
+      "writer": "sample-one",
+      "packageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "bindingDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "checkpoints": [
+        {
+          "boundary": 0,
+          "occurrence": "opaque",
+          "state": {},
+          "effects": [],
+          "logicalTime": 0,
+          "next": {}
+        }
+      ]
+    },
+    {
+      "id": "uncertain-send",
+      "format": "v1alpha1",
+      "capability": "send",
+      "writer": "sample-two",
+      "packageDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "bindingDigest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "checkpoints": [
+        {
+          "boundary": 0,
+          "occurrence": "attempt",
+          "state": {
+            "pending": true
+          },
+          "effects": [
+            {
+              "key": "sample-key",
+              "occurrence": "attempt",
+              "requestDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+              "disposition": "reserved"
+            }
+          ],
+          "logicalTime": 1000,
+          "next": {
+            "ticket": "sample-0",
+            "deadline": 1200
+          }
+        },
+        {
+          "boundary": 1,
+          "occurrence": "attempt",
+          "state": {
+            "pending": true
+          },
+          "effects": [
+            {
+              "key": "sample-key",
+              "occurrence": "attempt",
+              "requestDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+              "disposition": "unknown"
+            }
+          ],
+          "logicalTime": 1000,
+          "next": {
+            "ticket": "sample-1",
+            "deadline": 1200
+          }
+        },
+        {
+          "boundary": 2,
+          "occurrence": "finish",
+          "state": {
+            "pending": false
+          },
+          "effects": [
+            {
+              "key": "sample-key",
+              "occurrence": "attempt",
+              "requestDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+              "disposition": "completed",
+              "receipt": "sample-receipt"
+            }
+          ],
+          "logicalTime": 1200,
+          "next": {}
+        }
+      ]
+    }
+  ]
+}
