@@ -82,7 +82,7 @@ pub(crate) fn reject(n: Node<'_, '_>) -> crate::Diagnostic {
 
 // Only re-open a verified document on an error path. Attaching coordinates
 // to authoring diagnostics must never change execution or package identity.
-pub(crate) fn locate(d: crate::Diagnostic, text: &str) -> crate::Diagnostic {
+pub(crate) fn locate(mut d: crate::Diagnostic, text: &str) -> crate::Diagnostic {
     if d.object_id.is_empty() || d.source.as_ref().is_some_and(|s| s.line.is_some()) {
         return d;
     }
@@ -93,16 +93,38 @@ pub(crate) fn locate(d: crate::Diagnostic, text: &str) -> crate::Diagnostic {
     else {
         return d;
     };
-    let target = d
-        .field
-        .split_once('.')
-        .and_then(|(_, field)| {
-            node.descendants().find(|n| {
-                n.tag_name().namespace() == Some(EXT) && n.attribute("name") == Some(field)
-            })
-        })
-        .unwrap_or(node);
-    d.position(doc.text_pos_at(target.range().start))
+    let input = |node: Node<'_, '_>, field: &str| {
+        node.descendants()
+            .find(|n| n.tag_name().namespace() == Some(EXT) && n.attribute("name") == Some(field))
+            .unwrap_or(node)
+            .range()
+            .start
+    };
+    if let Some(m) = &d.mapping {
+        for reference in &m.related_sources {
+            let Some((id, field)) = reference.split_once('.') else {
+                continue;
+            };
+            let Some(producer) = doc.descendants().find(|n| n.attribute("id") == Some(id)) else {
+                continue;
+            };
+            let pos = doc.text_pos_at(input(producer, field));
+            d.finding.related.push(registry_platform_yaml::Related {
+                file: d.file.clone(),
+                line: Some(pos.row as usize),
+                column: Some(pos.col as usize),
+                path: format!("/{id}/{field}"),
+                message: format!("{reference} must agree with the same source and version."),
+            });
+        }
+    }
+    let field = d
+        .mapping
+        .as_ref()
+        .map(|m| m.input.as_str())
+        .or_else(|| d.field.split_once('.').map(|(_, f)| f));
+    let offset = field.map_or(node.range().start, |f| input(node, f));
+    d.position(doc.text_pos_at(offset))
 }
 
 pub(crate) fn children<'a, 'b>(n: Node<'a, 'b>) -> impl Iterator<Item = Node<'a, 'b>> {

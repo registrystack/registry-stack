@@ -128,6 +128,9 @@ pub fn analyze(path: &Path, point: Option<(&str, &str)>, scaffold: Option<&str>)
         Ok(p) => p.source_root = root.canonicalize().ok(),
         Err(errors) => {
             for d in errors {
+                for related in &mut d.finding.related {
+                    related.file = root.join(&related.file).display().to_string();
+                }
                 if let Some(source) = &mut d.finding.source {
                     source.file = root.join(&source.file).display().to_string()
                 }
@@ -656,11 +659,22 @@ impl Query {
         }
         let multiple = implicated.len() > 1;
         let mut results = Vec::new();
+        let mut implicated: Vec<_> = implicated.into_iter().collect();
+        // Keep the first rejection from the checker as the primary diagnostic.
+        implicated.sort_by_key(|name| original.field != format!("{}.{name}", step.id));
         for name in implicated {
             let mut d = original.clone();
             let port = format!("{}.{name}", step.id);
             d.object_id = step.id.clone();
-            d.field = port.clone();
+            // The original field can point to an upstream prerequisite. Keep
+            // that field for existing clients, but mark the input to fix here.
+            if !related
+                .get(&name)
+                .is_some_and(|r| r.contains(&original.field))
+                || original.object_id == step.id
+            {
+                d.field = port.clone();
+            }
             d.finding.path = format!("/{}/{name}", step.id);
             let candidates = choices.get(&name).cloned().unwrap_or_default();
             let expected = op.inputs[&name].clone();

@@ -354,6 +354,29 @@ impl Plan {
         }
     }
 
+    // Follow the checked dependency set without expanding the whole graph.
+    // Products have already been computed for every reachable child.
+    fn grant_path(&self, root: &Process, alias: &str) -> String {
+        let mut path = vec![root.id.clone()];
+        let mut p = root;
+        let products = &self.composition.as_ref().unwrap().products;
+        while let Some(step) = p.steps.values().find(|step| match step.kind {
+            Kind::User | Kind::Service => step
+                .reference
+                .split_once('.')
+                .is_some_and(|(a, _)| a == alias),
+            Kind::Call => products[&step.reference].contains(alias),
+            _ => false,
+        }) {
+            path.push(step.id.clone());
+            if step.kind != Kind::Call {
+                break;
+            }
+            p = &self.processes[&step.reference];
+        }
+        path.join("/")
+    }
+
     /// Check children before callers. Each checked body is charged every time
     /// it is called. No expansion of the process graph into copied activities.
     pub(crate) fn prepare_composition(
@@ -463,9 +486,19 @@ impl Plan {
                     .flat_map(|s| s.products.iter().map(|a| a.to_string()))
                     .collect();
                 if products != grants {
-                    return Err(problem("call.grant",&key,
-                    "The service role does not cover exactly the reachable operation providers.",
-                    "Grant the products used by this service and every called procedure.").at("flow.yaml"));
+                    let message = if let Some(alias) = products.difference(&grants).next() {
+                        format!(
+                            "{} requires connection {alias}. The service role does not cover it.",
+                            self.grant_path(&p, alias)
+                        )
+                    } else {
+                        let extra = grants.difference(&products).next().unwrap();
+                        format!("No reachable step in {key} uses connection {extra} granted to its service role.")
+                    };
+                    let mut d=problem("call.grant",&key,&message,
+                        "Check the approved role and list exactly the products used by this service and its called procedures. Ask the operator to confirm live access.").at("flow.yaml");
+                    d.finding.path = format!("/processes/{key}/asService/products");
+                    return Err(d);
                 }
             }
             let bounds = self.bounds_for(&p).map_err(|d| d.at(&file))?;

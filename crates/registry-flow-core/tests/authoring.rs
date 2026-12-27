@@ -54,3 +54,20 @@ fn only_checked_named_exports_are_discoverable() {
     assert!(choices.iter().any(|a| a["reference"] == "offices.review"));
     assert!(!choices.iter().any(|a| a["reference"] == "register.read"));
 }
+#[test]
+fn nested_prerequisite_stays_anchored_at_the_consuming_input() {
+    let mut files = load(PERMIT).unwrap().sources().clone();
+    let name = "processes/issue.bpmn";
+    let bpmn = std::str::from_utf8(&files[name]).unwrap();
+    files.insert(
+        name.into(),
+        bpmn.replace("read.socialLevel", "start.revision")
+            .into_bytes(),
+    );
+    let errors = analyze_sources(files, None, None).project.unwrap_err();
+    let d = &errors[0];
+    assert_eq!(d.source.as_ref().unwrap().line, Some(36));
+    assert_eq!(d.mapping.as_ref().unwrap().input, "band");
+    assert_eq!(d.related[0].line, Some(24));
+    assert_eq!(d.related[0].path, "/fee/level");
+}

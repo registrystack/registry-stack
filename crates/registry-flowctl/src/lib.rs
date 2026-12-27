@@ -20,7 +20,10 @@ pub enum Format {
     Json,
 }
 #[derive(Parser)]
-#[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.")]
+#[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.",
+after_help="Begin with flow init draft, then flow test draft and flow inspect draft.
+Use --at PROCESS ID for inputs on a node or edge. Review changes with flow review draft.
+Examples use invented responses. Local checks and operator snapshots never grant live access.")]
 pub struct Cli {
     /// Select readable output or a structured report.
     #[arg(long, global = true, value_enum, default_value = "text")]
@@ -60,12 +63,21 @@ pub enum Action {
         /// Project directory or flow.yaml file to check.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Compare the local project with a service-scoped operator snapshot.
+        #[arg(long, value_name = "FILE")]
+        target: Option<PathBuf>,
     },
     /// Inspect checked operations, eligible inputs, recipients and consumers.
     Inspect {
         /// Project directory or flow.yaml file to inspect.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Inspect the incoming state at a node or the state on a named edge.
+        #[arg(long,num_args=2,value_names=["PROCESS","ID"])]
+        at: Vec<String>,
+        /// Show reviewed native edits without changing any source files.
+        #[arg(long, value_name = "ALIAS.NAME")]
+        scaffold: Option<String>,
     },
     /// Simulate at least one invented example and check decisions, calls and endings offline.
     Test {
@@ -90,14 +102,14 @@ pub enum Action {
         #[arg(long, value_name = "PROJECT")]
         against: Option<PathBuf>,
     },
-    /// Compare behaviour with another project on disk.
+    /// Review a complete procedure and optionally compare a previous draft.
     Review {
         /// Draft project directory or flow.yaml file.
         #[arg(default_value = ".")]
         project: PathBuf,
         /// Previous project to compare with this draft.
         #[arg(long, value_name = "PROJECT")]
-        against: PathBuf,
+        against: Option<PathBuf>,
     },
     /// Write a checked package and report its approval digest.
     Build {
