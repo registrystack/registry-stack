@@ -1919,25 +1919,7 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
     }
     match format {
         ReportFormat::Human => {
-            reportln!(
-                "{}: {}",
-                reference["invocation"].as_str().unwrap_or("rstack"),
-                reference["about"].as_str().unwrap_or("")
-            );
-            if let Some(actions) = reference["subcommands"].as_array() {
-                for action in actions {
-                    if let Some(name) = action["name"].as_str() {
-                        reportln!("  {name}");
-                    }
-                }
-            }
-            if let Some(options) = reference["options"].as_array() {
-                for option in options {
-                    if let Some(display) = option["display"].as_str() {
-                        reportln!("  {display}");
-                    }
-                }
-            }
+            reportln!("{}", help_text(&reference));
         }
         ReportFormat::Json => reportln!(
             "{}",
@@ -1945,6 +1927,64 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         ),
     }
     Ok(())
+}
+
+/// One command of the offline catalogue, laid out as its own `--help` is.
+fn help_text(command: &Value) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    // The long text opens with the short one and adds what it leaves out,
+    // such as that a command cannot be undone.
+    let about = command["long_about"]
+        .as_str()
+        .map_or_else(|| text(&command["about"]), str::to_owned);
+    let mut lines = vec![
+        format!("{}: {about}", text(&command["invocation"])),
+        String::new(),
+        format!("Usage: {}", text(&command["usage"])),
+    ];
+    let entries = |member: &str| command[member].as_array().cloned().unwrap_or_default();
+    let commands = entries("subcommands");
+    if !commands.is_empty() {
+        lines.extend([String::new(), "Commands:".into()]);
+        let names: Vec<String> = commands.iter().map(|entry| text(&entry["name"])).collect();
+        let width = names.iter().map(String::len).max().unwrap_or_default();
+        lines.extend(
+            names
+                .iter()
+                .zip(&commands)
+                .map(|(name, entry)| format!("  {name:width$}  {}", text(&entry["about"]))),
+        );
+    }
+    for (title, member) in [("Arguments", "arguments"), ("Options", "options")] {
+        let entries = entries(member);
+        if entries.is_empty() {
+            continue;
+        }
+        lines.extend([String::new(), format!("{title}:")]);
+        for entry in &entries {
+            let mut about = vec![text(&entry["description"])];
+            for (label, member) in [
+                ("default", "default_values"),
+                ("allowed", "possible_values"),
+            ] {
+                let values: Vec<&str> = entry[member]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if !values.is_empty() {
+                    about.push(format!("[{label}: {}]", values.join(", ")));
+                }
+            }
+            if let Some(name) = entry["environment"].as_str() {
+                about.push(format!("[environment: {name}]"));
+            }
+            lines.push(format!("  {}", text(&entry["display"])));
+            lines.push(format!("      {}", about.join(" ").trim_start()));
+        }
+    }
+    lines.join("\n")
 }
 
 fn rewrite_reference(value: &mut Value, private: &str, public: &str) {
@@ -1961,14 +2001,10 @@ fn rewrite_reference(value: &mut Value, private: &str, public: &str) {
             for (name, item) in fields.iter_mut() {
                 if private == "manifest" && matches!(name.as_str(), "invocation" | "usage") {
                     if let Value::String(text) = item {
-                        if name == "invocation" {
-                            if let Some(rest) = text.strip_prefix("manifest") {
-                                if rest.is_empty() || rest.starts_with(' ') {
-                                    *text = format!("{public}{rest}");
-                                }
+                        if let Some(rest) = text.strip_prefix("manifest") {
+                            if rest.is_empty() || rest.starts_with(' ') {
+                                *text = format!("{public}{rest}");
                             }
-                        } else {
-                            *text = text.replace("Usage: manifest", &format!("Usage: {public}"));
                         }
                     }
                 }
