@@ -114,6 +114,45 @@ pub(crate) struct ProviderAddData {
     pub next: String,
 }
 
+/// Why the reviewer's row boundary cannot be taken from the Action's profiles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReviewerBoundaryReason {
+    /// The Action's profiles state different sets.
+    DifferentSets,
+    /// The set selects rows by who is asking, so a reviewer who had it might
+    /// not see the applicant's.
+    NamesTheCaller,
+    /// The project's own reviewer profile needs more grants, and it uses a
+    /// membership, which the proposed `rowBoundaries` cannot express.
+    ReviewerMembership,
+    /// No profile states a boundary for the record type.
+    NotStated,
+}
+
+impl ReviewerBoundaryReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::DifferentSets => "the Action's alternative profiles have different row boundary sets, so an explicit reviewer grant is required",
+            Self::NamesTheCaller => "this row boundary depends on the caller, so a reviewer who had it might not see the applicant's records",
+            Self::ReviewerMembership => "the reviewer profile of this project is incomplete and uses a membership, which this command cannot repeat in the profile it proposes",
+            Self::NotStated => "no profile of the Action states a row boundary for this record type",
+        }
+    }
+
+    fn remedy(self) -> &'static str {
+        match self {
+            Self::ReviewerMembership => COMPLETE_REVIEWER_GRANT,
+            Self::DifferentSets | Self::NamesTheCaller | Self::NotStated => {
+                AUTHOR_REVIEWER_BOUNDARIES
+            }
+        }
+    }
+}
+
+const COMPLETE_REVIEWER_GRANT: &str = "Complete the reviewer's access profile in the BReg project by hand, and keep its membership. If the Action has no reviewContext, write one first. In the profile's permissions.proposals entry for this Action, list every field name of the reviewContext under readableContextFields. For each record or changes field of the reviewContext, grant get on its record type under permissions.records, with the selected fields under readableFields and the rowBoundaries that the reviewer needs. Then run provider add again. It keeps a complete reviewer profile as it is.";
+
+const AUTHOR_REVIEWER_BOUNDARIES: &str = "State the reviewer's row boundaries in the BReg project. Add an access profile with actorKind human, the client of the review application under requesterClients, and one permissions.proposals entry for this Action with operations [get-review-context]. Under its targets, give each record type of the Action the rowBoundaries that a reviewer needs: a claim that reviewers share, such as a jurisdiction, or a fixed value. Write unrestricted only if every reviewer may see every record of that type. Then run provider add again. It keeps these boundaries and prints what is still missing.";
+
 /// Closed causes are rendered without peer command output or authored scalar values.
 #[derive(Debug)]
 pub(crate) enum ProviderAddFailure {
@@ -144,6 +183,7 @@ pub(crate) enum ProviderAddFailure {
     AmbiguousReviewerBoundaries {
         action_id: String,
         record_type: String,
+        reason: ReviewerBoundaryReason,
     },
     AmbiguousHumanPrincipalClaim {
         action_id: String,
@@ -226,13 +266,14 @@ impl ProviderAddFailure {
             Self::AmbiguousReviewerBoundaries {
                 action_id,
                 record_type,
+                reason,
             } => (
                 "casework.provider-add.ambiguous-reviewer-boundaries",
                 format!(
                     "actions[id={action_id}].permissions.targets[recordType={record_type}].rowBoundaries"
                 ),
-                "the Action's alternative profiles have different row boundary sets, so an explicit reviewer grant is required",
-                "Author the reviewer's Proposal context and records.get permissions with the intended row boundaries, then run provider add again.",
+                reason.message(),
+                reason.remedy(),
             ),
             Self::AmbiguousHumanPrincipalClaim { action_id } => (
                 "casework.provider-add.human-principal-claim-ambiguous",
@@ -760,10 +801,53 @@ impl CanonicalRowBoundaries {
     }
 }
 
+/// Whether an explained target selects rows by who is asking. Current
+/// membership, `within` included, always compares with the principal, and the
+/// explanation lists it apart from `rowBoundaries`. BReg fills the `registry:`
+/// claims from the client that asks. Any other claim can be an attribute that
+/// colleagues share, such as an office, or identify one person, such as a
+/// holder reference. The explanation does not say which, so the proposed
+/// profile names each copied claim for its author to check.
+fn names_the_caller(target: &Value, principal_claims: &BTreeSet<String>) -> bool {
+    has_membership_boundary(target)
+        || target["rowBoundaries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|boundary| boundary["claim"].as_str())
+            .any(|claim| {
+                claim == "sub" || claim.starts_with("registry:") || principal_claims.contains(claim)
+            })
+}
+
+fn has_membership_boundary(target: &Value) -> bool {
+    target["membershipBoundaries"]
+        .as_array()
+        .is_some_and(|boundaries| !boundaries.is_empty())
+}
+
+/// Every claim a profile of this registry identifies its caller by.
+fn principal_claims(action: &Value, access: &Value) -> BTreeSet<String> {
+    let mut claims = strings(&access["claimContract"]["principalClaims"]);
+    claims.extend(
+        [
+            &action["permissions"],
+            &action["execution"]["proposal"]["permissions"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|permission| permission["principalClaim"].as_str())
+        .map(str::to_owned),
+    );
+    claims
+}
+
 fn action_row_boundaries(
     action: &Value,
     human_permission: Option<&Value>,
     record_type: &str,
+    principal_claims: &BTreeSet<String>,
 ) -> Result<Value> {
     let authored_targets = human_permission
         .and_then(|permission| permission["targets"].as_array())
@@ -771,7 +855,13 @@ fn action_row_boundaries(
         .flatten()
         .filter(|target| target["recordType"].as_str() == Some(record_type))
         .collect::<Vec<_>>();
-    let targets = if authored_targets.is_empty() {
+    let refuse = |reason| ProviderAddFailure::AmbiguousReviewerBoundaries {
+        action_id: action["id"].as_str().unwrap_or_default().into(),
+        record_type: record_type.into(),
+        reason,
+    };
+    let inferred_from_applicants = authored_targets.is_empty();
+    let targets = if inferred_from_applicants {
         action["permissions"]
             .as_array()
             .into_iter()
@@ -787,15 +877,118 @@ fn action_row_boundaries(
         .map(|target| CanonicalRowBoundaries::from_target(target));
     let inferred = alternatives
         .next()
-        .unwrap_or(CanonicalRowBoundaries::Unrestricted);
+        .ok_or_else(|| refuse(ReviewerBoundaryReason::NotStated))?;
     if alternatives.any(|candidate| candidate != inferred) {
-        return Err(ProviderAddFailure::AmbiguousReviewerBoundaries {
-            action_id: action["id"].as_str().unwrap_or_default().into(),
-            record_type: record_type.into(),
-        }
-        .into());
+        return Err(refuse(ReviewerBoundaryReason::DifferentSets).into());
+    }
+    // A reviewer grant the project already holds keeps the boundary its author
+    // chose, except membership, because this command prints the entries that
+    // the explanation lists under `rowBoundaries` only.
+    let refusal = if inferred_from_applicants {
+        targets
+            .iter()
+            .any(|target| names_the_caller(target, principal_claims))
+            .then_some(ReviewerBoundaryReason::NamesTheCaller)
+    } else {
+        targets
+            .iter()
+            .any(|target| has_membership_boundary(target))
+            .then_some(ReviewerBoundaryReason::ReviewerMembership)
+    };
+    if let Some(reason) = refusal {
+        return Err(refuse(reason).into());
     }
     Ok(inferred.into_authoring_value())
+}
+
+/// The row boundaries for the `get` grants that the reviewer needs. A Record
+/// grant that the reviewer's profile already has keeps its own boundary. Any
+/// other one takes the boundary of the Proposal target.
+fn read_row_boundaries(
+    action_id: &str,
+    access: &Value,
+    human_permission: Option<&Value>,
+    required_reads: &BTreeMap<String, BTreeSet<String>>,
+    reviewer_boundaries: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>> {
+    let profile_id = human_permission.and_then(|permission| permission["profileId"].as_str());
+    required_reads
+        .keys()
+        .map(|record_type| {
+            let authored = profile_id
+                .and_then(|profile_id| record_profile(access, record_type, profile_id))
+                .filter(|profile| !profile["rowBoundaries"].is_null());
+            let boundaries = match authored {
+                Some(profile) if has_membership_boundary(profile) => {
+                    return Err(ProviderAddFailure::AmbiguousReviewerBoundaries {
+                        action_id: action_id.into(),
+                        record_type: record_type.clone(),
+                        reason: ReviewerBoundaryReason::ReviewerMembership,
+                    }
+                    .into())
+                }
+                Some(profile) => {
+                    CanonicalRowBoundaries::from_target(profile).into_authoring_value()
+                }
+                None => reviewer_boundaries
+                    .get(record_type)
+                    .expect("every read record type is a Proposal target")
+                    .clone(),
+            };
+            Ok((record_type.clone(), boundaries))
+        })
+        .collect()
+}
+
+/// Asks the author to check what the proposed reviewer profile takes from the
+/// Action's profiles: each claim, and each record type without a restriction.
+/// Empty when it takes neither.
+fn copied_boundaries_notice(
+    human_permission: Option<&Value>,
+    reviewer_boundaries: &BTreeMap<String, Value>,
+) -> String {
+    let authored = human_permission
+        .and_then(|permission| permission["targets"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|target| target["recordType"].as_str())
+        .collect::<BTreeSet<_>>();
+    let copied = reviewer_boundaries
+        .iter()
+        .filter(|(record_type, _)| !authored.contains(record_type.as_str()))
+        .collect::<Vec<_>>();
+    let mut notice = String::new();
+    for (record_type, _) in copied
+        .iter()
+        .filter(|(_, boundaries)| boundaries.as_str() == Some("unrestricted"))
+    {
+        notice.push_str(&format!(
+            " `{record_type}` is unrestricted, as in the Action's profiles: no row boundary limits which Proposals for that type a reviewer can open."
+        ));
+    }
+    let claims = copied
+        .into_iter()
+        .flat_map(|(record_type, boundaries)| {
+            boundaries
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |boundary| {
+                    Some(format!(
+                        "field {} of {record_type} with claim {}",
+                        boundary["field"].as_str()?,
+                        boundary["claim"].as_str()?
+                    ))
+                })
+        })
+        .collect::<Vec<_>>();
+    if !claims.is_empty() {
+        notice.push_str(&format!(
+            " These row boundaries are copied from the Action's profiles and compare {}. If a claim identifies one person, replace that boundary with the rows a reviewer needs, because a reviewer would reach only their own records with it.",
+            claims.join(", ")
+        ));
+    }
+    notice
 }
 
 fn context_record_reads(
@@ -847,23 +1040,21 @@ fn record_grants_ready(
     required: &BTreeMap<String, BTreeSet<String>>,
 ) -> bool {
     required.iter().all(|(record_type, fields)| {
-        access["recordTypes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|record| record["recordType"].as_str() == Some(record_type))
-            .and_then(|record| {
-                record["profiles"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|profile| profile["id"].as_str() == Some(profile_id))
-            })
-            .is_some_and(|profile| {
-                permission_has(profile, "get")
-                    && fields.is_subset(&strings(&profile["readableFields"]))
-            })
+        record_profile(access, record_type, profile_id).is_some_and(|profile| {
+            permission_has(profile, "get") && fields.is_subset(&strings(&profile["readableFields"]))
+        })
     })
+}
+
+/// What the access explanation says that a profile may do with a Record type.
+fn record_profile<'a>(access: &'a Value, record_type: &str, profile_id: &str) -> Option<&'a Value> {
+    access["recordTypes"]
+        .as_array()?
+        .iter()
+        .find(|record| record["recordType"].as_str() == Some(record_type))?["profiles"]
+        .as_array()?
+        .iter()
+        .find(|profile| profile["id"].as_str() == Some(profile_id))
 }
 
 fn occupied_profile_ids(proposals: &Value, actions: &Value, access: &Value) -> BTreeSet<String> {
@@ -1319,13 +1510,25 @@ fn plan(
         .chain(required_reads.keys().cloned())
         .collect::<BTreeSet<_>>();
     let reviewer_boundaries = if complete_human_permission.is_none() {
+        let principal_claims = principal_claims(action, access);
         proposal_targets
             .iter()
             .map(|record_type| {
-                action_row_boundaries(action, human_permission, record_type)
+                action_row_boundaries(action, human_permission, record_type, &principal_claims)
                     .map(|boundaries| (record_type.clone(), boundaries))
             })
             .collect::<Result<BTreeMap<_, _>>>()?
+    } else {
+        BTreeMap::new()
+    };
+    let read_boundaries = if complete_human_permission.is_none() {
+        read_row_boundaries(
+            action_id,
+            access,
+            human_permission,
+            &required_reads,
+            &reviewer_boundaries,
+        )?
     } else {
         BTreeMap::new()
     };
@@ -1373,9 +1576,9 @@ fn plan(
         let records = required_reads
             .iter()
             .map(|(record_type, fields)| {
-                let boundaries = reviewer_boundaries
+                let boundaries = read_boundaries
                     .get(record_type)
-                    .expect("every read record type has inferred reviewer boundaries");
+                    .expect("every read record type has reviewer boundaries");
                 json!({"recordType":record_type,"operations":["get"],"readableFields":fields,"rowBoundaries":boundaries})
             })
             .collect::<Vec<_>>();
@@ -1412,7 +1615,10 @@ fn plan(
         }
         changes.push(ProviderAddChange {
             path: format!("accessProfiles/{human_profile}"),
-            explanation: "Lets a human using the explicitly bound review client read only the named review-context fields and any required current Record fields under the Action's target row boundaries. Bind requesterClients to the intended reviewer UI clients before applying this fragment.".into(),
+            explanation: format!(
+                "Lets a human using the explicitly bound review client read only the named review-context fields and any required current Record fields under the row boundaries shown. Bind requesterClients to the intended reviewer UI clients before applying this fragment.{}",
+                copied_boundaries_notice(human_permission, &reviewer_boundaries)
+            ),
             yaml: json!({"accessProfiles":{(human_profile.clone()):profile}}),
         });
     }
@@ -1440,14 +1646,14 @@ fn plan(
         let records = required_reads
             .iter()
             .map(|(record_type, selected)| {
-                let boundaries = reviewer_boundaries
+                let boundaries = read_boundaries
                     .get(record_type)
-                    .expect("every read record type has inferred reviewer boundaries");
+                    .expect("every read record type has reviewer boundaries");
                 json!({"recordType":record_type,"operations":["get"],"readableFields":selected,"rowBoundaries":boundaries})
             })
             .collect::<Vec<_>>();
         ProviderAddNotice {
-            explanation: "Each record or changes projection requires a real records.get grant, limited to the selected fields and the Action's row boundaries; this grant exposes current source data to the reviewer.".into(),
+            explanation: "Each record or changes projection requires a real records.get grant, limited to the selected fields and the row boundaries shown; this grant exposes current source data to the reviewer.".into(),
             yaml: json!({"accessProfiles":{(human_profile.clone()):{"permissions":{"records":records}}}}),
         }
     });
@@ -2681,6 +2887,290 @@ exit 1
         assert!(error.to_string().contains("explicit"), "{error:#}");
     }
 
+    /// Plans the Action when one author holds `target`, and the reviewer
+    /// profiles that the project already has are `reviewers`.
+    fn plan_for_author_target(target: Value, reviewers: Value) -> Result<AddPlan> {
+        let mut target = target;
+        target["recordType"] = json!("facility");
+        let mut proposed = action(Value::Null, Value::Null, reviewers);
+        proposed["permissions"] = json!([{"profileId":"author","targets":[target]}]);
+        let (proposals, actions, access) = explanations(proposed, json!([]));
+        plan(
+            "correct-address",
+            "single-reviewer-approval",
+            &proposals,
+            &actions,
+            &access,
+        )
+    }
+
+    /// The change that proposes the human reviewer's access profile.
+    fn reviewer_change(planned: &AddPlan) -> &ProviderAddChange {
+        planned
+            .changes
+            .iter()
+            .find(|change| reviewer_profile(change).is_some())
+            .unwrap()
+    }
+
+    fn reviewer_profile(change: &ProviderAddChange) -> Option<&Value> {
+        change.yaml["accessProfiles"]
+            .as_object()?
+            .values()
+            .find(|profile| profile["actorKind"] == "human")
+    }
+
+    fn reviewer_target_boundaries(planned: &AddPlan) -> Value {
+        reviewer_profile(reviewer_change(planned)).unwrap()["permissions"]["proposals"][0]
+            ["targets"][0]["rowBoundaries"]
+            .clone()
+    }
+
+    #[test]
+    fn a_boundary_that_names_the_applicant_is_never_given_to_the_reviewer() {
+        let shared = json!({"field":"jurisdiction","claim":"jurisdiction","operator":"equals"});
+        for target in [
+            json!({"rowBoundaries":[{"field":"holder","claim":"registry_principal","operator":"equals"}]}),
+            json!({"rowBoundaries":[{"field":"holder","claim":"sub","operator":"equals"}]}),
+            json!({"rowBoundaries":[{"field":"client","claim":"registry:requester_client","operator":"equals"}]}),
+            json!({"rowBoundaries":[shared.clone(), {"field":"holders","claim":"registry_principal","operator":"contains"}]}),
+            json!({"rowBoundaries":[], "membershipBoundaries":[{"field":"office"}]}),
+            json!({"rowBoundaries":[shared], "membershipBoundaries":[{"field":"office"}]}),
+        ] {
+            let error = plan_for_author_target(target.clone(), json!([])).unwrap_err();
+            let failure = error.downcast_ref::<ProviderAddFailure>().unwrap();
+            assert!(
+                matches!(
+                    failure,
+                    ProviderAddFailure::AmbiguousReviewerBoundaries {
+                        reason: ReviewerBoundaryReason::NamesTheCaller,
+                        ..
+                    }
+                ),
+                "{target}: {failure:?}"
+            );
+            let (code, _, message, remedy) = failure.diagnostic();
+            assert_eq!(code, "casework.provider-add.ambiguous-reviewer-boundaries");
+            assert_eq!(message, "this row boundary depends on the caller, so a reviewer who had it might not see the applicant's records");
+            for part in ["requesterClients", "get-review-context", "rowBoundaries"] {
+                assert!(remedy.contains(part), "{remedy}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copied_unrestricted_boundary_is_named_for_its_author_to_check() {
+        let notice = "`facility` is unrestricted, as in the Action's profiles: no row boundary limits which Proposals for that type a reviewer can open.";
+        let own = json!([{"field":"office","claim":"office","operator":"equals"}]);
+        for (applicant, reviewers, named) in [
+            (json!([]), json!([]), true),
+            (own.clone(), json!([]), false),
+            // The author chose it for the reviewer, so there is nothing to check.
+            (own, officer(json!([])), false),
+        ] {
+            let planned =
+                plan_for_author_target(json!({"rowBoundaries":applicant}), reviewers).unwrap();
+            let explanation = &reviewer_change(&planned).explanation;
+            assert_eq!(explanation.contains(notice), named, "{explanation}");
+        }
+    }
+
+    /// An incomplete reviewer profile whose Proposal target has `boundaries`.
+    fn officer(boundaries: Value) -> Value {
+        json!([{"profileId":"officer","actorKind":"human","requesterClients":["review-ui"],
+            "principalClaim":"registry_principal","operations":["get-review-context"],
+            "readableContextFields":[],
+            "targets":[{"recordType":"facility","rowBoundaries":boundaries}]}])
+    }
+
+    /// Plans the Action when the reviewer profile has an incomplete Record
+    /// grant with `boundaries`.
+    fn plan_for_reviewer_record_grant(boundaries: Value) -> Result<AddPlan> {
+        let (proposals, actions, mut access) = explanations(
+            action(Value::Null, Value::Null, officer(json!([]))),
+            json!([]),
+        );
+        let mut grant = boundaries;
+        grant["id"] = json!("officer");
+        grant["operations"] = json!(["get"]);
+        grant["readableFields"] = json!(["name"]);
+        access["recordTypes"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(grant);
+        plan(
+            "correct-address",
+            "single-reviewer-approval",
+            &proposals,
+            &actions,
+            &access,
+        )
+    }
+
+    #[test]
+    fn a_record_grant_of_the_reviewer_keeps_its_own_boundary() {
+        let office = json!([{"field":"office","claim":"office","operator":"equals"}]);
+        let planned =
+            plan_for_reviewer_record_grant(json!({"rowBoundaries":office.clone()})).unwrap();
+        assert_eq!(reviewer_target_boundaries(&planned), "unrestricted");
+        let proposed = reviewer_profile(reviewer_change(&planned)).unwrap();
+        assert_eq!(
+            proposed["permissions"]["records"][0]["rowBoundaries"],
+            office
+        );
+        let read_grant = &planned.read_grant.as_ref().unwrap().yaml;
+        assert_eq!(
+            read_grant["accessProfiles"]["officer"]["permissions"]["records"][0]["rowBoundaries"],
+            office
+        );
+    }
+
+    #[test]
+    fn a_record_grant_of_the_reviewer_with_a_membership_is_completed_by_hand() {
+        let error = plan_for_reviewer_record_grant(
+            json!({"rowBoundaries":[],"membershipBoundaries":[{"field":"office"}]}),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProviderAddFailure>(),
+            Some(ProviderAddFailure::AmbiguousReviewerBoundaries {
+                reason: ReviewerBoundaryReason::ReviewerMembership,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_membership_beside_an_unrestricted_profile_is_refused() {
+        let member = json!({"profileId":"member","targets":[{"recordType":"facility",
+            "rowBoundaries":[],"membershipBoundaries":[{"field":"office"}]}]});
+        let everyone = json!({"profileId":"everyone","targets":[{"recordType":"facility",
+            "rowBoundaries":[]}]});
+        for permissions in [json!([member, everyone]), json!([everyone, member])] {
+            let mut proposed = action(Value::Null, Value::Null, json!([]));
+            proposed["permissions"] = permissions;
+            let (proposals, actions, access) = explanations(proposed, json!([]));
+            let error = plan(
+                "correct-address",
+                "single-reviewer-approval",
+                &proposals,
+                &actions,
+                &access,
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<ProviderAddFailure>(),
+                Some(ProviderAddFailure::AmbiguousReviewerBoundaries {
+                    reason: ReviewerBoundaryReason::NamesTheCaller,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_copied_claim_is_named_for_its_author_to_check() {
+        for (boundaries, named) in [
+            (
+                json!([{"field":"holder-ref","claim":"holder_ref","operator":"equals"}]),
+                Some("field holder-ref of facility with claim holder_ref"),
+            ),
+            (
+                json!([{"field":"status","value":"active","operator":"equals"}]),
+                None,
+            ),
+        ] {
+            let planned =
+                plan_for_author_target(json!({"rowBoundaries":boundaries}), json!([])).unwrap();
+            assert_eq!(reviewer_target_boundaries(&planned), boundaries);
+            let explanation = reviewer_change(&planned).explanation.as_str();
+            assert_eq!(
+                explanation.contains("identifies one person"),
+                named.is_some(),
+                "{explanation}"
+            );
+            assert!(
+                named.is_none_or(|named| explanation.contains(named)),
+                "{explanation}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_authored_reviewer_boundary_replaces_the_applicants() {
+        let own = json!({"rowBoundaries":[{"field":"holder","claim":"registry_principal","operator":"equals"}]});
+        for (authored, printed) in [
+            (json!([]), json!("unrestricted")),
+            (
+                json!([{"field":"office","claim":"office","operator":"equals"}]),
+                json!([{"field":"office","claim":"office","operator":"equals"}]),
+            ),
+        ] {
+            let planned = plan_for_author_target(own.clone(), officer(authored)).unwrap();
+            assert_eq!(reviewer_target_boundaries(&planned), printed);
+            // The author chose this claim, so there is nothing to check.
+            let explanation = &reviewer_change(&planned).explanation;
+            assert!(!explanation.contains("copied"), "{explanation}");
+        }
+    }
+
+    #[test]
+    fn an_incomplete_reviewer_grant_with_a_membership_is_completed_by_hand() {
+        let error = plan_for_author_target(
+            json!({"rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}),
+            json!([{"profileId":"officer","actorKind":"human","requesterClients":["review-ui"],
+                "principalClaim":"registry_principal","operations":["get-review-context"],
+                "readableContextFields":[],"targets":[{"recordType":"facility",
+                    "rowBoundaries":[],"membershipBoundaries":[{"field":"office"}]}]}]),
+        )
+        .unwrap_err();
+        let failure = error.downcast_ref::<ProviderAddFailure>().unwrap();
+        assert!(
+            matches!(
+                failure,
+                ProviderAddFailure::AmbiguousReviewerBoundaries {
+                    reason: ReviewerBoundaryReason::ReviewerMembership,
+                    ..
+                }
+            ),
+            "{failure:?}"
+        );
+        let (code, _, message, remedy) = failure.diagnostic();
+        assert_eq!(code, "casework.provider-add.ambiguous-reviewer-boundaries");
+        assert!(!message.contains("applicant"), "{message}");
+        for part in [
+            "by hand",
+            "keep its membership",
+            "readableContextFields",
+            "permissions.records",
+        ] {
+            assert!(remedy.contains(part), "{remedy}");
+        }
+        assert!(!remedy.contains("Add an access profile"), "{remedy}");
+    }
+
+    #[test]
+    fn a_record_type_without_a_stated_boundary_is_refused() {
+        let mut proposed = action(Value::Null, Value::Null, json!([]));
+        proposed["permissions"] = json!([]);
+        let (proposals, actions, access) = explanations(proposed, json!([]));
+        let error = plan(
+            "correct-address",
+            "single-reviewer-approval",
+            &proposals,
+            &actions,
+            &access,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProviderAddFailure>(),
+            Some(ProviderAddFailure::AmbiguousReviewerBoundaries {
+                reason: ReviewerBoundaryReason::NotStated,
+                ..
+            })
+        ));
+    }
+
     #[test]
     fn reviewer_boundary_inference_refuses_unrestricted_and_restricted_alternatives() {
         let mut proposed = action(Value::Null, Value::Null, json!([]));
@@ -2766,11 +3256,11 @@ exit 1
     fn reviewer_boundary_inference_accepts_equal_reordered_sets_once() {
         let jurisdiction =
             json!({"field":"jurisdiction","claim":"jurisdiction","operator":"equals"});
-        let owner = json!({"field":"owner","claim":"sub","operator":"equals"});
+        let team = json!({"field":"team","claim":"team","operator":"equals"});
         let mut proposed = action(Value::Null, Value::Null, json!([]));
         proposed["permissions"] = json!([
-            {"profileId":"first-author","targets":[{"recordType":"facility","rowBoundaries":[jurisdiction.clone(),owner.clone(),jurisdiction.clone()]}]},
-            {"profileId":"second-author","targets":[{"recordType":"facility","rowBoundaries":[owner.clone(),jurisdiction.clone()]}]}
+            {"profileId":"first-author","targets":[{"recordType":"facility","rowBoundaries":[jurisdiction.clone(),team.clone(),jurisdiction.clone()]}]},
+            {"profileId":"second-author","targets":[{"recordType":"facility","rowBoundaries":[team.clone(),jurisdiction.clone()]}]}
         ]);
         let (proposals, actions, access) = explanations(proposed, json!([]));
 
@@ -2787,7 +3277,7 @@ exit 1
             .iter()
             .find(|change| change.path.starts_with("accessProfiles/"))
             .unwrap();
-        let expected = json!([jurisdiction, owner]);
+        let expected = json!([jurisdiction, team]);
         assert_eq!(
             reviewer.yaml["accessProfiles"]
                 .as_object()
@@ -4929,6 +5419,7 @@ exit 1
         let failure = ProviderAddFailure::AmbiguousReviewerBoundaries {
             action_id: "correct-address".into(),
             record_type: "facility".into(),
+            reason: ReviewerBoundaryReason::DifferentSets,
         };
         assert_eq!(
             failure.diagnostic().1,

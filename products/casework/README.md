@@ -443,14 +443,23 @@ If the default context exceeds 64 context fields or 64 selected fields in one
 changes projection, `caseworkctl provider add` stops without dropping fields.
 Write a minimized `reviewContext` and rerun the command.
 
-If the Action's start profiles use different row boundaries, author the human
-reviewer's Proposal and Record grants explicitly, then rerun. The command
-preserves a complete reviewer grant bound to `actorKind: human` and explicit
-`requesterClients`. Existing profiles without a human binding remain unchanged;
-the proposed profile uses a separate ID. Bind its suggested reviewer client ID
-to the intended UI clients before applying it. Its status service must have only the
-selected Action's Review status authority, with no Record, Action, other
-Proposal, or statistical dataset authority.
+The command stops with `casework.provider-add.ambiguous-reviewer-boundaries`
+when the Action's profiles use different row boundaries or state none, or when
+a boundary depends on the caller: the principal claim, `sub`, a `registry:`
+claim or a membership. Author the human reviewer's Proposal grant with the rows
+a reviewer needs, then rerun. If that grant uses a membership, author its
+context fields and Record grants too. Any other claim, a fixed value and
+`unrestricted` are copied from the Action's targets under
+`permissions.actions`. The explanation of the proposed profile names each
+copied claim, which you replace if it identifies one person, and each record
+type that is `unrestricted`. A Record grant that the reviewer's profile already
+has keeps its `rowBoundaries`. The command preserves a complete reviewer grant
+bound to `actorKind: human` and explicit `requesterClients`. Existing profiles
+without a human binding remain unchanged; the proposed profile uses a separate
+ID. Bind its suggested reviewer client ID to the intended UI clients before
+applying it. Its status service must have only the selected Action's Review
+status authority, with no Record, Action, other Proposal, or statistical
+dataset authority.
 
 When BReg is ready, Casework writes the pattern with exact current-source
 pins and the native exported schema. With `--breg-package`, its compiled registry

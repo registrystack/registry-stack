@@ -441,6 +441,110 @@ fn unbound_reviewer_requires_a_human_client_binding() {
     }
 }
 
+/// An applicant who reaches only their own records leaves the reviewer's
+/// boundary open. Following the printed remedy ends in a created project.
+#[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
+fn an_applicants_own_records_need_a_stated_reviewer_boundary() {
+    let bregctl = matching_bregctl();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let source = root.join("facility");
+    copy_tree(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples/facility"),
+        &source,
+    );
+    let registry_path = source.join("registry.yaml");
+    let mut registry = read_yaml(&registry_path);
+    registry["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("proposal-reviewer");
+    let author = &mut registry["accessProfiles"]["facility-correction-author"]["permissions"];
+    for collection in ["actions", "proposals"] {
+        author[collection]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|grant| grant["action"] == "correct-address")
+            .unwrap()["targets"][0]["rowBoundaries"] =
+            json!([{"field":"jurisdiction","claim":"registry_principal","operator":"equals"}]);
+    }
+    let write = |registry: &Value| {
+        fs::write(&registry_path, serde_norway::to_string(registry).unwrap()).unwrap();
+    };
+    write(&registry);
+    let project = root.join("review");
+    let compose = || {
+        caseworkctl(&[
+            "--format",
+            "json",
+            "provider",
+            "add",
+            project.to_str().unwrap(),
+            "--posture",
+            "development",
+            "--breg-project",
+            source.to_str().unwrap(),
+            "--action",
+            "correct-address",
+            "--pattern",
+            "single-reviewer-approval",
+            "--bregctl-bin",
+            bregctl.to_str().unwrap(),
+        ])
+    };
+
+    let refused = json(&compose());
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "casework.provider-add.ambiguous-reviewer-boundaries",
+        "{refused}"
+    );
+    assert!(!project.exists());
+
+    let district =
+        json!([{"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}]);
+    registry["accessProfiles"]["officer"] = json!({
+        "actorKind": "human",
+        "principalClaim": "registry_principal",
+        "requesterClients": ["review-ui"],
+        "requiredScopes": ["registry:proposal:review"],
+        "permissions": {
+            "records": [{
+                "recordType": "facility",
+                "operations": ["get"],
+                "readableFields": ["name"],
+                "rowBoundaries": district
+            }],
+            "proposals": [{
+                "action": "correct-address",
+                "operations": ["get-review-context"],
+                "targets": [{"recordType": "facility", "rowBoundaries": "unrestricted"}]
+            }]
+        }
+    });
+    write(&registry);
+    let needed = json(&compose());
+    assert_eq!(needed["outcome"], "changes-needed", "{needed}");
+    let changes = needed["changes"].as_array().unwrap();
+    let (reviewer, profile) = printed_profiles(changes)
+        .find(|(_, profile)| profile["actorKind"] == "human")
+        .unwrap();
+    assert_eq!(reviewer, "officer");
+    assert_eq!(
+        profile["permissions"]["proposals"][0]["targets"][0]["rowBoundaries"],
+        "unrestricted"
+    );
+    assert_eq!(
+        profile["permissions"]["records"][0]["rowBoundaries"],
+        district
+    );
+    apply_authoring_suggestions(&mut registry, changes);
+    write(&registry);
+    let created = json(&compose());
+    assert_eq!(created["outcome"], "created", "{created}");
+}
+
 #[test]
 #[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn record_backed_context_includes_the_referenced_proposal_target() {
