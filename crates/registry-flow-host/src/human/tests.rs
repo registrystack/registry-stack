@@ -382,3 +382,32 @@ fn approval_reference_tracks_the_configured_settlement_only() {
         }
     }
 }
+
+#[test]
+fn independent_work_uses_the_frozen_id_and_allows_neither_a_legacy_nor_a_sibling_receipt() {
+    let c = configuration();
+    let (values, mut proof) = filing();
+    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"sample"});
+    proof["round"] = json!(1);
+    let submit = |proof: &Value| c.body("sample", "owner-key", Some(60), &values, proof, "source");
+    assert!(
+        submit(&proof).is_err(),
+        "an occurrence with no work ID must not fall through to legacy creation"
+    );
+    proof["workId"] = json!(Uuid::new_v4());
+    let first = submit(&proof).unwrap();
+    let accepted = acceptance(&c, &first);
+    submit(&proof).unwrap().check(&c, &accepted).unwrap();
+    let projected = json!(&first);
+    assert_eq!(projected["workId"], proof["workId"]);
+    assert_eq!(projected["expiresAfterSeconds"], 60);
+    assert!(projected["request"].get("occurrence").is_none());
+    assert_eq!(projected["request"]["work"]["round"], 1);
+    let mut second = proof.clone();
+    second["workId"] = json!(Uuid::new_v4());
+    assert!(submit(&second).unwrap().check(&c, &accepted).is_err());
+    let (_, legacy) = filing();
+    assert!(submit(&legacy).unwrap().check(&c, &accepted).is_err());
+    proof["round"] = json!(2);
+    assert!(submit(&proof).is_err());
+}
