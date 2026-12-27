@@ -340,3 +340,27 @@ fn misordered_reads_incorrect_disclosures_and_wrong_tags_cannot_pass_review() {
         assert!(draft.build(tmp.path().join("refused")).is_err());
     }
 }
+
+// A checked, origin-constrained read must still dispatch at its due time.
+#[test]
+fn a_tag_bound_to_its_callable_start_reaches_inventory() {
+    let mut files = load(CHECKS).unwrap().sources().clone();
+    let name = "contracts/providers/lending.inventory.json";
+    let mut stock: Value = serde_json::from_slice(&files[name]).unwrap();
+    stock["operations"]["inspect"][0]["origins"] =
+        json!({"tag":{"group":"item","start":true,"field":"tag"}});
+    files.insert(name.into(), serde_json::to_vec(&stock).unwrap());
+    let guarded = load_sources(files).expect("the checker accepts this callable's own tag");
+    let plan = &guarded.plan;
+    let input = json!({"tag":"C-23"});
+    let run = plan.begin("origin-check", "sample", &input, 0).unwrap();
+    let wait = plan.decide(&run, 0, Stimulus::Wake).unwrap();
+    assert_eq!(wait.due, Some(120_000));
+    assert!(wait.intents.is_empty());
+    let release = plan
+        .decide(&wait.state, 120_000, Stimulus::Wake)
+        .expect("the callable has a confirmed tag from its start, before any private read receipt");
+    assert_eq!(release.intents.len(), 1);
+    assert_eq!(release.intents[0].call.values, input);
+    assert!(guarded.test().diagnostics.is_empty());
+}
