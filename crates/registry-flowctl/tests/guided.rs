@@ -203,3 +203,74 @@ fn the_blank_project_has_one_synthetic_example_and_an_observed_end() {
         .iter()
         .all(|d| d["code"] != "flow.test.empty"));
 }
+
+#[test]
+fn the_test_output_does_not_count_an_incorrect_expectation_as_a_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    report(root, &["init", "desk"], 0);
+    let path = root.join("desk/examples/received.json");
+    let mut example: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    example["expect"]["end"] = json!("wrong");
+    example["expect"]["route"] = json!(["start", "wrong"]);
+    fs::write(&path, serde_json::to_vec(&example).unwrap()).unwrap();
+    let body = report(root, &["test", "desk"], 1);
+    let simulation = &body["simulation"];
+    assert_eq!(body["projectStatus"], "valid");
+    assert_eq!(simulation["run"], 1);
+    assert_eq!(simulation["failed"], 1);
+    assert_eq!(simulation["passed"], 0);
+    assert_eq!(simulation["coverage"]["exercised"], json!([]));
+    let entry = &simulation["results"][0];
+    assert_eq!(entry["status"], "failed");
+    assert_eq!(entry["mode"], "synthetic");
+    assert!(entry.get("end").is_none());
+    let refs = entry["diagnostics"].as_array().unwrap();
+    assert!(refs.len() >= 2);
+    for index in refs {
+        let diagnostic = &body["diagnostics"][index.as_u64().unwrap() as usize];
+        assert_eq!(diagnostic["file"], entry["file"]);
+    }
+    let raw = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .env_clear()
+        .current_dir(root)
+        .args(["test", "desk"])
+        .output()
+        .unwrap();
+    assert_eq!(raw.status.code(), Some(1));
+    let output = String::from_utf8(raw.stdout).unwrap();
+    assert!(
+        output.contains("0 passed") && output.contains("1 failed"),
+        "{output}"
+    );
+    assert!(
+        output.contains("examples/received.json (simulation failed)"),
+        "{output}"
+    );
+    assert!(!output.contains("(simulated) → received"), "{output}");
+}
+
+#[test]
+fn an_empty_project_has_the_same_concrete_example_guidance_in_both_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    report(root, &["init", "desk"], 0);
+    fs::remove_file(root.join("desk/examples/received.json")).unwrap();
+    let inspect = report(root, &["inspect", "desk"], 0);
+    let test = report(root, &["test", "desk"], 1);
+    let guide = inspect["simulation"]["guide"].as_str().unwrap();
+    assert_eq!(guide, test["diagnostics"][0]["suggestedAction"]);
+    for key in [
+        "example/v1alpha1",
+        "responses",
+        "expect.calls",
+        "expect.disclosures",
+        "initiator",
+        "deadlineSeconds",
+        "expect.route",
+        "expect.end",
+        "expect.output",
+    ] {
+        assert!(guide.contains(key), "{key} missing in {guide}");
+    }
+}
