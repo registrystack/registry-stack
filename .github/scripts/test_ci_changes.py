@@ -87,6 +87,7 @@ from ci_changes import (
     product_file_readers,
     repo_docs_sources,
     rust_test_matrix,
+    TUTORIAL_RUNNER_CONSUMERS,
 )
 from product_file_references import (
     JobReads,
@@ -958,7 +959,6 @@ class CiChangesTest(unittest.TestCase):
     ) -> None:
         expected = {
             "platform-quality",
-            "platform-hygiene",
             "rust-policy",
             "evidence-contracts",
             "discovery-contracts",
@@ -983,6 +983,7 @@ class CiChangesTest(unittest.TestCase):
             "casework-tutorial",
             "scheduling-contracts",
             "messaging-contracts",
+            "adapter-live-postgres",
         }
         direct = {
             name
@@ -1013,6 +1014,7 @@ class CiChangesTest(unittest.TestCase):
             "scheduling-postgres": (
                 "needs.changes.outputs.scheduling_postgres == 'true'"
             ),
+            "platform-hygiene": "needs.changes.outputs.platform_hygiene == 'true'",
             "messaging-postgres": (
                 "needs.changes.outputs.messaging_postgres == 'true'"
             ),
@@ -1025,9 +1027,6 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.documents_postgres == 'true'"
             ),
             "config-schemas": "needs.changes.outputs.config_conformance == 'true'",
-            "adapter-live-postgres": (
-                "needs.changes.outputs.adapter_contracts == 'true'"
-            ),
             "adapter-native-boundaries": (
                 "needs.changes.outputs.adapter_native_boundaries == 'true'"
             ),
@@ -1049,6 +1048,7 @@ class CiChangesTest(unittest.TestCase):
             "release-source-proof": (
                 "needs.changes.outputs.release_source_proof == 'true'"
             ),
+            "tutorial-runner": "needs.changes.outputs.tutorial_runner == 'true'",
             "messaging-tutorial": (
                 "needs.changes.outputs.messaging_tutorial == 'true'"
             ),
@@ -1334,6 +1334,7 @@ class CiChangesTest(unittest.TestCase):
             "release-source-proof",
             "release-source-proof-required",
             "evidence-tutorials",
+            "tutorial-runner",
             "breg-tutorial",
             "casework-tutorial",
             "casework-development",
@@ -1437,6 +1438,7 @@ class CiChangesTest(unittest.TestCase):
                 "release-tool",
                 "release-source-proof",
                 "evidence-tutorials",
+                "tutorial-runner",
                 "breg-tutorial",
                 "casework-tutorial",
                 "casework-development",
@@ -1515,7 +1517,7 @@ class CiChangesTest(unittest.TestCase):
             previous_final_needs.difference({"rust-result"}).union(
                 rust_needs,
                 {"typescript-live", "service-previews", "reference-host-smoke", "chart-cluster",
-                 "ci-image-binaries", "journey-binaries", "casework-development"},
+                 "ci-image-binaries", "journey-binaries", "casework-development", "tutorial-runner"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
@@ -1892,6 +1894,7 @@ class CiChangesTest(unittest.TestCase):
             "evidence-doctor": "evidence_doctor",
             "adapter-contracts": "adapter_contracts",
             "evidence-tutorials": "evidence_tutorial",
+            "tutorial-runner": "tutorial_runner",
             "breg-tutorial": "breg_tutorial",
             "casework-tutorial": "casework_tutorial",
             "casework-development": "casework_tutorial",
@@ -3236,6 +3239,23 @@ class CiChangesTest(unittest.TestCase):
                 ),
             )["evidence_tutorial"]
         )
+
+    def test_the_tutorial_runner_is_tested_once_for_every_job_that_uses_it(self) -> None:
+        def jobs_that_run(command: str) -> list[str]:
+            return [name for name, job in self.workflow_jobs.items() for step in job["steps"]
+                    if re.search(command, step.get("run", ""))]
+
+        self.assertEqual(["tutorial-runner"], jobs_that_run(r"npm run test:tutorial:runner$"))
+        selectors = [
+            output for name in jobs_that_run(r"npm run check:tutorial:\w+:dry-run")
+            for output in re.findall(r"needs\.changes\.outputs\.(\w+)", self.workflow_jobs[name]["if"])
+        ]
+        self.assertCountEqual(TUTORIAL_RUNNER_CONSUMERS, selectors)
+        for path in ("products/messaging/README.md", "crates/registry-render/src/lib.rs",
+                     "docs/site/scripts/tutorial-runner/page.mjs", "README.md", "Cargo.toml"):
+            for pull_request in (True, False):
+                outputs = classify(self.workspace, (path,), pull_request=pull_request)
+                self.assertEqual(any(outputs[name] for name in TUTORIAL_RUNNER_CONSUMERS), outputs["tutorial_runner"])
 
     def test_breg_tutorial_runs_native_example_recovery(self) -> None:
         job = self.workflow_jobs["breg-tutorial"]
@@ -5880,7 +5900,8 @@ on:
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertCountEqual(job["strategy"]["matrix"]["profile"],
                               ["breg", "breg-ledger", "casework", "coordinator", "coordinator-image", "workflow",
-                               "workflow-image", "workflow-process", "workflow-restore", "workflow-upgrade", "source"])
+                               "workflow-image", "workflow-process", "workflow-online-held", "workflow-online-released",
+                               "workflow-upgrade", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -6033,21 +6054,32 @@ on:
             "REFERENCE_RECOVERY": "stopped",
         })
         self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', compact["run"])
-        # The part of the recovery proof that run leaves out is a profile of its own.
+        # The parts of the recovery proof that run leaves out are profiles of their own.
         restore = next(
             step for step in job["steps"]
             if step.get("name") == "Back up the shared process without a stop and run the restore drill"
         )
-        self.assertEqual("matrix.profile == 'workflow-restore'", restore["if"])
+        self.assertEqual("startsWith(matrix.profile, 'workflow-online-')", restore["if"])
         self.assertEqual(restore["env"], {
-            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "REFERENCE_RECOVERY": "online",
+            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "PROFILE": "${{ matrix.profile }}",
         })
         self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', restore["run"])
+        # The script names the parts of the drill, and each one has a profile.
+        drill = Path("deploy/examples/business-registration/tests/online-backup-restore.sh").read_text()
+        parts = re.search(r'case "\$drill_part" in all \| (.+?)\) ;;', drill)[1].split(" | ")
+        self.assertEqual({f"workflow-online-{part}" for part in parts},
+                         {profile for profile in job["strategy"]["matrix"]["profile"]
+                          if profile.startswith("workflow-online-")})
+        export, = [line.strip() for line in restore["run"].splitlines() if "REFERENCE_RECOVERY" in line]
+        for part in parts:
+            chosen = subprocess.run(["bash", "-c", export + '\nprintf %s "$REFERENCE_RECOVERY"'], check=True, text=True,
+                                    capture_output=True, env={**os.environ, "PROFILE": f"workflow-online-{part}"})
+            self.assertEqual(f"online-{part}", chosen.stdout)
         for step in (compact, restore):
             self.assertNotIn("continue-on-error", step)
         image = next(step for step in job["steps"] if step.get("id") == "compact-image")
-        for profile in ("process", "restore", "upgrade"):
-            self.assertIn(f"matrix.profile == 'workflow-{profile}'", image["if"].split(" || "))
+        for condition in (compact["if"], restore["if"], "matrix.profile == 'workflow-upgrade'"):
+            self.assertIn(condition, image["if"].split(" || "))
         for line in (
             '"$RUNNER_TEMP/ci-image-binaries/registry-compact"',
             "--file release/docker/Dockerfile.registry-compact",
@@ -6255,12 +6287,15 @@ on:
         unit_tests = 'node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs"'
         self.assertIn(unit_tests, browser["run"])
         # The short failure group also runs the multi-project and harness
-        # tests. Session probes and public functions run on another host.
+        # tests. Session probes and public functions run on two other hosts.
         harness = browser["run"].split('if [[ "$GROUP" == failures ]]', 1)[1].split("fi\n", 1)[0]
         self.assertIn(unit_tests, harness)
         self.assertIn("multi-project.test.mjs", harness)
+        public = browser["run"].split('if [[ "$GROUP" == ui ]]', 1)[1].split("fi\n", 1)[0]
+        self.assertIn("test-service-previews.mjs", public)
+        self.assertIn("--public-functions", public)
+        self.assertEqual(1, browser["run"].count("--public-functions"))
         probes = browser["run"].split('if [[ "$GROUP" == probes ]]', 1)[1].split("else\n", 1)[0]
-        self.assertIn("--public-functions", probes)
         self.assertIn("service-preview-session-probes.mjs", probes)
         self.assertNotIn("multi-project.test.mjs", probes)
         self.assertIn("test-service-previews.mjs", browser["run"])

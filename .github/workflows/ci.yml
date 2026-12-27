@@ -84,6 +84,7 @@ env:
     identifiers
     ci_binaries
     journey_binaries
+    tutorial_runner
     reference_host_smoke
     chart_cluster
   CARGO_TERM_COLOR: always
@@ -170,6 +171,7 @@ jobs:
       identifiers: ${{ steps.filter.outputs.identifiers }}
       ci_binaries: ${{ steps.filter.outputs.ci_binaries }}
       journey_binaries: ${{ steps.filter.outputs.journey_binaries }}
+      tutorial_runner: ${{ steps.filter.outputs.tutorial_runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -800,8 +802,8 @@ jobs:
 
   platform-hygiene:
     name: Platform hygiene
-    needs: changes
-    if: needs.changes.outputs.platform_hygiene == 'true'
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.platform_hygiene == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1455,10 +1457,6 @@ jobs:
         # download, which shared runner addresses get refused on, out of
         # this job.
         run: npm ci --ignore-scripts
-
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
 
       - name: Check tutorial command drift
         working-directory: docs/site
@@ -2149,8 +2147,8 @@ jobs:
 
   adapter-live-postgres:
     name: Registry Adapter live PostgreSQL suites
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.adapter_contracts == 'true'
     runs-on: ubuntu-24.04
     # The script starts its own disposable PostgreSQL container for the
     # live PostgreSQL source suites.
@@ -3908,10 +3906,6 @@ jobs:
         # this job.
         run: npm ci --ignore-scripts
 
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
-
       - name: Check tutorial command drift
         working-directory: docs/site
         run: npm run check:tutorial:evidence:dry-run
@@ -4115,6 +4109,38 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
+  # The tests of the runner that every tutorial job uses. They need none of the
+  # products, so they run once, whichever of those jobs is selected.
+  tutorial-runner:
+    name: Tutorial runner tests
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tutorial_runner == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
+
+      - name: Install docs dependencies
+        working-directory: docs/site
+        # The tutorial runner needs only pure-JS packages; see the Casework
+        # job for why install scripts are skipped.
+        run: npm ci --ignore-scripts
+
+      - name: Test the tutorial runner
+        working-directory: docs/site
+        run: npm run test:tutorial:runner
+
   breg-tutorial:
     name: Base Registry Engine tutorial from source (${{ matrix.shard }})
     needs: changes
@@ -4164,11 +4190,6 @@ jobs:
         # download, which shared runner addresses get refused on, out of
         # this job.
         run: npm ci --ignore-scripts
-
-      - name: Test the tutorial runner
-        if: matrix.shard == '1/2'
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
 
       - name: Check tutorial command drift
         if: matrix.shard == '1/2'
@@ -4303,10 +4324,6 @@ jobs:
         # download, which shared runner addresses get refused on, out of
         # this job.
         run: npm ci --ignore-scripts
-
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
 
       - name: Check tutorial command drift
         working-directory: docs/site
@@ -4554,10 +4571,6 @@ jobs:
         # job for why install scripts are skipped.
         run: npm ci --ignore-scripts
 
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
-
       - name: Check tutorial command drift
         working-directory: docs/site
         run: npm run check:tutorial:documents:dry-run
@@ -4623,10 +4636,6 @@ jobs:
         # job for why install scripts are skipped.
         run: npm ci --ignore-scripts
 
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
-
       - name: Check tutorial command drift
         working-directory: docs/site
         run: npm run check:tutorial:render:dry-run
@@ -4691,10 +4700,6 @@ jobs:
         # The tutorial runner needs only pure-JS packages; see the Casework
         # job for why install scripts are skipped.
         run: npm ci --ignore-scripts
-
-      - name: Test the tutorial runner
-        working-directory: docs/site
-        run: npm run test:tutorial:runner
 
       - name: Check tutorial command drift
         working-directory: docs/site
@@ -5683,11 +5688,13 @@ jobs:
             node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
               "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
           fi
-          if [[ "$GROUP" == probes ]]; then
+          if [[ "$GROUP" == ui ]]; then
             node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
               "${RUNNER_TEMP}/ci-binaries/rstack" \
               "${client_dir}/node_modules/playwright-core/index.mjs" \
               "${RUNNER_TEMP}/${name}" --public-functions
+          fi
+          if [[ "$GROUP" == probes ]]; then
             node "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-session-probes.mjs" \
               "${RUNNER_TEMP}/ci-binaries/rstack" \
               "${RSTACK_SESSION_BIN}" "${RSTACK_BREGCTL_BIN}" "${RSTACK_BREG_BIN}" \
@@ -5958,10 +5965,11 @@ jobs:
     # by the release workflows. The workflow profile runs the reviewed-notice
     # service (BReg, Casework, Coordinator and Messaging) and drives no
     # browser. The workflow-image and workflow-process profiles repeat it in
-    # the common service image and in one shared process. The workflow-restore
-    # profile then backs up that process without a stop and runs the restore
-    # drill, which workflow-process leaves to it. The coordinator-image
-    # profile repeats the coordinator run in the common service image. The
+    # the common service image and in one shared process. The two
+    # workflow-online profiles then back up that process without a stop and
+    # run one part of the restore drill each, which workflow-process leaves to
+    # them. The coordinator-image profile repeats the coordinator run in the
+    # common service image. The
     # workflow-upgrade profile installs a published release and upgrades it to
     # this source. The breg-ledger profile repeats the breg run without a
     # claim. The source profile runs Casework reading BReg live through
@@ -5970,7 +5978,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [workflow-restore, workflow-upgrade, breg, breg-ledger, casework, coordinator, coordinator-image, workflow, workflow-image, workflow-process, source]
+        profile: [workflow-online-held, workflow-online-released, workflow-upgrade, breg, breg-ledger, casework, coordinator, coordinator-image, workflow, workflow-image, workflow-process, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -6151,7 +6159,7 @@ jobs:
 
       - name: Build the shared process image
         id: compact-image
-        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-restore' || matrix.profile == 'workflow-upgrade'
+        if: matrix.profile == 'workflow-process' || startsWith(matrix.profile, 'workflow-online-') || matrix.profile == 'workflow-upgrade'
         run: |
           set -euo pipefail
           context=$(mktemp -d "$RUNNER_TEMP/compact-image.XXXXXX")
@@ -6183,23 +6191,25 @@ jobs:
             "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-compact-receipt.json"
 
-      # The second half of the recovery of the same instance, on its own host.
-      # The two values of REFERENCE_RECOVERY together are the default run.
+      # The rest of the recovery of the same instance. Each part has a host of
+      # its own. With `stopped` above, the parts are the default run together.
       - name: Back up the shared process without a stop and run the restore drill
-        if: matrix.profile == 'workflow-restore'
+        if: startsWith(matrix.profile, 'workflow-online-')
         timeout-minutes: 15
         env:
           REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
-          REFERENCE_RECOVERY: online
+          PROFILE: ${{ matrix.profile }}
         run: |
           set -euo pipefail
+          # online-held or online-released
+          export REFERENCE_RECOVERY="${PROFILE#workflow-}"
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
             "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-compact-receipt.json"
 
       - name: Upload the shared process journey receipt
-        if: matrix.profile == 'workflow-process' || matrix.profile == 'workflow-restore'
+        if: matrix.profile == 'workflow-process' || startsWith(matrix.profile, 'workflow-online-')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-receipt
@@ -6445,6 +6455,7 @@ jobs:
       - release-tool
       - release-source-proof
       - evidence-tutorials
+      - tutorial-runner
       - breg-tutorial
       - casework-tutorial
       - casework-development
@@ -6521,6 +6532,7 @@ jobs:
               "adapter-native-boundaries": "adapter_native_boundaries",
               "adapter-native-payment": "adapter_native_payment",
               "evidence-tutorials": "evidence_tutorial",
+              "tutorial-runner": "tutorial_runner",
               "breg-tutorial": "breg_tutorial",
               "casework-tutorial": "casework_tutorial",
               "casework-development": "casework_tutorial",

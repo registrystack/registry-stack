@@ -117,9 +117,11 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     (
         "Shared process online backup and restore drill",
         "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
-        "          REFERENCE_RECOVERY: online\n"
+        "          PROFILE: ${{ matrix.profile }}\n"
         "        run: |\n"
         "          set -euo pipefail\n"
+        "          # online-held or online-released\n"
+        '          export REFERENCE_RECOVERY="${PROFILE#workflow-}"\n'
         '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'
         '          bash "$recipe/tests/run-reviewed-notice.sh"',
     ),

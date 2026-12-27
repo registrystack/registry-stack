@@ -332,6 +332,12 @@ CI_BINARIES = (
 CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment", "service_previews")
 # The journey-binaries job follows the same rule for the jobs that run its build.
 JOURNEY_BINARY_CONSUMERS: tuple[str, ...] = ("acceptance_journeys", "casework_tutorial")
+# The jobs that check their pages with the tutorial runner. Its own tests run
+# once for all of them, in the tutorial-runner job.
+TUTORIAL_RUNNER_CONSUMERS: tuple[str, ...] = (
+    "discovery_contracts", "evidence_tutorial", "breg_tutorial", "casework_tutorial",
+    "messaging_tutorial", "documents_tutorial", "render_tutorial", "scheduling_tutorial",
+)
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -2828,6 +2834,9 @@ def classify(
     )
     outputs["journey_binaries"] = any(
         outputs[consumer] for consumer in JOURNEY_BINARY_CONSUMERS
+    )
+    outputs["tutorial_runner"] = any(
+        outputs[consumer] for consumer in TUTORIAL_RUNNER_CONSUMERS
     )
     return outputs
 

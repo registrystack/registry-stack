@@ -89,9 +89,17 @@ these suites at a database that has to survive a host crash.
 Installed service previews share the same build as the reference host and
 chart checks. The source preview groups run on isolated Docker hosts.
 The failure cases share a runner with the multi-project and harness tests.
-The probes group runs public functions, Session probes and the offline
-DHIS2 export. The unfiltered command still runs the full source
+The ui group also runs public functions, and the probes group runs Session
+probes and the offline DHIS2 export. The unfiltered command still runs the full source
 suite, and release smoke still uses the delivered examples.
+
+The reference host backs up one shared process and restores it on three
+runners. `REFERENCE_RECOVERY` names the part that each one runs, and
+`run-reviewed-notice.sh` runs all of them when it is not set. Put a step of the
+online drill behind `in_part` only when the other part does not need it.
+
+The tutorial jobs share one runner. Its tests run once, in the Tutorial runner
+tests job, whenever one of those jobs is selected.
 
 Scheduling, Messaging and Document Store PostgreSQL checkpoints include
 contract validation and its tests. Scheduling also checks schema drift there.
