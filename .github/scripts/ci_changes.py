@@ -172,10 +172,12 @@ class RustTestPart:
     skip: tuple[str, ...] = ()
 
 
+# The breg-contracts lane that runs every registry-breg library test.
+BREG_LIBRARY_LANE = "schema"
 # A shard that takes too long for one job runs as several parts. Together they
-# run every target of the shard once, except the registry-breg library: the
-# `schema` lane of breg-contracts runs all of its tests with one more feature,
-# and any change that selects registry-breg selects that lane.
+# run every target of the shard once, except the registry-breg library, which
+# BREG_LIBRARY_LANE runs with one more feature. rust_test_matrix keeps the
+# library in its part when that lane is not selected.
 RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
     "breg": {
         "breg": RustTestPart(
@@ -2058,14 +2060,26 @@ def is_root_workflow(path: str) -> bool:
     )
 
 
-def rust_test_matrix(packages: Iterable[str]) -> list[dict[str, Any]]:
-    """Build the rust-tests jobs that run the selected packages, and only those."""
+def rust_test_matrix(
+    packages: Iterable[str], breg_lanes: Iterable[str]
+) -> list[dict[str, Any]]:
+    """Build the rust-tests jobs that run the selected packages, and only those.
+
+    `breg_lanes` holds the breg-contracts lanes this run starts. Without the
+    lane that owns the registry-breg library, its part runs the library too,
+    with that lane's feature, so no selection leaves those tests out.
+    """
     selected = frozenset(packages)
+    library_runs_in_its_lane = BREG_LIBRARY_LANE in frozenset(breg_lanes)
     matrix = []
     for parts in RUST_TEST_JOBS:
         runs = []
         for name in parts:
             part = RUST_TEST_PARTS[name]
+            if name == "breg" and not library_runs_in_its_lane:
+                part = RustTestPart(
+                    part.packages, features=(*part.features, "registry-breg/schema")
+                )
             part_packages = sorted(selected.intersection(part.packages))
             if part_packages:
                 runs.append(
@@ -2570,8 +2584,6 @@ def classify(
     # Running dev_run for a host change does not make the harness itself
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
-    matrix = rust_test_matrix(rust_packages)
-
     # The PostgreSQL lane starts real Evidence and the native citizen/staff journeys.
     # Their test-only edges are not production runtime Cargo dependencies.
     breg_contracts = (
@@ -2599,6 +2611,10 @@ def classify(
     # apply and start check or its tool's dispatch select the lane too.
     provision_postgres = "registry-platform-provision" in affected or any(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
+    )
+    breg_contracts_lanes = BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
+    matrix = rust_test_matrix(
+        rust_packages, breg_contracts_lanes if breg_contracts or provision_postgres else ()
     )
     adapter_contracts = bool(
         affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES)
@@ -2746,9 +2762,7 @@ def classify(
         "evidence_assurance": evidence_assurance,
         "evidence_postgres": bool(affected & EVIDENCE_POSTGRES_PACKAGES),
         "scheduling_contracts": cited_test_reader or bool(affected & SCHEDULING_PACKAGES),
-        "breg_contracts_lanes": list(
-            BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
-        ),
+        "breg_contracts_lanes": list(breg_contracts_lanes),
         # The Casework task approval journey drives the stock issuer through
         # Evidence, BReg, and the Scheduling authorization probe, so it runs on
         # every input of the BReg product gate and of the Scheduling runtime.
