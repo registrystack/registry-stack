@@ -218,6 +218,25 @@ def exercise(root, binaries, address, env, service):
         matrix.case(name, changed, roles, requirement, **options)
         assert original.read_bytes() == saved
 
+    # A previous approval and a compatible file prove nothing about the live
+    # installation after its operator changes a grant or removes a handler.
+    approved = matrix.cli(matrix.worker + ["plan"], env)["planDigest"]
+
+    def still_blocked(label):
+        assert matrix.offline(project, original, "match")["digest"] == matrix.digest
+        attempt = matrix.cli(matrix.worker + [
+            "apply", "--approved-plan", approved, "--operator", "supervisor"], env, 1)
+        assert attempt["code"] in ("flow.request.invalid", "flow.access.denied",
+                                   "flow.deployment.incompatible", "flow.deployment.conflict"), attempt["code"]
+        print(label, "did not activate", attempt["code"], flush=True)
+
+    compare("withheld", lambda c: c["providers"]["licences"]["operations"].pop("action"), "operation")
+    unavailable = matrix.offline(project, root / "withheld.json", "mismatch")
+    assert any(f.get("step") == "renew" and f["requirement"] == "operation" and f["remedy"] ==
+               "Not offered to this service. Ask the operator to check the grant and installed support."
+               for f in unavailable["target"]["findings"])
+    still_blocked("withheld")
+
     def alias(site):
         providers = site["providers"]
         providers["clerks"] = providers.pop("reviewers")
@@ -242,6 +261,20 @@ def exercise(root, binaries, address, env, service):
     matrix.case("unassigned", changed, roles, reject="denied")
     compare("tuple", lambda c: grant(c, "read")["variants"].pop(), "settings")
     compare("handler", lambda c: grant(c, "review")["variants"][0].pop("human"), reject="unsupported")
+    still_blocked("handler")
+    # Inspect the disposable ledgers directly. No business effect is allowed
+    # even if an old snapshot would still match every static requirement.
+    import psycopg
+    (root / "flow-ca.pem").write_text(env["CA"])
+    with psycopg.connect(env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "flow-ca.pem"),
+                         autocommit=True, options="-c default_transaction_read_only=on") as ledger:
+        assert ledger.execute("SELECT (SELECT count(*) FROM registry_flow.flow_activations), "
+                              "(SELECT count(*) FROM registry_flow.flow_runs), "
+                              "(SELECT count(*) FROM registry_flow.flow_effects)").fetchone() == (0, 0, 0)
+    with hosted.register_observer(service) as db:
+        assert db.execute("SELECT count(*) FROM registry_internal.registry_immediate_action_applications "
+                          "WHERE action_id='renew_licence'").fetchone() == (0,)
+    print("0 activations, 0 admissions, 0 owner calls, 0 renewal writes", flush=True)
     compare("unavailable", lambda c: c["providers"]["reviewers"].pop("endpoint"), "handler", unresolved=True)
     # Whitespace keeps identical semantics but changes the operator-approved byte digest.
     changed = dict(env, OFFICES_EXPORT=env["OFFICES_EXPORT"] + " ")
