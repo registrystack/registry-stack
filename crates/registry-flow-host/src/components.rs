@@ -128,7 +128,25 @@ impl Variant {
 
     fn accepts(&self, op: &Operation) -> bool {
         use Activity::*;
-        if !self.has_one_component() || !self.matches_export(op) {
+        // Only installed owners implementing the matching settlement
+        // protocol may create work under the extended contract.
+        if let Some(method) = op.recovery.settlement {
+            if method != registry_flow_core::Settlement::ByKey || !op.activity.human() {
+                return false;
+            }
+        }
+        if [
+            self.register.is_some(),
+            self.human.is_some(),
+            self.delivery.is_some(),
+            self.notification.is_some(),
+        ]
+        .into_iter()
+        .filter(|v| *v)
+        .count()
+            != 1
+            || !self.matches_export(op)
+        {
             return false;
         }
         match op.activity {
