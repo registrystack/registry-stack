@@ -276,7 +276,14 @@ async function journeyScript(pages, outDir, readerDir) {
 // would run its trap only once that command ended. onSpawn receives a
 // function that sends a signal to the whole group.
 function runScript(scriptPath, readerDir, binDir, toolsetEnv, onSpawn) {
-  const env = { ...process.env, ...toolsetEnv, PATH: `${binDir}:${process.env.PATH}` };
+  const env = {
+    ...process.env,
+    // npm adds a notice about its own newer version to a command's output,
+    // depending on the day and the machine. A page's output has no such notice.
+    npm_config_update_notifier: 'false',
+    ...toolsetEnv,
+    PATH: `${binDir}:${process.env.PATH}`,
+  };
   // A reader has no CARGO_TARGET_DIR pointing into this checkout.
   delete env.CARGO_TARGET_DIR;
   return new Promise((resolvePromise, reject) => {

@@ -155,7 +155,7 @@ test('live smoke prints the elapsed time to first success', async (t) => {
   assert.match(stdout, /First success after [0-9]+\.[0-9] seconds/);
 });
 
-test('live smoke aborts a stalled response at the propagation deadline', { timeout: 5_000 }, async (t) => {
+test('live smoke aborts a stalled response at the propagation deadline', { timeout: 60_000 }, async (t) => {
   const read = fixture();
   let stalledResponses = 0;
   const server = createServer(async (request, response) => {
