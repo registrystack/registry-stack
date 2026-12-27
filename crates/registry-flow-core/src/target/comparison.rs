@@ -26,7 +26,7 @@ pub struct Finding {
     pub field: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<BoundedU32<0, 315360000>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "required", skip_serializing_if = "Option::is_none")]
     pub required_limit: Option<BoundedU32<0, 315360000>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<Digest>,

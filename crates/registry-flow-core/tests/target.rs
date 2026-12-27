@@ -292,9 +292,16 @@ fn closed_schema_tracks_the_reader_and_fixed_envelope() {
     assert_eq!(doc["properties"]["kind"]["const"], target::KIND);
     assert_eq!(doc["x-registry-maximum-bytes"], target::MAXIMUM_BYTES);
     assert_eq!(doc["additionalProperties"], false);
+    let selections = &doc["$defs"]["Variant"]["properties"]["settings"];
+    assert_eq!(selections["propertyNames"]["$ref"], "#/$defs/ExternalId");
+    assert!(selections["propertyNames"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("expiryHours")));
+    assert_eq!(selections["additionalProperties"]["type"], "string");
     assert_eq!(
-        doc["$defs"]["Variant"]["properties"]["settings"]["additionalProperties"],
-        false
+        selections["additionalProperties"]["pattern"],
+        "^[a-zA-Z0-9_.-]{1,64}$"
     );
     assert_eq!(
         doc["properties"]["providers"]["propertyNames"]["$ref"],
@@ -349,7 +356,7 @@ fn mismatch_includes_both_revisions_and_limits_and_safe_grant_remedy() {
     let value = serde_json::to_value(ceiling).unwrap();
     assert_eq!(value["limit"], 1);
     assert_eq!(
-        value["requiredLimit"],
+        value["required"],
         plan.contracts["register"].operations["read"][0]
             .recovery
             .window_seconds

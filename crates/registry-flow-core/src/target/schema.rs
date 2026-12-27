@@ -39,12 +39,15 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     variants["maxItems"] = json!(MAXIMUM_VARIANTS);
     variants["uniqueItems"] = json!(true);
     let selection = json!({"type":"string","pattern":"^[a-zA-Z0-9_.-]{1,64}$"});
-    let properties = crate::CALL_SETTINGS
-        .iter()
-        .map(|k| (k.to_string(), selection.clone()))
-        .collect::<serde_json::Map<_, _>>();
-    defs["Variant"]["properties"]["settings"] =
-        json!({"type":"object","properties":properties,"additionalProperties":false});
+    // A settings tuple retains the original native attribute spellings.
+    // These are exact strings, including owner-defined numeric identifiers.
+    defs["Variant"]["properties"]["settings"] = json!({
+        "type":"object",
+        "propertyNames":{"$ref":"#/$defs/ExternalId", "enum": crate::CALL_SETTINGS,
+                         "x-registry-member-names": true},
+        "additionalProperties":selection,
+        "maxProperties": crate::CALL_SETTINGS.len()
+    });
     defs["Hook"]["properties"]["fields"] = json!({"type":"array","items":{"type":"string","pattern":"^[a-z][a-zA-Z0-9_-]{0,63}$"},"uniqueItems":true,"maxItems":MAXIMUM_FIELDS});
     defs["Hook"]["properties"]["version"] = selection;
     // Optional properties are omitted. The platform reader rejects explicit null.
