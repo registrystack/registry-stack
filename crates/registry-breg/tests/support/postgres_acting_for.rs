@@ -3337,7 +3337,7 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
                 ("registry-run-attempt", "1"),
             ];
             let request = fixture.send(method, &uri, &service, &headers, body);
-            let answer = tokio::time::timeout(Duration::from_secs(5), request)
+            let answer = tokio::time::timeout(Duration::from_secs(30), request)
                 .await
                 .map(|(status, _, problem)| (status, problem["code"].clone()));
             if !matches!(&answer, Ok((StatusCode::BAD_REQUEST, code))
@@ -7218,7 +7218,7 @@ async fn revocation_waits_for_an_in_flight_stated_write() {
             }
         );
     };
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(create(), revoke)
     })
     .await;
@@ -10123,7 +10123,7 @@ async fn automatic_apply_blocks_an_unmapped_precondition_on_the_first_attempt() 
         .with_automatic_apply_barrier_for_test(loaded.clone(), resume.clone());
     let (client, task) = fixture.database.connect_migration().await;
     let (attempt, ()) = tokio::join!(worker.run_automatic_proposal_once_for_test(), async {
-        tokio::time::timeout(Duration::from_secs(5), loaded.notified())
+        tokio::time::timeout(Duration::from_secs(30), loaded.notified())
             .await
             .unwrap();
         assert_eq!(

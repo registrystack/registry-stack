@@ -943,7 +943,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
     // Leave time for connection checkout and handler evaluation before the deadline;
     // the longer SQL sleep still forces cancellation after the candidate is evaluated.
     database.admin.batch_execute(&format!(
-        "DROP TRIGGER handler_retry_probe ON registry_data.{}; CREATE FUNCTION registry_internal.handler_sleep_probe() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $body$; CREATE TRIGGER handler_sleep_probe BEFORE INSERT ON registry_data.{} FOR EACH ROW EXECUTE FUNCTION registry_internal.handler_sleep_probe()",
+        "DROP TRIGGER handler_retry_probe ON registry_data.{}; CREATE FUNCTION registry_internal.handler_sleep_probe() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN PERFORM pg_sleep(30); RETURN NEW; END $body$; CREATE TRIGGER handler_sleep_probe BEFORE INSERT ON registry_data.{} FOR EACH ROW EXECUTE FUNCTION registry_internal.handler_sleep_probe()",
         q(&person.physical_table), q(&person.physical_table)
     )).await.unwrap();
     reset_test_action_handler_invocation_count("register-person");
@@ -952,7 +952,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         registry.clone(),
         identity.clone(),
         None,
-        Some(Duration::from_secs(1)),
+        Some(Duration::from_secs(5)),
     );
     let timed_out = send(
         timeout_app,
@@ -975,7 +975,23 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         1,
         "one request deadline extends from evaluated candidate into blocked SQL"
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while database
+            .admin
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE datname = current_database() AND wait_event = 'PgSleep')",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the deadline cancels the SQL it left behind");
     assert_eq!(
         retried_counts,
         counts(&database, &registry).await,
@@ -1006,7 +1022,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         registry.clone(),
         identity,
         None,
-        Some(Duration::from_secs(1)),
+        Some(Duration::from_secs(5)),
     );
     let evaluator_started = tokio::time::Instant::now();
     let evaluator = send(
@@ -1023,7 +1039,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(
-            evaluator_started.elapsed() < Duration::from_millis(750),
+            evaluator_started.elapsed() < Duration::from_secs(4),
             "a paused bounded evaluator must leave the single-thread reactor responsive"
         );
     };

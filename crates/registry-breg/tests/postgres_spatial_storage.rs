@@ -400,7 +400,7 @@ mod postgres_harness;
 
 #[cfg(feature = "postgres-test")]
 mod live_postgres {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
     use super::{
         compiled_spatial_cross_entity_derived_registry, compiled_spatial_derived_registry,
@@ -1875,11 +1875,7 @@ mod live_postgres {
     }
 
     fn unique_role(prefix: &str) -> SqlIdentifier {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
-            .as_nanos();
-        SqlIdentifier::parse(&format!("{prefix}_{:x}", nanos & 0xffff_ffff_ffff))
+        SqlIdentifier::parse(&format!("{prefix}_{}", uuid::Uuid::new_v4().simple()))
             .expect("generated role identifier is valid")
     }
 

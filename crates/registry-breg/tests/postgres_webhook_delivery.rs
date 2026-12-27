@@ -778,22 +778,17 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     // the replay still runs to its response, so its accepted request is
     // answered once the reset commits.
     slow_delivery_state_commit(&database, "pending").await;
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(300),
-            service.replay(
-                timeout_event.event_id,
-                &timeout_event.compiled_delivery_id,
-                1,
-            ),
-        )
-        .await
-        .is_err(),
-        "the caller leaves before the reset commits"
-    );
+    tokio::select! {
+        answer = service.replay(
+            timeout_event.event_id,
+            &timeout_event.compiled_delivery_id,
+            1,
+        ) => panic!("the caller leaves before the reset commits: {answer:?}"),
+        () = delivery_state_commit_in_flight(&database) => {}
+    }
     allow_delivery_state_commit(&database).await;
     let mut answered = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..300 {
         answered = audit_outcomes(&database, &audit_profile, &timeout_event, 2, 0, "replay").await;
         if answered.len() == 2 {
             break;
@@ -1573,22 +1568,17 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     )
     .await;
     slow_delivery_state_commit(&database, "expired").await;
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(300),
-            service.discard(
-                cancelled_discard.event_id,
-                &cancelled_discard.compiled_delivery_id,
-                1,
-            ),
-        )
-        .await
-        .is_err(),
-        "the operator client leaves while the discard commit is in flight"
-    );
+    tokio::select! {
+        answer = service.discard(
+            cancelled_discard.event_id,
+            &cancelled_discard.compiled_delivery_id,
+            1,
+        ) => panic!("the operator client leaves while the discard commit is in flight: {answer:?}"),
+        () = delivery_state_commit_in_flight(&database) => {}
+    }
     allow_delivery_state_commit(&database).await;
     let mut discard_answered = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..300 {
         discard_answered = audit_outcomes(
             &database,
             &audit_profile,
@@ -1825,7 +1815,7 @@ async fn slow_delivery_state_commit(database: &TestDatabase, state: &str) {
                RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN
                IF NEW.state = '{state}' THEN
-                 PERFORM pg_sleep(1);
+                 PERFORM pg_sleep(2);
                END IF;
                RETURN NEW;
              END $$;
@@ -1837,6 +1827,24 @@ async fn slow_delivery_state_commit(database: &TestDatabase, state: &str) {
         ))
         .await
         .expect("administrator installs the commit delay");
+}
+
+/// Wait until a commit is inside the delay [`slow_delivery_state_commit`]
+/// installed.
+async fn delivery_state_commit_in_flight(database: &TestDatabase) {
+    while !database
+        .admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event = 'PgSleep')",
+            &[],
+        )
+        .await
+        .expect("administrator reads the waiting commit")
+        .get::<_, bool>(0)
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn allow_delivery_state_commit(database: &TestDatabase) {
@@ -2507,7 +2515,7 @@ async fn real_postgres_webhook_worker_records_its_last_success_on_an_idle_iterat
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(HookWorker::new(service).run(shutdown_rx));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while last_success.age().is_none() {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -3397,7 +3405,7 @@ async fn make_retry_due(database: &TestDatabase, event: &CapturedEvent, attempts
 /// with `transaction_timestamp()`, so the test observes the row becoming due
 /// instead of sleeping a fixed span that has to guess that clock.
 async fn wait_until_retry_is_due(database: &TestDatabase, event: &CapturedEvent) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let due: bool = database
                 .admin
@@ -4152,7 +4160,7 @@ async fn wait_for_replay_output(mut command: Command, scratch: &Path) -> Output 
         .stderr(stderr.try_clone().expect("the stderr capture clones"))
         .spawn()
         .expect("the source-built bregctl starts");
-    let status = tokio::time::timeout(Duration::from_secs(15), async {
+    let status = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(status) = child.try_wait()? {
                 return Ok::<_, std::io::Error>(status);
@@ -4321,7 +4329,7 @@ impl HttpsReceiver {
     }
 
     async fn wait_for_count(&self, expected: usize) {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             // `notify.notified()` must be constructed before the count check below,
             // not after it. Notify::notify_waiters() stores no permit for waiters
             // that register later, so a construct-after-check ordering can miss a
@@ -4552,7 +4560,7 @@ async fn runtime_prunes_old_terminal_hooks_and_keeps_recent_and_pending_work() {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker =
         tokio::spawn(registry_breg::hooks::HookWorker::new(service.clone()).run(shutdown_rx));
-    let pruned = tokio::time::timeout(Duration::from_secs(10), async {
+    let pruned = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let n: i64 = database
                 .admin
@@ -4624,7 +4632,7 @@ async fn runtime_prunes_old_terminal_hooks_and_keeps_recent_and_pending_work() {
     let worker = tokio::spawn(registry_breg::hooks::HookWorker::new(service).run(shutdown_rx));
     receiver.wait_for_count(3).await;
     shutdown_tx.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(3), worker)
+    tokio::time::timeout(Duration::from_secs(30), worker)
         .await
         .unwrap()
         .unwrap();

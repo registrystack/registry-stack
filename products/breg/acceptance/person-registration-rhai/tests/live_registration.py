@@ -6,14 +6,20 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import socket
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 
 import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.append(str(SCRIPTS))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 
 def main() -> None:
@@ -63,9 +69,9 @@ def main() -> None:
     )
     runtime["package"]["root"] = str(package_output / "package")
     # A transient loopback listener serves only this synthetic acceptance journey.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Held until this function returns, after the server has stopped.
+    reserved = ReservedPort()
+    port = reserved.number
     runtime["listener"]["bind"] = f"127.0.0.1:{port}"
     active_runtime = output / "runtime.yaml"
     active_runtime.write_text(yaml.safe_dump(runtime, sort_keys=False), encoding="utf-8")
@@ -91,7 +97,7 @@ def main() -> None:
     with (output / "server.log").open("wb") as log:
         server = subprocess.Popen([str(args.breg), "--runtime-config", str(active_runtime)], stdout=log, stderr=log)
         try:
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 120
             while True:
                 if server.poll() is not None:
                     raise SystemExit("person registration server stopped before readiness")

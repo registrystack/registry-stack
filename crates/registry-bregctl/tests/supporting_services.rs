@@ -3,7 +3,6 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -29,16 +28,37 @@ const REVIEW: Service = Service {
     managed_env: "RSTACK_BREG_REVIEW_BIN",
 };
 
+/// Write an executable that this test process never holds open for writing.
+///
+/// A child that another test thread is starting briefly holds a copy of every
+/// descriptor this process has open, and the system refuses to run a file
+/// while anyone holds it open for writing. A separate process writes the file
+/// and has gone before anything runs it.
+fn write_executable(path: &Path, body: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the executable writer starts");
+    writer
+        .stdin
+        .take()
+        .expect("the writer has standard input")
+        .write_all(body.as_bytes())
+        .expect("the executable body is written");
+    assert!(writer.wait().expect("the writer ends").success());
+}
+
 fn runtime(path: &Path, name: &str, exit: u8) -> PathBuf {
     let binary = path.join(name);
-    fs::write(
+    write_executable(
         &binary,
-        format!(
+        &format!(
             "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'runtime-stdout\\n'\nprintf 'runtime-stderr\\n' >&2\nprintf '%s\\n' \"$$\" \"$@\" > \"$RUNTIME_CAPTURE\"\nif [[ -n \"${{RUNTIME_LEASE_FD:-}}\" ]]; then printf 'lease-inherited\\n' >&\"$RUNTIME_LEASE_FD\"; fi\nexit {exit}\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     binary
 }
 
@@ -364,12 +384,10 @@ fn service_serve_rejects_explicit_human_report_format_before_launch() {
 fn service_wrappers_forward_the_resolved_posture() {
     let temp = tempfile::tempdir().unwrap();
     let binary = temp.path().join("posture-probe");
-    fs::write(
+    write_executable(
         &binary,
         "#!/bin/sh\nprintf '%s\\n' \"${REGISTRY_STACK_POSTURE-unset}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     for service in [MCP, REVIEW] {
         for action in ["check", "serve"] {

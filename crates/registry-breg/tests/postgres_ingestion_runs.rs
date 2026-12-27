@@ -3119,7 +3119,7 @@ async fn timer_ingestion_takes_control_before_the_run_parent_lock() {
     let body = chunk_body(&plan, 0);
     let submission =
         tokio::spawn(async move { post_json(&app, &uri, &request_claims, body).await });
-    let waiter_pid = tokio::time::timeout(Duration::from_secs(2), async {
+    let waiter_pid = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting = blocker
                 .query_opt(
@@ -3168,7 +3168,7 @@ async fn timer_ingestion_takes_control_before_the_run_parent_lock() {
         .expect("pause blocker releases control and parent");
     blocker_task.abort();
 
-    let response = tokio::time::timeout(Duration::from_secs(3), submission)
+    let response = tokio::time::timeout(Duration::from_secs(30), submission)
         .await
         .expect("ingestion continues after pause releases")
         .expect("ingestion task joins");

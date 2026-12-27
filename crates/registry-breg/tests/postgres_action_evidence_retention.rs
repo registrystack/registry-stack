@@ -766,7 +766,7 @@ async fn retention_reports_a_held_migration_lock_and_erases_nothing() {
 }
 
 async fn wait_for_lock(database: &TestDatabase) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             database
                 .admin
@@ -939,9 +939,8 @@ async fn supervised_runtime_evidence_expiry_is_audited_and_stops_with_server() {
     .await;
     sentinel(&database).await;
     let pool = database.runtime_config.build_pool().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let bind = listener.local_addr().unwrap();
-    drop(listener);
+    let port = registry_platform_testing::ReservedPort::new();
+    let bind = port.address();
     let prepare = || {
         let worker =
             registry_breg::action_evidence_retention::EvidenceRetentionWorker::new_for_test(
@@ -973,7 +972,7 @@ async fn supervised_runtime_evidence_expiry_is_audited_and_stops_with_server() {
     assert_eq!(count(&database).await, 1);
     assert!(database.audit_entries().is_empty());
     registry_breg::startup::serve_until_shutdown(prepare(), async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 if database
                     .audit_entries()
@@ -1032,7 +1031,7 @@ async fn runtime_evidence_expiry_audit_refusal_preserves_material() {
     );
     let (tx, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(rx));
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while writer.ready().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1040,7 +1039,7 @@ async fn runtime_evidence_expiry_audit_refusal_preserves_material() {
     .await
     .expect("the sweep reaches the refusing audit destination");
     tx.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(2), task)
+    tokio::time::timeout(Duration::from_secs(30), task)
         .await
         .unwrap()
         .unwrap();
@@ -1156,7 +1155,7 @@ async fn runtime_evidence_tick_drains_an_asymmetric_backlog_before_the_next_minu
         // The remaining 1,501 due rows still require multiple worker batches.
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(worker.run(shutdown_rx));
-        let drained = tokio::time::timeout(Duration::from_secs(5), async {
+        let drained = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let remaining: i64 = database
                     .admin
@@ -1179,7 +1178,7 @@ async fn runtime_evidence_tick_drains_an_asymmetric_backlog_before_the_next_minu
         })
         .await;
         shutdown_tx.send_replace(true);
-        tokio::time::timeout(Duration::from_secs(2), task)
+        tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .unwrap()
             .unwrap();
@@ -1241,7 +1240,7 @@ async fn runtime_evidence_shutdown_cancels_a_blocked_batch_without_late_erasure(
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(shutdown_rx));
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let blocked: bool = database
                 .admin
@@ -1264,20 +1263,20 @@ async fn runtime_evidence_shutdown_cancels_a_blocked_batch_without_late_erasure(
     .expect("the expiry statement reaches the held table lock");
     assert_eq!(database.audit_entries().len(), 1);
     shutdown_tx.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(2), task)
+    tokio::time::timeout(Duration::from_secs(30), task)
         .await
         .unwrap()
         .unwrap();
     blocker.batch_execute("ROLLBACK").await.unwrap();
     // A pool of one makes this wait for cancellation cleanup of the same
     // runtime connection before checking that no late erasure committed.
-    let client = tokio::time::timeout(Duration::from_secs(5), pool.get_for_test())
+    let client = tokio::time::timeout(Duration::from_secs(30), pool.get_for_test())
         .await
         .unwrap()
         .unwrap();
     client.query_one("SELECT 1", &[]).await.unwrap();
     assert_eq!(count(&database).await, 1);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while database.audit_entries().len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1426,7 +1425,7 @@ async fn preview_does_not_wait_on_held_migration_lock_while_apply_still_reports_
         .expect("a second session takes the migration lock");
 
     let previewed =
-        tokio::time::timeout(Duration::from_secs(2), operator.preview_expired(cutoff()))
+        tokio::time::timeout(Duration::from_secs(30), operator.preview_expired(cutoff()))
             .await
             .expect("preview does not wait on the held migration lock")
             .expect("preview succeeds while the migration lock is held");

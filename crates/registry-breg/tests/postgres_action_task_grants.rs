@@ -324,7 +324,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + 2;
+        + 8;
     short_token["registry_grant_id"] = json!("00000000-0000-4000-8000-000000000003");
     short_token["registry_grant_exp"] = json!(expiry);
     let short_claims = auth
@@ -344,7 +344,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
         fixture.identity.clone(),
         "task-expiry",
         lock,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         audit,
     )
     .with_task_status(status.clone());
@@ -383,7 +383,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
         .client
         .invoke_action(&short_binding, &short_request, &expiry_key);
     let release = async {
-        tokio::time::timeout(Duration::from_secs(1),async {
+        tokio::time::timeout(Duration::from_secs(30),async {
             loop {
                 let blocked:i64=fixture.database.admin.query_one("SELECT count(*)::bigint FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",&[]).await.unwrap().get(0);
                 if blocked>0 {break;}
@@ -434,7 +434,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
         held.push(fixture.pool.get_for_test().await.unwrap());
     }
     let refusal = tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(30),
         task.client
             .invoke_action(&binding, &request, &key("task-create")),
     )

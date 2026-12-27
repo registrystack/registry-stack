@@ -1048,7 +1048,7 @@ async fn wait_until_delivery_is_due(
     event: &CapturedEvent,
     compiled_delivery_id: &str,
 ) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let due: bool = setup
                 .database
@@ -1075,7 +1075,7 @@ async fn wait_until_delivery_is_due(
 }
 
 async fn wait_for_runtime_advisory_waits(setup: &Setup, minimum: i64) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting: i64 = setup
                 .database
@@ -1707,7 +1707,7 @@ async fn real_postgres_one_worker_connection_applies_changes_beside_a_silent_rec
             )
             .run(stopped),
         );
-        tokio::time::timeout(Duration::from_secs(10), waiting.remove(0))
+        tokio::time::timeout(Duration::from_secs(30), waiting.remove(0))
             .await
             .expect("the silent receiver gets a request")
             .expect("the receiver holds that request");
@@ -1724,7 +1724,7 @@ async fn real_postgres_one_worker_connection_applies_changes_beside_a_silent_rec
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         stop.send(true).expect("the worker still runs");
-        tokio::time::timeout(Duration::from_secs(10), worker)
+        tokio::time::timeout(Duration::from_secs(30), worker)
             .await
             .expect("every delivery loop observes the stop signal")
             .expect("no delivery loop panicked");
@@ -1986,7 +1986,7 @@ async fn real_postgres_terminal_retry_fences_a_late_proposal_application() {
         .await;
     let first_service = setup.service.clone();
     let first = tokio::spawn(async move { first_service.deliver_once().await });
-    tokio::time::timeout(Duration::from_secs(3), request_seen_rx)
+    tokio::time::timeout(Duration::from_secs(30), request_seen_rx)
         .await
         .expect("the first handler request arrives")
         .expect("the receiver reports the first handler request");

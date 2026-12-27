@@ -285,14 +285,15 @@ struct Objects {
     bytes: tokio::sync::Mutex<BTreeMap<String, Vec<u8>>>,
     requests: AtomicUsize,
     puts: AtomicUsize,
+    put_entered: tokio::sync::Notify,
     deletes: AtomicUsize,
     delete_entered: tokio::sync::Notify,
     delete_release: tokio::sync::Notify,
     // 1 unavailable, 2 corrupt body, 3 short body, 4 interrupted upload, 5 pause first delete.
     mode: AtomicUsize,
-    // External verifier: approve, reject, exceed its transport deadline, or
-    // (3) signal `verifier_entered` and approve once `verifier_release` is
-    // notified.
+    // External verifier: approve, reject, (2) hold its approval until
+    // `verifier_release` is notified, or (3) signal `verifier_entered` first
+    // and then hold it the same way.
     verifier_mode: AtomicUsize,
     verifier_entered: tokio::sync::Notify,
     verifier_release: tokio::sync::Notify,
@@ -323,11 +324,10 @@ async fn object_request(
         );
         state.verifier_bytes.lock().await.push(body.to_vec());
         let mode = state.verifier_mode.load(Ordering::SeqCst);
-        if mode == 2 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
         if mode == 3 {
             state.verifier_entered.notify_one();
+        }
+        if mode == 2 || mode == 3 {
             state.verifier_release.notified().await;
         }
         return axum::Json(json!({"verdict": if mode == 1 {"rejected"} else {"approved"}}))
@@ -351,6 +351,7 @@ async fn object_request(
             state.puts.fetch_add(1, Ordering::SeqCst);
             state.bytes.lock().await.insert(path, body.to_vec());
             if mode == 4 {
+                state.put_entered.notify_one();
                 std::future::pending::<()>().await;
             }
             StatusCode::OK.into_response()
@@ -391,7 +392,7 @@ struct S3Fixture {
 impl S3Fixture {
     async fn wait_for_delete(&self) {
         tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(30),
             self.state.delete_entered.notified(),
         )
         .await
@@ -399,9 +400,11 @@ impl S3Fixture {
     }
 
     async fn new() -> Self {
-        Self::with_timeouts(2_000, 100).await
+        // Only a test that holds an answer back waits for one of these.
+        Self::with_timeouts(10_000, 5_000).await
     }
 
+    /// Runtime configuration refuses a pair above 55 seconds together.
     async fn with_timeouts(
         storage_timeout_milliseconds: u32,
         verifier_timeout_milliseconds: u32,
@@ -526,7 +529,7 @@ async fn pending_delete() -> (
     registry_breg_client::BRegProposal,
 ) {
     // Keep the delete open past the deadline for observing lock waiters.
-    let s3 = S3Fixture::with_timeouts(10_000, 100).await;
+    let s3 = S3Fixture::with_timeouts(50_000, 5_000).await;
     let storage = s3.storage.clone();
     let fixture = client_http::ClientFixture::start_with_mutations(
         registry(false),
@@ -588,7 +591,7 @@ async fn record_read_finishes_during_external_delete() {
 // The fixture has one blob. Check the wait on its hash, since waiting for
 // the registry lock would also keep a second request out of the store.
 async fn wait_for_file_lock(fixture: &client_http::ClientFixture, waiters: i64) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let count: i64 = fixture
                 .database
@@ -1462,7 +1465,8 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interrupted_s3_put_retains_durable_staging_for_operator_cleanup() {
-    let s3 = S3Fixture::new().await;
+    // The storage attempt must outlive the upload it belongs to.
+    let s3 = S3Fixture::with_timeouts(50_000, 5_000).await;
     let storage = s3.storage.clone();
     let fixture = client_http::ClientFixture::start_with_mutations(
         registry(false),
@@ -1471,26 +1475,31 @@ async fn interrupted_s3_put_retains_durable_staging_for_operator_cleanup() {
     )
     .await;
     let draft = start(&fixture, "After", "s3-interrupted-start").await;
-    // Only the interrupted upload gets a short deadline; setup and the
-    // post-cancellation read retain the ordinary service budget.
+    // Only the interrupted upload runs out of time, and only once the object
+    // store holds its request; everything else keeps the ordinary budget.
+    let out_of_time = Arc::new(tokio::sync::Notify::new());
     let interrupted_upload = fixture
         .client_with_mutations(
             claims("synthetic-author", "zone-a"),
             (*fixture.mutations)
                 .clone()
-                .with_action_timeout_for_test(Duration::from_millis(300)),
+                .with_proposal_write_expiry_for_test(out_of_time.clone()),
         )
         .await;
     s3.state.mode.store(4, Ordering::SeqCst);
-    assert!(!raw_upload(
-        &interrupted_upload,
-        &draft,
-        "support",
-        "s3-interrupted-upload"
-    )
-    .await
-    .status()
-    .is_success());
+    let (refused, ()) = tokio::join!(
+        raw_upload(
+            &interrupted_upload,
+            &draft,
+            "support",
+            "s3-interrupted-upload"
+        ),
+        async {
+            s3.state.put_entered.notified().await;
+            out_of_time.notify_one();
+        }
+    );
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(s3.state.puts.load(Ordering::SeqCst), 1);
     let row=fixture.database.admin.query_one("SELECT state,(SELECT count(*) FROM registry_internal.registry_proposal_attachments) FROM registry_internal.registry_attachment_blobs",&[]).await.unwrap();
     assert_eq!(row.get::<_, String>(0), "staged");
@@ -1721,7 +1730,8 @@ async fn native_verifier_worker_releases_only_exact_approved_bytes() {
         "rejected"
     );
 
-    // An eventual approval received after the transport deadline is no verdict.
+    // An approval the verifier gives after the transport deadline is no
+    // verdict: it still holds its answer when the pass ends.
     s3.state.verifier_mode.store(2, Ordering::SeqCst);
     let pending = client
         .upload_proposal_attachment(
@@ -1735,7 +1745,7 @@ async fn native_verifier_worker_releases_only_exact_approved_bytes() {
         .unwrap()
         .value;
     assert!(worker.run_once().await.unwrap());
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    s3.state.verifier_release.notify_one();
     assert!(client
         .download_proposal_attachment(&pending, "support")
         .await
@@ -2221,7 +2231,7 @@ async fn verification_runs_on_the_shared_dispatch_job_table() {
 async fn a_verdict_for_an_upload_retired_mid_verify_is_discarded() {
     // The verifier holds its answer until the test releases it, so the
     // timeout must outlast the retirement below.
-    let s3 = S3Fixture::with_timeouts(2_000, 20_000).await;
+    let s3 = S3Fixture::with_timeouts(10_000, 45_000).await;
     let (fixture, verification, audit, capture) = verification_fixture(&s3).await;
     let (draft, retired_id) =
         upload_for_verification(&fixture, "mid-verify", b"mid-verify-first").await;
@@ -2767,7 +2777,7 @@ async fn promotion_rechecks_a_verdict_rejected_after_the_manifest_check() {
         )
         .unwrap();
     let reject_while_paused = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let waiting: i64 = fixture
                     .database

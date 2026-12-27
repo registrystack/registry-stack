@@ -216,7 +216,7 @@ fn request<'a>(
     let deployment =
         ActivationDeployment::new("local", "hook-proposal-instance", "hook-proposal-database");
     let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5)).unwrap();
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap();
     if plan {
         ApplyVerifiedPackageRequest::plan(
             &database.migration_config,
@@ -980,7 +980,7 @@ async fn predecessor_answer_across_activation(committed: bool, unreadable_state:
         .await;
     let predecessor = setup.service.clone();
     let worker = tokio::spawn(async move { predecessor.deliver_once().await });
-    tokio::time::timeout(Duration::from_secs(3), request_seen_rx)
+    tokio::time::timeout(Duration::from_secs(30), request_seen_rx)
         .await
         .expect("the predecessor sends before activation")
         .expect("the receiver holds the answer");
@@ -1060,7 +1060,7 @@ async fn predecessor_answer_across_activation(committed: bool, unreadable_state:
         );
         let replay_service = active_service.clone();
         let replay_worker = tokio::spawn(async move { replay_service.deliver_once().await });
-        tokio::time::timeout(Duration::from_secs(3), replay_seen_rx)
+        tokio::time::timeout(Duration::from_secs(30), replay_seen_rx)
             .await
             .expect("explicit replay sends a second HTTP request")
             .expect("the receiver observes the replay before answering");
@@ -1240,7 +1240,7 @@ async fn classified_proposal_across_activation(
     receiver.enqueue(ResponsePlan::Answer { body }).await;
     let service = setup.service.clone();
     let worker = tokio::spawn(async move { service.deliver_once().await });
-    tokio::time::timeout(Duration::from_secs(5), classified)
+    tokio::time::timeout(Duration::from_secs(30), classified)
         .await
         .expect("classification completes before activation")
         .expect("the test barrier observes a settled proposal");

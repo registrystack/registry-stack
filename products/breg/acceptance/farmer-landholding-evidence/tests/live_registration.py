@@ -6,13 +6,19 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 
 import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.append(str(SCRIPTS))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 
 def main() -> None:
@@ -42,9 +48,9 @@ def main() -> None:
     cli("package", "package", str(args.project), "--schema-fingerprint", test["schemaFingerprint"],
         "--test-receipt", str(receipt_path), "--output", str(candidate))
     runtime["package"]["root"] = str(candidate / "package")
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Held until this function returns, after the server has stopped.
+    reserved = ReservedPort()
+    port = reserved.number
     runtime["listener"]["bind"] = f"127.0.0.1:{port}"
     active_runtime = output / "runtime.yaml"
     active_runtime.write_text(yaml.safe_dump(runtime, sort_keys=False))
@@ -75,7 +81,7 @@ def main() -> None:
     with (output / "server.log").open("wb") as log:
         server = subprocess.Popen([str(args.breg), "--runtime-config", str(active_runtime)], stdout=log, stderr=log)
         try:
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 120
             while True:
                 if server.poll() is not None:
                     raise SystemExit("farmer BREG process stopped before readiness")

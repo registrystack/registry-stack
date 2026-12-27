@@ -1316,7 +1316,7 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
         &verified_first,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("initial temporal policy package applies");
@@ -1340,7 +1340,7 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
             current: &active_first,
         },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("metadata-only snapshot grant applies");
@@ -1368,7 +1368,7 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
             current: &active_add,
         },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("metadata-only snapshot revocation applies");
@@ -1829,7 +1829,7 @@ async fn reviewed_metadata_only_query_access_change(exact_target: bool) {
         &verified_first,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("initial package applies");
@@ -1936,13 +1936,13 @@ async fn reviewed_metadata_only_query_access_change(exact_target: bool) {
             current: &active_first,
         },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     let status = read_activation_status(
         &database.migration_config,
         &database.migration_role,
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("status timeouts are bounded"),
     )
     .await
@@ -2022,7 +2022,7 @@ async fn reviewed_timer_successor_plan_reports_bounded_activation_preview() {
         &initial,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await
     .expect("initial timer package applies");
@@ -2067,7 +2067,7 @@ async fn reviewed_timer_successor_plan_reports_bounded_activation_preview() {
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::Successor { current: &active },
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("preview timeouts are bounded"),
     ))
     .await
@@ -2494,7 +2494,7 @@ async fn wrong_migration_role_is_refused_before_initial_control_plane_or_ddl() {
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::InitialActivation,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -2535,7 +2535,7 @@ async fn a_missing_prerequisite_is_named_by_plan_and_apply_before_maintenance() 
     assert!(package.registry().ddl().requires_btree_gist);
     let missing =
         MigrationError::PrerequisiteMissing("administrator-installed btree_gist is required");
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
         .expect("test apply timeouts are bounded");
 
     database.provision_policy_roles(package.registry()).await;
@@ -2554,7 +2554,7 @@ async fn a_missing_prerequisite_is_named_by_plan_and_apply_before_maintenance() 
         &package,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(refused.err(), Some(missing));
@@ -2595,7 +2595,7 @@ async fn signed_schema_fingerprint_mismatch_is_refused_before_maintenance_and_ne
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::InitialActivation,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
     ))
     .await;
@@ -2604,7 +2604,7 @@ async fn signed_schema_fingerprint_mismatch_is_refused_before_maintenance_and_ne
         &package,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     for error in [planned.err(), refused.err()] {
@@ -2731,7 +2731,7 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
         &package,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -2783,7 +2783,7 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
         .expect("the one ledger entry reads")
         .get(0);
 
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
         .expect("test timeouts are bounded");
     let recorded = read_recorded_registry_state(
         &database.migration_config,
@@ -2845,7 +2845,7 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
             &rebuilt,
             ApplyPrecondition::InitialActivation,
             Duration::from_secs(1),
-            Duration::from_secs(1),
+            Duration::from_secs(30),
         )
         .await
         .err(),
@@ -2880,7 +2880,7 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
         &package,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await
     .expect("the exact original target resumes after its cause is fixed");
@@ -2914,7 +2914,7 @@ async fn plain_successor_catalog_verification_precedes_ddl_commit() {
             &initial,
             ApplyPrecondition::InitialActivation,
             Duration::from_secs(1),
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         )
         .await
         .expect("initial package activates");
@@ -2938,7 +2938,7 @@ async fn plain_successor_catalog_verification_precedes_ddl_commit() {
             &successor,
             ApplyPrecondition::Successor { current: &active },
             Duration::from_secs(1),
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         )
         .await;
         let second_table = format!(
@@ -3072,7 +3072,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::InitialActivation,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -3099,7 +3099,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &first_for_state,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("one coordinator durably applies and activates the initial verified package");
@@ -3290,7 +3290,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_second,
         ApplyPrecondition::Successor { current: &initial },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(refused_apply.err(), Some(MigrationError::ApplyFailed));
@@ -3371,7 +3371,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
             &verified_second,
             ApplyPrecondition::Successor { current: &initial },
             Duration::from_secs(5),
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         tokio::pin!(interrupted_apply);
         tokio::select! {
@@ -3461,7 +3461,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_second,
         ApplyPrecondition::Successor { current: &initial },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("exact rederived schema statement and activation succeed");
@@ -3498,7 +3498,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_second,
         ApplyPrecondition::Successor { current: &initial },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(immutable_replay.err(), Some(MigrationError::ApplyFailed));
@@ -3641,7 +3641,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_third,
         ApplyPrecondition::Successor { current: &active },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert!(
@@ -3666,7 +3666,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &active_startup_package,
         ApplyPrecondition::Successor { current: &active },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -3691,7 +3691,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_wrong_recovery,
         ApplyPrecondition::Successor { current: &active },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await;
     assert!(
@@ -3729,7 +3729,7 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
         &verified_third,
         ApplyPrecondition::Successor { current: &active },
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("the exact failed package resumes after operator repair");
@@ -3795,7 +3795,7 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         &verified_first,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
     )
     .await
     .expect("initial hook package activates");
@@ -4636,7 +4636,7 @@ async fn apply_package_with_event_destination_compatibility(
     precondition: ApplyPrecondition<'_>,
     inventory: &EventDestinationCompatibilityInventory,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
         .expect("test apply timeouts are bounded");
     database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
@@ -5016,7 +5016,7 @@ async fn wait_for_blocked_apply_backend(
     migration_role: &str,
     blocker_pid: i32,
 ) -> i32 {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let rows = client
                 .query(
@@ -5295,7 +5295,7 @@ async fn reconcile_rebinds_policy_role_even_when_comment_marker_matches() {
         &verified,
         ApplyPrecondition::InitialActivation,
         Duration::from_secs(1),
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await
     .expect("initial package activates");

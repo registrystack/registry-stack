@@ -397,7 +397,7 @@ async fn abandoned_statements_after_grace(fixture: &Fixture) -> i64 {
 /// The audit records once at least `expected` entries were accepted and no
 /// further entry arrived for a moment.
 async fn settled_audit_records(database: &TestDatabase, expected: usize) -> Vec<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let count = database.audit_entries().len();
         if count >= expected || tokio::time::Instant::now() >= deadline {

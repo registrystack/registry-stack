@@ -805,7 +805,7 @@ async fn database_real_now(database: &TestDatabase) -> DateTime<Utc> {
 }
 
 async fn wait_for_real_database_time(database: &TestDatabase, instant: DateTime<Utc>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if database_real_now(database).await >= instant {
                 return;
@@ -818,7 +818,7 @@ async fn wait_for_real_database_time(database: &TestDatabase, instant: DateTime<
 }
 
 async fn wait_for_exact_blocker(database: &TestDatabase, blocker_pid: i32) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let blocked: i64 = database
                 .admin

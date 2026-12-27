@@ -23,8 +23,8 @@ import os
 import secrets
 import signal
 import shutil
-import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -34,6 +34,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import yaml
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -82,12 +88,6 @@ def build_test(target: str, features: str, test_name: str) -> str:
     if f"{test_name}: test" not in listed.splitlines():
         raise RuntimeError(f"the exact {target} test is absent; refusing an empty test run")
     return executable
-
-
-def port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
 
 
 def request(url: str, data: dict | None = None, headers: dict | None = None, opener=None):
@@ -251,10 +251,14 @@ def journey(root: Path, rstack: str, bregctl: str, breg: str, docker: str,
     shutil.copytree(ROOT / "products/breg/acceptance/issuer-portability", project)
     environment = dict(os.environ, RSTACK_BREGCTL_BIN=bregctl, RSTACK_BREG_BIN=breg)
     plan = yaml.safe_load((project / "dev.yaml").read_text())
-    keycloak_port = port()
+    # Docker publishes the Keycloak port and needs it free, so it is given back.
+    with ReservedPort() as reserved:
+        keycloak_port = reserved.number
+    # Held until this function returns. Nothing listens on the callback.
+    callback_port = ReservedPort()
     keycloak_origin = f"http://127.0.0.1:{keycloak_port}"
     issuer = keycloak_origin + "/realms/breg-issuer-journey"
-    callback = f"http://127.0.0.1:{port()}/callback"
+    callback = f"http://127.0.0.1:{callback_port.number}/callback"
     run_id = None
     name = "breg-issuer-journey-" + secrets.token_hex(6)
     client_secret, password = secrets.token_urlsafe(32), secrets.token_urlsafe(32)

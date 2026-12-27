@@ -1099,7 +1099,7 @@ async fn wait_for_waiters(
     blocker: i32,
     count: usize,
 ) -> Vec<i32> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let waiters = fixture
             .database

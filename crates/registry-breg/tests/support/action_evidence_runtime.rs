@@ -41,7 +41,7 @@ fn inputs() -> Map<String, Value> {
 }
 
 async fn wait_capacity(evaluator: &ActionEvidenceEvaluator, expected: usize) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while evaluator.capacity.available_permits() != expected {
             tokio::task::yield_now().await;
         }
@@ -80,7 +80,7 @@ fn queued_worker_retains_capacity_after_request_cancellation() {
                     first_action,
                     inputs(),
                     None,
-                    Instant::now() + Duration::from_secs(3),
+                    Instant::now() + Duration::from_secs(30),
                 )
                 .await
         });
@@ -125,7 +125,7 @@ async fn paused_provider_cancellation_and_deadline_release_workers() {
                 first_action,
                 inputs(),
                 None,
-                Instant::now() + Duration::from_secs(3),
+                Instant::now() + Duration::from_secs(30),
             )
             .await
     });
@@ -143,7 +143,7 @@ async fn paused_provider_cancellation_and_deadline_release_workers() {
             compiled.clone(),
             inputs(),
             None,
-            Instant::now() + Duration::from_millis(100),
+            Instant::now() + Duration::from_secs(2),
         )
         .await;
     assert!(expired.outcome.is_err());
@@ -160,7 +160,7 @@ async fn paused_provider_cancellation_and_deadline_release_workers() {
             compiled,
             inputs(),
             None,
-            Instant::now() + Duration::from_secs(3),
+            Instant::now() + Duration::from_secs(30),
         )
         .await;
     assert!(

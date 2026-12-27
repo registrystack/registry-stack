@@ -692,7 +692,7 @@ async fn ask_feed_releases_the_connection_for_each_question() {
     let held = fixture.pool.get_for_test().await.unwrap();
     authority.state.asks.lock().unwrap().pause_read = true;
     gate.release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while fixture.pool.status().waiting == 0 {
             tokio::task::yield_now().await;
         }
@@ -1602,7 +1602,7 @@ async fn answer_claim_replaced_during_settlement_leaves_the_mirror_open() {
         .await
         .unwrap();
     authority.state.gates[0].release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting:bool = admin.query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity

@@ -1805,7 +1805,7 @@ async fn a_retention_tick_without_failure_records_its_last_success() {
         Arc::clone(&last_success),
         shutdown_rx,
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while last_success.age().is_none() {
         assert!(
             tokio::time::Instant::now() < deadline,

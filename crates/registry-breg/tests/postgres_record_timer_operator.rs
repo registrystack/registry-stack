@@ -259,7 +259,7 @@ async fn adoption_hold_fences_old_lease(harness: &mut NativeTimerHarness) -> Res
         ));
     }
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if harness.database_now().await?
                 >= old_claim_until + chrono::Duration::milliseconds(250)
@@ -772,7 +772,7 @@ async fn operator_pause_resume(harness: &mut NativeTimerHarness) -> Result<(), S
         ));
     }
 
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if harness.database_now().await? >= due_at + chrono::Duration::milliseconds(250) {
                 return Ok::<_, String>(());
@@ -911,7 +911,7 @@ async fn operator_pause_interlock(harness: &mut NativeTimerHarness) -> Result<()
     }
 
     harness.release_checkpoint(owner)?;
-    let paused = tokio::time::timeout(Duration::from_secs(5), pause)
+    let paused = tokio::time::timeout(Duration::from_secs(30), pause)
         .await
         .map_err(|_| "operator pause did not finish after the timer commit".to_owned())?
         .map_err(|error| format!("operator pause task failed: {error}"))?
@@ -960,7 +960,7 @@ async fn operator_pause_interlock(harness: &mut NativeTimerHarness) -> Result<()
     )?;
 
     let stable_after = harness.database_now().await? + chrono::Duration::milliseconds(500);
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if harness.database_now().await? >= stable_after {
                 return Ok::<_, String>(());

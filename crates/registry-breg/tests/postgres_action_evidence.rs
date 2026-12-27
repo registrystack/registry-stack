@@ -235,7 +235,8 @@ fn configured_app(
         identity,
         "evidence-test",
         lock,
-        Duration::from_secs(5),
+        // Longer than any lock wait a test here holds on purpose.
+        Duration::from_secs(30),
         audit,
     );
     let mutations = configure(mutations);
@@ -372,12 +373,13 @@ async fn immediate_action_evidence_deadline_returns_service_unavailable_without_
     let (app, _) = configured_app(&database, registry.clone(), identity, |mutations| {
         mutations
             .with_evidence_evaluator(Arc::new(ActionEvidenceEvaluator::new(provider.client())))
-            .with_action_timeout_for_test(Duration::from_millis(500))
+            // Long enough for the local work before the provider call.
+            .with_action_timeout_for_test(Duration::from_secs(5))
     });
 
     provider.pause();
     let result = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(30),
         send(app, ACTION, "deadline", input("guarded", false), true),
     )
     .await;
@@ -600,7 +602,7 @@ async fn signed_evidence_actions_release_postgres_and_commit_atomic_transcripts(
             pool.status().size,
             "remote work returns the pooled connection"
         );
-        tokio::time::timeout(Duration::from_millis(500), pool.startup_probe())
+        tokio::time::timeout(Duration::from_secs(30), pool.startup_probe())
             .await
             .unwrap()
             .unwrap();
@@ -977,7 +979,7 @@ async fn concurrent_receipt_overrides_failed_acquisition_and_recovers_ambiguous_
 async fn verified_acquisition_expiring_during_sql_wait_cannot_commit() {
     let provider = EvidenceProvider::start().await;
     provider.pause();
-    let (database, registry, identity) = setup_with_age(None, 2).await;
+    let (database, registry, identity) = setup_with_age(None, 5).await;
     let (app, _) = app(&database, registry.clone(), identity, &provider, None);
     let invocation = send(
         app.clone(),
@@ -997,14 +999,14 @@ async fn verified_acquisition_expiring_during_sql_wait_cannot_commit() {
             .await
             .unwrap();
         provider.resume();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let row = database.admin.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND wait_event_type='Lock'", &[&database.runtime_role.as_str()]).await.unwrap();
                 if row.get::<_, i64>(0) > 0 { break; }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.expect("finalization reaches a real PostgreSQL lock wait");
-        tokio::time::sleep(Duration::from_millis(2200)).await;
+        tokio::time::sleep(Duration::from_millis(5200)).await;
         migration.batch_execute("COMMIT").await.unwrap();
         drop(migration);
         task.abort();

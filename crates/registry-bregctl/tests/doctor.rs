@@ -94,9 +94,8 @@ fn path_disclosure_threat_is_enforced_by_refusing_a_relative_runtime_config_nega
 fn startup_value_disclosure_and_listener_activation_threats_are_enforced_by_prepare_negative() {
     let directory = TestDirectory::create();
     let runtime_config = directory.path.join("runtime.yaml");
-    let probe = TcpListener::bind("127.0.0.1:0").expect("probe listener binds");
-    let address = probe.local_addr().expect("probe address is available");
-    drop(probe);
+    let port = registry_platform_testing::ReservedPort::new();
+    let address = port.address();
     fs::write(
         &runtime_config,
         format!(

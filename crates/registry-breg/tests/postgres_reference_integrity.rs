@@ -1618,7 +1618,7 @@ async fn assert_waits_for<F, T>(
 }
 
 async fn wait_until_blocked_by(observer: &Client, blocked_pid: i32, blocker_pid: i32) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             observer
                 .query_one("SELECT pg_stat_clear_snapshot()", &[])

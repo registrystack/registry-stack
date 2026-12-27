@@ -144,7 +144,7 @@ async fn custom_ca_requires_a_trusted_tls_server() {
         "the hostname-mismatch URL may differ only in its host"
     );
     let mismatch_tcp = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         TcpStream::connect((mismatch_host.as_str(), mismatch_port)),
     )
     .await

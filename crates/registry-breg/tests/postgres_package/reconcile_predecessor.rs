@@ -117,7 +117,7 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
 
     let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
     let deployment = ActivationDeployment::new("local", INSTANCE, DATABASE);
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap();
     let history = predecessor.history_schema_descriptor();
     let plan = async |package: &VerifiedPackage, archive: &VerifiedPredecessorPackage| {
         database.provision_policy_roles(package.registry()).await;
@@ -543,7 +543,7 @@ async fn v051_proposal_store_successor_resumes_before_storage_install() {
         .to_string();
     let deployment = ActivationDeployment::new("local", INSTANCE, DATABASE);
     let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap();
     let history = predecessor.history_schema_descriptor();
     let status = || {
         read_activation_status(
@@ -695,7 +695,7 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
         read_activation_status(
             &database.migration_config,
             &database.migration_role,
-            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap(),
         )
     };
     let assess = ReconcileAudit::Assess(audit.profile());
@@ -743,7 +743,7 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
             ActivationDeployment::new("local", INSTANCE, DATABASE),
             ApplyPrecondition::Successor { current: &current },
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap(),
         )
         .with_verified_predecessor(&predecessor),
     )
@@ -1193,7 +1193,7 @@ async fn v059_predecessor_apply_interrupts_between_catalog_commit_and_activation
         .expect("test blocks descriptor writes while permitting reads");
 
     let apply_timeouts =
-        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap();
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60)).unwrap();
     let (pinned, pending_activation_id) = {
         let apply = fixture.apply_with_timeouts(apply_timeouts);
         tokio::pin!(apply);
@@ -1938,7 +1938,7 @@ impl V059PredecessorFixture {
                 ActivationDeployment::new("local", INSTANCE, DATABASE),
                 ApplyPrecondition::Successor { current: &current },
                 ApplyRoles::new(&database.migration_role, &database.runtime_role),
-                ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap(),
+                ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap(),
             )
             .with_verified_predecessor(&provisional_predecessor)
             .with_predecessor_history_descriptor(&provisional_history),
@@ -2290,7 +2290,7 @@ impl V059PredecessorFixture {
     }
 
     fn timeouts() -> ApplyTimeouts {
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap()
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60)).unwrap()
     }
 
     /// The recorded policy layout, and how many permissive row policies name

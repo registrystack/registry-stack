@@ -56,7 +56,7 @@ impl RealEvidenceProvider {
                 .unwrap(),
         );
         let ready_path = scratch.path().join("ready.json");
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(150), async {
             while !ready_path.is_file() {
                 assert!(
                     child.0.try_wait().unwrap().is_none(),

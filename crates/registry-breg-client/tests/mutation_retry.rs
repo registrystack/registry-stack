@@ -28,6 +28,8 @@ const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const IDEMPOTENCY_KEY: &str = "publish-2026-09-0001";
 const PUBLISHED: &str = r#"{"dataset":"enrolments","version":1}"#;
+/// Long enough that an attempt the fixture does answer never reaches it.
+const STALLED_ATTEMPT: Duration = Duration::from_secs(3);
 const RUN_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[derive(Clone)]
@@ -236,7 +238,7 @@ fn assert_identical_resends(observations: &[Captured]) {
 #[tokio::test]
 async fn a_timed_out_mutation_is_resent_identically_under_the_same_key() {
     let (address, script, server) = serve(&[Answer::Stall, Answer::Published]).await;
-    let client = client(config(&address).with_attempt_timeout(Duration::from_millis(500)));
+    let client = client(config(&address).with_attempt_timeout(STALLED_ATTEMPT));
 
     let published = publish(&client)
         .await
@@ -428,7 +430,7 @@ async fn zero_retries_disables_the_resend() {
     let (address, script, server) = serve(&[Answer::Stall, Answer::Published]).await;
     let error = publish(&client(
         config(&address)
-            .with_attempt_timeout(Duration::from_millis(500))
+            .with_attempt_timeout(STALLED_ATTEMPT)
             .with_maximum_mutation_retries(0),
     ))
     .await
@@ -580,7 +582,7 @@ async fn an_unreadable_4xx_answer_is_unknown_but_never_resent() {
         (Unfinished::Close, TransportKind::Exchange),
     ] {
         let (address, requests, server) = serve_unfinished_conflict(ending).await;
-        let client = client(config(&address).with_attempt_timeout(Duration::from_millis(500)));
+        let client = client(config(&address).with_attempt_timeout(STALLED_ATTEMPT));
         let error = publish(&client)
             .await
             .expect_err("the refusal body never arrives");

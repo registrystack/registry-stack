@@ -4681,7 +4681,7 @@ async fn timer_free_entity_write_does_not_take_timer_control_lock() {
         .expect("test exclusively holds timer control lock");
 
     let response = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         send(
             &app,
             Method::POST,

@@ -32,7 +32,7 @@ async fn plan_and_apply_name_the_v0_43_0_attachment_verification_shape() {
     let fixture = PackageFixture::build(None, fingerprint, PlanChoice::Schema);
     let package = load_package(fixture.root.path(), &fixture.context()).unwrap();
     let package_id = package.manifest().package_id.clone();
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
         .expect("test timeouts are bounded");
     let plan = |precondition| {
         plan_verified_package(ApplyVerifiedPackageRequest::plan(

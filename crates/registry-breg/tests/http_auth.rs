@@ -3039,6 +3039,9 @@ async fn static_jwks_key_refusal_is_bounded_and_repinning_restores_authenticatio
     );
 
     let captured = CapturedLogs::default();
+    // Keeps a parallel test thread without a subscriber from disabling a
+    // callsite this capture has yet to see.
+    let _ = registry_platform_testing::CapturedDiagnosticLogs::default().subscriber();
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_target(false)
@@ -3140,12 +3143,10 @@ async fn discovery_key_misses_and_denied_keys_do_not_diagnose_rotation() {
         let mut claims = valid_claims();
         claims["iss"] = json!(harness.idp.issuer());
         let token = sign_ed25519_compact_jwt(fixtures::ED25519_PRIVATE_JWK, "JWT", kid, claims);
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(captured.clone())
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let capture = tracing::subscriber::set_default(subscriber);
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let capture = tracing::dispatcher::set_default(
+            &captured.subscriber_with_max_level(tracing::Level::WARN),
+        );
         for _ in 0..4 {
             assert_eq!(
                 authenticator.authenticate(&token).await,
@@ -3153,7 +3154,7 @@ async fn discovery_key_misses_and_denied_keys_do_not_diagnose_rotation() {
             );
         }
         drop(capture);
-        let logs = String::from_utf8_lossy(&captured.0.lock().expect("captured logs")).into_owned();
+        let logs = captured.text();
         assert_eq!(
             logs.matches("unknown or disallowed key identifier").count(),
             1
@@ -3181,15 +3182,7 @@ async fn malformed_or_duplicate_bearer_is_refused_before_record_io() {
     ] {
         let harness = Harness::new().await;
         let captured = CapturedDiagnosticLogs::default();
-        let writer = captured.clone();
-        let subscriber = tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .json()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
+        let subscriber = captured.subscriber();
         let before = harness.records.calls.load(Ordering::SeqCst);
         let response = harness
             .send(

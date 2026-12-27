@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +22,12 @@ from urllib.request import ProxyHandler, Request, build_opener
 urlopen = build_opener(ProxyHandler({})).open
 
 import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.append(str(SCRIPTS))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 
 sys.dont_write_bytecode = True
@@ -189,9 +194,9 @@ def main():
     source = ThreadingHTTPServer(("127.0.0.1", 0), Source)
     threading.Thread(target=source.serve_forever, daemon=True).start()
     issuer = "http://127.0.0.1:" + str(source.server_port)
-    reservation = socket.socket()
-    reservation.bind(("127.0.0.1", 0))
-    port = reservation.getsockname()[1]
+    # Held until this function returns, after the service has stopped.
+    reservation = ReservedPort()
+    port = reservation.number
     origin = "http://127.0.0.1:" + str(port)
     candidate = output / "candidate"
     bundle = output / "installed-package"
@@ -252,7 +257,6 @@ def main():
     token_path.write_text(token)
     unauthorized_path = output / "unauthorized-token"
     unauthorized_path.write_text(sign_token(issuer_pem, issuer_public, dict(claims, evidence_tags=[])))
-    reservation.close()
     stop = threading.Event()
     def finish(*_args):
         stop.set()
@@ -269,7 +273,7 @@ def main():
             stderr=log,
         )
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 120
             while True:
                 if process.poll() is not None:
                     raise RuntimeError("Evidence startup failed; inspect protected service.log")

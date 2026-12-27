@@ -2950,7 +2950,7 @@ async fn promotions_lock_content_hashes_in_hash_order() {
     let (holder, holder_task) = fixture.database.connect_migration().await;
     assert!(hash_lock(&holder, "pg_try_advisory_lock", low).await);
     let probe = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let waiting: i64 = fixture
                     .database

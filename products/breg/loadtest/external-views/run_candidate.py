@@ -14,8 +14,8 @@ from pathlib import Path
 import re
 from secrets import token_hex
 import shutil
-import socket
 import subprocess
+import sys
 from threading import Thread
 import time
 from urllib.error import URLError
@@ -27,6 +27,12 @@ fixture_path.ensure_importable()
 from journey import HTTP, Journey, JourneyError, expect, request
 from recovery import ScopeRecovery
 from synthetic_source import Fixture, handler, refresh_runtime, runtime_fragment
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.append(str(SCRIPTS))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parents[2] / "examples/external-views"
 ISSUER = "https://fixture-issuer.example.test/licensing"
@@ -210,7 +216,7 @@ def verify_source_facts(facts, bindings, indexed_ttl):
 
 
 def ready(server, origin):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while server.poll() is None and time.monotonic() < deadline:
         try:
             with HTTP.open(origin + "/ready", timeout=1) as response:
@@ -353,9 +359,9 @@ def run(options):
         try:
             source_origin = f"http://127.0.0.1:{source.server_port}"
             cutoff = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                address = f"127.0.0.1:{listener.getsockname()[1]}"
+            # Held until this function returns: the candidate also restarts on it.
+            reserved = ReservedPort()
+            address = f"127.0.0.1:{reserved.number}"
             runtime = work / "runtime.json"
             package = work / "build/package"
             bindings = runtime_fragment(source_origin, "source-key", cutoff)

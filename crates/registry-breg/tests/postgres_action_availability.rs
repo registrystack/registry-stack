@@ -1381,7 +1381,7 @@ async fn dry_run_is_readonly_preserves_identifier_sequences_and_does_not_block_o
         .expect("locker holds row lock");
 
     let locked_resp = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(30),
         post_availability(
             &app,
             "issue-child",
@@ -3779,7 +3779,7 @@ async fn availability_rechecks_the_action_boundary_on_the_row_the_dry_run_reads(
         .await
         .expect("blocker locks");
     let waiting = async |count: i64| {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let queued: i64 = database
                 .admin

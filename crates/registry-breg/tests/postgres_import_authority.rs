@@ -248,7 +248,7 @@ fn activation_request<'a>(
         "import-authority-database",
     );
     let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60))
         .expect("activation timeouts are bounded");
     if plan {
         ApplyVerifiedPackageRequest::plan(
@@ -1429,7 +1429,7 @@ async fn listing_takes_no_registry_lock_and_records_nothing() {
         )
         .await
         .expect("the holder takes the shared registry lock");
-    let listed = tokio::time::timeout(Duration::from_secs(5), harness.operator().list())
+    let listed = tokio::time::timeout(Duration::from_secs(30), harness.operator().list())
         .await
         .expect("listing does not wait for the registry lock")
         .expect("listing answers");

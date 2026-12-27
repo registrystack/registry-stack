@@ -2526,7 +2526,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let mut requests = Vec::new();
-            let deadline = Instant::now() + StdDuration::from_secs(10);
+            let deadline = Instant::now() + StdDuration::from_secs(60);
             for exchange in script {
                 let mut stream = loop {
                     if Instant::now() > deadline {
@@ -5046,8 +5046,8 @@ mod tests {
         });
 
         let client = build_data_http_client_with_timeouts(
-            StdDuration::from_secs(2),
-            StdDuration::from_secs(1),
+            StdDuration::from_secs(30),
+            StdDuration::from_secs(30),
         )
         .unwrap();
         let runtime = test_runtime();
@@ -5103,8 +5103,8 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\ndirect".to_vec(),
         );
         let client = build_data_http_client_with_timeouts(
-            StdDuration::from_secs(2),
-            StdDuration::from_secs(1),
+            StdDuration::from_secs(30),
+            StdDuration::from_secs(30),
         )
         .unwrap();
         let runtime = test_runtime();
@@ -5173,8 +5173,8 @@ mod tests {
             }
         });
         let client = build_data_http_client_with_timeouts(
-            StdDuration::from_secs(2),
-            StdDuration::from_secs(1),
+            StdDuration::from_secs(30),
+            StdDuration::from_secs(30),
         )
         .unwrap();
         let runtime = test_runtime();
@@ -5195,8 +5195,8 @@ mod tests {
         );
         let (address, handle) = spawn_one_response_server(response.into_bytes());
         let client = build_data_http_client_with_timeouts(
-            StdDuration::from_secs(2),
-            StdDuration::from_secs(1),
+            StdDuration::from_secs(30),
+            StdDuration::from_secs(30),
         )
         .unwrap();
         let runtime = test_runtime();

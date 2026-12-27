@@ -1429,7 +1429,8 @@ async fn manual_apply_evidence_deadline_returns_service_unavailable_without_bloc
         ProposalCommitEvidenceHarness::start_manual_submitted("manual-evidence-deadline").await;
     let mutations = (*harness.fixture.mutations)
         .clone()
-        .with_action_timeout_for_test(Duration::from_millis(500));
+        // Long enough for the local work before the provider call.
+        .with_action_timeout_for_test(Duration::from_secs(5));
     let http = harness
         .fixture
         .client_with_mutations(proposal_commit_evidence::claims(), mutations)
@@ -1441,7 +1442,7 @@ async fn manual_apply_evidence_deadline_returns_service_unavailable_without_bloc
     harness.provider.pause();
     let result = tokio::spawn(async move {
         tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(30),
             ProposalCommitEvidenceHarness::replay_apply_over_http(
                 &http.base_url,
                 &proposal,
@@ -2578,7 +2579,7 @@ async fn automatic_proposal_evidence_timeout_requeues_as_dependency_outage() {
 
     assert!(
         harness
-            .run_automatic_once_with_paused_provider_timeout(std::time::Duration::from_millis(500))
+            .run_automatic_once_with_paused_provider_timeout(std::time::Duration::from_secs(5))
             .await
     );
     harness.assert_single_provider_request(FARMER_NUMBER);

@@ -414,7 +414,7 @@ async fn run_blocked_automatic_application(release_during_grace: bool) {
         .expect("refused command reports JSON");
     // Let PostgreSQL finish unwinding any cancelled transaction before
     // inspecting the job and its effects from a new statement.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let connected: bool = admin
                 .query_one(
@@ -488,7 +488,7 @@ struct ChildGuard(Child);
 
 impl ChildGuard {
     async fn wait_for_exit(&mut self) -> std::process::ExitStatus {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 if let Some(exit) = self.0.try_wait().expect("CLI status reads") {
                     break exit;

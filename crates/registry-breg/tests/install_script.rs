@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const TEST_VERSION: &str = "v9.8.7";
@@ -421,8 +421,7 @@ exec /bin/mv "$@"
         let toolset = self.install_dir.join(".breg-toolset.earlier");
         fs::create_dir_all(&toolset).unwrap();
         let path = toolset.join("breg");
-        fs::write(&path, "breg previous binary\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, "breg previous binary\n");
         std::os::unix::fs::symlink(".breg-current/breg", self.install_dir.join("breg")).unwrap();
         std::os::unix::fs::symlink(
             ".breg-toolset.earlier",
@@ -640,9 +639,27 @@ fn installer_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh")
 }
 
+/// Write an executable that this test process never holds open for writing.
+///
+/// A child that another test thread is starting briefly holds a copy of every
+/// descriptor this process has open, and the system refuses to run a file
+/// while anyone holds it open for writing. A separate process writes the file
+/// and has gone before anything runs it.
 fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write as _;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the executable writer starts");
+    writer
+        .stdin
+        .take()
+        .expect("the writer has standard input")
+        .write_all(body.as_bytes())
+        .expect("the executable body is written");
+    assert!(writer.wait().expect("the writer ends").success());
 }
 
 fn write_fixture_binary(path: &Path, binary: &str, start_log: &Path) {

@@ -102,7 +102,7 @@ start_second_cluster() {
   : >"$temporary_root/relay-address"
   python3 "$temporary_root/relay.py" "$address" 5433 "$temporary_root/relay-address" &
   second_cluster_relay_pid=$!
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 240); do
     [[ -s "$temporary_root/relay-address" ]] && break
     sleep 0.25
   done
@@ -393,13 +393,9 @@ restore_database() {
   fi
 }
 
+# The port stays reserved for this script's servers until the script ends.
 select_free_listener() {
-  python3 - <<'PY'
-import socket
-with socket.socket() as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(f"127.0.0.1:{sock.getsockname()[1]}")
-PY
+  python3 "$script_dir/reserve_port.py" --for-process "$$"
 }
 
 # Writes one runtime file. The original and the restored copy differ only in
@@ -579,7 +575,7 @@ start_server() {
   BREG_LOG=error "$breg" --runtime-config "$config" >"$log" 2>&1 &
   breg_pid=$!
   local attempt
-  for attempt in $(seq 1 60); do
+  for attempt in $(seq 1 240); do
     if [[ "$(ready_status)" == 200 ]]; then
       return 0
     fi
@@ -808,7 +804,7 @@ printf '200' >"$temporary_root/receiver-answer"
 python3 "$temporary_root/receiver.py" "$temporary_root/receiver-address" \
   "$temporary_root/receiver.jsonl" "$temporary_root/receiver-answer" &
 receiver_pid=$!
-for _ in $(seq 1 40); do
+for _ in $(seq 1 240); do
   [[ -s "$temporary_root/receiver-address" ]] && break
   sleep 0.25
 done

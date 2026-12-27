@@ -303,7 +303,7 @@ async fn a_conflicted_submit_is_journaled_refused() {
     assert_eq!(harness.environment.registry.submit_effects(), 0);
 
     let mut submit_outcomes = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..3_000 {
         submit_outcomes = harness
             .environment
             .audit_text()
@@ -639,7 +639,7 @@ async fn an_uncertain_submit_retries_the_original_action_and_idempotency_key_onc
     assert_eq!(harness.environment.registry.submit_effects(), 1);
 
     let mut journal = String::new();
-    for _ in 0..100 {
+    for _ in 0..3_000 {
         journal = harness.environment.audit_text();
         if journal.contains("\"outcome\":\"unfinished\"") {
             break;
@@ -691,7 +691,7 @@ async fn a_retry_past_the_receipt_horizon_is_a_definite_conflict() {
     assert_eq!(harness.environment.registry.submit_effects(), 1);
 
     let mut outcomes = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..3_000 {
         outcomes = response_outcomes(&harness.environment.audit_text(), "submit");
         if outcomes.len() == 2 {
             break;
@@ -1575,6 +1575,7 @@ async fn an_audit_failure_during_sign_in_leaves_no_session_behind() {
 /// never does.
 struct CustomIssuerPage {
     _directory: tempfile::TempDir,
+    _registry_port: registry_platform_testing::RefusingPort,
     origin: String,
     audit_path: std::path::PathBuf,
     http: reqwest::Client,
@@ -1627,9 +1628,8 @@ async fn build_custom_issuer_page_with(
 
     // A loopback port nothing answers on: the callback is refused before the
     // page ever reads the registry, so this address is never dialed.
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let registry_base = format!("http://{}/tenant/base", unused.local_addr().unwrap());
-    drop(unused);
+    let registry_port = registry_platform_testing::RefusingPort::new();
+    let registry_base = format!("{}/tenant/base", registry_port.origin());
 
     let directory = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -1698,6 +1698,7 @@ async fn build_custom_issuer_page_with(
 
     Ok(CustomIssuerPage {
         _directory: directory,
+        _registry_port: registry_port,
         origin,
         audit_path,
         http: browser(),
@@ -2525,7 +2526,7 @@ async fn inbound_traceparent_is_recorded_on_refused_and_unfinished_pairs_without
     assert_no_trace_response_headers(&signed_out);
 
     let mut journal = String::new();
-    for _ in 0..100 {
+    for _ in 0..3_000 {
         journal = harness.environment.audit_text();
         if journal.contains("\"outcome\":\"unfinished\"") {
             break;

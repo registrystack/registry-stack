@@ -349,8 +349,6 @@ mod tests {
         }
     }
 
-    use std::{io::Write, sync::Mutex};
-
     use registry_mcp_edge::{EffectCertainty, Provider as _};
     use registry_platform_audit::AuditProfile;
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
@@ -424,30 +422,7 @@ mod tests {
 
     #[test]
     fn typed_refusal_log_keeps_only_code_and_request_correlation() {
-        #[derive(Clone, Default)]
-        struct Capture(Arc<Mutex<Vec<u8>>>);
-        struct Writer(Arc<Mutex<Vec<u8>>>);
-        impl Write for Writer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .expect("capture lock")
-                    .extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let capture = Capture::default();
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_writer(move || Writer(Arc::clone(&writer.0)))
-            .finish();
+        let capture = registry_platform_testing::CapturedDiagnosticLogs::default();
         let request_id = uuid::Uuid::parse_str("de305d54-75b4-431b-adb2-eb6b9e546014")
             .expect("fixed request id");
         let error = ToolError {
@@ -456,12 +431,11 @@ mod tests {
             effect_unknown: false,
         };
 
-        tracing::subscriber::with_default(subscriber, || {
+        tracing::dispatcher::with_default(&capture.subscriber(), || {
             let _ = refused_outcome(request_id, error);
         });
 
-        let logs =
-            String::from_utf8(capture.0.lock().expect("capture lock").clone()).expect("UTF-8 logs");
+        let logs = capture.text();
         assert!(logs.contains("registry-unavailable"), "{logs}");
         assert!(logs.contains(&request_id.to_string()), "{logs}");
         for forbidden in [

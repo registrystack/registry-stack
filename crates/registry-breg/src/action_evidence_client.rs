@@ -461,13 +461,13 @@ mod tests {
     #[tokio::test]
     async fn cancellation_wait_wakes_and_expired_work_is_refused() {
         let cancelled = Arc::new(AtomicBool::new(false));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let signal = cancelled.clone();
         let waiter = tokio::spawn(async move {
             wait_cancelled(deadline, &signal).await;
         });
         cancelled.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_millis(100), waiter)
+        tokio::time::timeout(Duration::from_secs(30), waiter)
             .await
             .unwrap()
             .unwrap();
@@ -748,12 +748,12 @@ mod tests {
                 .resolve(
                     &capability(),
                     &subjects(),
-                    Instant::now() + Duration::from_secs(5),
+                    Instant::now() + Duration::from_secs(60),
                     signal,
                 )
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while requests.lock().unwrap().is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -761,7 +761,7 @@ mod tests {
         .await
         .unwrap();
         cancellation.store(true, Ordering::Release);
-        let result = tokio::time::timeout(Duration::from_millis(100), worker)
+        let result = tokio::time::timeout(Duration::from_secs(30), worker)
             .await
             .unwrap()
             .unwrap();

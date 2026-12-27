@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use registry_platform_testing::TestAuthorizationServer;
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer};
 use serde_json::{json, Value};
 
 fn binary(variable: &str) -> PathBuf {
@@ -33,8 +33,9 @@ fn operator(binary: &Path, args: &[&std::ffi::OsStr], log: &Path) {
     crate::support::private_file(log, &bytes);
     assert!(
         output.status.success(),
-        "BReg operator failed; inspect {}",
-        log.display()
+        "BReg operator failed; {} ends with:\n{}",
+        log.display(),
+        log_tail(log)
     );
 }
 
@@ -65,6 +66,16 @@ pub struct Breg {
     databases: [String; 2],
     roles: [String; 2],
     child: Option<Child>,
+    /// The port the service listens on, kept from every other process.
+    port: ReservedPort,
+}
+
+/// The end of a service's own log, for a failure message. Services keep
+/// secrets out of their logs, and this fixture's credentials are synthetic.
+pub fn log_tail(path: &Path) -> String {
+    let log = std::fs::read_to_string(path).unwrap_or_else(|error| format!("unreadable: {error}"));
+    let lines: Vec<_> = log.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 impl Breg {
@@ -96,6 +107,7 @@ impl Breg {
                 format!("mcp_breg_runtime_{suffix}"),
             ],
             child: None,
+            port: ReservedPort::new(),
         };
         let password = uuid::Uuid::new_v4().simple().to_string();
         let (admin, connection) =
@@ -191,8 +203,7 @@ impl Breg {
             b"synthetic-cursor-key-of-at-least-32-bytes",
         );
         std::fs::create_dir(service.root.join("empty-package")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let address = service.port.address();
         let runtime = |database: usize, package: &Path| {
             json!({
                 "apiVersion":"id.registrystack.org/formats/breg/runtime/v1", "kind":"BRegRuntimeConfig",
@@ -270,7 +281,6 @@ impl Breg {
             ],
             &service.root.join("provision-live.log"),
         );
-        drop(listener);
         operator(
             &ctl,
             &[
@@ -303,7 +313,7 @@ impl Breg {
             .no_proxy()
             .build()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             assert!(
                 service
@@ -313,8 +323,9 @@ impl Breg {
                     .try_wait()
                     .unwrap()
                     .is_none(),
-                "BReg exited; inspect {}",
-                log_path.display()
+                "BReg exited; {} ends with:\n{}",
+                log_path.display(),
+                log_tail(&log_path)
             );
             if http
                 .get(format!("{}/ready", service.base_url))
@@ -327,8 +338,9 @@ impl Breg {
             }
             assert!(
                 Instant::now() < deadline,
-                "BReg not ready; inspect {}",
-                log_path.display()
+                "BReg not ready; {} ends with:\n{}",
+                log_path.display(),
+                log_tail(&log_path)
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

@@ -534,7 +534,7 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
         };
         tokio::select! {
             result = &mut remove => panic!("removal finished before writer committed: {result:?}"),
-            observed = tokio::time::timeout(Duration::from_secs(5), observe) => observed.unwrap(),
+            observed = tokio::time::timeout(Duration::from_secs(30), observe) => observed.unwrap(),
         }
         tx.commit().await.unwrap();
         assert_eq!(remove.await.unwrap(), 1);

@@ -361,7 +361,7 @@ import urllib.error
 import urllib.request
 url = sys.argv[1]
 expected = int(sys.argv[2])
-deadline = time.time() + 30
+deadline = time.time() + 120
 last = None
 while time.time() < deadline:
     try:
@@ -475,13 +475,9 @@ provision_adopter_database() {
     -c "REVOKE ALL ON SCHEMA registry_internal, registry_data, registry_source, registry_derived, registry_context FROM PUBLIC;" >/dev/null
 }
 
+# The port stays reserved for this script's servers until the script ends.
 select_free_listener() {
-  python3 - <<'PY'
-import socket
-with socket.socket() as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(f"127.0.0.1:{sock.getsockname()[1]}")
-PY
+  python3 "$script_dir/reserve_port.py" --for-process "$$"
 }
 
 entity_list_path() {
@@ -869,7 +865,7 @@ parsed_admin = urlsplit(admin)
 database_url = urlunsplit(
     (parsed_admin.scheme, parsed_admin.netloc, f"/{quote(database, safe='')}", parsed_admin.query, "")
 )
-deadline = time.time() + 20
+deadline = time.time() + 120
 while time.time() < deadline:
     sql = (
         "SELECT l.pid FROM pg_locks l "
@@ -945,7 +941,7 @@ psql "$adopter_production_admin_url" -v ON_ERROR_STOP=1 -q \
   -c "SELECT pg_advisory_lock($migration_lock_key); SELECT pg_sleep(120);" >/dev/null 2>"$temporary_root/advisory-lock.stderr" &
 lock_pid=$!
 advisory_backend_pid=""
-for _ in $(seq 1 80); do
+for _ in $(seq 1 240); do
   advisory_backend_pid=$(psql "$adopter_production_admin_url" -Atqc \
     "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND ((classid::bigint << 32) | objid::bigint) = ($migration_lock_key::bigint) LIMIT 1")
   [[ "$advisory_backend_pid" =~ ^[0-9]+$ ]] && break

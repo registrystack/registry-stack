@@ -13,6 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use registry_platform_testing::ReservedPort;
 use support::{browser, cookie_pair, Environment, Harness, Options, CITIZEN_A, REQUEST_ID};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_breg-review");
@@ -23,6 +24,8 @@ struct Running {
     log: std::path::PathBuf,
     /// Standard error, which a serving page leaves empty.
     errors: std::path::PathBuf,
+    /// The port the page listens on, kept from every other process.
+    _port: ReservedPort,
 }
 
 impl Running {
@@ -63,12 +66,7 @@ impl Running {
     }
 }
 
-async fn free_address() -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap()
-}
-
-fn spawn(environment: &Environment) -> Running {
+fn spawn(environment: &Environment, port: ReservedPort) -> Running {
     let log = environment.directory.path().join("operational.log");
     let errors = environment.directory.path().join("stderr.log");
     let child = Command::new(BINARY)
@@ -80,7 +78,12 @@ fn spawn(environment: &Environment) -> Running {
         .stderr(std::fs::File::create(&errors).unwrap())
         .spawn()
         .expect("start breg-review");
-    Running { child, log, errors }
+    Running {
+        child,
+        log,
+        errors,
+        _port: port,
+    }
 }
 
 fn check(environment: &Environment, arguments: &[&str]) -> std::process::Output {
@@ -156,52 +159,32 @@ fn assert_json_lines(log: &str) {
     }
 }
 
-/// Start the page and wait until it answers.
+/// Start the page and wait until it answers. An early exit fails with the
+/// page's own output.
 async fn start() -> (Harness, Running) {
-    start_from(free_address().await).await
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
+    let mut running = spawn(&environment, port);
+    let harness = Harness {
+        environment,
+        http: browser(),
+    };
+    wait_until_healthy(&harness, &mut running).await;
+    (harness, running)
 }
 
-/// Start the page on `address`. Nothing holds a free port between choosing it
-/// and the page binding it, so a page that finds it taken starts again on
-/// another one. Any other early exit fails with the page's own output.
-async fn start_from(mut address: std::net::SocketAddr) -> (Harness, Running) {
-    for _ in 0..5 {
-        let environment = Environment::prepare(address, &Options::default()).await;
-        let mut running = spawn(&environment);
-        let harness = Harness {
-            environment,
-            http: browser(),
-        };
-        let Some(status) = exit_before_healthy(&harness, &mut running).await else {
-            return (harness, running);
-        };
-        let errors = running.read_errors();
-        assert!(
-            errors.contains("could not listen on") && errors.contains("Address already in use"),
-            "breg-review exited with {status} before it became healthy\nstderr: {errors}\nlog: {}",
-            running.read_log()
-        );
-        address = free_address().await;
-    }
-    panic!("breg-review found every port it was given already taken");
-}
-
-/// Wait for the page to answer: `None` once it does, or its status if it exits
-/// first. Its log has to say it is listening, because another server may hold
-/// the port and answer in its place.
-async fn exit_before_healthy(
-    harness: &Harness,
-    running: &mut Running,
-) -> Option<std::process::ExitStatus> {
+async fn wait_until_healthy(harness: &Harness, running: &mut Running) {
     for _ in 0..600 {
         if let Some(status) = running.child.try_wait().expect("poll the review page") {
-            return Some(status);
+            panic!(
+                "breg-review exited with {status} before it became healthy\nstderr: {}\nlog: {}",
+                running.read_errors(),
+                running.read_log()
+            );
         }
-        if running.read_log().contains("the review page is listening") {
-            if let Ok(response) = harness.http.get(harness.url("/health")).send().await {
-                if response.status() == StatusCode::OK {
-                    return None;
-                }
+        if let Ok(response) = harness.http.get(harness.url("/health")).send().await {
+            if response.status() == StatusCode::OK {
+                return;
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -256,7 +239,13 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
             .unwrap(),
     )
     .await;
-    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+    assert_eq!(
+        signed_in.status,
+        StatusCode::OK,
+        "{}\nlog: {}",
+        signed_in.body,
+        running.read_log()
+    );
     let session = cookie_pair(&signed_in.set_cookie("breg-review-session").unwrap());
     // The same callback presented to a second sign-in carries the wrong
     // state: it is refused and logged, still without its values.
@@ -279,7 +268,13 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
     let review = harness
         .get(&format!("/proposals/{REQUEST_ID}"), Some(&session))
         .await;
-    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    assert_eq!(
+        review.status,
+        StatusCode::OK,
+        "{}\nlog: {}",
+        review.body,
+        running.read_log()
+    );
     let csrf = review.input("csrf").unwrap();
     let view = review.input("view").unwrap();
     let submitted = harness
@@ -289,7 +284,13 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
             &[("csrf", &csrf), ("view", &view)],
         )
         .await;
-    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    assert_eq!(
+        submitted.status,
+        StatusCode::OK,
+        "{}\nlog: {}",
+        submitted.body,
+        running.read_log()
+    );
 
     let errors = running.read_errors();
     let log = running.stop();
@@ -327,7 +328,8 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
 
 #[tokio::test]
 async fn an_inline_client_key_stops_startup_without_echoing_it() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     replace_client_key_with_inline_canary(&environment);
 
     let output = serve_failing(&environment).await;
@@ -346,7 +348,8 @@ async fn an_inline_client_key_stops_startup_without_echoing_it() {
 
 #[tokio::test]
 async fn check_accepts_a_valid_configuration_without_reading_its_secrets() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     // `check` resolves no secret, so it passes with every secret file gone.
     for name in ["client-key.jwk", "audit-key"] {
         std::fs::remove_file(environment.directory.path().join("secrets").join(name)).unwrap();
@@ -395,7 +398,8 @@ async fn check_accepts_a_valid_configuration_without_reading_its_secrets() {
 
 #[tokio::test]
 async fn check_refuses_an_invalid_configuration_without_echoing_it() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     replace_client_key_with_inline_canary(&environment);
 
     let output = check(&environment, &[]);
@@ -437,7 +441,8 @@ async fn check_refuses_an_invalid_configuration_without_echoing_it() {
 /// semantic finding is reported together.
 #[tokio::test]
 async fn check_reports_every_semantic_finding_by_code() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     let document = std::fs::read_to_string(&environment.config_path).unwrap();
     let bind = document
         .lines()
@@ -479,7 +484,8 @@ async fn check_reports_every_semantic_finding_by_code() {
 /// reads no secret, so it cannot see the key.
 #[tokio::test]
 async fn serve_refuses_a_client_key_without_a_key_identifier() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     let key_path = environment.directory.path().join("secrets/client-key.jwk");
     let mut key: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&key_path).unwrap()).unwrap();
@@ -503,7 +509,8 @@ async fn serve_refuses_a_client_key_without_a_key_identifier() {
 
 #[tokio::test]
 async fn serve_refuses_an_unreadable_secret_by_its_safe_reference() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     std::fs::remove_file(environment.directory.path().join("secrets/audit-key")).unwrap();
 
     assert_eq!(check(&environment, &[]).status.code(), Some(0));
@@ -556,7 +563,8 @@ async fn a_missing_configuration_file_is_an_operational_failure() {
 
 #[tokio::test]
 async fn a_missing_subcommand_is_a_usage_error() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     let output = Command::new(BINARY)
         .arg("--runtime-config")
         .arg(&environment.config_path)
@@ -572,7 +580,8 @@ async fn a_missing_subcommand_is_a_usage_error() {
 /// `check` logs nothing and reads no level.
 #[tokio::test]
 async fn an_unknown_log_level_stops_startup() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
+    let port = ReservedPort::new();
+    let environment = Environment::prepare(port.address(), &Options::default()).await;
     let run = |subcommand: &str| {
         Command::new(BINARY)
             .arg("--runtime-config")
@@ -594,17 +603,6 @@ async fn an_unknown_log_level_stops_startup() {
     let checked = run("check");
     assert_eq!(checked.status.code(), Some(0));
     assert!(checked.stdout.ends_with(b"0 errors, 1 warning in 1 file\n"));
-}
-
-#[tokio::test]
-async fn a_page_that_finds_its_port_taken_starts_on_another_one() {
-    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = taken.local_addr().unwrap();
-
-    let (harness, running) = start_from(address).await;
-
-    assert_ne!(harness.environment.address, address);
-    running.stop();
 }
 
 #[tokio::test]

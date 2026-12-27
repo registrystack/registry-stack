@@ -2759,7 +2759,7 @@ async fn release_deadline_during_commit_is_answered_unfinished_not_refused() {
             Some(tokio::time::Instant::now() + Duration::from_secs(4)),
         )
         .await;
-        let committed = tokio::time::Instant::now() + Duration::from_secs(10);
+        let committed = tokio::time::Instant::now() + Duration::from_secs(60);
         while release_row_count(&database, table).await == 0 {
             assert!(
                 tokio::time::Instant::now() < committed,
@@ -4962,7 +4962,7 @@ journeys:
             ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
             precondition,
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60)).unwrap(),
             database.activation_audit(),
         ))
         .await
@@ -5004,7 +5004,7 @@ journeys:
             ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
             ApplyPrecondition::Successor { current },
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60)).unwrap(),
         ))
         .await
         .expect("statistics successor plans")
@@ -5189,7 +5189,7 @@ journeys:
             ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
             ApplyPrecondition::Successor { current: &active },
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60)).unwrap(),
             database.activation_audit(),
         )
         .with_expected_plan(&before_the_release),
@@ -8895,7 +8895,7 @@ async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
             .collect::<BTreeSet<_>>()
     };
     let mut computing = vec![compute(), compute()];
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while waiting_backends().await.len() != 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -8976,7 +8976,7 @@ async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
     let abandoned = computing.remove(0);
     abandoned.abort();
     assert!(abandoned.await.unwrap_err().is_cancelled());
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let replacement = compute();
             while !replacement.is_finished() {

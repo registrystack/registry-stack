@@ -55,6 +55,7 @@ use registry_platform_oidc::{
 };
 use registry_platform_testing::{
     fixtures as testing_fixtures, jwks_from_private_jwk, sign_ed25519_compact_jwt, MockIdp,
+    ReservedPort,
 };
 use sealed_release::record_release;
 use serde_json::{json, Value};
@@ -930,9 +931,13 @@ async fn prepared_server_wires_services_and_static_jwks_readiness_tracks_databas
         Some("0123456789abcdef0123456789abcdef"),
     );
     let raw = fs::read_to_string(&config_path).expect("runtime config reads");
+    let metrics_port = ReservedPort::new();
     fs::write(
         &config_path,
-        format!("{raw}metricsListener:\n  bind: {}\n", reserve_address()),
+        format!(
+            "{raw}metricsListener:\n  bind: {}\n",
+            metrics_port.address()
+        ),
     )
     .expect("metrics listener runtime config writes");
     let prepared = prepare_with_connection_config_for_test(
@@ -1766,7 +1771,7 @@ async fn split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writ
         ActivationDeployment::new("production", INSTANCE, DATABASE),
         ApplyPrecondition::RoleChange { current: &active },
         ApplyRoles::new(&database.migration_role, &database.migration_role),
-        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -1893,7 +1898,7 @@ async fn startup_refuses_a_database_without_subject_access_log_storage_and_write
         ActivationDeployment::new("production", INSTANCE, DATABASE),
         ApplyPrecondition::RoleChange { current: &active },
         ApplyRoles::new(&database.migration_role, &database.migration_role),
-        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -2555,7 +2560,7 @@ async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
                 ActivationDeployment::new("production", INSTANCE, DATABASE),
                 ApplyPrecondition::RoleChange { current },
                 ApplyRoles::new(&database.migration_role, runtime_role),
-                ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
                     .expect("test apply timeouts are bounded"),
                 database.activation_audit(),
             ))
@@ -2630,7 +2635,7 @@ async fn assert_start_compares_installed_policies(role_mode: RoleMode) {
             ActivationDeployment::new("production", INSTANCE, DATABASE),
             ApplyPrecondition::Successor { current: &active },
             ApplyRoles::new(&database.migration_role, runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
                 .expect("test apply timeouts are bounded"),
             database.activation_audit(),
         ))
@@ -2954,7 +2959,7 @@ async fn one_database_role_applies_the_initial_package_and_serves_reads() {
         ActivationDeployment::new("production", INSTANCE, DATABASE),
         ApplyPrecondition::InitialActivation,
         ApplyRoles::new(&database.migration_role, &database.migration_role),
-        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -3157,7 +3162,8 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
         "nbf": now,
         "exp": now + 120
     }));
-    let old_address = reserve_address();
+    let old_port = ReservedPort::new();
+    let old_address = old_port.address();
     let old_config = fixture.write_config_at(
         &initial_package,
         &database.migration_role,
@@ -3244,7 +3250,7 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
             .await
             .expect("operator releases the deterministic record blocker");
         record_blocker_task.abort();
-        let drained = tokio::time::timeout(Duration::from_secs(2), in_flight)
+        let drained = tokio::time::timeout(Duration::from_secs(30), in_flight)
             .await
             .expect("prior in-flight request drains within the bound")
             .expect("prior in-flight task joins")
@@ -3264,7 +3270,7 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
             () = wait_for_maintenance_without_sleep(&database.admin, "applying") => {}
         }
         let refused_during_apply = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(10),
             http_get(old_address, &record_path, Some(&token)),
         )
         .await
@@ -3304,13 +3310,14 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
         ))
         .await
         .expect("old record table is unavailable to prove pre-I/O refusal");
-    let old_refusal = tokio::time::timeout(
-        Duration::from_millis(750),
-        http_get(old_address, &record_path, Some(&token)),
-    )
-    .await
-    .expect("old process refuses before attempting blocked record I/O")
-    .expect("old process returns its refusal");
+    let old_refusal = tokio::select! {
+        refusal = http_get(old_address, &record_path, Some(&token)) => {
+            refusal.expect("old process returns its refusal")
+        }
+        () = role_waits_for_lock(&database.admin, database.runtime_role.as_str(), "relation") => {
+            panic!("old process attempted blocked record I/O before refusing")
+        }
+    };
     assert_eq!(old_refusal.status, 503);
     assert!(!old_refusal.body.contains("old-row"));
     assert!(!old_refusal.body.contains("recovery-operator"));
@@ -3329,7 +3336,8 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
         .expect("old server task joins")
         .expect("old server shuts down cleanly");
 
-    let new_address = reserve_address();
+    let new_port = ReservedPort::new();
+    let new_address = new_port.address();
     let new_config = fixture.write_config_at(
         &successor_package,
         &database.migration_role,
@@ -3467,7 +3475,7 @@ async fn apply_startup_package_result(
         ActivationDeployment::new("production", INSTANCE, DATABASE),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -3477,14 +3485,6 @@ async fn apply_startup_package_result(
 struct LiveHttpResponse {
     status: u16,
     body: String,
-}
-
-fn reserve_address() -> SocketAddr {
-    let listener =
-        std::net::TcpListener::bind("127.0.0.1:0").expect("loopback address reservation binds");
-    listener
-        .local_addr()
-        .expect("loopback reservation address reads")
 }
 
 async fn spawn_live_server(
@@ -3500,7 +3500,7 @@ async fn spawn_live_server(
         let _ = shutdown_rx.await;
         Ok(())
     }));
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             tokio::select! {
                 result = &mut task => {
@@ -3580,36 +3580,42 @@ async fn wait_for_role_advisory_wait(client: &impl GenericClient, role: &str) {
 }
 
 async fn wait_for_role_lock(client: &impl GenericClient, role: &str, lock_type: &str) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let waiting: bool = client
-                .query_one(
-                    "SELECT EXISTS (
-                         SELECT 1
-                         FROM pg_locks AS lock
-                         JOIN pg_stat_activity AS activity USING (pid)
-                         WHERE activity.datname = current_database()
-                           AND activity.usename = $1
-                           AND lock.locktype = $2
-                           AND NOT lock.granted
-                     )",
-                    &[&role, &lock_type],
-                )
-                .await
-                .expect("administrator observes lock waits")
-                .get(0);
-            if waiting {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        role_waits_for_lock(client, role, lock_type),
+    )
     .await
     .expect("the expected database lock wait is reached without timing sleeps");
 }
 
+/// Return once a session of `role` waits for a lock of `lock_type`.
+async fn role_waits_for_lock(client: &impl GenericClient, role: &str, lock_type: &str) {
+    loop {
+        let waiting: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM pg_locks AS lock
+                     JOIN pg_stat_activity AS activity USING (pid)
+                     WHERE activity.datname = current_database()
+                       AND activity.usename = $1
+                       AND lock.locktype = $2
+                       AND NOT lock.granted
+                 )",
+                &[&role, &lock_type],
+            )
+            .await
+            .expect("administrator observes lock waits")
+            .get(0);
+        if waiting {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 async fn wait_for_maintenance_without_sleep(client: &impl GenericClient, expected: &str) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let status: String = client
                 .query_one(

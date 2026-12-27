@@ -1588,7 +1588,7 @@ async fn action_requirements_hold_reference_lock_against_concurrent_inactivation
             .execute(&sql, &[&"inactive", &Uuid::parse_str(ID).unwrap()])
             .await
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting: bool = database.admin.query_one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'required-action-competing-writer' AND wait_event_type = 'Lock')", &[]).await.unwrap().get(0);
             if waiting { break; }
@@ -1616,7 +1616,7 @@ async fn wait_for_lock(
     role: &str,
     event: &str,
 ) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             client.query_one("SELECT pg_stat_clear_snapshot()", &[]).await.unwrap();
             let waiting: bool = client.query_one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock' AND lower(wait_event) = $2)", &[&role, &event]).await.unwrap().get(0);

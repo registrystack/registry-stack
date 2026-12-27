@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, CompileProfile};
@@ -1327,27 +1327,22 @@ async fn assert_initial_delivery_state(database: &TestDatabase, capture: &Captur
 }
 
 struct DestinationFixture {
-    root: PathBuf,
+    _root: tempfile::TempDir,
     secret_root: PathBuf,
     package_root: PathBuf,
 }
 
 impl DestinationFixture {
     fn new() -> Self {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock is after epoch")
-            .as_nanos();
-        let root = std::env::temp_dir()
+        let parent = std::env::temp_dir()
             .canonicalize()
-            .expect("temporary parent canonicalizes")
-            .join(format!(
-                "breg-webhook-outbox-{suffix}-{}",
-                std::process::id()
-            ));
-        fs::create_dir(&root).expect("fixture root creates");
-        let secret_root = root.join("secrets");
-        let package_root = root.join("package");
+            .expect("temporary parent canonicalizes");
+        let root = tempfile::Builder::new()
+            .prefix("breg-webhook-outbox-")
+            .tempdir_in(parent)
+            .expect("fixture root creates");
+        let secret_root = root.path().join("secrets");
+        let package_root = root.path().join("package");
         fs::create_dir(&secret_root).expect("secret root creates");
         fs::create_dir(&package_root).expect("package root creates");
         let key_path = secret_root.join(SECRET_REF_CANARY);
@@ -1359,7 +1354,7 @@ impl DestinationFixture {
                 .expect("destination key permissions set");
         }
         Self {
-            root,
+            _root: root,
             secret_root,
             package_root,
         }
@@ -1464,11 +1459,5 @@ operationalTimeouts:
         .expect("strict destination configuration parses")
         .activate_event_destinations(compiled)
         .expect("exact destination inventory activates")
-    }
-}
-
-impl Drop for DestinationFixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }

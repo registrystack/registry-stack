@@ -23,6 +23,10 @@ use registry_breg::timer_operator::{TimerControlState, TimerOperatorService};
 /// commit stall on a shared CI runner, which 5 s did not.
 const RELEASED_WRITER_BOUND: Duration = Duration::from_secs(30);
 
+/// How long a wait for an observed event may take before it fails. No passing
+/// run waits for it.
+const EVENT_DEADLINE: Duration = Duration::from_secs(60);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_native_process_activates_one_future_record_exactly_once() {
     let mut harness = NativeTimerHarness::start().await;
@@ -439,7 +443,7 @@ async fn bounded_two_type_two_replica_fairness(
     let observers = harness
         .wait_checkpoint_observed_any(
             &due_occurrences,
-            Duration::from_secs(FAIRNESS_DUE_SECONDS.unsigned_abs() + 15),
+            Duration::from_secs(FAIRNESS_DUE_SECONDS.unsigned_abs() + 60),
         )
         .await?;
     let observed_occurrences = observers
@@ -458,12 +462,7 @@ async fn bounded_two_type_two_replica_fairness(
     assert_distinct_processes(&observer_processes, 2)?;
 
     let available_refreshed = harness
-        .wait_for_current_timer_revision(
-            "service",
-            "activate",
-            &available_id,
-            Duration::from_secs(2),
-        )
+        .wait_for_current_timer_revision("service", "activate", &available_id, EVENT_DEADLINE)
         .await?;
     let busy_still_stale = harness
         .timer_evidence_for("case", "activate", &busy_id)
@@ -474,7 +473,7 @@ async fn bounded_two_type_two_replica_fairness(
         "activate",
         &elapsed_id,
         "missed",
-        Duration::from_secs(2),
+        EVENT_DEADLINE,
     )
     .await?;
     if available_refreshed.occurrence_id != available_occurrence
@@ -492,10 +491,10 @@ async fn bounded_two_type_two_replica_fairness(
 
     harness.release_checkpoint_barriers()?;
     harness
-        .wait_for_completion(&repeated_id, Duration::from_secs(8))
+        .wait_for_completion(&repeated_id, EVENT_DEADLINE)
         .await?;
     harness
-        .wait_for_completion_for("case", "activate", &current_case_id, Duration::from_secs(8))
+        .wait_for_completion_for("case", "activate", &current_case_id, EVENT_DEADLINE)
         .await?;
     let held_false_gate = harness.timer_evidence(&false_gate_id).await?;
     if held_false_gate.occurrence_id != false_gate_armed.occurrence_id
@@ -510,7 +509,7 @@ async fn bounded_two_type_two_replica_fairness(
 
     busy_lock.release().await?;
     let busy_refreshed = harness
-        .wait_for_current_timer_revision("case", "activate", &busy_id, Duration::from_secs(5))
+        .wait_for_current_timer_revision("case", "activate", &busy_id, EVENT_DEADLINE)
         .await?;
     if busy_refreshed.occurrence_id != busy_occurrence {
         return Err("cursor wrap changed the formerly busy occurrence identity".to_owned());
@@ -519,7 +518,7 @@ async fn bounded_two_type_two_replica_fairness(
     let false_gate_record = harness.get_service(&client, &false_gate_id).await?;
     NativeTimerHarness::set_paused(&client, &service_patch, &false_gate_record, false).await?;
     let false_gate_completed = harness
-        .wait_for_completion(&false_gate_id, Duration::from_secs(8))
+        .wait_for_completion(&false_gate_id, EVENT_DEADLINE)
         .await?;
     if false_gate_completed.occurrence_id != false_gate_armed.occurrence_id
         || false_gate_completed.executed_attempt_count != 1
@@ -592,7 +591,7 @@ async fn bounded_two_type_two_replica_fairness(
     harness.start_replicas(2).await?;
     assert_restart_processes(&harness.run_identity().processes, 4, 2)?;
     harness
-        .wait_for_timer_worker_first_success(&[2, 3], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[2, 3], EVENT_DEADLINE)
         .await?;
     let settled_after_restart = vec![
         harness.timer_evidence(&repeated_id).await?,
@@ -683,7 +682,7 @@ async fn future_activation(harness: &mut NativeTimerHarness) -> Result<(), Strin
     }
 
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     if completed.revision != armed.revision + 1
         || completed.revisions != armed.revisions + 1
@@ -726,7 +725,7 @@ async fn future_activation(harness: &mut NativeTimerHarness) -> Result<(), Strin
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[1], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[1], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != after_edit {
@@ -815,7 +814,7 @@ async fn terminal_refused_restart(harness: &mut NativeTimerHarness) -> Result<()
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[1], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[1], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != after_writes {
@@ -861,7 +860,7 @@ async fn terminal_missed_restart(harness: &mut NativeTimerHarness) -> Result<(),
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[1], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[1], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != after_writes {
@@ -906,7 +905,7 @@ async fn terminal_cancelled_restart(harness: &mut NativeTimerHarness) -> Result<
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[1], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[1], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != after_writes {
@@ -946,22 +945,16 @@ async fn held_start_leaves_due_work(harness: &mut NativeTimerHarness) -> Result<
         return Err("the prepared server lost the hold".to_owned());
     }
     let log = CapturedLog::default();
-    let writer = log.clone();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(
         serve_until_shutdown(prepared, async move {
             let _ = stopped.await;
             Ok(())
         })
-        .with_subscriber(
-            tracing_subscriber::fmt()
-                .json()
-                .with_writer(move || writer.clone())
-                .finish(),
-        ),
+        .with_subscriber(log.0.subscriber()),
     );
     let client = harness.client(0)?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(EVENT_DEADLINE, async {
         while harness.scrape_metrics(0).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1022,15 +1015,13 @@ async fn held_start_leaves_due_work(harness: &mut NativeTimerHarness) -> Result<
     }
 
     harness.start_replicas(1).await?;
-    let completed = harness
-        .wait_for_completion(&due, Duration::from_secs(10))
-        .await?;
+    let completed = harness.wait_for_completion(&due, EVENT_DEADLINE).await?;
     if completed.action_receipts != armed.action_receipts + 1
         || completed.revision != armed.revision + 1
     {
         return Err(format!("the due timer did not run once: {completed:?}"));
     }
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(EVENT_DEADLINE, async {
         while harness.hook_attempts().await?.first() == Some(&0) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1047,31 +1038,18 @@ async fn held_start_leaves_due_work(harness: &mut NativeTimerHarness) -> Result<
 
 /// The log of a server that a test serves in its own process.
 #[derive(Clone, Default)]
-struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+struct CapturedLog(registry_platform_testing::CapturedDiagnosticLogs);
 
 impl CapturedLog {
     /// The fields of every line above `INFO`.
     fn warnings(&self) -> Vec<serde_json::Value> {
-        String::from_utf8_lossy(&self.0.lock().expect("the log is not poisoned"))
+        self.0
+            .text()
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a JSON line"))
             .filter(|line| line["level"] != "INFO")
             .map(|line| line["fields"].clone())
             .collect()
-    }
-}
-
-impl std::io::Write for CapturedLog {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .expect("the log is not poisoned")
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 
@@ -1105,7 +1083,7 @@ async fn row_policy_repair_keeps_the_timer(harness: &mut NativeTimerHarness) -> 
     let read = harness.get_service(&client, &record_id).await?;
     NativeTimerHarness::reschedule_activation(&client, &patch, &read, due_at).await?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     if completed.action_receipts != armed.action_receipts + 1 {
         return Err(format!(
@@ -1130,7 +1108,7 @@ async fn removed_timer_fences_predecessor_process(
     let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (predecessor, predecessor_process) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
 
     let activation_started = std::time::Instant::now();
@@ -1156,7 +1134,7 @@ async fn removed_timer_fences_predecessor_process(
     }
     harness.release_checkpoint(predecessor)?;
     harness
-        .wait_replica_unready(predecessor, Duration::from_secs(10))
+        .wait_replica_unready(predecessor, EVENT_DEADLINE)
         .await?;
     // Readiness already refuses once the successor is active, before the
     // parked worker resumes. The worker writes its fenced-iteration warning
@@ -1167,16 +1145,9 @@ async fn removed_timer_fences_predecessor_process(
         .wait_for_log_code(
             predecessor,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(10),
+            EVENT_DEADLINE,
         )
         .await?;
-    harness.expect_non_info_code_range(
-        predecessor,
-        "record_timer.worker.iteration_failed",
-        1,
-        6,
-    )?;
-    harness.expect_non_info_code_range(predecessor, "review.worker.iteration_failed", 0, 2)?;
     let after_stale_owner = harness.timer_evidence(&record_id).await?;
     if after_stale_owner != after_apply {
         return Err(format!(
@@ -1188,22 +1159,8 @@ async fn removed_timer_fences_predecessor_process(
     }
 
     harness.crash_all_replicas()?;
-    // The hook worker polls every 100 ms and can refuse the predecessor
-    // throughout activation and the wait for the parked timer worker.
-    let hook_warning_maximum = usize::try_from(
-        activation_started
-            .elapsed()
-            .as_millis()
-            .div_ceil(100)
-            .saturating_add(4),
-    )
-    .map_err(|_| "timer-removal hook warning bound exceeded the host integer range".to_owned())?;
-    for code in [
-        "hook.claim.identity_refused",
-        "hook.worker.iteration_failed",
-    ] {
-        harness.expect_non_info_code_range(predecessor, code, 0, hook_warning_maximum)?;
-    }
+    // The parked timer worker was fenced at least once, as awaited above.
+    harness.expect_fenced_worker_warnings(predecessor, 1, activation_started)?;
     harness.disable_before_claim_barrier();
     harness.start_replicas(1).await?;
     let cancelled = wait_for_terminal_state(harness, &record_id, "cancelled").await?;
@@ -1245,6 +1202,7 @@ async fn historical_record_requires_material_rearm(
         return Err("timer-free predecessor unexpectedly created timer metadata".to_owned());
     }
 
+    let activation_started = std::time::Instant::now();
     let activation = harness.activate_maintained_timer_successor().await?;
     if activation.predecessor_package_digest == activation.successor_package_digest
         || activation.predecessor_activation_id == activation.successor_activation_id
@@ -1253,16 +1211,14 @@ async fn historical_record_requires_material_rearm(
             "timer-adding successor did not change package and activation identity".to_owned(),
         );
     }
-    harness
-        .wait_replica_unready(0, Duration::from_secs(10))
-        .await?;
-    harness.expect_non_info_code_range(0, "hook.claim.identity_refused", 0, 6)?;
-    harness.expect_non_info_code_range(0, "hook.worker.iteration_failed", 0, 6)?;
-    harness.expect_non_info_code_range(0, "review.worker.iteration_failed", 0, 2)?;
+    harness.wait_replica_unready(0, EVENT_DEADLINE).await?;
     harness.crash_all_replicas()?;
+    harness.expect_fenced_worker_warnings(0, 0, activation_started)?;
+    // The timer-free predecessor runs no timer worker that could be fenced.
+    harness.expect_non_info_code_range(0, "record_timer.worker.iteration_failed", 0, 0)?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[1], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[1], EVENT_DEADLINE)
         .await?;
     if harness.timer_metadata_counts(&record_id).await? != (0, 0) {
         return Err("timer activation or its first scan armed a historical Record".to_owned());
@@ -1280,7 +1236,7 @@ async fn historical_record_requires_material_rearm(
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[2], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[2], EVENT_DEADLINE)
         .await?;
     if harness.timer_metadata_counts(&record_id).await? != (0, 0) {
         return Err("a replacement process armed a historical Record".to_owned());
@@ -1313,7 +1269,7 @@ async fn wait_for_terminal_state(
     record_id: &str,
     expected: &str,
 ) -> Result<TimerEvidence, String> {
-    tokio::time::timeout(Duration::from_secs(12), async {
+    tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             let evidence = harness.timer_evidence(record_id).await?;
             if evidence.state == expected {
@@ -1371,7 +1327,7 @@ async fn two_replica_contention_and_restart(
     assert_armed(&armed, due_at)?;
 
     let observed = harness
-        .wait_before_claim_observed(armed.occurrence_id, Duration::from_secs(10))
+        .wait_before_claim_observed(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     assert_distinct_processes(&observed, 2)?;
     report_contention(armed.occurrence_id, &observed);
@@ -1394,7 +1350,7 @@ async fn two_replica_contention_and_restart(
 
     harness.release_before_claim_barriers()?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     assert_settled_and_public(harness, &second_client, &record_id, &completed).await?;
@@ -1403,7 +1359,7 @@ async fn two_replica_contention_and_restart(
     harness.disable_before_claim_barrier();
     harness.start_replicas(2).await?;
     harness
-        .wait_for_timer_worker_first_success(&[2, 3], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[2, 3], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != completed {
@@ -1432,7 +1388,7 @@ async fn three_replica_pause_resume_and_restart(
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
 
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             if harness.database_now().await? > due_at {
                 return Ok::<(), String>(());
@@ -1466,14 +1422,14 @@ async fn three_replica_pause_resume_and_restart(
         ));
     }
     let observed = harness
-        .wait_before_claim_observed(armed.occurrence_id, Duration::from_secs(10))
+        .wait_before_claim_observed(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     assert_distinct_processes(&observed, 3)?;
     report_contention(armed.occurrence_id, &observed);
     harness.release_before_claim_barriers()?;
 
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     let completed_public = harness.get_service(&client, &record_id).await?;
@@ -1489,7 +1445,7 @@ async fn three_replica_pause_resume_and_restart(
     harness.disable_before_claim_barrier();
     harness.start_replicas(3).await?;
     harness
-        .wait_for_timer_worker_first_success(&[3, 4, 5], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[3, 4, 5], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != completed {
@@ -1513,7 +1469,7 @@ async fn after_claim_kill_reclaim(harness: &mut NativeTimerHarness) -> Result<()
     harness.release_checkpoints_except(owner)?;
     assert_no_effect_before_lease_expiry(harness, &record_id, &leased).await?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     assert_settled_after_delay(harness, &record_id, &completed).await
@@ -1538,7 +1494,7 @@ async fn before_commit_kill_reclaim(harness: &mut NativeTimerHarness) -> Result<
     harness.release_checkpoints_except(owner)?;
     assert_no_effect_before_lease_expiry(harness, &record_id, &staged).await?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     assert_settled_after_delay(harness, &record_id, &completed).await
@@ -1571,7 +1527,7 @@ async fn stale_resumed_owner_is_fenced(harness: &mut NativeTimerHarness) -> Resu
     }
     harness.release_checkpoints_except(owner)?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     let claim_until = leased
@@ -1596,7 +1552,7 @@ async fn stale_resumed_owner_is_fenced(harness: &mut NativeTimerHarness) -> Resu
         .wait_for_log_code(
             owner,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         )
         .await?;
     assert_settled_after_delay(harness, &record_id, &completed).await
@@ -1618,7 +1574,7 @@ async fn stale_technical_failure_settlement_is_fenced(
     assert_armed(&armed, due_at)?;
 
     let (owner, owner_identity) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let owner_claim = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &owner_claim, "technical owner rollback")?;
@@ -1635,7 +1591,7 @@ async fn stale_technical_failure_settlement_is_fenced(
     }
 
     let (peer, peer_identity) = harness
-        .wait_for_checkpoint_except(armed.occurrence_id, owner, Duration::from_secs(10))
+        .wait_for_checkpoint_except(armed.occurrence_id, owner, EVENT_DEADLINE)
         .await?;
     let peer_claim = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &peer_claim, "technical peer rollback")?;
@@ -1658,15 +1614,11 @@ async fn stale_technical_failure_settlement_is_fenced(
         harness,
         &record_id,
         armed.occurrence_id,
-        Duration::from_secs(5),
+        EVENT_DEADLINE,
     )
     .await?;
     harness
-        .wait_for_log_code(
-            peer,
-            "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
-        )
+        .wait_for_log_code(peer, "record_timer.worker.iteration_failed", EVENT_DEADLINE)
         .await?;
     let suspended_peer = harness.suspend_replica(peer)?;
     if suspended_peer != peer_identity {
@@ -1697,7 +1649,7 @@ async fn stale_technical_failure_settlement_is_fenced(
         .wait_for_log_code(
             owner,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         )
         .await?;
     let after_stale = harness.timer_evidence(&record_id).await?;
@@ -1727,7 +1679,7 @@ async fn stale_business_refusal_settlement_is_fenced(
     assert_armed(&armed, due_at)?;
 
     let (owner, owner_identity) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let owner_claim = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &owner_claim, "declared-refusal owner rollback")?;
@@ -1764,7 +1716,7 @@ async fn stale_business_refusal_settlement_is_fenced(
     }
 
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&after_patch, &completed, due_at)?;
     if completed.claim_epoch <= owner_claim.claim_epoch {
@@ -1795,7 +1747,7 @@ async fn stale_business_refusal_settlement_is_fenced(
         .wait_for_log_code(
             owner,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         )
         .await?;
     let after_stale = harness.timer_evidence(&record_id).await?;
@@ -1810,7 +1762,7 @@ async fn stale_business_refusal_settlement_is_fenced(
     harness.disable_outcome_checkpoint();
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[2], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[2], EVENT_DEADLINE)
         .await?;
     let restarted = harness.timer_evidence(&record_id).await?;
     if restarted != completed {
@@ -1873,12 +1825,15 @@ async fn database_session_loss_recovery(harness: &mut NativeTimerHarness) -> Res
     if terminated == 0 {
         return Err("target replica had no PostgreSQL session to terminate".to_owned());
     }
-    // Every pooled session of the owner is gone, so each worker loop may draw
-    // a dead session once more before the pool notices, including the timer
-    // worker after the owner is resumed.
-    harness.expect_non_info_code_range(owner, "record_timer.worker.iteration_failed", 1, 2)?;
-    harness.expect_non_info_code_range(owner, "hook.worker.iteration_failed", 0, 2)?;
-    harness.expect_non_info_code_range(owner, "review.worker.iteration_failed", 0, 2)?;
+    // Every pooled session of the owner is gone, so a worker loop may draw a
+    // dead session until the pool has noticed each of them, including the
+    // timer worker after the owner is resumed.
+    let dead = usize::try_from(terminated)
+        .map_err(|_| "terminated session count exceeded the host integer range".to_owned())?
+        .max(2);
+    harness.expect_non_info_code_range(owner, "record_timer.worker.iteration_failed", 1, dead)?;
+    harness.expect_non_info_code_range(owner, "hook.worker.iteration_failed", 0, dead)?;
+    harness.expect_non_info_code_range(owner, "review.worker.iteration_failed", 0, dead)?;
     // A hook claim that draws a dead session fails at whichever database step
     // it reached, so any claim step may report the loss. The identity preflight
     // runs before any hook row is read or written, so a dead session there is
@@ -1891,7 +1846,7 @@ async fn database_session_loss_recovery(harness: &mut NativeTimerHarness) -> Res
         "hook.claim.audit_failed",
         "hook.claim.commit_failed",
     ] {
-        harness.expect_non_info_code_range(owner, code, 0, 2)?;
+        harness.expect_non_info_code_range(owner, code, 0, dead)?;
     }
     harness.release_checkpoint(owner)?;
     harness.release_checkpoints_except(owner)?;
@@ -1899,7 +1854,7 @@ async fn database_session_loss_recovery(harness: &mut NativeTimerHarness) -> Res
         .wait_for_log_code(
             owner,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         )
         .await?;
     let suspended = harness.suspend_replica(owner)?;
@@ -1927,7 +1882,7 @@ async fn database_session_loss_recovery(harness: &mut NativeTimerHarness) -> Res
     )
     .await?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     if completed
@@ -1968,7 +1923,7 @@ async fn fixture_pause_resume_fences_claim(harness: &mut NativeTimerHarness) -> 
         .wait_for_log_code(
             owner,
             "record_timer.worker.iteration_failed",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         )
         .await?;
     let paused_recovery = harness.timer_evidence(&record_id).await?;
@@ -1982,7 +1937,7 @@ async fn fixture_pause_resume_fences_claim(harness: &mut NativeTimerHarness) -> 
     let claim_until = leased
         .claim_until
         .ok_or_else(|| "leased timer omitted claim expiry".to_owned())?;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             if harness.database_now().await? > claim_until {
                 return Ok::<(), String>(());
@@ -2006,7 +1961,7 @@ async fn fixture_pause_resume_fences_claim(harness: &mut NativeTimerHarness) -> 
         ));
     }
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(10))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     let attempts = harness.timer_attempt_evidence(armed.occurrence_id).await?;
@@ -2046,7 +2001,7 @@ async fn prepare_fault_journey(
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
     let (owner, identity) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     println!(
         "record-timer-native checkpoint={checkpoint:?} occurrence_id={} owner={}:{}",
@@ -2142,10 +2097,10 @@ async fn writer_first_race(harness: &mut NativeTimerHarness) -> Result<(), Strin
     });
 
     let writer_process = harness
-        .wait_for_mutation_checkpoint(0, "patch", Duration::from_secs(5))
+        .wait_for_mutation_checkpoint(0, "patch", EVENT_DEADLINE)
         .await?;
     let observers = harness
-        .wait_before_claim_observed(armed.occurrence_id, Duration::from_secs(10))
+        .wait_before_claim_observed(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     report_contention(armed.occurrence_id, &observers);
     release_claim_barriers_and_require_progress(harness).await?;
@@ -2250,10 +2205,10 @@ async fn writer_first_lifecycle(
     };
 
     let writer_process = harness
-        .wait_for_mutation_checkpoint(0, operation, Duration::from_secs(5))
+        .wait_for_mutation_checkpoint(0, operation, EVENT_DEADLINE)
         .await?;
     let observers = harness
-        .wait_before_claim_observed(armed.occurrence_id, Duration::from_secs(10))
+        .wait_before_claim_observed(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     report_contention(armed.occurrence_id, &observers);
     release_claim_barriers_and_require_progress(harness).await?;
@@ -2348,9 +2303,9 @@ async fn predicate_release(harness: &mut NativeTimerHarness) -> Result<(), Strin
         NativeTimerHarness::set_paused(&writer_client, &writer_patch, &held, false).await
     });
     let writer_process = harness
-        .wait_for_mutation_checkpoint(0, "patch", Duration::from_secs(5))
+        .wait_for_mutation_checkpoint(0, "patch", EVENT_DEADLINE)
         .await?;
-    wait_until_database_instant(harness, due_at, Duration::from_secs(8)).await?;
+    wait_until_database_instant(harness, due_at, EVENT_DEADLINE).await?;
     let still_held = harness.timer_evidence(&record_id).await?;
     if still_held != armed {
         return Err(format!(
@@ -2364,12 +2319,12 @@ async fn predicate_release(harness: &mut NativeTimerHarness) -> Result<(), Strin
         .map_err(|_| "predicate release patch did not finish".to_owned())?
         .map_err(|error| format!("predicate release task failed: {error}"))??;
     let observers = harness
-        .wait_before_claim_observed(armed.occurrence_id, Duration::from_secs(10))
+        .wait_before_claim_observed(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     report_contention(armed.occurrence_id, &observers);
     harness.release_before_claim_barriers()?;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(8))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     if completed.occurrence_id != armed.occurrence_id
         || completed.state != "completed"
@@ -2415,6 +2370,7 @@ async fn reviewed_successor_releases_cached_predicate(
         ));
     }
 
+    let activation_started = std::time::Instant::now();
     let activation = harness.activate_reviewed_predicate_successor().await?;
     if activation.predecessor_package_digest == activation.successor_package_digest
         || activation.predecessor_activation_id == activation.successor_activation_id
@@ -2423,13 +2379,7 @@ async fn reviewed_successor_releases_cached_predicate(
             "reviewed successor did not change both governed identities: {activation:?}"
         ));
     }
-    let predecessor_process = harness
-        .wait_replica_unready(0, Duration::from_secs(5))
-        .await?;
-    harness.expect_non_info_code_range(0, "record_timer.worker.iteration_failed", 0, 6)?;
-    harness.expect_non_info_code_range(0, "hook.claim.identity_refused", 0, 6)?;
-    harness.expect_non_info_code_range(0, "hook.worker.iteration_failed", 0, 6)?;
-    harness.expect_non_info_code_range(0, "review.worker.iteration_failed", 0, 2)?;
+    let predecessor_process = harness.wait_replica_unready(0, EVENT_DEADLINE).await?;
     let after_apply = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &after_apply, "governed successor apply")?;
     if after_apply.state != "pending"
@@ -2443,13 +2393,14 @@ async fn reviewed_successor_releases_cached_predicate(
     }
 
     harness.crash_all_replicas()?;
+    harness.expect_fenced_worker_warnings(0, 0, activation_started)?;
     harness.start_replicas(1).await?;
     let refreshed = wait_for_successor_refresh(
         harness,
         &record_id,
         armed.occurrence_id,
         &activation.successor_activation_id,
-        Duration::from_secs(10),
+        EVENT_DEADLINE,
     )
     .await?;
     if refreshed.revision != armed.revision
@@ -2466,7 +2417,7 @@ async fn reviewed_successor_releases_cached_predicate(
     }
 
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(25))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     if completed.executed_attempt_count != 1
@@ -2495,7 +2446,7 @@ async fn reviewed_successor_releases_cached_predicate(
     harness.crash_all_replicas()?;
     harness.start_replicas(1).await?;
     harness
-        .wait_for_timer_worker_first_success(&[2], Duration::from_secs(5))
+        .wait_for_timer_worker_first_success(&[2], EVENT_DEADLINE)
         .await?;
     assert_settled(harness, &record_id, &completed).await?;
     println!(
@@ -2563,7 +2514,7 @@ async fn timer_first_lifecycle(
     let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, _) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let writer_replica = if owner == 0 { 1 } else { 0 };
     let writer_client = harness.client(writer_replica)?;
@@ -2605,7 +2556,7 @@ async fn timer_first_lifecycle(
         }
     };
     harness
-        .wait_for_replica_database_lock_wait(writer_replica, Duration::from_secs(5))
+        .wait_for_replica_database_lock_wait(writer_replica, EVENT_DEADLINE)
         .await?;
     let staged = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &staged, "timer-first lifecycle staged transaction")?;
@@ -2616,7 +2567,7 @@ async fn timer_first_lifecycle(
         .map_err(|_| format!("timer-first {mutation:?} did not finish after release"))?
         .map_err(|error| format!("timer-first {mutation:?} task failed: {error}"))??;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(5))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     let final_client = harness.client(writer_replica)?;
@@ -2666,7 +2617,7 @@ async fn timer_first_race(harness: &mut NativeTimerHarness) -> Result<(), String
     let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, _) = harness
-        .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let writer_replica = if owner == 0 { 1 } else { 0 };
     let writer_client = harness.client(writer_replica)?;
@@ -2682,7 +2633,7 @@ async fn timer_first_race(harness: &mut NativeTimerHarness) -> Result<(), String
         .await
     });
     harness
-        .wait_for_replica_database_lock_wait(writer_replica, Duration::from_secs(5))
+        .wait_for_replica_database_lock_wait(writer_replica, EVENT_DEADLINE)
         .await?;
     let staged = harness.timer_evidence(&record_id).await?;
     assert_business_unchanged(&armed, &staged, "timer-first staged transaction")?;
@@ -2693,7 +2644,7 @@ async fn timer_first_race(harness: &mut NativeTimerHarness) -> Result<(), String
         .map_err(|_| "timer-first stale writer did not finish after release".to_owned())?
         .map_err(|error| format!("timer-first stale writer task failed: {error}"))??;
     let completed = harness
-        .wait_for_completion(&record_id, Duration::from_secs(5))
+        .wait_for_completion(&record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&armed, &completed, due_at)?;
     let final_client = harness.client(writer_replica)?;
@@ -2740,14 +2691,14 @@ async fn batch_writer_first(harness: &mut NativeTimerHarness) -> Result<(), Stri
     });
 
     let writer_process = harness
-        .wait_for_mutation_checkpoint(0, "batch", Duration::from_secs(5))
+        .wait_for_mutation_checkpoint(0, "batch", EVENT_DEADLINE)
         .await?;
     let occurrence_ids = armed
         .iter()
         .map(|(_, evidence)| evidence.occurrence_id)
         .collect::<BTreeSet<_>>();
     let observers = harness
-        .wait_before_claim_observed_any(&occurrence_ids, Duration::from_secs(12))
+        .wait_before_claim_observed_any(&occurrence_ids, EVENT_DEADLINE)
         .await?;
     report_bulk_contention("batch-writer-first", &observers);
     release_claim_barriers_and_require_progress(harness).await?;
@@ -2788,7 +2739,7 @@ async fn batch_timer_first(harness: &mut NativeTimerHarness) -> Result<(), Strin
     let future_record_id = future.value.data.record_id.clone();
     let future_armed = harness.timer_evidence(&future_record_id).await?;
     let (owner, owner_process) = harness
-        .wait_for_one_checkpoint(due_armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(due_armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let writer_replica = (owner + 1) % 3;
     let writer_client = harness.checkpoint_race_client(writer_replica)?;
@@ -2808,7 +2759,7 @@ async fn batch_timer_first(harness: &mut NativeTimerHarness) -> Result<(), Strin
         .await
     });
     let blocking = harness
-        .wait_for_replica_blocked_by(writer_replica, owner, Duration::from_secs(5))
+        .wait_for_replica_blocked_by(writer_replica, owner, EVENT_DEADLINE)
         .await?;
     assert_business_unchanged(
         &due_armed,
@@ -2826,7 +2777,7 @@ async fn batch_timer_first(harness: &mut NativeTimerHarness) -> Result<(), Strin
         .map_err(|_| "timer-first Batch did not finish after release".to_owned())?
         .map_err(|error| format!("timer-first Batch task failed: {error}"))??;
     let completed = harness
-        .wait_for_completion(&due_record_id, Duration::from_secs(5))
+        .wait_for_completion(&due_record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&due_armed, &completed, due_at)?;
     assert_unaffected_bulk_member(
@@ -2875,7 +2826,7 @@ async fn ingestion_writer_first(harness: &mut NativeTimerHarness) -> Result<(), 
         checkpoint = harness.wait_for_mutation_checkpoint(
             0,
             "ingestion",
-            Duration::from_secs(5),
+            EVENT_DEADLINE,
         ) => checkpoint?,
         completed = &mut writer => {
             completed
@@ -2889,7 +2840,7 @@ async fn ingestion_writer_first(harness: &mut NativeTimerHarness) -> Result<(), 
         .map(|(_, evidence)| evidence.occurrence_id)
         .collect::<BTreeSet<_>>();
     let observers = harness
-        .wait_before_claim_observed_any(&occurrence_ids, Duration::from_secs(12))
+        .wait_before_claim_observed_any(&occurrence_ids, EVENT_DEADLINE)
         .await?;
     report_bulk_contention("ingestion-writer-first", &observers);
     release_claim_barriers_and_require_progress(harness).await?;
@@ -2967,7 +2918,7 @@ async fn ingestion_timer_first(harness: &mut NativeTimerHarness) -> Result<(), S
     let future_record_id = future.value.data.record_id.clone();
     let future_armed = harness.timer_evidence(&future_record_id).await?;
     let (owner, owner_process) = harness
-        .wait_for_one_checkpoint(due_armed.occurrence_id, Duration::from_secs(10))
+        .wait_for_one_checkpoint(due_armed.occurrence_id, EVENT_DEADLINE)
         .await?;
     let writer_replica = (owner + 1) % 3;
     let writer_client = harness.checkpoint_race_client(writer_replica)?;
@@ -2988,7 +2939,7 @@ async fn ingestion_timer_first(harness: &mut NativeTimerHarness) -> Result<(), S
         NativeTimerHarness::submit_ingestion_expect_precondition_failure(writer_client, patch).await
     });
     let blocking = harness
-        .wait_for_replica_blocked_by(writer_replica, owner, Duration::from_secs(5))
+        .wait_for_replica_blocked_by(writer_replica, owner, EVENT_DEADLINE)
         .await?;
     assert_business_unchanged(
         &due_armed,
@@ -3008,7 +2959,7 @@ async fn ingestion_timer_first(harness: &mut NativeTimerHarness) -> Result<(), S
         .map_err(|_| "timer-first ingestion did not finish after release".to_owned())?
         .map_err(|error| format!("timer-first ingestion task failed: {error}"))??;
     let completed = harness
-        .wait_for_completion(&due_record_id, Duration::from_secs(5))
+        .wait_for_completion(&due_record_id, EVENT_DEADLINE)
         .await?;
     assert_one_completion(&due_armed, &completed, due_at)?;
     assert_unaffected_bulk_member(
@@ -3142,11 +3093,11 @@ async fn release_claim_barriers_and_require_progress(
     harness: &NativeTimerHarness,
 ) -> Result<(), String> {
     let held_ages = harness
-        .wait_for_timer_worker_age_at_least(Duration::from_millis(750), Duration::from_secs(5))
+        .wait_for_timer_worker_age_at_least(Duration::from_millis(750), EVENT_DEADLINE)
         .await?;
     harness.release_before_claim_barriers()?;
     harness
-        .wait_for_timer_worker_progress_reset(&held_ages, Duration::from_secs(5))
+        .wait_for_timer_worker_progress_reset(&held_ages, EVENT_DEADLINE)
         .await
 }
 

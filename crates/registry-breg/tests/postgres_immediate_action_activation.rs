@@ -1081,7 +1081,7 @@ async fn apply_package(
         ActivationDeployment::new(ENVIRONMENT, INSTANCE_ID, DATABASE_ID),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test apply timeouts are bounded"),
         database.activation_audit(),
     ))

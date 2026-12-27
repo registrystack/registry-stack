@@ -7,8 +7,7 @@
 mod postgres_harness;
 
 use std::collections::BTreeSet;
-use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, CompileProfile};
@@ -18,6 +17,7 @@ use registry_breg::mutation::{
     MutationError,
 };
 use registry_breg::postgres::install_compiled_schema;
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::{json, Map, Value};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
@@ -513,23 +513,19 @@ async fn allocator_database_failures_log_a_value_free_sqlstate() {
         .expect("runtime pool builds");
 
     let entity = registry().entities()["entry"].clone();
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(logs.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
     let mut client = pool.get_for_test().await.expect("runtime connection");
     let transaction = client.transaction().await.expect("transaction");
     let mut fields = create_fields("scope-canary");
     assert_eq!(
         reserve_generated_identifiers_for_test(&transaction, &entity, &mut fields)
-            .with_subscriber(subscriber)
+            .with_subscriber(logs.subscriber())
             .await,
         Err(MutationError::Unavailable)
     );
     transaction.rollback().await.expect("failure rolls back");
 
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let output = logs.text();
     assert!(output.contains("SQLSTATE 42501"), "{output}");
     for canary in ["scope-canary", "P-0001"] {
         assert!(
@@ -539,24 +535,6 @@ async fn allocator_database_failures_log_a_value_free_sqlstate() {
     }
 
     database.cleanup().await;
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 fn quote_identifier(value: &str) -> String {

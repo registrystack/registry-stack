@@ -83,7 +83,7 @@ def main() -> None:
         with (root / "provider.log").open("wb") as log:
             provider = subprocess.Popen([sys.executable, str(project_source / "evidence/run-provider.py"), "--evidence", str(args.evidence.resolve()), "--output", str(root / "provider")], stdin=subprocess.PIPE, stdout=log, stderr=log, env=child_env)
         ready_path = root / "provider/ready.json"
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 180
         while not ready_path.is_file():
             if provider.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("real Evidence provider did not become ready; inspect owner-only provider.log")

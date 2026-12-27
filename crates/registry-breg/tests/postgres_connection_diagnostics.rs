@@ -2,7 +2,7 @@
 
 #![cfg(feature = "postgres-test")]
 
-use std::{env, net::TcpListener, str::FromStr as _, time::Duration};
+use std::{env, str::FromStr as _, time::Duration};
 
 use registry_breg::postgres::{ConnectionConfig, DatabaseConnectionCause, PoolBounds, RuntimePool};
 use tokio_postgres::{Config, NoTls};
@@ -59,13 +59,8 @@ async fn startup_classifies_a_missing_database() {
 
 #[tokio::test]
 async fn startup_classifies_an_unreachable_listener() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral listener binds");
-    let port = listener
-        .local_addr()
-        .expect("listener has an address")
-        .port();
-    drop(listener);
-
+    let refusing = registry_platform_testing::RefusingPort::new();
+    let port = refusing.port();
     let config = Config::from_str(&format!(
         "postgresql://diagnostic-canary-user:diagnostic-canary-password@127.0.0.1:{port}/diagnostic-database"
     ))
@@ -123,10 +118,18 @@ async fn startup_classifies_server_capacity_without_disclosing_connection_values
         .await
         .expect("held connection task joins")
         .expect("held connection closes cleanly");
-    let recovered = pool
-        .get_for_test()
-        .await
-        .expect("freeing the role's connection restores pool acquisition");
+    // The server ends the closed session on its own time, and until it has,
+    // the role's one connection still counts as taken.
+    let recovered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match pool.get_for_test().await {
+                Ok(recovered) => break recovered,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .expect("freeing the role's connection restores pool acquisition");
     drop(recovered);
     admin
         .batch_execute(&format!("DROP ROLE {role}"))

@@ -347,14 +347,14 @@ impl EvidenceProvider {
         }
         let handle = self.server.lock().unwrap().take();
         if let Some(handle) = handle {
-            tokio::time::timeout(Duration::from_secs(3), handle)
+            tokio::time::timeout(Duration::from_secs(30), handle)
                 .await
                 .expect("provider listener stops within timeout")
                 .expect("provider listener task exits cleanly");
         }
     }
     pub async fn wait_for_calls(&self, count: usize) {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while self.calls() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

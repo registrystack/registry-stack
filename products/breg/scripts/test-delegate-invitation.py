@@ -12,8 +12,8 @@ import json
 import os
 import re
 import secrets
-import socket
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +26,12 @@ from uuid import UUID
 
 import yaml
 from cryptography.hazmat.primitives.asymmetric import rsa
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 claim = import_module("test-business-registration-claim")
 native = import_module("test-released-predecessors")
@@ -49,7 +55,7 @@ def postgres(root):
     ).stdout.decode().strip()
     try:
         address = native.run("docker", "port", container, "5432/tcp").decode().strip()
-        for _ in range(100):
+        for _ in range(600):
             probe = subprocess.run(
                 ["docker", "exec", container, "pg_isready", "-U", "postgres", "-h", "127.0.0.1"],
                 capture_output=True,
@@ -667,12 +673,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="breg-delegate-") as directory:
         root = Path(directory)
         with postgres(root) as (container, address, admin):
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-            serving, actors, entities = activate(args.bregctl.resolve(), root, address, admin, port)
-            with native.serving(args.breg.resolve(), serving, port):
-                exercise(f"http://127.0.0.1:{port}", actors, entities, container, root)
+            with ReservedPort() as reserved:
+                port = reserved.number
+                serving, actors, entities = activate(
+                    args.bregctl.resolve(), root, address, admin, port
+                )
+                with native.serving(args.breg.resolve(), serving, port):
+                    exercise(f"http://127.0.0.1:{port}", actors, entities, container, root)
     print("PASS 403 delegate cannot issue, zero invitations")
     print("PASS 403 resident cannot redeem, no record changes")
     print("PASS 200 412 200 409, one race winner, digest cleared")

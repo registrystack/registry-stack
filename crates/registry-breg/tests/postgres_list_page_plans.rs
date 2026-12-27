@@ -376,9 +376,9 @@ async fn pool_recycle_rejects_connection_with_mismatched_current_user() {
         fixture.database.runtime_raw_config(),
         PoolBounds::new(
             1,
-            Duration::from_secs(2),
-            Duration::from_secs(2),
-            Duration::from_secs(2),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
         )
         .expect("1-conn bounds"),
     )
@@ -548,7 +548,7 @@ impl Fixture {
             ActivationDeployment::new("local", INSTANCE, DATABASE),
             ApplyPrecondition::InitialActivation,
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
                 .expect("test timeouts are bounded"),
             database.activation_audit(),
         ))
@@ -1084,7 +1084,8 @@ async fn seed_assets(
         .batch_execute(&format!(
             "SET registry.active_package_revision = '{revision}';
              INSERT INTO registry_data.\"{table}\" (record_id, \"{kind}\", \"{code}\", \"{status}\", \"{priority}\")
-             SELECT gen_random_uuid(),
+             SELECT overlay(overlay(md5('asset-' || n) placing '4' from 13)
+                            placing '8' from 17)::uuid,
                     'kind-' || (n % 3),
                     'code-' || lpad((n / 6)::text, 8, '0'),
                     'status-' || ((n / 3) % 3),
@@ -1117,7 +1118,8 @@ async fn seed_sites(
         .batch_execute(&format!(
             "SET registry.active_package_revision = '{revision}';
              INSERT INTO registry_data.\"{table}\" (record_id, \"{region}\", \"{code}\", \"{label}\")
-             SELECT gen_random_uuid(),
+             SELECT overlay(overlay(md5('site-' || n) placing '4' from 13)
+                            placing '8' from 17)::uuid,
                     'region-' || lpad((n % {REGIONS})::text, 3, '0'),
                     'site-' || lpad(n::text, 6, '0'),
                     'label-' || n

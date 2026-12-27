@@ -477,7 +477,7 @@ async fn hold_snapshot(
 /// Waits until the concurrent build on `table` waits for older snapshots, and
 /// returns the building backend.
 async fn wait_for_waiting_build(client: &tokio_postgres::Client, table: &str) -> i32 {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(row) = client
                 .query_opt(
@@ -806,7 +806,7 @@ async fn cancelled_concurrent_index_build_leaves_invalid_and_recovers_on_next_ap
 
     // Wait until pg_stat_progress_create_index shows the concurrent build waiting.
     let (inspector, inspector_task) = database.connect_admin().await;
-    let build_pid = tokio::time::timeout(Duration::from_secs(10), async {
+    let build_pid = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(row) = inspector
                 .query_opt(
@@ -1467,7 +1467,7 @@ async fn concurrent_reads_and_writes_proceed_during_index_build() {
 
     // Wait for concurrent index build to start waiting (before exclusive activation lock).
     let (observer, observer_task) = database.connect_admin().await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(row) = observer
                 .query_opt(
@@ -2331,7 +2331,7 @@ async fn unique_index_left_by_a_cancelled_build_is_named_until_it_is_dropped() {
     );
     let cancel = async {
         // The last wait of the build, when PostgreSQL enforces the index.
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let cancelled = database
                     .admin

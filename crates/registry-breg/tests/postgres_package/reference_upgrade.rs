@@ -1111,7 +1111,7 @@ async fn apply_reviewed_package(
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
     let (_backup_root, binding_file) = destructive_backup_binding(current);
     let evidence = [DestructiveBackupEvidence::new(binding_path, &binding_file)];
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
         .expect("reviewed apply timeouts are bounded");
     database.provision_policy_roles(package.registry()).await;
     apply_verified_package(

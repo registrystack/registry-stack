@@ -103,7 +103,8 @@ impl ClientFixture {
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
         let mutation_storage = storage.clone();
-        Self::start_with_services(registry, claims, 8, storage, move |mutations| {
+        let database = TestDatabase::create(8).await;
+        Self::start_with_services(registry, claims, database, storage, move |mutations| {
             configure(mutations.with_attachment_storage(mutation_storage))
         })
         .await
@@ -117,10 +118,22 @@ impl ClientFixture {
         pool_size: usize,
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
+        let database = TestDatabase::create(pool_size).await;
+        Self::start_on_database(registry, claims, database, configure).await
+    }
+
+    /// The same services over a new, empty `database`.
+    #[allow(dead_code)] // Only the pool exhaustion tests bring their own.
+    pub async fn start_on_database(
+        registry: registry_breg::CompiledRegistry,
+        claims: VerifiedRequestClaims,
+        database: TestDatabase,
+        configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+    ) -> Self {
         Self::start_with_services(
             registry,
             claims,
-            pool_size,
+            database,
             registry_breg::attachment_storage::AttachmentStorage::Database,
             configure,
         )
@@ -168,7 +181,7 @@ impl ClientFixture {
     async fn start_with_services(
         registry: registry_breg::CompiledRegistry,
         claims: VerifiedRequestClaims,
-        pool_size: usize,
+        database: TestDatabase,
         read_storage: registry_breg::attachment_storage::AttachmentStorage,
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
@@ -176,7 +189,6 @@ impl ClientFixture {
             !registry.ddl().requires_postgis,
             "spatial SDK tests use SpatialHarness"
         );
-        let database = TestDatabase::create(pool_size).await;
         if registry.ddl().requires_btree_gist {
             database
                 .admin

@@ -1285,7 +1285,7 @@ impl PostgresRecordMutationService {
                 return Err(MutationError::Unavailable);
             }
         }
-        match tokio::time::timeout_at(
+        let write = tokio::time::timeout_at(
             deadline,
             Box::pin(self.coordinator.execute_proposal(
                 guard.client(),
@@ -1297,9 +1297,10 @@ impl PostgresRecordMutationService {
                 checked_task_authority.as_ref(),
                 deadline,
             )),
-        )
-        .await
-        {
+        );
+        #[cfg(feature = "postgres-test")]
+        let write = self.or_write_expiry_for_test(write);
+        match write.await {
             Ok(result) => {
                 guard.disarm();
                 result
@@ -1308,6 +1309,25 @@ impl PostgresRecordMutationService {
                 guard.cancel_and_discard().await;
                 Err(MutationError::Unavailable)
             }
+        }
+    }
+
+    /// The bounded write, which also runs out of time when the test says so.
+    /// Both ways drop the unfinished write.
+    #[cfg(feature = "postgres-test")]
+    async fn or_write_expiry_for_test<T>(
+        &self,
+        write: tokio::time::Timeout<T>,
+    ) -> Result<T::Output, ()>
+    where
+        T: std::future::Future,
+    {
+        let Some(expiry) = &self.proposal_write_expiry_for_test else {
+            return write.await.map_err(|_| ());
+        };
+        tokio::select! {
+            result = write => result.map_err(|_| ()),
+            () = expiry.notified() => Err(()),
         }
     }
 

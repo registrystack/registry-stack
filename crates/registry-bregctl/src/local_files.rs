@@ -41,7 +41,10 @@ fn check_links(metadata: &fs::Metadata, directory: bool, links: RangeInclusive<u
 }
 
 pub(super) fn read(path: &Path, maximum: u64) -> Result<Vec<u8>> {
-    check(path, false)?;
+    // Another writer's atomic replace can also land while this looks the path
+    // up, and the file it found then has no link left.
+    let metadata = fs::symlink_metadata(path).context("local state path is missing")?;
+    check_links(&metadata, false, 0..=1)?;
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
@@ -105,9 +108,24 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A held lifecycle lock.
+///
+/// Closing the file is not enough to release it: a child process that this
+/// process is starting holds a copy of every open descriptor until it runs its
+/// own program, and the lock stays held as long as any copy is open. An
+/// explicit unlock releases it for every copy.
 pub(super) struct Lock {
-    _file: File,
+    file: File,
 }
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // The close that follows releases the lock when this process holds the
+        // only copy, so a failure here has nothing left to report.
+        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 pub(super) fn lock(path: &Path) -> Result<Lock> {
     if !path.exists() {
         match create(path, b"") {
@@ -124,5 +142,25 @@ pub(super) fn lock(path: &Path) -> Result<Lock> {
         .open(path)?;
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
         .context("another local lifecycle operation or supervisor is active")?;
-    Ok(Lock { _file: file })
+    Ok(Lock { file })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_starting_child_still_holds_a_copy() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .expect("owner-only directory");
+        let path = directory.path().join("lifecycle.lock");
+        let held = lock(&path).expect("the first lock");
+        // A child that is between fork and exec holds the same open file.
+        let copy = held.file.try_clone().expect("a copy of the descriptor");
+        assert!(lock(&path).is_err(), "a held lock refuses a second holder");
+        drop(held);
+        lock(&path).expect("the released lock can be taken again");
+        drop(copy);
+    }
 }

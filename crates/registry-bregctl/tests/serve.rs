@@ -3,20 +3,40 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+/// Write an executable that this test process never holds open for writing.
+///
+/// A child that another test thread is starting briefly holds a copy of every
+/// descriptor this process has open, and the system refuses to run a file
+/// while anyone holds it open for writing. A separate process writes the file
+/// and has gone before anything runs it.
+fn write_executable(path: &Path, body: &str) {
+    use std::io::Write as _;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the executable writer starts");
+    writer
+        .stdin
+        .take()
+        .expect("the writer has standard input")
+        .write_all(body.as_bytes())
+        .expect("the executable body is written");
+    assert!(writer.wait().expect("the writer ends").success());
+}
+
 fn runtime(path: &Path, name: &str, exit: u8) -> PathBuf {
     let binary = path.join(name);
-    fs::write(
+    write_executable(
         &binary,
-        format!(
+        &format!(
             "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'runtime-stdout\\n'\nprintf 'runtime-stderr\\n' >&2\nprintf '%s\\n' \"$$\" \"$@\" > \"$RUNTIME_CAPTURE\"\nexit {exit}\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     binary
 }
 
