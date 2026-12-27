@@ -462,3 +462,121 @@ fn an_unreadable_baseline_preserves_the_proposal_findings_and_never_approves_it(
     assert_eq!(report["projectStatus"], "valid");
     assert!(report.get("review").is_none());
 }
+
+#[path = "../../registry-flow-core/tests/support/trial_project.rs"]
+mod trial_project;
+
+#[test]
+fn discovery_stops_at_the_trial_limit_before_packaging_the_unchanged_sources() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let files = trial_project::wide_last();
+    for (name, data) in &files {
+        let file = root.join("supply").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, data).unwrap();
+    }
+    let before = report(root, &["check", "supply"], 0);
+    let at = ["inspect", "supply", "--at", "supply", "batch"];
+    let result = report(root, &at, 0);
+    assert_eq!(result["authoring"]["trials"]["supply"], 16_384);
+    let point = &result["authoring"]["at"];
+    assert_eq!(point["complete"], false);
+    assert!(point["blocker"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(result["digest"], before["digest"]);
+    let text = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .env_clear()
+        .env("HOME", root)
+        .current_dir(root)
+        .args(at)
+        .output()
+        .unwrap();
+    assert!(text.status.success() && text.stderr.is_empty());
+    assert!(String::from_utf8(text.stdout)
+        .unwrap()
+        .to_lowercase()
+        .contains("incomplete"));
+    let packaged = report(root, &["build", "supply", "--output", "bundle"], 0);
+    assert!(packaged["digest"].is_string());
+    assert_eq!(packaged["digest"], before["digest"]);
+    for (name, data) in files {
+        assert_eq!(fs::read(root.join("supply").join(name)).unwrap(), data);
+    }
+}
+
+#[test]
+fn competing_read_repairs_keep_consumer_location_and_the_complete_revision_group() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    report(root, &["init", "desk", "--template", "permit"], 0);
+    // Keep this a static check. The original cases describe just one read.
+    fs::rename(root.join("desk/examples"), root.join("original_examples")).unwrap();
+    let file = root.join("desk/processes/issue.bpmn");
+    let source = fs::read_to_string(&file).unwrap();
+    let clone = source
+        [source.find("<serviceTask ").unwrap()..source.find("<businessRuleTask").unwrap()]
+        .replace("id=\"read\"", "id=\"other\"")
+        .replace("id=\"submitted\"", "id=\"again\" default=\"no_other\"");
+    let checked=source.replacen("<businessRuleTask",&format!("{clone}<businessRuleTask"),1)
+        .replace("sourceRef=\"submitted\" targetRef=\"fee\"","sourceRef=\"submitted\" targetRef=\"other\"")
+        .replace("</process>",r#"<endEvent id="changed_again"/>
+    <sequenceFlow id="check_other" sourceRef="other" targetRef="again"/>
+    <sequenceFlow id="no_other" sourceRef="again" targetRef="changed_again"/>
+    <sequenceFlow id="current_again" sourceRef="again" targetRef="fee">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">other.status = "current"</conditionExpression>
+    </sequenceFlow>
+  </process>"#);
+    fs::write(&file, &checked).unwrap();
+    let baseline = report(root, &["check", "desk"], 0);
+    for (name, field) in [
+        ("subject", "application"),
+        ("venue", "venue"),
+        ("day", "day"),
+    ] {
+        let mixed = checked.replacen(
+            &format!("from=\"read.{field}\""),
+            &format!("from=\"other.{field}\""),
+            1,
+        );
+        fs::write(&file, &mixed).unwrap();
+        let bad = report(root, &["check", "desk"], 1);
+        let primary = &bad["diagnostics"][0];
+        assert_eq!(primary["path"], format!("/review/{name}"));
+        assert_eq!(primary["code"], "flow.mapping.origin");
+        let line = primary["source"]["line"].as_u64().unwrap() as usize;
+        assert!(mixed
+            .lines()
+            .nth(line - 1)
+            .unwrap()
+            .contains(&format!("name=\"{name}\"")));
+        for input in ["subject", "venue", "day"] {
+            let item = bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["mapping"]["input"] == input)
+                .unwrap();
+            assert_eq!(item["mapping"]["expected"]["origin"]["group"], "revision");
+            assert_eq!(item["mapping"]["complete"], false);
+            assert!(!item["mapping"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("<flow:input"));
+        }
+        let text = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .env_clear()
+            .env("HOME", root)
+            .current_dir(root)
+            .args(["check", "desk"])
+            .output()
+            .unwrap();
+        let why = String::from_utf8(text.stderr).unwrap();
+        assert!(why.contains("same source and version") && why.contains("No single edit"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), mixed);
+    }
+    fs::write(file, checked).unwrap();
+    assert_eq!(
+        report(root, &["check", "desk"], 0)["digest"],
+        baseline["digest"]
+    );
+}
