@@ -114,3 +114,31 @@ fn inquiry_uses_edge_scope_without_affecting_the_package() {
     report(root, &["inspect", "draft", "--at", "permit_issue"], 2);
     report(root, &["review", "draft", "--against", "absent"], 3);
 }
+
+#[test]
+fn text_inspect_explains_the_selected_scope_and_the_owner_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    report(root, &["init", "desk", "--template", "permit"], 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .env_clear()
+        .env("HOME", root)
+        .current_dir(root)
+        .args(["inspect", "desk", "--at", "permit_issue", "issue"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for detail in [
+        "Current approval ← review.receipt",
+        "Eligible for approval · review.receipt",
+        "Unavailable here · review.publicReason · only when rejected",
+        "permits-office · street-event",
+        "Recovery by lookup · up to 1 attempt",
+        "maximum 2000 characters",
+        "flow inspect . --at permit_issue issue --scaffold register.action",
+    ] {
+        assert!(text.contains(detail), "missing {detail}");
+    }
+    assert!(output.stderr.is_empty());
+}
