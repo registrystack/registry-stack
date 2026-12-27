@@ -156,3 +156,136 @@ async fn independent_pending_and_frozen_proofs() {
     }
     assert_eq!(reasons, [None, None]);
 }
+
+fn waiting_plan() -> InstalledPlan {
+    let source = registry_flow_core::load("../../products/flow/examples/waiting-room").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("package");
+    let digest = source.build(&package).unwrap();
+    let deployment = Deployment {
+        institution: "test".into(),
+        policy_revision: "test-auth".into(),
+        roles: serde_json::from_value(json!({"intake":{"actorKind":"service",
+            "accessProfiles":{"flow":["intake"]}}}))
+        .unwrap(),
+        providers: source
+            .plan
+            .contracts
+            .iter()
+            .map(|(key, c)| {
+                (
+                    c.provider.clone(),
+                    source.plan.provider_digests[key].clone(),
+                )
+            })
+            .collect(),
+        bindings: BTreeMap::new(),
+        event_sources: BTreeMap::new(),
+    };
+    InstalledPlan::verify(&package, &digest, deployment).unwrap()
+}
+
+#[tokio::test]
+async fn waiting_child_is_private_and_due_time_survives_redelivery() {
+    let url = std::env::var("FLOW_TEST_DATABASE_URL").unwrap();
+    let db = Database::local(&url).await.unwrap().with_retention(
+        serde_json::from_value(json!({
+            "payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400
+        }))
+        .unwrap(),
+    );
+    db.migrate_with(&[]).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = AuditWriter::open(
+        AuditDestination::File(FileDestination::new(&dir.path().join("audit.jsonl")).unwrap()),
+        Posture::Development,
+    )
+    .await
+    .unwrap();
+    let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
+        .unwrap()
+        .key_hasher();
+    let plan = Arc::new(waiting_plan());
+    let package = plan.package();
+    db.activate(
+        package,
+        &package.binding_revision().unwrap(),
+        "fixture",
+        None,
+        "operator",
+    )
+    .await
+    .unwrap();
+    let flow = Flow::open(
+        db.clone(),
+        "fixture",
+        plan,
+        vec![],
+        Arc::new(Standalone),
+        journal,
+        keys,
+    )
+    .await
+    .unwrap();
+    let caller = Principal {
+        subject: "synthetic-clerk".into(),
+        role: "intake".into(),
+        permissions: vec![Permission::Start, Permission::ReadOwn],
+    };
+    let input = json!({"finding":"clear"});
+    assert!(matches!(
+        flow.admit(&caller, "classify", "child", input.clone(), None)
+            .await,
+        Err(Error::Denied)
+    ));
+    let run = flow
+        .admit(&caller, "accept", "root", input, None)
+        .await
+        .unwrap()
+        .run;
+    let ticket = |invocation| Ticket {
+        run,
+        generation: 1,
+        invocation,
+    };
+    let wait = flow.tick(ticket(1), false, 5000).await.unwrap();
+    assert!(matches!(wait, Turn::Wait(1_209_590_000..=1_209_600_000)));
+    assert_eq!(
+        json!(flow.tick(ticket(1), false, 5000).await.unwrap()),
+        json!(wait)
+    );
+    let client = db.protected_session().await.unwrap();
+    let query="SELECT state, (SELECT count(*) FROM flow_effects WHERE run_id=$1) FROM flow_execution WHERE run_id=$1";
+    let first = client.query_one(query, &[&run]).await.unwrap();
+    assert_eq!(first.get::<_, i64>(1), 0);
+    let load = |r: &tokio_postgres::Row| r.get::<_, Value>(0);
+    assert_eq!(load(&first)["completed"].as_object().unwrap().len(), 6);
+    assert!(matches!(
+        flow.tick(ticket(2), false, 5000).await.unwrap(),
+        Turn::Wait(_)
+    ));
+    let second = client.query_one(query, &[&run]).await.unwrap();
+    assert_eq!(load(&first)["scopes"], load(&second)["scopes"]);
+    assert_eq!(load(&first)["completed"], load(&second)["completed"]);
+    client
+        .execute(
+            "UPDATE flow_runs SET stopping='cancel',revision=revision+1 WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        flow.tick(ticket(3), false, 5000).await.unwrap(),
+        Turn::Finalize
+    ));
+    assert!(matches!(
+        flow.tick(ticket(4), true, 5000).await.unwrap(),
+        Turn::Done(_)
+    ));
+    let state: String = client
+        .query_one("SELECT state FROM flow_runs WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "cancelled");
+}

@@ -24,6 +24,8 @@ mod native;
 mod occurrence;
 pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};
 mod package;
+mod requirements;
+pub use requirements::Requirements;
 mod review;
 #[cfg(feature = "schema")]
 pub mod schema;

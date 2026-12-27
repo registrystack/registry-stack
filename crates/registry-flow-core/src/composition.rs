@@ -165,6 +165,7 @@ impl ExampleV2 {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Composition {
+    pub requirements: Index<crate::Requirements>,
     pub interfaces: Index<Callable>,
     pub imports: Index<Import>,
     pub deadlines_days: Index<u32>,
@@ -443,7 +444,9 @@ impl Plan {
                 }
             }
             let bounds = self.bounds_for(&p).map_err(|d| d.at(&file))?;
+            let requirements = self.requirements_for(&p)?;
             let c = self.composition.as_mut().unwrap();
+            c.requirements.insert(key.clone(), requirements);
             c.bounds.insert(key.clone(), bounds);
             c.products.insert(key.clone(), products);
             c.returns.insert(key.clone(), outputs);
