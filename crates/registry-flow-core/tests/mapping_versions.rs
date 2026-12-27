@@ -282,3 +282,53 @@ fn the_decision_export_pins_the_owners_roles_without_accepting_author_assertions
     let bytes = serde_json::to_vec(&contract).unwrap();
     assert!(verify_provider(&bytes, "casework.licensing", &sha256_uri(&bytes)).is_err());
 }
+
+#[test]
+fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
+    use registry_flow_core::{load, load_sources};
+    let project = load(format!("{ROOT}/examples/renewal")).unwrap();
+    let mut files = project.sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let manifest = String::from_utf8(files["flow.yaml"].clone())
+        .unwrap()
+        .replace("v1alpha1", "v1alpha2")
+        .replace("capabilityVersion: 2\n", "");
+    files.insert("flow.yaml".into(), manifest.into_bytes());
+    for name in [CASEWORK, BREG] {
+        let mut provider: Value = serde_json::from_slice(&original(name)).unwrap();
+        provider
+            .as_object_mut()
+            .unwrap()
+            .remove("capabilityVersion");
+        provider["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+        if name == CASEWORK {
+            provider["operations"]["review"][0]["recovery"]["settlement"] = json!("by-key");
+            provider["operations"]["review"][0]["recovery"]["reconciliationIntervalSeconds"] =
+                json!(30);
+        } else {
+            provider["operations"]["action"][0]["recovery"]["settlement"] = json!("by-key");
+        }
+        files.insert(
+            format!("contracts/providers/{name}.licensing.json"),
+            serde_json::to_vec(&provider).unwrap(),
+        );
+    }
+    load_sources(files.clone()).expect("ordinary approval with an independent work id");
+    let mut report = explanation(CASEWORK);
+    report["reviewPolicies"][0]["answerRoles"] = json!({"file":{
+        "policy":{"id":"verify","version":"1","digest":sha256_uri(b"verify")},
+        "procedure":"check_file","step":"ask","cardinality":"one","outcomes":["clear"]}});
+    files.insert(
+        "contracts/providers/casework.licensing.json".into(),
+        compile(&upgraded(CASEWORK), &report).unwrap(),
+    );
+    let errors = load_sources(files)
+        .err()
+        .expect("grouped approvals must bind every private role");
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == "flow.decision.findings" && d.finding.message.contains("file")),
+        "{errors:?}"
+    );
+}
