@@ -649,52 +649,6 @@ pre,
   text-underline-offset: 3px;
 }
 
-.legend-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-block: 1px solid var(--registry-rule);
-}
-
-.legend-list li + li {
-  border-top: 1px solid var(--registry-rule);
-}
-
-.legend-list a {
-  display: grid;
-  grid-template-columns: 28px 190px minmax(0, 1fr);
-  gap: 12px 38px;
-  align-items: start;
-  padding: 12px 0;
-  color: var(--registry-body);
-  text-decoration: none !important;
-}
-
-.legend-index {
-  color: var(--registry-blue);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.legend-project {
-  display: grid;
-  gap: 2px;
-}
-
-.legend-project span {
-  color: var(--registry-ink);
-  font-weight: 600;
-}
-
-.legend-project code {
-  color: var(--registry-muted);
-  font-size: 11.5px;
-}
-
-.legend-description {
-  color: var(--registry-body);
-}
-
 .registry-table {
   display: block;
   inline-size: 100%;
@@ -875,14 +829,6 @@ mobile-starlight-toc summary {
     display: none;
   }
 
-  .legend-list a {
-    grid-template-columns: 28px minmax(0, 1fr);
-  }
-
-  .legend-description {
-    grid-column: 2;
-  }
-
   .registry-footer {
     display: grid;
   }
@@ -934,12 +880,10 @@ mobile-starlight-toc summary {
   height: auto;
 }
 
-/* ── Card layouts (StandardsTable, ContractsTable, OpenApiSourcesTable, ProjectMap) ── */
+/* ── Card layouts (StandardsTable, ContractsTable) ── */
 
 .standards-list,
 .contracts-list,
-.openapi-sources-list,
-.project-map,
 .home-landing {
   display: flex;
   flex-direction: column;
@@ -948,17 +892,15 @@ mobile-starlight-toc summary {
 
 .standards-card,
 .contracts-card,
-.openapi-source,
-.project-card,
 .home-card {
   border: 1px solid var(--registry-rule);
   padding: 20px 24px;
   width: 100%;
 }
 
-/* Homepage primary action: a single bordered "See it live" control (the
-   redoc-link device) with quiet secondary links alongside, set on the
-   standfirst, before the section index. No band, no fill, no hype. */
+/* Homepage primary action: a single bordered "See it live" control with
+   quiet secondary links alongside, set on the standfirst, before the section
+   index. No band, no fill, no hype. */
 .home-actions {
   display: flex;
   align-items: baseline;
@@ -1175,22 +1117,6 @@ a.inline-chip {
   margin: 0;
 }
 
-/* Redoc button link */
-
-.redoc-link {
-  display: inline-block;
-  padding: 4px 12px;
-  border: 1px solid var(--registry-blue);
-  color: var(--registry-blue) !important;
-  font-size: var(--sl-text-sm);
-  font-weight: 600;
-  text-decoration: none !important;
-}
-
-.redoc-link:hover {
-  background: var(--registry-active);
-}
-
 /* Starlight language tabs */
 
 starlight-tabs [role='tablist'] {
@@ -1212,45 +1138,6 @@ starlight-tabs [role='tab'][aria-selected='true'] {
 starlight-tabs [role='tab']:not([aria-selected='true']):hover {
   background: var(--registry-code-bg);
   color: var(--registry-ink);
-}
-
-/* ProjectMap: two-column owns / does-not-own grid */
-
-.project-ownership {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--registry-rule);
-  border-bottom: 1px solid var(--registry-rule);
-}
-
-.ownership-label {
-  margin: 0 0 8px;
-  color: var(--registry-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  line-height: 1.2;
-  text-transform: uppercase;
-}
-
-.ownership-col ul {
-  margin: 0;
-  padding-inline-start: 18px;
-  font-size: var(--sl-text-sm);
-  color: var(--registry-body);
-}
-
-.ownership-col li {
-  margin-block: 3px;
-}
-
-@media (max-width: 640px) {
-  .project-ownership {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ── Dark theme ──────────────────────────────────────────────────────────────
@@ -1300,8 +1187,8 @@ starlight-tabs [role='tab']:not([aria-selected='true']):hover {
    Pagination, review/edit meta, and the "Was this helpful?" feedback row that
    sit above the site-footer line. Themed entirely from the --registry-* tokens
    (and the squared-by-default global rule), so it tracks light and dark with no
-   per-theme values here. The feedback buttons mirror the .redoc-link / version
-   -switch control chrome: 1px bordered, transparent fill, hover fills with the
+   per-theme values here. The feedback buttons mirror the
+   version-switch control chrome: 1px bordered, transparent fill, hover fills with the
    active wash. */
 .registry-page-footer {
   margin-top: 48px;
