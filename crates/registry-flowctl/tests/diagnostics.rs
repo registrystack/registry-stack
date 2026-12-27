@@ -423,3 +423,22 @@ fn inspection_identifies_allowed_sources_and_shared_consumers() {
         "{out}"
     );
 }
+
+#[test]
+fn unavailable_declared_sources_are_distinct_from_malformed_files() {
+    for name in [
+        "contracts/providers/breg.events.json",
+        "processes/issue.bpmn",
+    ] {
+        let dir = starter("permit");
+        let file = dir.path().join("draft").join(name);
+        fs::remove_file(&file).unwrap();
+        let body = report(dir.path(), &["check", "draft"], 3);
+        assert_eq!(body["projectStatus"], "unknown");
+        assert_eq!(body["diagnostics"][0]["code"], "flow.io.read");
+        assert_eq!(body["diagnostics"][0]["file"], name);
+        fs::write(&file, b"{").unwrap();
+        let body = report(dir.path(), &["check", "draft"], 1);
+        assert_eq!(body["projectStatus"], "invalid");
+    }
+}
