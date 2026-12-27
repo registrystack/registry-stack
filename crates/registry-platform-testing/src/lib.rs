@@ -15,6 +15,9 @@ pub use diagnostic_capture::{
     CapturedDiagnosticLogs,
 };
 
+mod loopback;
+pub use loopback::{RefusingPort, ReservedPort};
+
 #[cfg(feature = "test-authorization-server")]
 mod authorization_server;
 

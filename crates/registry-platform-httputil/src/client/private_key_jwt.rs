@@ -1341,7 +1341,6 @@ fn assertion_refusal(error: ClientAssertionError) -> TokenError {
 #[cfg(test)]
 mod tests {
     use std::{
-        net::TcpListener,
         sync::{
             atomic::{AtomicI64, AtomicU64, Ordering},
             Arc,
@@ -2922,17 +2921,9 @@ mod tests {
     /// a caller can tell an unreachable server from a refusal.
     #[tokio::test]
     async fn a_token_endpoint_that_cannot_be_reached_reports_a_transport_failure() {
-        // The port is reserved and released, so the connection attempt is refused
-        // rather than answered.
-        let reservation =
-            TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port is available");
-        let port = reservation
-            .local_addr()
-            .expect("the reservation has an address")
-            .port();
-        drop(reservation);
+        let closed = registry_platform_testing::RefusingPort::new();
         let clock = Arc::new(TestClock::new(NOW));
-        let provider = provider(endpoint(&format!("http://127.0.0.1:{port}")), &clock);
+        let provider = provider(endpoint(&closed.origin()), &clock);
 
         let error = provider
             .bearer_token()

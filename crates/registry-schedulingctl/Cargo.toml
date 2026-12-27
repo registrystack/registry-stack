@@ -49,6 +49,7 @@ zeroize.workspace = true
 # holding both crates, and the runtime's own database suite would then be
 # compiled and run by shards that have no server to offer it.
 registry-platform-provision = { workspace = true, features = ["test-support"] }
+registry-platform-testing.workspace = true
 tokio-postgres.workspace = true
 
 [[test]]

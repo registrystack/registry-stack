@@ -50,7 +50,7 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
 tokio-postgres = { workspace = true, optional = true }
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true

@@ -56,6 +56,7 @@ zeroize.workspace = true
 [dev-dependencies]
 registry-breg.workspace = true
 registry-platform-provision = { workspace = true, features = ["test-support"] }
+registry-platform-testing.workspace = true
 tokio-postgres.workspace = true
 
 [[test]]

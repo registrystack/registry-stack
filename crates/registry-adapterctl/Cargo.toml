@@ -63,6 +63,7 @@ registry-platform-loopback.workspace = true
 jsonschema.workspace = true
 rcgen.workspace = true
 registry-platform-provision = { workspace = true, features = ["test-support"] }
+registry-platform-testing.workspace = true
 registry-record.workspace = true
 tempfile.workspace = true
 tokio-postgres.workspace = true

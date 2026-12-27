@@ -15,6 +15,9 @@ This crate is test-only. It fails to compile unless callers enable the
 - `MockHttpUpstream` (feature `mock-http-upstream`), a WireMock-backed upstream.
 - `CommitProxy`, a loopback PostgreSQL proxy that withholds a COMMIT reply
   while a test observes or changes the committed state, then drops the connection.
+- `ReservedPort`, a loopback port kept for a process the test starts, and
+  `RefusingPort`, a loopback port nothing answers on. Never bind port 0, read
+  the number and close the listener: another test can take the port first.
 - Ed25519 JWK fixtures for signing and verification tests.
 - `assert_json_absent_strings` for focused audit non-leak checks over JSON
   records.

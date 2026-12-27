@@ -1011,12 +1011,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_a_transport_failure() {
-        // A port that was bound a moment ago and is now closed.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-        let address = closed.local_addr().expect("the bound address");
-        drop(closed);
+        let closed = registry_platform_testing::RefusingPort::new();
         let config = ClientSecretConfig::new(
-            Url::parse(&format!("http://{address}/token")).unwrap(),
+            Url::parse(&format!("{}/token", closed.origin())).unwrap(),
             CLIENT_ID,
             secret(),
         )
