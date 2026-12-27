@@ -506,12 +506,45 @@ export interface ReviewContextContract { id: string; revision: ContentDigest; sc
 export type ReviewContextPolicy = { mode: 'submitted' } | { mode: 'current-source'; provider: string; contract: ReviewContextContract }
 export type ReviewContextCapability = 'human-display' | 'service-status' | 'task-grant-context' | 'routing-context'
 export interface ReviewContextProviderPolicy { id: string; capabilities: ReadonlyArray<ReviewContextCapability>; sourceNamespace: string; deploymentRef: string; serviceProfiles?: Partial<Record<ReviewContextCapability, string>> }
-export interface ReviewPolicy { id: string; label?: string; version: string; purpose: 'approval' | 'answer'; resubmission?: 'first-stage' | 'resume-at-returning-stage'; correctable?: ReadonlyArray<string>; context: ReviewContextPolicy; routing?: ReadonlyArray<RoutingRule>; stages: ReadonlyArray<ReviewStagePolicy>; clocks?: ReadonlyArray<string>; retention: ReviewRetentionPolicy; displaySchema: JsonValue; resultSchema?: JsonValue; outcomes?: ReadonlyArray<{ id: string; label: string; settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'; reasonRequired: boolean; publicReason: 'required' | 'optional' | 'none'; resultRequired?: boolean }> }
+export interface RequiredReviewAnswer {
+  version: string
+  digest: ContentDigest
+  outcome: string
+  expiresAfterSeconds: ReadonlyArray<SafeInteger>
+}
+export interface ReviewOutcomePolicy {
+  id: string
+  label: string
+  settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'
+  reasonRequired: boolean
+  publicReason: 'required' | 'optional' | 'none'
+  /** Unicode scalar values. The protocol byte limit also applies. */
+  maximumPublicReasonLength?: SafeInteger
+  resultRequired?: boolean
+}
+export interface ReviewPolicy {
+  id: string
+  label?: string
+  version: string
+  purpose: 'approval' | 'answer'
+  resubmission?: 'first-stage' | 'resume-at-returning-stage'
+  correctable?: ReadonlyArray<string>
+  requiredAnswers?: Readonly<Record<string, RequiredReviewAnswer>>
+  context: ReviewContextPolicy
+  routing?: ReadonlyArray<RoutingRule>
+  stages: ReadonlyArray<ReviewStagePolicy>
+  clocks?: ReadonlyArray<string>
+  retention: ReviewRetentionPolicy
+  displaySchema: JsonValue
+  resultSchema?: JsonValue
+  outcomes?: ReadonlyArray<ReviewOutcomePolicy>
+}
 export interface ReviewPolicyClosure {
   /** The form the closure is stored in. Absent names the first form. */
   format?: string
   resubmission?: 'first-stage' | 'resume-at-returning-stage'
   correctable?: ReadonlyArray<string>
+  requiredAnswers?: Readonly<Record<string, RequiredReviewAnswer>>
   identity: PolicyBinding
   label?: string
   purpose: 'approval' | 'answer'
@@ -523,7 +556,7 @@ export interface ReviewPolicyClosure {
   retention: ReviewRetentionPolicy
   displaySchema: JsonValue
   resultSchema?: JsonValue
-  outcomes?: ReadonlyArray<{ id: string; label: string; settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'; reasonRequired: boolean; publicReason: 'required' | 'optional' | 'none'; resultRequired?: boolean }>
+  outcomes?: ReadonlyArray<ReviewOutcomePolicy>
 }
 
 /** Compute the canonical producer submission digest locally, without I/O. */

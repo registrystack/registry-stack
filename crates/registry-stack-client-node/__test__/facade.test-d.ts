@@ -1,3 +1,4 @@
+import './casework-review-policy.test-d'
 import { breg, casework, discovery, documents, evidence, messaging, scheduling } from '..'
 
 const bregClient = new breg.BaseRegistryClient({ baseUrl: 'https://registry.example.invalid/' })
