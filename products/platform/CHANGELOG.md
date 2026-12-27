@@ -275,6 +275,12 @@
   version manager's `node` shim runs, for example the shim of mise. It took the
   shim for the version manager's own program and stopped. A `node` on `PATH`
   that is not Node.js is refused with its path and what to do.
+- `registry-session gateway envoy --verify-assembled` accepts two kinds of valid
+  Envoy files that it refused: with a functions or review door, an `@type`
+  written as data in `metadata.filter_metadata` or in the `json_format` of an
+  access log or a reply body, and a field named `formatters` in the
+  `typed_json_format` of a file access log. It still refuses an extension that
+  runs code or taps traffic.
 
 ## 0.62.0
 

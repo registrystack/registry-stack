@@ -96,6 +96,22 @@ const FREE_FORM: [&str; 5] = [
     "static_layer",
 ];
 
+/// Members that hold only data, each after the member it sits in: Envoy reads
+/// an `@type` there as a plain word. Every Envoy field called by one of the
+/// inner names is a `Struct`, or a map of them. `typed_filter_metadata` holds
+/// typed messages, so it is not here.
+const PLAIN_DATA: [(&str, &str); 4] = [
+    ("metadata", "filter_metadata"),
+    ("log_format", "json_format"),
+    ("body_format", "json_format"),
+    ("body_format_override", "json_format"),
+];
+
+/// The access logger with the deprecated member `typed_json_format`, a JSON
+/// format like `json_format`.
+const FILE_LOG_TYPE: &str =
+    "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog";
+
 /// Members whose own keys are names (of filters or extensions) and whose
 /// values are configuration again.
 const NAMED: [&str; 2] = [
@@ -1338,7 +1354,7 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     runtime_layers(document, &mut findings);
     credential_logs(document, &mut findings);
     if expected.internal_listener.is_some() || expected.review_listener.is_some() {
-        refused_extensions(expected, document, "", &mut findings);
+        refused_extensions(expected, document, "", "", &mut findings);
     }
     let managers = listener_managers(expected, document, &mut findings);
     stray_managers(document, &managers, &mut findings);
@@ -2303,7 +2319,7 @@ fn log_can_read_credentials(value: &Value) -> bool {
             // A JSON format's text is written out as given: only a command
             // operator in it reads anything. A literal that names a header,
             // such as the door value `cookie`, reads nothing.
-            if key == "json_format" {
+            if is_json_format(map, key) {
                 return any_text(value, &formats_credential);
             }
             (key == "text_format_source" && text(value, "inline_string").is_none())
@@ -2312,6 +2328,14 @@ fn log_can_read_credentials(value: &Value) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether the member `key` of `map` is a JSON format: an output object whose
+/// keys are only labels.
+fn is_json_format(map: &serde_json::Map<String, Value>, key: &str) -> bool {
+    key == "json_format"
+        || (key == "typed_json_format"
+            && map.get("@type").and_then(Value::as_str) == Some(FILE_LOG_TYPE))
 }
 
 /// Whether any string in `value`, an output object such as a JSON format
@@ -2370,7 +2394,7 @@ fn copies_credential(value: &Value) -> bool {
         Value::String(text) => formats_credential(text),
         Value::Array(items) => items.iter().any(copies_credential),
         Value::Object(map) => map.iter().any(|(key, child)| {
-            if key == "json_format" {
+            if is_json_format(map, key) {
                 return any_text(child, &formats_credential);
             }
             key == "raw_value"
@@ -2618,8 +2642,16 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
 /// naming either where this check reads, and a tap writes credentials out
 /// whatever its configuration names. The generated filters, as generated,
 /// are exempt, and so is a per-route configuration that only switches its
-/// filter off, as the generated routes write for the cookie strip.
-fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
+/// filter off, as the generated routes write for the cookie strip. An `@type`
+/// inside `PLAIN_DATA` configures nothing. `member` is the member that holds
+/// `value`, empty for an entry of a list.
+fn refused_extensions(
+    expected: &Expected,
+    value: &Value,
+    member: &str,
+    place: &str,
+    findings: &mut Vec<String>,
+) {
     match value {
         Value::Object(map) => {
             if expected.filters.contains(value)
@@ -2638,18 +2670,21 @@ fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings:
                 }
             }
             for (key, child) in map {
+                if PLAIN_DATA.contains(&(member, key.as_str())) {
+                    continue;
+                }
                 let inner = if place.is_empty() {
                     key.clone()
                 } else {
                     format!("{place}.{key}")
                 };
-                refused_extensions(expected, child, &inner, findings);
+                refused_extensions(expected, child, key, &inner, findings);
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
                 let label = text(item, "name").map_or_else(|| index.to_string(), str::to_owned);
-                refused_extensions(expected, item, &format!("{place}[{label}]"), findings);
+                refused_extensions(expected, item, "", &format!("{place}[{label}]"), findings);
             }
         }
         _ => {}
@@ -6680,6 +6715,142 @@ end
         manager(&mut document)["local_reply_config"]["body_format"] =
             json!({"json_format": {"code": "%RESPONSE_CODE%"}, "formatters": unknown});
         refuses(&document, "copies a credential header");
+    }
+
+    #[test]
+    fn a_typed_json_format_of_a_file_log_is_read_as_a_json_format() {
+        let log = |kind: &str, format: Value| {
+            json!([{"name": "envoy.access_loggers.file", "typed_config": {
+                "@type": kind, "path": "/dev/stdout", "typed_json_format": format}}])
+        };
+        for format in [
+            json!({"formatters": "%START_TIME%"}),
+            json!({"door": "cookie", "nested": {"text_format_source": "%RESPONSE_CODE%"}}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = log(FILE_LOG_TYPE, format.clone());
+            verified_against(FIXTURE, &document)
+                .unwrap_or_else(|error| panic!("{format}: {error:?}"));
+            // Another logger's member of that name is not known to be one.
+            let mut document = assembled();
+            manager(&mut document)["access_log"] =
+                log("type.googleapis.com/acme.side.v1.Logger", format);
+            refuses(&document, "access_log references a credential");
+        }
+        for format in [
+            json!({"seen": "%REQ(cookie)%"}),
+            json!({"formatters": "%REQ(Authorization)%"}),
+            json!({"nested": [{"seen": "%CEL(request.headers['cookie'])%"}]}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = log(FILE_LOG_TYPE, format.clone());
+            refuses(&document, "access_log references a credential");
+            // A host filter that writes such a log is read the same way.
+            let mut document = assembled();
+            chain(&mut document).last_mut().expect("the router")["typed_config"]["upstream_log"] =
+                log(FILE_LOG_TYPE, format.clone());
+            refuses(&document, "upstream_log references a credential");
+            assert!(copies_credential(&log(FILE_LOG_TYPE, format)));
+        }
+        assert!(!copies_credential(&log(
+            FILE_LOG_TYPE,
+            json!({"formatters": "%START_TIME%"})
+        )));
+        // The format members beside it are still judged.
+        let mut document = assembled();
+        let mut beside = log(FILE_LOG_TYPE, json!({"code": "%RESPONSE_CODE%"}));
+        beside[0]["typed_config"]["log_format"] = json!({"text_format": "%RESPONSE_CODE%",
+            "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/acme.side.v1.Formatter"}}]});
+        manager(&mut document)["access_log"] = beside;
+        refuses(&document, "access_log references a credential");
+    }
+
+    #[test]
+    fn with_a_review_door_a_type_name_in_plain_data_is_not_an_extension() {
+        let runtime = review_text();
+        let lua = json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"});
+        let data = json!({"side": {"note": lua, "nested": [{"note": lua}]}});
+        let verified = |document: &Value, case: &str| {
+            verified_against(&runtime, document)
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        };
+        let mut document = assembled_from(&runtime);
+        route(&mut document, "host-api")["metadata"] = json!({"filter_metadata": data});
+        verified(&document, "route metadata");
+        let mut document = assembled_from(&runtime);
+        listeners(&mut document)[0]["metadata"] = json!({"filter_metadata": data});
+        verified(&document, "listener metadata");
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"note": lua, "code": "%RESPONSE_CODE%"}}));
+        verified(&document, "an access log format");
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"json_format": {"note": lua}});
+        verified(&document, "a reply body format");
+    }
+
+    /// The names that hold plain data may also be the names of a filter, a
+    /// map entry or an unknown member. An extension there is refused.
+    #[test]
+    fn with_a_review_door_an_extension_with_a_data_members_name_is_refused() {
+        let runtime = review_text();
+        let lua = json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute",
+            "source_code": {"filename": "/etc/envoy/route.lua"}});
+        let refused = |document: &Value, case: &str| {
+            let found = review_findings(document);
+            assert!(
+                found.iter().any(|finding| finding.contains("runs code")),
+                "{case}: {found:?}"
+            );
+        };
+        // As the name of a filter in a per-route or a protocol configuration.
+        for name in [
+            "metadata",
+            "filter_metadata",
+            "typed_filter_metadata",
+            "log_format",
+            "body_format",
+            "body_format_override",
+            "json_format",
+            "static_layer",
+        ] {
+            for member in [
+                "typed_per_filter_config",
+                "typed_extension_protocol_options",
+            ] {
+                let mut document = assembled_from(&runtime);
+                route(&mut document, "host-api")[member] = json!({ name: lua });
+                refused(&document, &format!("{member}.{name}"));
+            }
+            // As a key of a matcher's map, whose value is a message.
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")["matcher_tree"] = json!({"exact_match_map": {
+                "map": {name: {"action": {"name": "side", "typed_config": lua}}}}});
+            refused(&document, &format!("a matcher entry {name}"));
+        }
+        for (case, value) in [
+            // Beside the data, in the member that holds it.
+            ("metadata", json!({"filter_metadata": {}, "side": lua})),
+            ("metadata", lua.clone()),
+            (
+                "log_format",
+                json!({"json_format": {}, "formatters": [{"name": "side", "typed_config": lua}]}),
+            ),
+            // Typed messages, not plain data.
+            ("metadata", json!({"typed_filter_metadata": {"side": lua}})),
+            // The pair must be direct, and in this order.
+            ("metadata", json!([{"filter_metadata": lua}])),
+            ("metadata", json!({"side": {"filter_metadata": lua}})),
+            ("metadata", json!({"json_format": lua})),
+            ("side", json!({"filter_metadata": lua})),
+            ("side", json!({"json_format": lua})),
+        ] {
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")[case] = value.clone();
+            refused(&document, &format!("{case}: {value}"));
+        }
     }
 
     #[test]

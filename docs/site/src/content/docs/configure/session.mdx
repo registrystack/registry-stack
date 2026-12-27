@@ -380,7 +380,10 @@ HTTP-to-HTTPS redirect outside this Envoy), deferred env listener addresses, dyn
 `upstream_http_filters`, credential-copying headers or local replies, other managers or host
 filters reaching private Session clusters, `%CEL(...)%`/`%TYPED_CEL(...)%`/`%COALESCE(...)%`/
 `%SECRET(...)%`/`%FILE_CONTENT(...)%` log formatters, and (when a functions or review door is
-enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file.
+enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file. That last rule
+exempts the filters Session generates, kept exactly as generated, and a per-route configuration that
+holds only its type and `disabled: true`. A type name written as data in `metadata.filter_metadata`
+or in the `json_format` of an access log or a reply body is not an extension.
 
 {/* Evidence: crates/registry-session/src/gateway.rs;
     crates/registry-session/src/gateway/verify.rs, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
