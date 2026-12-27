@@ -35,6 +35,7 @@ env:
     archive_comparison_required
     full_sweep
     rust
+    rust_policy
     platform
     platform_assurance
     platform_coverage
@@ -43,6 +44,7 @@ env:
     config_conformance
     discovery_contracts
     breg_contracts
+    breg_postgres_18
     casework_postgres
     scheduling_postgres
     scheduling_managed_journey
@@ -113,6 +115,7 @@ jobs:
       archive_comparison_required: ${{ steps.filter.outputs.archive_comparison_required }}
       full_sweep: ${{ steps.filter.outputs.full_sweep }}
       rust: ${{ steps.filter.outputs.rust }}
+      rust_policy: ${{ steps.filter.outputs.rust_policy }}
       rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
       rust_packages: ${{ steps.filter.outputs.rust_packages }}
       platform: ${{ steps.filter.outputs.platform }}
@@ -126,6 +129,7 @@ jobs:
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
+      breg_postgres_18: ${{ steps.filter.outputs.breg_postgres_18 }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
       scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
       scheduling_managed_journey: ${{ steps.filter.outputs.scheduling_managed_journey }}
@@ -188,6 +192,23 @@ jobs:
             rm -f "${answer}"
           fi
 
+      # An earlier run of the same pull request may already have tested this
+      # tree, or most of it. ci_evidence.py says what a run may trust. Without
+      # an answer this run selects its work as usual.
+      - name: Find the earlier runs of this change
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          answer="${RUNNER_TEMP}/ci-evidence.json"
+          if ! PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 .github/scripts/ci_event_routing.py \
+            --collect-evidence "${answer}"; then
+            echo "::warning::The earlier runs of this change are unavailable, so this run uses none."
+            rm -f "${answer}"
+          fi
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -217,7 +238,23 @@ jobs:
             python3 .github/scripts/ci_event_routing.py \
             --metadata "${metadata}" \
             --queue-runs "${RUNNER_TEMP}/merge-queue-runs.json" \
+            --evidence "${RUNNER_TEMP}/ci-evidence.json" \
+            --record "${RUNNER_TEMP}/ci-selection.json" \
             --github-output "${GITHUB_OUTPUT}"
+
+      # Later runs of this change read this record. It expires with the
+      # evidence, so an old run cannot stand for tools and images that moved.
+      # A repeated attempt must replace the record of the attempt before it.
+      - name: Record what this run tests
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: ${{ github.run_attempt == 1 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-selection
+          path: ${{ runner.temp }}/ci-selection.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       - name: Name the merge queue run that tested this push
         if: steps.filter.outputs.queue_run != ''
@@ -228,6 +265,22 @@ jobs:
           set -euo pipefail
           printf 'Merge queue run [%s](%s/%s/actions/runs/%s) tested this exact push. Only work the queue leaves out runs here.\n' \
             "${QUEUE_RUN}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${QUEUE_RUN}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Name the earlier runs this run builds on
+        if: steps.filter.outputs.evidence_runs != ''
+        env:
+          EVIDENCE_RUNS: ${{ steps.filter.outputs.evidence_runs }}
+          LEFT_OUT: ${{ steps.filter.outputs.left_out }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for run in ${EVIDENCE_RUNS}; do
+              printf 'Pull request run [%s](%s/%s/actions/runs/%s) already did part of this work, and nothing it reads has changed since.\n\n' \
+                "${run}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${run}"
+            done
+            printf 'Left out here: %s\n' "${LEFT_OUT}"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       # A stale Cargo.lock fails every job that builds. Stop here, before they
       # start. This resolves against the registry index and downloads no crates.
@@ -286,6 +339,9 @@ jobs:
 
       - name: Test CI event routing
         run: python3 .github/scripts/test_ci_event_routing.py
+
+      - name: Test the CI workflow reader
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_ci_workflow.py
 
       - name: Test Cargo runtime-library resolution
         run: >-
@@ -919,7 +975,7 @@ jobs:
   rust-policy:
     name: Rust policy
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust_policy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2889,7 +2945,7 @@ jobs:
   breg-postgres-18:
     name: Base Registry Engine PostgreSQL 18 portability
     needs: changes
-    if: needs.changes.outputs.breg_contracts == 'true'
+    if: needs.changes.outputs.breg_postgres_18 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -5838,9 +5894,10 @@ jobs:
           # classifier selected one of these jobs, a skip is a failure.
           selected_by = {
               "rust-tests": "rust",
+              "rust-policy": "rust_policy",
               "breg-contracts": "breg_contracts",
               "client-bindings": "client_bindings",
-              "breg-postgres-18": "breg_contracts",
+              "breg-postgres-18": "breg_postgres_18",
               "casework-postgres": "casework_postgres",
               "scheduling-contracts": "scheduling_contracts",
               "scheduling-postgres": "scheduling_postgres",

@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Find earlier runs that already tested this change, and check their records.
+
+Every run of a pull request or of the merge queue publishes a small record of
+the tree it tested and the work it did. A later run may leave that work out.
+
+What a run may trust depends on who reviewed the workflow that made the claim:
+
+- The merge queue trusts only what a successful run executed at the exact head
+  commit it merges. Reviewers approved that commit, its workflow and its
+  scripts, and the queue would run the same ones.
+- It never trusts what such a run inherited. That work ran in an earlier push,
+  whose workflow nobody approved. It could have skipped every test and still
+  published a passing record.
+- A pull request run may use both, because the merge queue does not rely on
+  its verdict for inherited work.
+
+Anything missing, expired, malformed or mismatching gives no evidence, and the
+run then selects its work as usual.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+from typing import Any, Callable, Iterable
+import urllib.parse
+import zipfile
+
+
+CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
+SCHEMA = "registry-stack-ci-selection/v1"
+ARTIFACT = "ci-selection"
+RECORD_FILE = "ci-selection.json"
+MAX_RECORD_BYTES = 1 << 20
+# A pull request seldom has more than two runs at one head: its last push, and
+# the run a label started.
+MAX_RUNS = 5
+SHA = re.compile(r"[0-9a-f]{40}")
+QUEUE_REF = re.compile(
+    r"refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-([0-9a-f]{40})"
+)
+
+Api = Callable[[str], bytes]
+
+
+class EvidenceError(ValueError):
+    """The evidence is missing or does not show what it claims."""
+
+
+@dataclass(frozen=True)
+class Proof:
+    """Work one earlier run proved for one tree."""
+
+    run_id: int
+    base: str
+    tree: str
+    units: frozenset[str]
+
+
+def git(repo: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ["git", *arguments], cwd=repo, capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        raise EvidenceError(f"git {arguments[0]} failed")
+    return result.stdout.strip()
+
+
+def github_api(path: str) -> bytes:
+    result = subprocess.run(["gh", "api", path], capture_output=True, timeout=30)
+    if result.returncode != 0:
+        raise EvidenceError("GitHub did not answer")
+    return result.stdout
+
+
+# --- Collection: needs the network and a token ------------------------------
+
+
+def successful_run(run: Any, event: str) -> bool:
+    return (
+        isinstance(run, dict)
+        and type(run.get("id")) is int
+        and run.get("path") == CI_WORKFLOW_PATH
+        and run.get("event") == event
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+    )
+
+
+def read_record(api: Api, repository: str, run_id: int) -> Any:
+    answer = json.loads(
+        api(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={ARTIFACT}&per_page=2")
+    )
+    artifacts = answer["artifacts"]
+    if len(artifacts) != 1:
+        raise EvidenceError(f"run {run_id} has no single selection record")
+    [artifact] = artifacts
+    if (
+        type(artifact.get("id")) is not int
+        or artifact.get("name") != ARTIFACT
+        or artifact.get("expired") is not False
+        or (artifact.get("workflow_run") or {}).get("id") != run_id
+        or not 0 < artifact.get("size_in_bytes", 0) <= MAX_RECORD_BYTES
+    ):
+        raise EvidenceError(f"the selection record of run {run_id} cannot be used")
+    content = api(f"repos/{repository}/actions/artifacts/{artifact['id']}/zip")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        with archive.open(RECORD_FILE) as record:
+            text = record.read(MAX_RECORD_BYTES + 1)
+    if len(text) > MAX_RECORD_BYTES:
+        raise EvidenceError(f"the selection record of run {run_id} is too large")
+    return json.loads(text)
+
+
+def collect(
+    repo: Path, repository: str, event_name: str, event: dict[str, Any], own_run: int,
+    api: Api = github_api,
+) -> dict[str, Any]:
+    """List the runs that may prove work of this event, with their records."""
+    runs_path = f"repos/{repository}/actions/workflows/ci.yml/runs?event=pull_request"
+    if event_name == "merge_group":
+        group = event["merge_group"]
+        match = QUEUE_REF.fullmatch(group["head_ref"])
+        if match is None or match.group(2) != group["base_sha"]:
+            raise EvidenceError("the merge queue branch does not name its pull request")
+        number = int(match.group(1))
+        git(repo, "fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{number}/head")
+        head = git(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        query = f"{runs_path}&head_sha={head}&status=success&per_page=100"
+
+        def same(run: dict[str, Any]) -> bool:
+            return run.get("head_sha") == head
+    elif event_name == "pull_request":
+        number = event["pull_request"]["number"]
+        source = event["pull_request"]["head"]
+        head = source["sha"]
+        branch = urllib.parse.quote(source["ref"], safe="")
+        query = f"{runs_path}&branch={branch}&status=success&per_page=50"
+
+        def same(run: dict[str, Any]) -> bool:
+            return (
+                run.get("head_branch") == source["ref"]
+                and (run.get("head_repository") or {}).get("id") == source["repo"]["id"]
+            )
+    else:
+        raise EvidenceError(f"{event_name} uses no earlier run")
+    runs = [
+        run for run in json.loads(api(query))["workflow_runs"]
+        if successful_run(run, "pull_request") and run["id"] != own_run and same(run)
+    ]
+    collected = []
+    for run in sorted(runs, key=lambda run: run["id"], reverse=True)[:MAX_RUNS]:
+        try:
+            record = read_record(api, repository, run["id"])
+            if event_name == "pull_request":
+                # A rebased topic branch no longer reaches its earlier head.
+                fetch_commit(repo, run["head_sha"])
+        except (EvidenceError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+            print(f"Run {run['id']} gives no evidence: {type(error).__name__}")
+            continue
+        collected.append({"run_id": run["id"], "head": run["head_sha"], "record": record})
+    return {"event": event_name, "pull_request": number, "head": head, "runs": collected}
+
+
+def fetch_commit(repo: Path, sha: Any) -> None:
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise EvidenceError("a run has no head commit")
+    try:
+        git(repo, "cat-file", "-e", f"{sha}^{{commit}}")
+    except EvidenceError:
+        git(repo, "fetch", "--quiet", "--no-tags", "origin", sha)
+
+
+# --- Verification: needs only the repository --------------------------------
+
+
+def names(value: Any) -> frozenset[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise EvidenceError("a selection record names its work in an unknown way")
+    return frozenset(value)
+
+
+def verify(repo: Path, collected: dict[str, Any], found: dict[str, Any], base: str) -> Proof:
+    """Check one record against the repository, and return what it proves."""
+    record = found["record"]
+    run_id = found["run_id"]
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA:
+        raise EvidenceError("it has an unknown record format")
+    if (
+        record.get("run_id") != run_id
+        or record.get("event") != "pull_request"
+        or record.get("pull_request") != collected["pull_request"]
+        or record.get("head") != found["head"]
+    ):
+        raise EvidenceError("its record describes another run")
+    queue = collected["event"] == "merge_group"
+    if queue and found["head"] != collected["head"]:
+        raise EvidenceError("it tested another head commit")
+    tested_base, tree = record.get("base"), record.get("tree")
+    for value in (tested_base, tree):
+        if not isinstance(value, str) or not SHA.fullmatch(value):
+            raise EvidenceError("its record names no exact tree")
+    # A pull request that changed its target compares with another history.
+    git(repo, "merge-base", "--is-ancestor", tested_base, base)
+    # Rebuild the tree instead of believing the record.
+    if git(repo, "merge-tree", "--write-tree", tested_base, found["head"]) != tree:
+        raise EvidenceError("its tree is not the merge of its commits")
+    executed, inherited = names(record.get("executes")), names(record.get("inherits"))
+    return Proof(run_id, tested_base, tree, executed if queue else executed | inherited)
+
+
+def proofs(repo: Path, collected: Any, event_name: str, base: str) -> list[Proof]:
+    """Return what the collected runs prove for this event, newest first.
+
+    The merge queue adds up the runs of its exact head commit. A pull request
+    uses its latest usable run, whose record already includes the earlier ones.
+    """
+    if not isinstance(collected, dict) or collected.get("event") != event_name:
+        return []
+    verified = []
+    for found in collected.get("runs", []):
+        try:
+            verified.append(verify(repo, collected, found, base))
+        except (EvidenceError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"Run {found.get('run_id')!r} gives no evidence: {error}")
+            continue
+        if event_name == "pull_request":
+            break
+    return verified
+
+
+def read_collected(path: Path | None) -> Any:
+    if path is None or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        print("The collected evidence cannot be read")
+        return None
+
+
+def selection_record(
+    *, run_id: int, event_name: str, pull_request: int | None, base: str, head: str, tree: str,
+    executes: Iterable[str], inherits: Iterable[str], outputs: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "schema": SCHEMA,
+        "run_id": run_id,
+        "event": event_name,
+        "pull_request": pull_request,
+        "base": base,
+        "head": head,
+        "tree": tree,
+        "executes": sorted(executes),
+        "inherits": sorted(inherits),
+        "outputs": outputs,
+    }

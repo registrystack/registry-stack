@@ -1883,6 +1883,8 @@ class CiChangesTest(unittest.TestCase):
             "chart-cluster": "chart_cluster",
             "service-previews": "service_previews",
             "typescript-clients": "typescript_clients",
+            "rust-policy": "rust_policy",
+            "breg-postgres-18": "breg_postgres_18",
         }
 
         def status(job: str, selected: str, result: str) -> int:

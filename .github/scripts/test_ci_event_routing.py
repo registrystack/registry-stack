@@ -3,22 +3,31 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
+from typing import Any
 import unittest
+import zipfile
 
-from ci_changes import RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify
-from ci_event_routing import select_event, selection_outputs
+from ci_changes import (
+    BREG_CONTRACTS_LANES, BREG_REVIEW_LANES, RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify,
+)
+from ci_event_routing import route, select_event, selection_outputs, write_record
+from ci_evidence import EvidenceError, collect
+from ci_workflow import Workflow
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class EventRoutingTest(unittest.TestCase):
+class RoutingRepository(unittest.TestCase):
+    """A temporary Git repository, and the routing entry point run inside it."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.metadata = subprocess.run(
@@ -67,6 +76,23 @@ class EventRoutingTest(unittest.TestCase):
             "push": ({"before": base}, head),
         }
 
+    def run_entrypoint(self, name: str, event: dict, sha: str, *options: str) -> dict[str, str]:
+        event_path = self.repo / "event.json"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        metadata_path = self.repo / "metadata.json"
+        metadata_path.write_text(self.metadata, encoding="utf-8")
+        output = self.repo / "output"
+        subprocess.run([
+            "python3", str(ROOT / ".github/scripts/ci_event_routing.py"),
+            "--metadata", str(metadata_path), "--github-output", str(output),
+            *options,
+        ], cwd=self.repo, env={**os.environ, "GITHUB_EVENT_NAME": name,
+                              "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": sha},
+           check=True, capture_output=True, text=True)
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+class EventRoutingTest(RoutingRepository):
     def test_multi_commit_push_keeps_every_owner(self) -> None:
         paths = ("crates/registry-breg/src/lib.rs", "crates/registry-evidence/src/lib.rs")
         self.commit(paths[0])
@@ -479,21 +505,6 @@ class EventRoutingTest(unittest.TestCase):
                 answer = self.repo / "merge-queue-runs.json"
                 self.assertEqual(answer.exists(), status == 0)
 
-    def run_entrypoint(self, name: str, event: dict, sha: str, *options: str) -> dict[str, str]:
-        event_path = self.repo / "event.json"
-        event_path.write_text(json.dumps(event), encoding="utf-8")
-        metadata_path = self.repo / "metadata.json"
-        metadata_path.write_text(self.metadata, encoding="utf-8")
-        output = self.repo / "output"
-        subprocess.run([
-            "python3", str(ROOT / ".github/scripts/ci_event_routing.py"),
-            "--metadata", str(metadata_path), "--github-output", str(output),
-            *options,
-        ], cwd=self.repo, env={**os.environ, "GITHUB_EVENT_NAME": name,
-                              "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": sha},
-           check=True, capture_output=True, text=True)
-        return dict(line.split("=", 1) for line in output.read_text().splitlines())
-
     def test_actual_entrypoint_publishes_selection_and_archive_policy(self) -> None:
         values = self.run_entrypoint("schedule", {}, self.base)
         self.assertEqual(values["archive_comparison_required"], "false")
@@ -544,6 +555,566 @@ class EventRoutingTest(unittest.TestCase):
                          "ARCHIVE_LOCK_BASE_REF": base}, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, success)
                 self.assertEqual(log.read_text().splitlines() if log.exists() else [], args)
+
+
+BREG = "crates/registry-breg/src/lib.rs"
+DOCS = "docs/site/src/content/docs/index.mdx"
+RENDER = "crates/registry-render/src/lib.rs"
+CI_YML = ".github/workflows/ci.yml"
+WORKFLOW_TEXT = (ROOT / CI_YML).read_text(encoding="utf-8")
+WORKFLOW = Workflow(WORKFLOW_TEXT)
+REPOSITORY = "owner/name"
+
+
+def edit_job(name: str, text: str = WORKFLOW_TEXT) -> str:
+    """Change the time limit of one job."""
+    head, separator, rest = text.partition(f"\n  {name}:\n")
+    if not separator:
+        raise AssertionError(f"no job {name}")
+    return head + separator + rest.replace("    timeout-minutes: ", "    timeout-minutes: 1", 1)
+
+
+class ReusedRunTest(RoutingRepository):
+    """Later runs of a change leave out what an earlier run of it proved.
+
+    GitHub is a directory of prepared answers. The repository has an origin
+    with the pull request's head, as the runner's checkout does.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit("Cargo.lock", (ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        self.base = self.commit(CI_YML, WORKFLOW_TEXT)
+        self.origin = self.repo / ".origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.runs: list[dict[str, Any]] = []
+        self.records: dict[int, Any] = {}
+        self.artifacts: dict[int, dict[str, Any]] = {}
+
+    # --- A pull request, its runs and the merge queue ------------------------
+
+    def push_topic(self, files: dict[str, str]) -> str:
+        """Add one push to the pull request."""
+        exists = self.git("branch", "--list", "topic")
+        self.git("switch", "-q", *(["topic"] if exists else ["-c", "topic", self.base]))
+        for path, text in files.items():
+            head = self.commit(path, text)
+        self.git("push", "-q", "-f", "origin", "topic:refs/pull/12/head")
+        self.git("switch", "-q", "main")
+        return head
+
+    def merge(self, head: str) -> str:
+        tree = self.git("merge-tree", "--write-tree", self.base, head)
+        return self.git("commit-tree", tree, "-p", self.base, "-p", head, "-m", "Test merge")
+
+    def pull_request(self, head: str, *labels: str) -> dict[str, Any]:
+        return {"pull_request": {
+            "number": 12,
+            "base": {"sha": self.base},
+            "head": {"sha": head, "ref": "topic", "repo": {"id": 5}},
+            "labels": [{"name": label} for label in labels],
+        }}
+
+    def api(self, path: str) -> bytes:
+        if "/actions/workflows/ci.yml/runs?" in path:
+            query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+            matching = [
+                run for run in self.runs
+                if run["event"] == query["event"]
+                and query.get("head_sha", run["head_sha"]) == run["head_sha"]
+                and query.get("branch", run["head_branch"]) == run["head_branch"]
+            ]
+            return json.dumps({"workflow_runs": matching}).encode()
+        if "/artifacts?" in path:
+            run_id = int(path.split("/runs/", 1)[1].split("/", 1)[0])
+            artifact = self.artifacts.get(run_id)
+            return json.dumps({"artifacts": [artifact] if artifact else []}).encode()
+        run_id = int(path.split("/artifacts/", 1)[1].split("/", 1)[0]) - 1000
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            record = self.records[run_id]
+            archive.writestr(
+                "ci-selection.json", record if isinstance(record, str) else json.dumps(record)
+            )
+        return content.getvalue()
+
+    def run_event(
+        self, name: str, event: dict[str, Any], sha: str, run_id: int = 99,
+    ) -> tuple[dict[str, Any], dict[int, frozenset[str]]]:
+        """Route one event as the workflow does, and keep its record."""
+        self.git("checkout", "-q", sha)
+        try:
+            evidence = json.loads(json.dumps(
+                collect(self.repo, REPOSITORY, name, event, run_id, api=self.api)
+            ))
+        except EvidenceError:
+            evidence = None
+        selection = select_event(self.repo, name, event, sha, evidence=evidence)
+        outputs, supplied = route(self.workspace, selection)
+        record = self.repo / "record.json"
+        record.unlink(missing_ok=True)
+        write_record(record, self.repo, selection, event, outputs, supplied, run_id)
+        self.record = json.loads(record.read_text()) if record.exists() else None
+        self.git("switch", "-q", "main")
+        return outputs, supplied
+
+    def review(
+        self, head: str, run_id: int, *labels: str, conclusion: str = "success",
+    ) -> tuple[dict[str, Any], dict[int, frozenset[str]]]:
+        """Run one pull request run, and publish it to the prepared GitHub."""
+        result = self.run_event(
+            "pull_request", self.pull_request(head, *labels), self.merge(head), run_id
+        )
+        self.runs.append({
+            "id": run_id, "path": CI_YML, "event": "pull_request", "head_sha": head,
+            "head_branch": "topic", "head_repository": {"id": 5}, "status": "completed",
+            "conclusion": conclusion,
+        })
+        if self.record is not None:
+            self.records[run_id] = self.record
+            self.artifacts[run_id] = {
+                "id": 1000 + run_id, "name": "ci-selection", "expired": False,
+                "size_in_bytes": 500, "workflow_run": {"id": run_id},
+            }
+        return result
+
+    def queue(self, head: str) -> tuple[dict[str, Any], dict[int, frozenset[str]]]:
+        """Run the merge queue, which squashes the change onto main."""
+        tree = self.git("merge-tree", "--write-tree", self.base, head)
+        commit = self.git("commit-tree", tree, "-p", self.base, "-m", "Squashed change")
+        event = {"merge_group": {
+            "base_sha": self.base, "head_sha": commit,
+            "head_ref": f"refs/heads/gh-readonly-queue/main/pr-12-{self.base}",
+        }}
+        return self.run_event("merge_group", event, commit)
+
+    def advance_main(self, path: str, text: str = "main\n") -> None:
+        self.base = self.commit(path, text)
+
+    def units(self, outputs: dict[str, Any], event: str = "merge_group") -> frozenset[str]:
+        return WORKFLOW.units(outputs, event)
+
+    # --- The merge queue -----------------------------------------------------
+
+    def test_the_queue_repeats_nothing_the_labelled_review_ran(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        reviewed, _ = self.review(head, 1, "ci:full")
+        queued, supplied = self.queue(head)
+        self.assertEqual(self.units(reviewed), supplied[1])
+        self.assertEqual(frozenset(), self.units(queued))
+        for name in ("rust", "rust_policy", "breg_contracts", "breg_postgres_18", "ci_binaries"):
+            self.assertFalse(queued[name], name)
+        self.assertEqual({"include": []}, queued["rust_matrix"])
+        # The queue's own record names nothing it did not run.
+        self.assertEqual([], self.record["executes"])
+        self.assertEqual(sorted(supplied[1]), self.record["inherits"])
+
+    def test_the_queue_adds_the_heavy_tier_to_an_ordinary_review(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        reviewed, _ = self.review(head, 1)
+        self.assertEqual(list(BREG_REVIEW_LANES), reviewed["breg_contracts_lanes"])
+        queued, supplied = self.queue(head)
+        self.assertEqual({1}, set(supplied))
+        self.assertFalse(queued["rust"])
+        self.assertFalse(queued["breg_postgres_18"])
+        self.assertTrue(queued["casework_postgres"])
+        self.assertEqual(
+            [lane for lane in BREG_CONTRACTS_LANES if lane not in BREG_REVIEW_LANES],
+            queued["breg_contracts_lanes"],
+        )
+        # Two runs at the exact head add up: the label started the second one.
+        labelled, _ = self.review(head, 2, "ci:full")
+        self.assertFalse(labelled["rust"])
+        self.assertTrue(labelled["casework_postgres"])
+        queued, supplied = self.queue(head)
+        self.assertEqual({1, 2}, set(supplied))
+        self.assertEqual(frozenset(), self.units(queued))
+
+    def test_a_queue_that_moved_reruns_what_the_difference_selects(self) -> None:
+        head = self.push_topic({BREG: "change\n", RENDER: "change\n", DOCS: "change\n"})
+        self.review(head, 1, "ci:full")
+        self.advance_main("crates/registry-render/src/other.rs")
+        queued, supplied = self.queue(head)
+        self.assertIn("registry-render", queued["rust_packages"])
+        self.assertNotIn("registry-breg", queued["rust_packages"])
+        self.assertTrue(queued["render_tutorial"])
+        self.assertTrue(queued["rust_policy"])
+        self.assertFalse(queued["breg_contracts"])
+        self.assertFalse(queued["docs"])
+        self.assertIn("docs", supplied[1])
+        # What main changed alone is not the queue's work.
+        self.advance_main("crates/registry-discovery/src/lib.rs")
+        queued, _ = self.queue(head)
+        self.assertNotIn("registry-discovery", queued["rust_packages"])
+
+    def test_a_base_that_moved_reruns_the_comparisons_with_it(self) -> None:
+        manifest = "release/manifests/example.yaml"
+        head = self.push_topic({
+            manifest: "one\n", "release/scripts/example.py": "one\n", DOCS: "change\n",
+        })
+        self.review(head, 1)
+        self.assertFalse(self.queue(head)[0]["release_tool"])
+        # Main gains the same bytes, so the tested trees stay equal. The
+        # release checks compare the manifests with the base, and docs do not.
+        self.advance_main(manifest, "one\n")
+        queued, supplied = self.queue(head)
+        self.assertTrue(queued["release_tool"])
+        self.assertFalse(queued["docs"])
+        self.assertIn("docs", supplied[1])
+
+    def test_the_queue_never_trusts_what_the_review_inherited(self) -> None:
+        first = self.push_topic({BREG: "change\n"})
+        self.review(first, 1, "ci:full")
+        second = self.push_topic({DOCS: "change\n"})
+        reviewed, supplied = self.review(second, 2, "ci:full")
+        self.assertFalse(reviewed["rust"])
+        self.assertIn("rust-tests[registry-breg]", supplied[1])
+        self.assertIn("rust-tests[registry-breg]", self.records[2]["inherits"])
+        queued, supplied = self.queue(second)
+        self.assertEqual({2}, set(supplied))
+        self.assertIn("registry-breg", queued["rust_packages"])
+        self.assertEqual(list(BREG_CONTRACTS_LANES), queued["breg_contracts_lanes"])
+        self.assertFalse(queued["docs"])
+
+    def test_evidence_that_does_not_match_is_refused(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1, "ci:full")
+        run, record, artifact = self.runs[0], self.records[1], self.artifacts[1]
+        self.runs, self.records, self.artifacts = [], {}, {}
+        ordinary, _ = self.queue(head)
+        self.assertTrue(ordinary["rust"])
+        other = "f" * 40
+        refused = {
+            "failed": ({"conclusion": "failure"}, {}, {}),
+            "cancelled": ({"conclusion": "cancelled"}, {}, {}),
+            "unfinished": ({"status": "in_progress", "conclusion": None}, {}, {}),
+            "another workflow": ({"path": ".github/workflows/dco.yml"}, {}, {}),
+            "another event": ({"event": "push"}, {}, {}),
+            "another commit": ({"head_sha": other}, {}, {}),
+            "text run ID": ({"id": "1"}, {}, {}),
+            "expired": ({}, {}, {"expired": True}),
+            "another artifact": ({}, {}, {"name": "ci-binaries"}),
+            "artifact of another run": ({}, {}, {"workflow_run": {"id": 2}}),
+            "too large": ({}, {}, {"size_in_bytes": 1 << 30}),
+            "unknown schema": ({}, {"schema": "registry-stack-ci-selection/v2"}, {}),
+            "record of another run": ({}, {"run_id": 2}, {}),
+            "record of another pull request": ({}, {"pull_request": 13}, {}),
+            "record of the queue": ({}, {"event": "merge_group"}, {}),
+            "record of another head": ({}, {"head": self.base}, {}),
+            "forged tree": ({}, {"tree": self.git("rev-parse", f"{self.base}^{{tree}}")}, {}),
+            "unknown base": ({}, {"base": other}, {}),
+            "no base": ({}, {"base": None}, {}),
+            "option as base": ({}, {"base": "--help"}, {}),
+            "no work": ({}, {"executes": None}, {}),
+            "malformed work": ({}, {"executes": [1]}, {}),
+            "malformed inheritance": ({}, {"inherits": "all"}, {}),
+            "renamed work": ({}, {"executes": ["old-name", "old-name[lane]"]}, {}),
+        }
+        for reason, (run_change, record_change, artifact_change) in refused.items():
+            with self.subTest(reason=reason):
+                self.runs = [{**run, **run_change}]
+                self.records = {1: {**record, **record_change}}
+                self.artifacts = {1: {**artifact, **artifact_change}}
+                outputs, supplied = self.queue(head)
+                self.assertEqual({}, supplied)
+                self.assertEqual(ordinary, outputs)
+        self.runs, self.artifacts = [run], {1: artifact}
+        for text in ("", "not json", "[]", "null", "{}"):
+            with self.subTest(record=text):
+                self.records = {1: text}
+                self.assertEqual((ordinary, {}), self.queue(head))
+        self.artifacts = {}
+        self.assertEqual((ordinary, {}), self.queue(head))
+        # The untouched evidence still works.
+        self.records, self.artifacts = {1: record}, {1: artifact}
+        self.assertTrue(self.queue(head)[1])
+
+    def test_a_retargeted_pull_request_starts_again(self) -> None:
+        main = self.base
+        self.git("switch", "-qc", "release", main)
+        self.base = self.commit("NOTES.md", "release branch\n")
+        self.git("switch", "-q", "main")
+        self.git("branch", "-q", "topic", main)
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1, "ci:full")
+        self.base = main
+        self.assertEqual({}, self.queue(head)[1])
+        self.assertEqual({}, self.review(head, 2)[1])
+
+    def test_a_queue_branch_must_name_the_pull_request_and_its_base(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1, "ci:full")
+        group = {"base_sha": self.base, "head_sha": head}
+        for ref in (
+            f"refs/heads/gh-readonly-queue/main/pr-12-{'f' * 40}",
+            f"refs/heads/gh-readonly-queue/release/1.0/pr-12-{self.base}",
+            f"refs/heads/feature/pr-12-{self.base}",
+            "",
+        ):
+            with self.subTest(ref=ref), self.assertRaises(EvidenceError):
+                collect(self.repo, REPOSITORY, "merge_group", {"merge_group": {
+                    **group, "head_ref": ref,
+                }}, 99, api=self.api)
+        for name in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=name), self.assertRaises(EvidenceError):
+                collect(self.repo, REPOSITORY, name, {}, 99, api=self.api)
+
+    # --- Pull request runs ---------------------------------------------------
+
+    def test_a_push_repeats_only_what_it_changes(self) -> None:
+        first = self.push_topic({BREG: "change\n"})
+        self.review(first, 1)
+        second = self.push_topic({DOCS: "change\n"})
+        outputs, supplied = self.review(second, 2)
+        self.assertTrue(outputs["docs"])
+        self.assertFalse(outputs["rust"])
+        self.assertFalse(outputs["breg_contracts"])
+        self.assertEqual({1}, set(supplied))
+        # The third push reads the second run, which carries the first one.
+        third = self.push_topic({RENDER: "change\n"})
+        outputs, supplied = self.review(third, 3)
+        self.assertEqual({2}, set(supplied))
+        self.assertIn("rust-tests[registry-breg]", supplied[2])
+        self.assertIn("docs", supplied[2])
+        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertNotIn("registry-breg", outputs["rust_packages"])
+        # A push that changes the same product again tests it again.
+        fourth = self.push_topic({BREG: "again\n"})
+        outputs, _ = self.review(fourth, 4)
+        self.assertIn("registry-breg", outputs["rust_packages"])
+        self.assertTrue(outputs["breg_contracts"])
+        self.assertFalse(outputs["docs"])
+
+    def test_a_forced_push_compares_the_trees_not_the_commits(self) -> None:
+        first = self.push_topic({BREG: "change\n", DOCS: "change\n"})
+        self.review(first, 1)
+        self.git("branch", "-qD", "topic")
+        second = self.push_topic({BREG: "change\n"})
+        self.assertNotEqual(first, second)
+        outputs, supplied = self.review(second, 2)
+        self.assertFalse(outputs["rust"])
+        self.assertIn("rust-tests[registry-breg]", supplied[1])
+
+    def test_only_runs_of_the_same_pull_request_count(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1)
+        for change in (
+            {"head_repository": {"id": 6}}, {"head_repository": None}, {"head_branch": "other"},
+        ):
+            with self.subTest(change=change):
+                runs, self.runs = self.runs, [{**self.runs[0], **change}]
+                self.assertEqual({}, self.run_event(
+                    "pull_request", self.pull_request(head), self.merge(head)
+                )[1])
+                self.runs = runs
+        # A repeated attempt does not read its own record.
+        self.assertEqual({}, self.run_event(
+            "pull_request", self.pull_request(head), self.merge(head), 1
+        )[1])
+
+    def test_a_changed_router_or_shared_input_starts_again(self) -> None:
+        for number, path in enumerate((
+            ".github/scripts/ci_changes.py", ".github/scripts/ci_event_routing.py",
+            ".github/scripts/ci_workflow.py", ".github/scripts/ci_evidence.py",
+            ".github/scripts/run_cargo_packages.py", "rust-toolchain.toml",
+        )):
+            with self.subTest(path=path):
+                head = self.push_topic({DOCS: f"{number}\n"})
+                self.review(head, 2 * number + 1)
+                head = self.push_topic({path: f"{number}\n"})
+                outputs, supplied = self.review(head, 2 * number + 2)
+                self.assertEqual({}, supplied)
+                self.assertEqual(sorted(self.workspace.package_names), outputs["rust_packages"])
+                self.git("branch", "-qD", "topic")
+                self.runs.clear()
+
+    # --- Edits of ci.yml -----------------------------------------------------
+
+    def test_a_ci_edit_runs_the_changed_jobs_on_every_event(self) -> None:
+        head = self.push_topic({CI_YML: edit_job("casework-postgres")})
+        outputs, _ = self.review(head, 1)
+        selected = {name for name, value in outputs.items() if value is True}
+        self.assertEqual(
+            {"casework_postgres", "release_tool", "archive_comparison_required"}, selected
+        )
+        queued, supplied = self.queue(head)
+        self.assertIn("casework-postgres", supplied[1])
+        self.assertEqual(frozenset(), self.units(queued))
+        push = select_event(self.repo, "push", {"before": self.base}, head)
+        self.assertTrue(selection_outputs(self.workspace, push)["casework_postgres"])
+        self.assertFalse(selection_outputs(self.workspace, push)["rust"])
+
+    def test_a_ci_edit_keeps_what_the_other_paths_select(self) -> None:
+        head = self.push_topic({CI_YML: edit_job("casework-postgres"), RENDER: "change\n"})
+        outputs, _ = self.review(head, 1)
+        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertTrue(outputs["render_tutorial"])
+        self.assertTrue(outputs["casework_postgres"])
+        self.assertFalse(outputs["scheduling_postgres"])
+        # A later edit of another job repeats that job only.
+        text = edit_job("scheduling-postgres", edit_job("casework-postgres"))
+        outputs, supplied = self.review(self.push_topic({CI_YML: text}), 2)
+        self.assertTrue(outputs["scheduling_postgres"])
+        self.assertFalse(outputs["casework_postgres"])
+        self.assertFalse(outputs["rust"])
+        self.assertIn("casework-postgres", supplied[1])
+        # So does a change of the code it tests, which review alone defers.
+        head = self.push_topic({"crates/registry-casework/src/lib.rs": "change\n"})
+        self.assertTrue(self.review(head, 3)[0]["casework_postgres"])
+
+    def test_a_ci_edit_runs_the_tests_that_check_its_shape(self) -> None:
+        for number, (job, expected) in enumerate((
+            ("breg-postgres-18", {"breg_contracts", "breg_postgres_18"}),
+            ("docs", {"breg_contracts", "docs"}),
+            ("evidence-anchors", {"docs"}),
+            ("secrets", set()),
+        )):
+            with self.subTest(job=job):
+                self.runs.clear()
+                outputs, _ = self.review(self.push_topic({CI_YML: edit_job(job)}), number + 1)
+                selected = {name for name, value in outputs.items() if value is True}
+                self.assertEqual(
+                    expected | {"release_tool", "archive_comparison_required"}, selected
+                )
+                if "breg_contracts" in expected:
+                    self.assertEqual(["contracts"], outputs["breg_contracts_lanes"])
+
+    def test_a_ci_edit_that_cannot_be_attributed_keeps_the_complete_matrix(self) -> None:
+        head = self.push_topic({DOCS: "change\n"})
+        self.review(head, 1)
+        complete = classify(self.workspace, (CI_YML, DOCS), pull_request=True)
+        for reason, text in {
+            "routing job": edit_job("changes"),
+            "aggregate": edit_job("ci-result"),
+            "variables": WORKFLOW_TEXT.replace('CARGO_INCREMENTAL: "0"', 'CARGO_INCREMENTAL: "1"', 1),
+            "unreadable": "not a workflow\n",
+            "unknown condition": WORKFLOW_TEXT.replace(
+                "    if: needs.changes.outputs.docs == 'true'\n", "    if: github.actor != 'x'\n", 1
+            ),
+        }.items():
+            with self.subTest(reason=reason):
+                self.assertNotEqual(WORKFLOW_TEXT, text)
+                outputs, supplied = self.review(self.push_topic({CI_YML: text}), 2)
+                self.assertEqual({}, supplied)
+                for name in ("archive_base_ref", "archive_comparison_required"):
+                    del outputs[name]
+                self.assertEqual(complete, outputs)
+                del self.runs[1:]
+
+    # --- Other events --------------------------------------------------------
+
+    def test_other_events_ignore_the_evidence_and_publish_none(self) -> None:
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1, "ci:full")
+        evidence = {
+            "event": "merge_group", "pull_request": 12, "head": head,
+            "runs": [{"run_id": 1, "head": head, "record": self.records[1]}],
+        }
+        for name, event in (
+            ("push", {"before": self.base}),
+            ("schedule", {}),
+            ("workflow_dispatch", {"inputs": {"full": True}}),
+            ("workflow_dispatch", {"inputs": {"full": False}}),
+            ("pull_request", self.pull_request(head)),
+        ):
+            with self.subTest(event=name, inputs=event.get("inputs")):
+                sha = self.merge(head) if name == "pull_request" else head
+                self.git("checkout", "-q", sha)
+                selection = select_event(self.repo, name, event, sha, evidence=evidence)
+                self.assertEqual((), selection.proven_runs)
+                record = self.repo / "record.json"
+                record.unlink(missing_ok=True)
+                outputs, supplied = route(self.workspace, selection)
+                write_record(record, self.repo, selection, event, outputs, supplied, 7)
+                self.assertEqual(name == "pull_request", record.exists())
+        # A merge that cannot be verified runs every gate, and proves nothing.
+        event = self.pull_request(head)
+        outputs, supplied = self.run_event("pull_request", event, head)
+        self.assertTrue(outputs["full_sweep"])
+        self.assertEqual({}, supplied)
+        self.assertIsNone(self.record)
+
+    # --- The workflow --------------------------------------------------------
+
+    def test_the_workflow_steps_carry_the_evidence(self) -> None:
+        changes = WORKFLOW.jobs["changes"].text
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n    outputs:\n", changes)
+        find = changes.split("      - name: Find the earlier runs of this change\n", 1)[1]
+        find = find.split("\n      - name:", 1)[0]
+        only = "        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n"
+        self.assertIn(only, find)
+        self.assertIn('--evidence "${RUNNER_TEMP}/ci-evidence.json"', changes)
+        self.assertIn('--record "${RUNNER_TEMP}/ci-selection.json"', changes)
+        upload = changes.split("      - name: Record what this run tests\n", 1)[1]
+        upload = upload.split("\n      - name:", 1)[0]
+        self.assertIn(only, upload)
+        self.assertIn("          name: ci-selection\n", upload)
+        self.assertIn("          path: ${{ runner.temp }}/ci-selection.json\n", upload)
+        self.assertIn("          overwrite: true\n", upload)
+        # A repeated attempt that kept the first attempt's record would claim
+        # work it did not do.
+        self.assertIn("        continue-on-error: ${{ github.run_attempt == 1 }}\n", upload)
+
+        head = self.push_topic({BREG: "change\n"})
+        self.review(head, 1, "ci:full")
+        tree = self.git("merge-tree", "--write-tree", self.base, head)
+        commit = self.git("commit-tree", tree, "-p", self.base, "-m", "Squashed change")
+        event = {"merge_group": {
+            "base_sha": self.base, "head_sha": commit,
+            "head_ref": f"refs/heads/gh-readonly-queue/main/pr-12-{self.base}",
+        }}
+        # The collecting step reads GitHub through `gh api` and the real script.
+        answers = self.repo / "answers"
+        answers.mkdir()
+        queries = {
+            f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}"
+            "&status=success&per_page=100": "runs",
+            f"repos/{REPOSITORY}/actions/runs/1/artifacts?name=ci-selection&per_page=2": "artifacts",
+            f"repos/{REPOSITORY}/actions/artifacts/1001/zip": "zip",
+        }
+        cases = "".join(
+            f"  '{query}') cat '{answers / name}' ;;\n" for query, name in queries.items()
+        )
+        for query, name in queries.items():
+            (answers / name).write_bytes(self.api(query))
+        gh = self.repo / "gh"
+        script = textwrap.dedent(find.split("        run: |\n", 1)[1]).replace(
+            ".github/scripts/", f"{ROOT}/.github/scripts/"
+        )
+        (self.repo / "event.json").write_text(json.dumps(event), encoding="utf-8")
+        environment = {
+            **os.environ, "PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(self.repo), "GITHUB_REPOSITORY": REPOSITORY,
+            "GITHUB_EVENT_NAME": "merge_group", "GITHUB_RUN_ID": "99",
+            "GITHUB_EVENT_PATH": str(self.repo / "event.json"),
+        }
+        collected = self.repo / "ci-evidence.json"
+        for works in (False, True):
+            with self.subTest(works=works):
+                gh.write_text(
+                    f'#!/bin/sh\n[ "$1" = api ] || exit 2\ncase "$2" in\n{cases}  *) exit 1 ;;\nesac\n'
+                    if works else "#!/bin/sh\nexit 1\n"
+                )
+                gh.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script], cwd=self.repo, check=True,
+                    capture_output=True, text=True, env=environment,
+                )
+                self.assertEqual(works, collected.exists(), result.stderr)
+                self.assertEqual(works, "::warning::" not in result.stdout)
+                self.git("checkout", "-q", commit)
+                (self.repo / "output").unlink(missing_ok=True)
+                record = self.repo / "ci-selection.json"
+                values = self.run_entrypoint(
+                    "merge_group", event, commit, "--evidence", str(collected),
+                    "--record", str(record),
+                )
+                self.git("switch", "-q", "main")
+                self.assertEqual("1" if works else "", values["evidence_runs"])
+                self.assertEqual("false" if works else "true", values["breg_contracts"])
+                self.assertEqual(works, "breg-contracts (" in values["left_out"])
+                self.assertEqual(works, json.loads(record.read_text())["executes"] == [])
 
 
 if __name__ == "__main__":

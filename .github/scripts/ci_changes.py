@@ -2163,6 +2163,8 @@ def classify(
             ".github/workflows/ci.yml",
             ".github/scripts/ci_changes.py",
             ".github/scripts/ci_event_routing.py",
+            ".github/scripts/ci_evidence.py",
+            ".github/scripts/ci_workflow.py",
             ".github/scripts/run_cargo_packages.py",
             ".github/scripts/relax-postgres-durability.sh",
             ".github/scripts/install-apt-packages.sh",
@@ -2745,6 +2747,9 @@ def classify(
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
         "rust": bool(affected),
+        # Its own output, so reusing an earlier run can leave out the package
+        # tests and still run the policy checks, or the reverse.
+        "rust_policy": bool(affected),
         "rust_matrix": {"include": matrix},
         "rust_packages": sorted(rust_packages),
         "platform": platform,
@@ -2757,6 +2762,9 @@ def classify(
         or any(matches(path, *DISCOVERY_PROVIDER_INPUTS) for path in paths)
         or any(matches(path, *DISCOVERY_TUTORIAL_INPUTS) for path in paths),
         "breg_contracts": breg_contracts or provision_postgres,
+        # The same selection. A separate output lets the merge queue add lanes
+        # to a reviewed change without repeating this job.
+        "breg_postgres_18": breg_contracts or provision_postgres,
         "evidence_doctor": bool(affected & {"registry-evidence", "registry-evidencectl"}),
         # The source neutrality sweep reads the workspace dependency table.
         "evidence_contracts": bool(affected & EVIDENCE_PACKAGES)

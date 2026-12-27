@@ -811,7 +811,7 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_ci_has_a_focused_postgresql_18_portability_lane(self):
         workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["breg-postgres-18"]
-        self.assertEqual("needs.changes.outputs.breg_contracts == 'true'", job["if"])
+        self.assertEqual("needs.changes.outputs.breg_postgres_18 == 'true'", job["if"])
         self.assertNotIn("services", job)
         steps = {step["name"]: step for step in job["steps"]}
         trusted_event = (
