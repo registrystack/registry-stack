@@ -338,3 +338,282 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     assert_eq!(review.blocked[0].reason, "stored-work-mismatch");
     assert_eq!(review.blocked[0].run, other);
 }
+
+#[path = "../../registry-flow-core/tests/support/recovery.rs"]
+mod recovery;
+
+#[derive(Default)]
+struct Controlled {
+    calls: std::sync::Mutex<Vec<(String, Mode)>>,
+    handed: tokio::sync::Notify,
+    reply: tokio::sync::Notify,
+    revoked: std::sync::atomic::AtomicBool,
+    revoke_on_prepare: bool,
+    review: bool,
+}
+
+#[async_trait]
+impl Owner for Controlled {
+    async fn permits(&self, _: &Invocation) -> bool {
+        !self.revoked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn prepare(&self, _: &Invocation) -> Result<Option<Value>> {
+        if self.revoke_on_prepare {
+            self.revoked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(None)
+    }
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        assert_eq!(request.protected["step"], "question");
+        assert_eq!(request.call["values"], json!({"finding":"clear"}));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((request.operation_key.clone(), mode));
+        match (self.review, mode) {
+            (false, Mode::Dispatch) => {
+                self.handed.notify_one();
+                self.reply.notified().await;
+                Observation::Confirmed {
+                    output: json!({"status":"known"}),
+                    evidence: json!({"key":request.operation_key}),
+                    completed_at: None,
+                }
+            }
+            (true, Mode::Dispatch) => {
+                let created_at = Utc::now();
+                Observation::Accepted(Acceptance {
+                    binding: json!({"id":request.protected["workId"]}),
+                    created_at,
+                    due_at: None,
+                    available_until: created_at + Duration::hours(2),
+                })
+            }
+            (true, Mode::Lookup) => {
+                assert_eq!(accepted.unwrap().binding["id"], request.protected["workId"]);
+                Observation::Pending
+            }
+            (true, Mode::Close) => {
+                assert!(accepted.is_some());
+                Observation::Closed {
+                    evidence: json!({"cancelled":true,"id":request.protected["workId"]}),
+                }
+            }
+            _ => panic!("only the reviewed operation may run"),
+        }
+    }
+}
+
+async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, tempfile::TempDir) {
+    let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
+        serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
+    db.migrate_with(&[]).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = AuditWriter::open(
+        AuditDestination::File(FileDestination::new(dir.path().join("journal")).unwrap()),
+        Posture::Development,
+    )
+    .await
+    .unwrap();
+    let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
+        .unwrap()
+        .key_hasher();
+    let source = registry_flow_core::load_sources(recovery::project(owner.review)).unwrap();
+    let package = dir.path().join("package");
+    let digest = source.build(&package).unwrap();
+    let mut deployment = Deployment {
+        institution: "test".into(),
+        policy_revision: "test-auth".into(),
+        roles: serde_json::from_value(
+            json!({"intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
+        "worker":{"actorKind":"service","accessProfiles":{"desk":["check"]}}}),
+        )
+        .unwrap(),
+        providers: BTreeMap::from([(
+            "desk.incoming".into(),
+            source.plan.provider_digests["office"].clone(),
+        )]),
+        bindings: BTreeMap::new(),
+        event_sources: BTreeMap::new(),
+    };
+    assert!(matches!(
+        InstalledPlan::verify(&package, &digest, deployment.clone()),
+        Err(Error::Incompatible)
+    ));
+    deployment.bindings.insert(
+        "office.check".into(),
+        Binding {
+            destination: "record".into(),
+            audience: "desk".into(),
+            role: "worker".into(),
+            kind: if owner.review {
+                Kind::Review
+            } else {
+                Kind::Read
+            },
+            owner_expiry: false,
+            maximum_attempts: 2,
+            retry_delay_seconds: 2,
+            attempt_timeout_milliseconds: 30000,
+            recovery_seconds: 3600,
+            receipt_seconds: 7200,
+            business_uniqueness: owner.review,
+        },
+    );
+    let plan = Arc::new(InstalledPlan::verify(&package, &digest, deployment).unwrap());
+    let p = plan.package();
+    db.activate(
+        p,
+        &p.binding_revision().unwrap(),
+        "fixture",
+        None,
+        "operator",
+    )
+    .await
+    .unwrap();
+    let flow = Flow::open(db, "fixture", plan, vec![], owner, journal, keys)
+        .await
+        .unwrap();
+    let caller = Principal {
+        subject: "synthetic-clerk".into(),
+        role: "intake".into(),
+        permissions: vec![
+            Permission::Start,
+            Permission::ReadOwn,
+            Permission::Cancel,
+            Permission::Withdraw,
+            Permission::Reconcile,
+        ],
+    };
+    let run = flow
+        .admit(&caller, "accept", "root", json!({"finding":"clear"}), None)
+        .await
+        .unwrap()
+        .run;
+    assert!(matches!(step(&flow, run, 1, false).await, Turn::Continue));
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+    (flow, caller, run, dir)
+}
+
+async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> Turn {
+    flow.tick(
+        Ticket {
+            run,
+            generation: 1,
+            invocation,
+        },
+        finalize,
+        5000,
+        INTERPRETER_VERSION_V2,
+    )
+    .await
+    .unwrap()
+}
+
+async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) {
+    let revision = flow.status(who, run).await.unwrap().revision;
+    flow.command(
+        who,
+        run,
+        &Command {
+            action,
+            command_id: uuid::Uuid::new_v4(),
+            expected_revision: revision,
+            reason_code: "requested".into(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn late_read_cannot_continue_the_stopped_procedure() {
+    let owner = Arc::new(Controlled::default());
+    let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
+    let stop = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), owner.handed.notified())
+            .await
+            .unwrap();
+        command(&flow, &caller, run, Action::Cancel).await;
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Finalize));
+        assert!(matches!(step(&flow, run, 4, true).await, Turn::Done(_)));
+        owner.reply.notify_one();
+    };
+    let (late, ()) = tokio::join!(step(&flow, run, 2, false), stop);
+    assert!(matches!(late, Turn::Done(_)));
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+    assert_eq!(owner.calls.lock().unwrap().len(), 1);
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT disposition,evidence,output IS NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "abandoned");
+    assert_eq!(row.get::<_, Value>(1), json!({"possibleDisclosure":true}));
+    assert!(row.get::<_, bool>(2));
+}
+
+#[tokio::test]
+async fn reconciliation_is_separate_from_dispatch_and_closure() {
+    let owner = Arc::new(Controlled {
+        review: true,
+        ..Controlled::default()
+    });
+    let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
+    assert!(matches!(step(&flow, run, 2, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+    let wait = step(&flow, run, 4, false).await;
+    assert!(
+        matches!(wait, Turn::Wait(20_000..=30_000)),
+        "use the reviewed 30-second reconciliation interval, not dispatch retry delay"
+    );
+    command(&flow, &caller, run, Action::Withdraw).await;
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 6, false).await, Turn::Finalize));
+    assert!(matches!(step(&flow, run, 7, true).await, Turn::Done(_)));
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "withdrawn");
+    let calls = owner.calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|(_, m)| *m).collect::<Vec<_>>(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Close]
+    );
+    assert!(calls.iter().all(|(k, _)| k == &calls[0].0));
+}
+
+#[tokio::test]
+async fn revocation_after_preparation_suppresses_the_unsent_request() {
+    let owner = Arc::new(Controlled {
+        revoke_on_prepare: true,
+        ..Controlled::default()
+    });
+    let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
+    assert!(matches!(step(&flow, run, 2, false).await, Turn::Continue));
+    step(&flow, run, 3, false).await;
+    assert_eq!(
+        flow.status(&caller, run).await.unwrap().reason.as_deref(),
+        Some("authority-denied")
+    );
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Finalize));
+    assert!(matches!(step(&flow, run, 5, true).await, Turn::Done(_)));
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT disposition,attempts FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "suppressed");
+    assert_eq!(row.get::<_, i16>(1), 0);
+    assert!(owner.calls.lock().unwrap().is_empty());
+}

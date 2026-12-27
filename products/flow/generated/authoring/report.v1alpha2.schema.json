@@ -311,6 +311,15 @@
           },
           "type": "object"
         },
+        "requirements": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Requirements"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "returns": {
           "additionalProperties": {
             "additionalProperties": {
@@ -328,6 +337,7 @@
         }
       },
       "required": [
+        "requirements",
         "interfaces",
         "imports",
         "deadlinesDays",
@@ -1601,6 +1611,52 @@
         "file",
         "path",
         "message"
+      ],
+      "type": "object"
+    },
+    "Requirements": {
+      "additionalProperties": false,
+      "properties": {
+        "features": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "operations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "processes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "selections": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "features",
+        "processes",
+        "operations",
+        "selections"
       ],
       "type": "object"
     },
