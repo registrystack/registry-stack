@@ -286,7 +286,17 @@ fn document<T: JsonSchema>(
             }
         }
     }
-    if version == V2 && matches!(name, "provider" | "report") {
+    if version == V2 && name == "mapping" {
+        v["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("capabilityVersion");
+        v["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|k| k != "capabilityVersion");
+    }
+    if version == V2 && matches!(name, "mapping" | "provider" | "report") {
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
         recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
         recovery["reconciliationIntervalSeconds"] =
@@ -355,6 +365,10 @@ pub fn documents() -> Result<Index<Vec<u8>>, serde_json::Error> {
         (
             format!("project.{V2}.schema.json"),
             document::<crate::ProjectV2>("project", "FlowProject", V2)?,
+        ),
+        (
+            format!("mapping.{V2}.schema.json"),
+            document::<crate::export::FlowMapping>("mapping", "FlowMapping", V2)?,
         ),
         (
             format!("provider.{V2}.schema.json"),

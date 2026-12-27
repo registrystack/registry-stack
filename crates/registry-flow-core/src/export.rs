@@ -2,14 +2,18 @@
 //! Compile a reviewed mapping against the owner's public explanation.
 //! No CLI invocation, live service, secret provider or owner crate is needed.
 use crate::{
-    native::{decode, MAPPING_FORMAT},
+    native::{
+        decode_profiles, project_version, recovery_issue, MAPPING_FORMAT, MAPPING_V2_FORMAT,
+        PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
+    },
     problem, verify_provider, Activity, Basis, Errors, Field, FlowProvider, Index, Operation,
     Trigger, Type,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
-    BoundedU32, Digest, ExternalId, LocalId, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+    escape_pointer_segment, BoundedU32, Digest, ExternalId, LocalId, Severity, UniqueList,
+    MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,7 +27,8 @@ use std::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowMapping {
-    pub capability_version: BoundedU32<2, 2>,
+    #[cfg_attr(feature = "schema", schemars(required, with = "BoundedU32<2, 2>"))]
+    pub capability_version: Option<BoundedU32<2, 2>>,
     pub provider: ExternalId,
     pub version: ExternalId,
     pub owner: Owner,
@@ -388,18 +393,83 @@ pub struct Comparison {
     pub changed_operations: Vec<String>,
 }
 
+/// The declared mapping profile selects the output envelope. The owner's
+/// explanation keeps its own version and is checked independently by bind.
+fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
+    let (decoded, v2) = decode_profiles::<FlowMapping>(
+        "mapping.json", bytes, MAPPING_FORMAT, MAPPING_V2_FORMAT,
+    )
+        .map_err(|mut errors| {
+            for d in &mut errors {
+                if d.path.ends_with("/contract/recovery/settlement")
+                    || d.path.ends_with("/contract/recovery/reconciliationIntervalSeconds")
+                {
+                    d.finding.suggested_action.push_str(
+                        " Omit both keys for v1alpha1 and pure reads. A v1alpha2 office task needs \
+                         by-key settlement and a positive reconciliationIntervalSeconds within windowSeconds.",
+                    );
+                }
+            }
+            errors
+        })?;
+    let spec = decoded.value;
+    if spec.capability_version.is_some() == v2 {
+        let remedy = if v2 {
+            "Remove capabilityVersion. The v1alpha2 mapping declares its profile through apiVersion."
+        } else {
+            "Add capabilityVersion 2 to the v1alpha1 mapping."
+        };
+        let at = if v2 {
+            "/capabilityVersion"
+        } else {
+            "/apiVersion"
+        };
+        return Err(vec![decoded
+            .document
+            .diagnostic_at_key(
+                Severity::Error,
+                "flow.mapping.profile",
+                at,
+                "The mapping has an incompatible capability declaration.",
+                remedy,
+            )
+            .into()]);
+    }
+    for (name, variants) in &spec.operations {
+        for (i, selection) in variants.iter().enumerate() {
+            if let Some((key, remedy)) = recovery_issue(&selection.contract, v2) {
+                let base = format!(
+                    "/operations/{}/{i}/contract/recovery",
+                    escape_pointer_segment(name)
+                );
+                let path = format!("{base}/{key}");
+                let at = if decoded.document.key_span_of(&path).is_some() {
+                    &path
+                } else {
+                    &base
+                };
+                let mut d = decoded.document.diagnostic_at_key(
+                    Severity::Error,
+                    "flow.operation.settlement",
+                    at,
+                    "The recovery settings do not match this activity and mapping version.",
+                    remedy,
+                );
+                d.path = path;
+                return Err(vec![d.into()]);
+            }
+        }
+    }
+    Ok((spec, v2))
+}
+
 pub fn export(
     mapping: &Path,
     report: &Path,
     output: &Path,
     against: Option<&Path>,
 ) -> Result<(String, Comparison), Errors> {
-    let spec = decode::<FlowMapping>(
-        "mapping.json",
-        &load(mapping, MAXIMUM_DOCUMENT_BYTES)?,
-        &MAPPING_FORMAT,
-    )?
-    .value;
+    let (spec, v2) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
     let report = parse_json_strict_within(
         &load(report, 8 * MAXIMUM_DOCUMENT_BYTES)?,
         ParseLimits {
@@ -429,17 +499,21 @@ pub fn export(
     }
     let provider = spec.provider.as_str();
     let mut contract = json!(FlowProvider {
-        capability_version: Some(spec.capability_version),
+        capability_version: spec.capability_version,
         provider: provider.to_owned(),
         version: spec.version.as_str().to_owned(),
         events: spec.events,
         requests: spec.requests,
         operations
     });
-    contract["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha1");
-    contract["kind"] = json!("FlowProvider");
-    let mut bytes =
-        serde_json::to_vec_pretty(&contract).map_err(|_may_quote_contract| invalid("output"))?;
+    let format = if v2 {
+        PROVIDER_V2_FORMAT
+    } else {
+        PROVIDER_FORMAT
+    };
+    contract["apiVersion"] = json!(project_version(format).name);
+    contract["kind"] = json!(format.kind);
+    let mut bytes = serde_json::to_vec_pretty(&contract).map_err(|_| invalid("output"))?;
     bytes.push(b'\n');
     let digest = sha256_uri(&bytes);
     let next = verify_provider(&bytes, provider, &digest)?;

@@ -44,6 +44,7 @@ pub const MAPPING_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping");
 pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
 pub const PROJECT_V2_FORMAT: FormatSpec = format_spec!("FlowProject", "project", "/v1alpha2");
 pub const EXAMPLE_V2_FORMAT: FormatSpec = format_spec!("FlowExample", "example", "/v1alpha2");
+pub const MAPPING_V2_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping", "/v1alpha2");
 pub const PROVIDER_V2_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider", "/v1alpha2");
 pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
@@ -270,6 +271,62 @@ pub(crate) fn provider_contract(
     )
 }
 
+// Keep owner mappings and standalone exports on exactly the same policy.
+// The platform reader has already rejected explicit nulls and invalid bounds.
+pub(crate) fn recovery_issue(
+    op: &crate::Operation,
+    v2: bool,
+) -> Option<(&'static str, &'static str)> {
+    let recovery = &op.recovery;
+    let settlement = "settlement";
+    let interval = "reconciliationIntervalSeconds";
+    let present = if recovery.settlement.is_some() {
+        Some(settlement)
+    } else if recovery.reconciliation_interval_seconds.is_some() {
+        Some(interval)
+    } else {
+        None
+    };
+    if !v2 {
+        return Some((
+            present?,
+            "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
+        ));
+    }
+    let waits = match op.activity {
+        crate::Activity::RequestDecision | crate::Activity::AskAnOffice => true,
+        crate::Activity::RunRegistryAction
+        | crate::Activity::NotifyASystem
+        | crate::Activity::RenderDocument
+        | crate::Activity::StoreDocument
+        | crate::Activity::GrantDocumentAccess
+        | crate::Activity::SendMessage => false,
+        crate::Activity::ReadRecord => {
+            return Some((
+                present?,
+                "Remove settlement and reconciliationIntervalSeconds from a read.",
+            ))
+        }
+    };
+    if recovery.settlement != Some(crate::Settlement::ByKey) {
+        return Some((
+            settlement,
+            "Use by-key settlement only if the owner supports reconciliation by request key.",
+        ));
+    }
+    if waits
+        && recovery
+            .reconciliation_interval_seconds
+            .is_none_or(|t| t > recovery.window_seconds)
+    {
+        return Some((
+            interval,
+            "Set reconciliationIntervalSeconds to a positive interval no greater than windowSeconds.",
+        ));
+    }
+    None
+}
+
 fn validate_provider(
     name: &str,
     mut export: FlowProvider,
@@ -279,43 +336,21 @@ fn validate_provider(
     if export.provider != provider || export.version.is_empty() {
         return Err(vec![file_error(name)]);
     }
-    if v2 {
-        for (operation, variants) in &export.operations {
-            for op in variants {
-                let r = &op.recovery;
-                let valid = match (op.activity, r.settlement) {
-                    (crate::Activity::ReadRecord, None) => {
-                        r.reconciliation_interval_seconds.is_none()
-                    }
-                    (
-                        crate::Activity::RequestDecision | crate::Activity::AskAnOffice,
-                        Some(crate::Settlement::ByKey),
-                    ) => r
-                        .reconciliation_interval_seconds
-                        .is_some_and(|t| t <= r.window_seconds),
-                    (
-                        crate::Activity::RunRegistryAction
-                        | crate::Activity::NotifyASystem
-                        | crate::Activity::RenderDocument
-                        | crate::Activity::StoreDocument
-                        | crate::Activity::GrantDocumentAccess
-                        | crate::Activity::SendMessage,
-                        Some(crate::Settlement::ByKey),
-                    ) => true,
-                    _ => false,
-                };
-                if !valid {
-                    return Err(vec![problem("operation.settlement",operation,
-                        "The selected operation has no supported safe exit.",
-                        "Leave settlement off pure reads. For an owner action provide by-key settlement and a positive reconciliationIntervalSeconds for waiting tasks.").at(name)]);
-                }
+    for (operation, variants) in &export.operations {
+        for op in variants {
+            if let Some((_, remedy)) = recovery_issue(op, v2) {
+                return Err(vec![problem(
+                    "operation.settlement",
+                    operation,
+                    "The selected operation has no supported safe exit.",
+                    remedy,
+                )
+                .at(name)]);
             }
         }
+    }
+    if v2 {
         export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
-    } else if export.operations.values().flatten().any(|op| {
-        op.recovery.settlement.is_some() || op.recovery.reconciliation_interval_seconds.is_some()
-    }) {
-        return Err(vec![file_error(name)]);
     }
     Ok(export)
 }
@@ -340,22 +375,30 @@ pub fn verify_provider(
         )]);
     }
     let name = format!("contracts/providers/{provider}.json");
-    let versions = [
-        project_version(PROVIDER_FORMAT),
-        project_version(PROVIDER_V2_FORMAT),
-    ];
+    let (decoded, v2) =
+        decode_profiles::<FlowProvider>(&name, bytes, PROVIDER_FORMAT, PROVIDER_V2_FORMAT)?;
+    let contract = validate_provider(&name, decoded.value, provider, v2)?;
+    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+    Ok(contract)
+}
+
+pub(crate) fn decode_profiles<T: DeserializeOwned>(
+    name: &str,
+    bytes: &[u8],
+    original: FormatSpec<'static>,
+    next: FormatSpec<'static>,
+) -> Result<(Decoded<T>, bool), Errors> {
+    let versions = [project_version(original), project_version(next)];
     let spec = FormatSpec {
         envelope: EnvelopeRule::ApiVersionKind {
             api_versions: &versions,
             retired_api_versions: &[],
         },
-        ..PROVIDER_FORMAT
+        ..original
     };
-    let decoded = decode::<FlowProvider>(&name, bytes, &spec)?;
+    let decoded = decode::<T>(name, bytes, &spec)?;
     let v2 = decoded.document.envelope().api_version.as_deref() == Some(versions[1].name);
-    let contract = validate_provider(&name, decoded.value, provider, v2)?;
-    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
-    Ok(contract)
+    Ok((decoded, v2))
 }
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     files
@@ -396,7 +439,7 @@ fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Erro
     Ok(decoded)
 }
 
-const fn project_version(format: FormatSpec<'static>) -> ApiVersion<'static> {
+pub(crate) const fn project_version(format: FormatSpec<'static>) -> ApiVersion<'static> {
     match format.envelope {
         EnvelopeRule::ApiVersionKind {
             api_versions: [version],
