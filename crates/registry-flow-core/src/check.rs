@@ -485,6 +485,23 @@ impl Plan {
         let actual = p.direct_source(actual).ok_or_else(error)?;
         let (id, field) = actual.split_once('.').ok_or_else(error)?;
         let producer = p.source_step(id).ok_or_else(error)?;
+        // A callable has no authority of its own. Defer a verified producer
+        // requirement to every caller, retaining its exact field and group.
+        // Neither a literal nor an argument with a similar type can satisfy it.
+        if producer.kind == Kind::Callable && id == "start" && required.operation.is_some() {
+            if required.provider.is_none()
+                || required.field != field
+                || available(fields, actual)
+                    .is_none_or(|f| f.basis != Basis::Confirmed || f.optional)
+                || required.basis == Some(Basis::Proposed)
+                || bindings
+                    .insert(required.group.to_string(), id.to_owned())
+                    .is_some_and(|other| other != id)
+            {
+                return Err(error());
+            }
+            return Ok(());
+        }
         let matches = match (
             &required.provider,
             &required.operation,

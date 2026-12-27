@@ -614,7 +614,11 @@ impl Execution {
         let mut roles = Index::new();
         for (role, address) in step.roles.iter().chain(&step.sources) {
             let producer = address.split_once('.').map_or(address.as_str(), |(s, _)| s);
-            let name = step.source_names.get(role).map_or("", String::as_str);
+            let name = if producer == "start" && plan.callable(&p.id).is_some() {
+                address.split_once('.').map_or("", |(_, field)| field)
+            } else {
+                step.source_names.get(role).map_or("", String::as_str)
+            };
             let Some(references) = scope.private.get(producer).and_then(|r| r.get(name)) else {
                 if producer == p.start || producer == "start" {
                     continue;
@@ -689,6 +693,30 @@ impl Execution {
                 let mut entered = Scope::new(child, frames, &args)?;
                 entered.control = scope.control.clone();
                 for (field, mapping) in &step.inputs {
+                    if let Some(origin) = plan.composition.as_ref().unwrap().start_inputs[&child.id]
+                        .get(field)
+                        .filter(|o| o.operation.is_some())
+                    {
+                        let (producer, port) = mapping
+                            .source()
+                            .and_then(|src| p.direct_source(src))
+                            .and_then(|path| path.split_once('.'))
+                            .ok_or_else(error)?;
+                        let name = if producer == "start" { port } else { "" };
+                        let keys = scope
+                            .private
+                            .get(producer)
+                            .and_then(|proofs| proofs.get(name))
+                            .ok_or_else(error)?;
+                        if port != origin.field || keys.len() != 1 {
+                            return Err(error());
+                        }
+                        entered
+                            .private
+                            .entry("start".into())
+                            .or_default()
+                            .insert(field.clone(), keys.clone());
+                    }
                     if let Some(keys) = mapping.source().and_then(|k| scope.origins.get(k)) {
                         entered
                             .origins

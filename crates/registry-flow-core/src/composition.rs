@@ -289,6 +289,7 @@ impl Plan {
             .as_ref()
             .and_then(|c| c.start_inputs.get(&step.reference))
             .ok_or_else(error)?;
+        let mut producers = Index::new();
         for (field, origin) in origins {
             let at = format!("{}.{field}", step.id);
             let source = step
@@ -296,8 +297,13 @@ impl Plan {
                 .get(field)
                 .and_then(Mapping::source)
                 .ok_or_else(|| invalid(&at))?;
-            self.origin(parent, state, &mut Index::new(), origin, source, &at)
+            self.origin(parent, state, &mut producers, origin, source, &at)
                 .map_err(|mut d| {
+                    if let (Some(provider),Some(operation))=(&origin.provider,&origin.operation){
+                        d.finding.message=format!("{}/{} needs {field} from the same verified {provider}.{operation} as the other {} inputs.",parent.id,step.id,origin.group);
+                        d.finding.suggested_action="Map the original confirmed field through the procedure call. Use the same producer for the complete group.".into();
+                        return d;
+                    }
                     let trigger = origin.trigger.as_ref().map(|t| {
                         let name=t.event.as_ref().or(t.request.as_ref()).map_or("",LocalId::as_str);
                         format!(" from {}.{name} version {}", t.provider, t.version)
@@ -448,24 +454,55 @@ impl Plan {
             }
             Ok(())
         }
+        // Keep the original pin through any number of procedure frames.
+        let inherit = |inputs: &mut Index<crate::Origin>,
+                       origin: &crate::Origin,
+                       path: Option<&str>,
+                       site: &str|
+         -> Checked<()> {
+            if origin.operation.is_some()
+                && self.callable(&p.id).is_some()
+                && path
+                    .and_then(|path| p.direct_source(path))
+                    .and_then(|path| path.strip_prefix("start."))
+                    == Some(&origin.field)
+            {
+                if let Some(other) = inputs.get(&origin.field) {
+                    if serde_json::json!(other) != serde_json::json!(origin) {
+                        return Err(invalid(site));
+                    }
+                }
+                inputs.insert(origin.field.clone(), origin.clone());
+            } else {
+                add(inputs, origin, site)?;
+            }
+            Ok(())
+        };
         let mut inputs = Index::new();
         for step in p.steps.values() {
             if step.kind == Kind::Call {
                 for origin in
                     self.composition.as_ref().unwrap().start_inputs[&step.reference].values()
                 {
-                    add(&mut inputs, origin, &step.id)?;
+                    inherit(
+                        &mut inputs,
+                        origin,
+                        step.inputs.get(&origin.field).and_then(Mapping::source),
+                        &step.id,
+                    )?;
                 }
             } else if matches!(step.kind, Kind::User | Kind::Service) {
                 let op = self.operation(step).ok_or_else(|| invalid(&step.id))?;
-                for origin in step
-                    .inputs
-                    .keys()
-                    .filter_map(|k| op.origins.get(k))
-                    .chain(&op.requires)
-                    .chain(&op.initiator)
-                {
-                    add(&mut inputs, origin, &step.id)?;
+                for (port, mapping) in &step.inputs {
+                    if let Some(origin) = op.origins.get(port) {
+                        inherit(&mut inputs, origin, mapping.source(), &step.id)?;
+                    }
+                }
+                for (origin, path) in op.requires.iter().zip(step.evidence_sources()) {
+                    inherit(&mut inputs, origin, Some(path), &step.id)?;
+                }
+                if let Some(initiator) = &op.initiator {
+                    inherit(&mut inputs, initiator, step.initiator_source(), &step.id)?;
                 }
             }
         }
