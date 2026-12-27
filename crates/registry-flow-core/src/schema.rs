@@ -166,6 +166,33 @@ fn occurrence_paths(schema: &mut Value, result: &str) {
     }
 }
 
+// A first proposal is meaningful without a baseline. Only a comparison
+// carries the original resolved changes.
+fn describe_analysis(v: &mut Value) {
+    let review = &mut v["$defs"]["Review"];
+    let earlier = review["required"].take();
+    review["required"] = json!(["summary", "digest"]);
+    review["properties"]["summary"] = json!({"$ref":"#/$defs/OwnerSummary"});
+    for key in ["digest", "baselineDigest"] {
+        review["properties"][key] = json!({"$ref":"#/$defs/Digest"});
+    }
+    review["dependentRequired"] = json!({"baselineDigest":earlier});
+    let mode = json!({"type":"string","const":"synthetic"});
+    let count = json!({"type":"integer","minimum":0,"maximum":9007199254740991i64});
+    let total = json!({"anyOf":[count,{"type":"null"}]});
+    v["properties"]["simulation"] = json!({"type":"object","additionalProperties":false,
+        "required":["mode","discovered","run","passed","failed","skipped","results"],
+        "properties":{"mode":mode,"discovered":total,"run":count,"passed":count,"failed":count,"skipped":total,
+            "coverage":{"type":"null"},"results":{"type":"object","propertyNames":{"$ref":"#/$defs/ExternalId"},
+                "additionalProperties":{"type":"object","additionalProperties":false,"required":["mode","passed","diagnostics"],
+                "properties":{"mode":mode,"passed":{"type":"boolean"},"diagnostics":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}}}}
+    });
+    v["properties"]["target"] = json!({"type":"object","additionalProperties":false,
+        "required":["status","findings","liveChecks"],"properties":{
+        "status":{"type":"string","enum":["not-checked","unresolved"]},
+        "findings":{"type":"array","items":{"type":"string"}},"liveChecks":{"type":"array","items":{"type":"string"}}}});
+}
+
 fn document<T: JsonSchema>(
     name: &str,
     kind: &str,
@@ -201,6 +228,15 @@ fn document<T: JsonSchema>(
         );
         v["properties"]["trace"] = json!(generator.subschema_for::<Index<Vec<String>>>());
         v["properties"]["summary"] = json!(generator.subschema_for::<crate::OwnerSummary>());
+        v["properties"]["authoring"] =
+            json!(generator.subschema_for::<crate::authoring::Authoring>());
+        v["$defs"]["Diagnostic"]["properties"]["mapping"] =
+            json!(generator.subschema_for::<crate::authoring::MappingAdvice>());
+        v["properties"]["projectStatus"] =
+            json!({"type":"string","enum":["valid","invalid","unknown"]});
+        v["properties"]["starter"] = json!({"type":"object","required":["template","ends","next"],"properties":{
+            "template":{"type":"string"},"ends":{"type":"array","items":{"type":"string"}},"next":{"type":"string"}
+        }});
     }
     v["$defs"]
         .as_object_mut()
@@ -224,6 +260,8 @@ fn document<T: JsonSchema>(
             "affected":false, "counterexample":false
         }});
         if version == V2 {
+            occurrence_paths(&mut v, "Progress");
+            describe_analysis(&mut v);
             // These maps are present only when nonempty in the serialized plan.
             v["$defs"]["Step"]["required"]
                 .as_array_mut()

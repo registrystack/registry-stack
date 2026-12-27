@@ -215,3 +215,37 @@ fn ordered_examples_accept_checked_occurrence_paths_and_require_payload_objects(
         "#/$defs/LocalId"
     );
 }
+
+#[test]
+fn report_describes_authoring_and_synthetic_results_only_in_the_new_profile() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema = |name: &str| serde_json::from_slice::<Value>(&docs[name]).unwrap();
+    let current = schema("report.v1alpha2.schema.json");
+    let stored = schema("report.schema.json");
+    for key in [
+        "projectStatus",
+        "starter",
+        "authoring",
+        "simulation",
+        "target",
+    ] {
+        assert!(current["properties"].get(key).is_some(), "{key}");
+        assert!(stored["properties"].get(key).is_none());
+    }
+    assert!(current["$defs"]["Diagnostic"]["properties"]
+        .get("mapping")
+        .is_some());
+    assert!(stored["$defs"]["Diagnostic"]["properties"]
+        .get("mapping")
+        .is_none());
+    assert_eq!(
+        current["$defs"]["Progress"]["properties"]["route"]["items"]["$ref"],
+        "#/$defs/OccurrencePath"
+    );
+    for key in ["summary", "digest", "baselineDigest"] {
+        assert!(
+            current["$defs"]["Review"]["properties"].get(key).is_some(),
+            "{key}"
+        );
+    }
+}

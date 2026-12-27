@@ -14,6 +14,74 @@
       ],
       "type": "string"
     },
+    "Authoring": {
+      "additionalProperties": false,
+      "properties": {
+        "activities": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "at": {
+          "$ref": "#/$defs/Point"
+        },
+        "blocker": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "processes": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": "object"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "starts": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "trials": {
+          "additionalProperties": {
+            "format": "uint",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "partial",
+        "complete",
+        "starts",
+        "activities",
+        "processes",
+        "trials"
+      ],
+      "type": "object"
+    },
     "Basis": {
       "enum": [
         "unclassified",
@@ -120,7 +188,7 @@
           "type": "string"
         },
         "step": {
-          "type": "string"
+          "$ref": "#/$defs/OccurrencePath"
         },
         "values": {
           "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
@@ -195,6 +263,54 @@
       "required": [
         "file",
         "path"
+      ],
+      "type": "object"
+    },
+    "Choice": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "element": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "syntax": {
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/Trigger"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "element",
+        "source",
+        "kind",
+        "version",
+        "syntax",
+        "description"
       ],
       "type": "object"
     },
@@ -464,6 +580,9 @@
         },
         "file": {
           "type": "string"
+        },
+        "mapping": {
+          "$ref": "#/$defs/MappingAdvice"
         },
         "message": {
           "type": "string"
@@ -874,6 +993,58 @@
         }
       ]
     },
+    "MappingAdvice": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "eligibleInputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expected": {
+          "$ref": "#/$defs/Field"
+        },
+        "from": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "process": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "relatedSources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "process",
+        "step",
+        "input",
+        "expected",
+        "eligibleInputs",
+        "complete",
+        "reason",
+        "relatedSources"
+      ],
+      "type": "object"
+    },
     "Method": {
       "enum": [
         "read",
@@ -932,6 +1103,11 @@
         "effects"
       ],
       "type": "object"
+    },
+    "OccurrencePath": {
+      "description": "The exact step path shown in an offline example trace.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}(?:\\[(?:[A-Za-z0-9._~-]|%[A-F0-9]{2})+\\])?(?:/[a-z][a-z0-9_-]{0,63}(?:\\[(?:[A-Za-z0-9._~-]|%[A-F0-9]{2})+\\])?)*$",
+      "type": "string"
     },
     "Operation": {
       "additionalProperties": false,
@@ -1256,6 +1432,80 @@
       ],
       "type": "object"
     },
+    "Point": {
+      "additionalProperties": false,
+      "properties": {
+        "blocker": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "current": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "edge": {
+          "type": "boolean"
+        },
+        "eligibleInputs": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "file": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "process": {
+          "type": "string"
+        },
+        "references": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "unavailable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "process",
+        "id",
+        "file",
+        "edge",
+        "references",
+        "unavailable",
+        "current",
+        "eligibleInputs",
+        "complete"
+      ],
+      "type": "object"
+    },
     "Predicate": {
       "additionalProperties": false,
       "properties": {
@@ -1439,7 +1689,14 @@
             "x-registry-passthrough": "Projected values are checked against the referenced contract."
           },
           "propertyNames": {
-            "$ref": "#/$defs/ExternalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "$ref": "#/$defs/OccurrencePath"
+              }
+            ]
           },
           "type": "object"
         },
@@ -1454,7 +1711,7 @@
         },
         "route": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/OccurrencePath"
           },
           "type": "array"
         },
@@ -1463,7 +1720,14 @@
             "type": "string"
           },
           "propertyNames": {
-            "$ref": "#/$defs/LocalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "$ref": "#/$defs/OccurrencePath"
+              }
+            ]
           },
           "type": "object"
         },
@@ -1840,7 +2104,22 @@
     },
     "Review": {
       "additionalProperties": false,
+      "dependentRequired": {
+        "baselineDigest": [
+          "scope",
+          "decisions",
+          "processes",
+          "contracts",
+          "examples",
+          "expectations",
+          "copies",
+          "changes"
+        ]
+      },
       "properties": {
+        "baselineDigest": {
+          "$ref": "#/$defs/Digest"
+        },
         "changes": {
           "additionalProperties": {
             "x-registry-passthrough": "Projected values are checked against the referenced contract."
@@ -1867,6 +2146,9 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
         },
         "examples": {
           "additionalProperties": {
@@ -1897,17 +2179,14 @@
         },
         "scope": {
           "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/OwnerSummary"
         }
       },
       "required": [
-        "scope",
-        "decisions",
-        "processes",
-        "contracts",
-        "examples",
-        "expectations",
-        "copies",
-        "changes"
+        "summary",
+        "digest"
       ],
       "type": "object"
     },
@@ -2372,6 +2651,9 @@
       "const": "id.registrystack.org/formats/flow/report/v1alpha2",
       "type": "string"
     },
+    "authoring": {
+      "$ref": "#/$defs/Authoring"
+    },
     "command": {
       "type": "string"
     },
@@ -2415,11 +2697,136 @@
     "plan": {
       "$ref": "#/$defs/Plan"
     },
+    "projectStatus": {
+      "enum": [
+        "valid",
+        "invalid",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "review": {
       "$ref": "#/$defs/Review"
     },
     "simulated": {
       "type": "boolean"
+    },
+    "simulation": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "type": "null"
+        },
+        "discovered": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "const": "synthetic",
+          "type": "string"
+        },
+        "passed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "diagnostics": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mode": {
+                "const": "synthetic",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "mode",
+              "passed",
+              "diagnostics"
+            ],
+            "type": "object"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "run": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "discovered",
+        "run",
+        "passed",
+        "failed",
+        "skipped",
+        "results"
+      ],
+      "type": "object"
+    },
+    "starter": {
+      "additionalProperties": false,
+      "properties": {
+        "ends": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "template",
+        "ends",
+        "next"
+      ],
+      "type": "object"
     },
     "status": {
       "enum": [
@@ -2432,6 +2839,36 @@
     },
     "summary": {
       "$ref": "#/$defs/OwnerSummary"
+    },
+    "target": {
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "liveChecks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "not-checked",
+            "unresolved"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "findings",
+        "liveChecks"
+      ],
+      "type": "object"
     },
     "trace": {
       "additionalProperties": {
