@@ -71,3 +71,74 @@ fn nested_prerequisite_stays_anchored_at_the_consuming_input() {
     assert_eq!(d.related[0].line, Some(24));
     assert_eq!(d.related[0].path, "/fee/level");
 }
+
+#[test]
+fn discovery_names_local_sources_and_makes_no_grant_claim() {
+    for (name, kind, reference, element) in [
+        ("blank", "request", "local.request", "startEvent"),
+        ("quote", "decide", "fee_band", "businessRuleTask"),
+        ("classify", "each-local", "each-local", "task"),
+        (
+            "permit-timed",
+            "owner-expiry",
+            "owner-expiry",
+            "boundaryEvent",
+        ),
+        ("waiting-room", "call", "classify", "callActivity"),
+    ] {
+        let project = load(format!("../../products/flow/examples/{name}")).unwrap();
+        let data = analyze_sources(project.sources().clone(), None, None);
+        assert!(data.project.is_ok());
+        let facts = data.authoring;
+        let choice = facts
+            .starts
+            .iter()
+            .chain(&facts.activities)
+            .find(|c| c.kind == kind && c.reference == reference)
+            .unwrap_or_else(|| panic!("no {kind} for {reference}"));
+        assert!(choice.operation.is_none() && choice.provider.is_none());
+        assert_eq!(choice.element, element);
+        assert!(project.sources().contains_key(&choice.source));
+        assert!(choice.syntax.contains('<') && !choice.description.is_empty());
+    }
+}
+
+#[test]
+fn discovered_provider_tuples_cover_the_actual_native_selections() {
+    for name in [
+        "permit",
+        "renewal",
+        "renewal-visits",
+        "renewal-findings",
+        "documents",
+        "directory-check",
+    ] {
+        let project = load(format!("../../products/flow/examples/{name}")).unwrap();
+        let facts = analyze_sources(project.sources().clone(), None, None).authoring;
+        for process in project.plan.processes.values() {
+            for step in process.steps.values().filter(|s| {
+                matches!(
+                    s.kind,
+                    registry_flow_core::Kind::Service | registry_flow_core::Kind::User
+                )
+            }) {
+                let op = project.plan.operation(step).unwrap();
+                let mut selected = facts.activities.iter().filter(|c| {
+                    c.reference == step.reference
+                        && c.operation
+                            .as_ref()
+                            .is_some_and(|o| o.settings == step.settings)
+                });
+                let row = selected.next().unwrap();
+                assert!(selected.next().is_none());
+                assert_eq!(row.kind, op.activity.id());
+                assert!(!row.description.is_empty());
+                assert_eq!(json!(row.operation), json!(op));
+            }
+        }
+        assert!(!facts
+            .activities
+            .iter()
+            .any(|c| c.kind == "wait" || c.kind == "call"));
+    }
+}
