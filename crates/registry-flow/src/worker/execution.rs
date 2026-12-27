@@ -232,25 +232,34 @@ fn choose(
     let cutoff: DateTime<Utc> = e.get("recovery_until");
     let due = e.get::<_, Option<DateTime<Utc>>>("next_check");
     let expired = now >= cutoff;
-    let permitted = holds.is_empty()
-        || (holds.len() == 1
-            && holds
-                .get(key)
-                .is_some_and(|reasons| reasons.iter().all(|r| r == "unknown")));
+    if e.get::<_, Option<&str>>("disposition").is_some() || !recheck && (expired || due.is_none()) {
+        return None;
+    }
+    let permitted = holds.iter().all(|(affected, reasons)| {
+        affected == key
+            && reasons
+                .iter()
+                .all(|reason| reason == "unknown" || recheck && access_hold(reason))
+    });
     let mode = if stopping {
-        Mode::Close
+        // Only the owner may prevent an in-flight create. A missing
+        // acceptance is not evidence that the operation was never sent.
+        if human {
+            Mode::Close
+        } else {
+            Mode::Lookup
+        }
     } else if matches!(phase, "unsent" | "retryable") {
-        if !permitted || expired || due.is_none() {
+        if expired || !permitted {
             return None;
         }
         Mode::Dispatch
     } else {
         Mode::Lookup
     };
-    if e.get::<_, Option<String>>("disposition").is_some() {
-        return None;
-    }
-    let mut at = if stopping && e.get::<_, Option<&str>>("reason") != Some("settling") || recheck {
+    let mut at = if stopping && e.get::<_, Option<&str>>("reason") != Some("settling")
+        || recheck && (mode != Mode::Dispatch || due.is_none())
+    {
         now
     } else {
         due?
@@ -258,13 +267,41 @@ fn choose(
     if let Some(lease) = e.get::<_, Option<DateTime<Utc>>>("leased_until") {
         at = at.max(lease)
     }
-    if expired && !recheck && (!stopping || !human) {
-        return None;
-    }
     Some((at, mode))
 }
 
 type IndexHolds = BTreeMap<String, BTreeSet<String>>;
+
+fn access_hold(reason: &str) -> bool {
+    matches!(reason, "authority-denied" | "owner-unavailable")
+}
+
+async fn conflict(tx: &Transaction<'_>, run: Uuid, key: &str, value: &Value) -> Result<()> {
+    let changed = tx
+        .execute(
+            "INSERT INTO flow_effect_conflicts(run_id,step,evidence_digest,evidence)
+            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            &[&run, &key, &digest(value)?, value],
+        )
+        .await?;
+    if changed == 1 {
+        let mut state = load(tx, run).await?;
+        state
+            .holds
+            .entry(key.to_owned())
+            .or_default()
+            .insert("evidence-conflict".into());
+        save(tx, run, &state).await?;
+        tx.execute(
+            "UPDATE flow_runs SET revision=revision+1, state='blocked',reason='evidence-conflict'
+            WHERE run_id=$1 AND ended_at IS NULL",
+            &[&run],
+        )
+        .await?;
+        audit(tx, run, "evidence-conflict", "worker", json!({"key":key})).await?;
+    }
+    Ok(())
+}
 
 impl Flow {
     pub(super) async fn tick_v2(
@@ -320,8 +357,14 @@ impl Flow {
         let mut outstanding = Vec::new();
         for effect in &effects {
             let key: String = effect.get("step");
-            if checked_request(effect, run).is_err() {
+            let Ok(request) = checked_request(effect, run) else {
                 return block(tx, ticket, "request-mismatch").await;
+            };
+            let Some(binding) = plan.package().bindings.get(&request.operation) else {
+                return block(tx, ticket, "binding-invalid").await;
+            };
+            if json!(binding.kind) != effect.get::<_, &str>("kind") {
+                return block(tx, ticket, "binding-invalid").await;
             }
             if state.pending.contains_key(&key)
                 && effect.get::<_, &str>("phase") == "confirmed"
@@ -401,7 +444,13 @@ impl Flow {
                 selected = Some((rank, e, mode))
             }
         }
-        if active == 0 && (state.stopping || state.holds.is_empty() && state.progress.end.is_some())
+        let conflicts = state
+            .holds
+            .values()
+            .any(|reasons| reasons.contains("evidence-conflict"));
+        if active == 0
+            && !conflicts
+            && (state.stopping || state.holds.is_empty() && state.progress.end.is_some())
         {
             if !finalizing {
                 return commit(tx, ticket, Turn::Finalize).await;
@@ -554,12 +603,13 @@ impl Flow {
         {
             return commit(tx, ticket, Turn::Continue).await;
         }
-        let state = load(&tx, run).await?;
+        let mut state = load(&tx, run).await?;
+        let recheck = row.get::<_, Option<&str>>("reason") == Some("reconciling");
         if mode == Mode::Dispatch
             && (row.get::<_, Option<&str>>("stopping").is_some()
                 || observed.timestamp_millis() >= state.deadline
                 || state.stopping
-                || choose(&current, observed, false, &state.holds, false)
+                || choose(&current, observed, false, &state.holds, recheck)
                     .is_none_or(|(_, m)| m != Mode::Dispatch)
                 || attempts >= policy.maximum_attempts
                 || observed >= deadline
@@ -581,6 +631,18 @@ impl Flow {
             };
             return hold(tx, ticket, &key, reason).await;
         }
+        if recheck {
+            if let Some(reasons) = state.holds.get_mut(&key) {
+                reasons.retain(|reason| !access_hold(reason));
+                if reasons.is_empty() {
+                    state.holds.remove(&key);
+                }
+                save(&tx, run, &state).await?;
+            }
+        }
+        let never_handed = current
+            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_none();
         let handed = mode == Mode::Dispatch;
         let value = serde_json::to_value(&request)?;
         if !first && digest(&value)? != current.get::<_, String>("request_digest") {
@@ -625,7 +687,7 @@ impl Flow {
             acceptance: accepted,
             revision: epoch + 1,
             attempts: attempts + i16::from(handed),
-            first,
+            first: never_handed,
             storage: false,
             recovery_until: deadline,
         };
@@ -659,48 +721,84 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
+        let saved_acceptance = e
+            .get::<_, Option<Value>>("acceptance")
+            .map(serde_json::from_value::<Acceptance>)
+            .transpose()?;
         if let Some(disposition) = e.get::<_, Option<&str>>("disposition") {
-            if let Observation::Confirmed {
-                evidence, output, ..
-            } = observation
-            {
-                if disposition == "committed"
-                    && (Some(&evidence) != e.get::<_, Option<Value>>("evidence").as_ref()
-                        || Some(&output) != e.get::<_, Option<Value>>("output").as_ref())
+            // A read explicitly abandoned by Stop has no business result.
+            // Every other late terminal answer must agree with the exact
+            // disposition and evidence already verified for this occurrence.
+            let late = match &observation {
+                Observation::Confirmed {
+                    output, evidence, ..
+                } => Some(("committed", output.clone(), evidence)),
+                Observation::Expired { evidence, .. } => {
+                    Some(("committed", json!({"status":"expired"}), evidence))
+                }
+                Observation::Closed { evidence } => Some((
+                    if evidence["prevented"] == true {
+                        "prevented"
+                    } else {
+                        "closed"
+                    },
+                    json!({}),
+                    evidence,
+                )),
+                _ => None,
+            };
+            if let Some((kind, output, evidence)) = late {
+                if disposition != "abandoned"
+                    && (disposition != kind
+                        || e.get::<_, Option<Value>>("evidence").as_ref() != Some(evidence)
+                        || e.get::<_, Option<Value>>("output").as_ref() != Some(&output))
                 {
-                    let conflict = json!({"evidence":evidence,"output":output});
-                    let changed=tx.execute("INSERT INTO flow_effect_conflicts(run_id,step,evidence_digest,evidence)
-                       VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&run,key,&digest(&conflict)?,&conflict]).await?;
-                    if changed == 1 {
-                        let mut state = load(&tx, run).await?;
-                        state
-                            .holds
-                            .entry(key.clone())
-                            .or_default()
-                            .insert("evidence-conflict".into());
-                        save(&tx, run, &state).await?;
-                        audit(&tx, run, "evidence-conflict", "worker", json!({"key":key})).await?;
-                    }
+                    conflict(
+                        &tx,
+                        run,
+                        key,
+                        &json!({"disposition":kind,"evidence":evidence,"output":output}),
+                    )
+                    .await?;
+                }
+            } else if let Observation::Accepted(value) = &observation {
+                if disposition == "prevented"
+                    || disposition == "suppressed"
+                    || saved_acceptance
+                        .as_ref()
+                        .is_some_and(|prior| prior != value)
+                {
+                    conflict(&tx, run, key, &json!({"acceptance":value})).await?;
                 }
             }
             return acknowledge(tx, ticket, &row).await;
         }
-        // A terminal observation against the original request remains useful
-        // after a worker loses its lease. It never grants another dispatch.
-        if a.revision != e.get::<_, i64>("lease_epoch")
+        // Positive owner evidence survives a lease takeover. A delayed
+        // absence cannot erase a newer acceptance or authorize dispatch.
+        let stale = a.revision != e.get::<_, i64>("lease_epoch");
+        if stale
             && !matches!(
                 observation,
-                Observation::Confirmed { .. }
+                Observation::Accepted(_)
+                    | Observation::Confirmed { .. }
                     | Observation::Closed { .. }
                     | Observation::Expired { .. }
             )
         {
             return acknowledge(tx, ticket, &row).await;
         }
+        if let Observation::Accepted(value) = &observation {
+            if let Some(prior) = &saved_acceptance {
+                if value != prior {
+                    conflict(&tx, run, key, &json!({"acceptance":value})).await?;
+                }
+                return acknowledge(tx, ticket, &row).await;
+            }
+        }
         let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
-        let mut acceptance = a.acceptance;
+        let mut acceptance = saved_acceptance;
         let mut delay = if acceptance.is_some() || a.mode == Mode::Close {
             reconciliation
         } else {
@@ -781,7 +879,19 @@ impl Flow {
                 terminal = Some(("closed", disposition, evidence, json!({})));
             }
             Observation::NotDispatched if acceptance.is_none() && a.mode == Mode::Dispatch => {
+                if a.first {
+                    tx.execute(
+                        "UPDATE flow_effects SET first_handed_at=NULL WHERE run_id=$1 AND step=$2",
+                        &[&run, key],
+                    )
+                    .await?;
+                }
                 if stopping && a.first {
+                    tx.execute(
+                        "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
+                        &[&run, key],
+                    )
+                    .await?;
                     terminal = Some((
                         "closed",
                         "suppressed",
@@ -858,8 +968,9 @@ impl Flow {
             let accepted = acceptance.map(serde_json::to_value).transpose()?;
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,acceptance=$4,recovery_until=$5,reason=$6,
-                leased_until=NULL,next_check=$7 WHERE run_id=$1 AND step=$2",
-                &[&run, key, &phase, &accepted, &cutoff, &reason, &next],
+                leased_until=NULL,next_check=$7,lease_epoch=lease_epoch+CASE WHEN $8 THEN 1 ELSE 0 END
+                WHERE run_id=$1 AND step=$2",
+                &[&run, key, &phase, &accepted, &cutoff, &reason, &next, &stale],
             )
             .await?;
             audit(
