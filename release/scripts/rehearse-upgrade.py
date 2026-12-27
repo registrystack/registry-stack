@@ -6,9 +6,7 @@ The rehearsal downloads the previous release's published Evidence, Messaging,
 BReg, Casework and Scheduling binaries and authenticates them as
 release/VERIFY.md describes.
 Evidence continues the predecessor's installed deployment and checks its
-authority and audit while verifying a signed disclosure. The v0.48.0 transition
-retains authority and audit byte-for-byte and proves an initial activation and
-signed disclosure in a separate production deployment. Messaging continues its
+authority and audit while verifying a signed disclosure. Messaging continues its
 database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
@@ -17,18 +15,8 @@ Scheduling restores the predecessor's ledger into a second database, converts
 list-form supply under the active package, activates a successor with the same
 policy, reapplies the converted records, and checks that a retained
 appointment and the availability view still agree and no table lost a row.
-A product the previous release did not ship, or whose contract starts at a
-new baseline, has no supported state to carry forward. Its leg is omitted and
-the report says why. The forward state path started at 0.42.0 with Evidence's
-normalized baseline and the Messaging and Scheduling fresh schema baselines.
-Release 0.43.0 continued that path from 0.42.0. Release 0.44.0 starts Casework
-and Scheduling at a fresh version 200 baseline and has BReg refuse the 0.43.0
-attachment verification state. Release 0.45.0
-retired the tagged Evidence Source form for Adapter packs; a 0.44.0 Evidence
-project moves forward only by hand migration. Release 0.46.0 renamed a
-Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
-re-authored as the Messaging CHANGELOG documents. Messaging checks the
-corrected dispatch job shape after the upgrade.
+Messaging checks the corrected dispatch job shape after the upgrade. A product
+that publishes no asset for the platform is omitted, and the report says why.
 
 The forward state path floor only ever names a published release, so a run
 that finds no published release at or above it is refused: there is no
@@ -70,7 +58,6 @@ import urllib.request
 import urllib.parse
 import uuid
 from collections.abc import Callable, Iterator
-from copy import copy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,7 +68,6 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import breg_answers  # noqa: E402
-import release_roster  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,29 +90,8 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # minor line, so a patch release does not move it, or to a later release up to
 # the workspace version: the forward state path then starts at that release,
 # and this source reads no state an earlier release wrote.
-# The forward state path started at 0.42.0. BReg and Casework start on a fresh
-# database at that boundary. Evidence's normalized project, target, and
-# separately activated complete authority replace the split question/source
-# projects and bundled authority, which the current compiler refuses. Messaging
-# and Scheduling each install one schema baseline and refuse a pre-1.0 ledger by
-# name. Release 0.43.0 continued that path from 0.42.0. Release 0.44.0 starts
-# Casework and Scheduling again at a version 200 baseline that refuses a ledger
-# below 200, and BReg refuses the 0.43.0 attachment verification shape.
-# Release 0.45.0 retired the tagged Evidence Source
-# form for Adapter packs, so a 0.44.0 Evidence project moves forward only by the
-# hand migration products/evidence/reference/authoring-projects/CONFIG.md
-# describes. Release 0.46.0 renamed a Messaging access profile's `role` to
-# `actsAs`, so a 0.45.0 Messaging project is re-authored as the Messaging
-# CHANGELOG documents. Release 0.47.0 retained Evidence and Messaging state
-# while moving Messaging's keyed collections to mappings. Release 0.48.0
-# retained both products' state without a migration. The move to 0.49.0
-# retains old Evidence authority and audit for inspection with the matching
-# release and creates fresh authority and audit. Messaging keeps its version
-# 100 baseline and migrates forward through version 101. Release 0.50.0
-# retained Evidence and Messaging state without a migration.
+# release/OPERATIONS.md records what each earlier step of that path did.
 FORWARD_PATH_FLOOR = (0, 62, 0)
-EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
-BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
 # BReg v0.63.0 does not serve a package that an earlier release sealed. Every
 # later release serves the untouched package of its predecessor, or moves this
 # floor on purpose.
@@ -134,7 +99,6 @@ BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 63, 0)
 # The comparison of the answers is an entry of its own in the legs of the
 # report, so that a run without it does not read as one that passed it.
 BREG_ANSWERS_LEG = "breg-answers"
-SCHEDULING_REHEARSAL_FIRST_PREDECESSOR = (0, 60, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
 STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
@@ -150,34 +114,7 @@ COMPACT_BINARIES = (
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
 PRODUCTS = ("evidence", "messaging", "breg", "casework", "scheduling")
-BREG_NO_IN_PLACE_UPGRADE = (
-    "BReg's native Record, Dataset, Action, and Proposal model requires a fresh "
-    "database; retired entity/Request state and packages have no in-place upgrade "
-    "path. Start a new native registry and use the maintained BReg operator "
-    "workflow gates for native package successors, history, and backup/restore. "
-    "From 0.44.0, BReg also refuses the 0.43.0 attachment verification schema at "
-    "startup (startup.database.pre-1-0-schema); create a fresh database, rebuild "
-    "the package with the 0.44.0 bregctl test and bregctl package, and run "
-    "bregctl apply --package DIR --initial"
-)
-CASEWORK_NO_IN_PLACE_UPGRADE = (
-    "Casework's current review-only contract requires a fresh database and refuses "
-    "retired schemas before mutation; drain or reconcile legacy review work under "
-    "the release that wrote it, provision a fresh database, then run "
-    "products/casework/scripts/check-review-journeys.sh and "
-    "products/casework/scripts/test-backup-restore.sh. From 0.44.0 its schema "
-    "starts at a fresh version 200 baseline and refuses a ledger below version 200"
-)
-SCHEDULING_NO_IN_PLACE_UPGRADE = (
-    "Scheduling's contract starts at a new baseline in 0.44.0: its schema is a "
-    "fresh version 200 baseline, and it refuses a ledger below version 200 by "
-    "name at plan, apply, and startup. Provision a fresh database and activate "
-    "the policy package with schedulingctl plan and schedulingctl apply"
-)
 # Download each product only for the platforms that publish its binaries.
-# release_roster.MESSAGING_FIRST_RELEASE names Messaging's first release; while
-# it is None, Messaging has not joined a release and no starting release holds
-# Messaging state to upgrade.
 PRODUCT_PLATFORMS = {"messaging": ("linux-amd64",)}
 POSTGRES_IMAGE = (
     "docker.io/library/postgres:17.11@sha256:"
@@ -334,7 +271,7 @@ def check_floor_is_current(released: list[str], version: str) -> None:
         )
 
 
-def select_products(requested: list[str] | None, from_tag: str, platform: str,
+def select_products(requested: list[str] | None, platform: str,
                     downloading: bool) -> tuple[list[str], dict[str, str]]:
     """The legs to run, and the reason for every default omission.
 
@@ -342,35 +279,12 @@ def select_products(requested: list[str] | None, from_tag: str, platform: str,
     rather than omitted, so a focused run never passes empty.
     """
 
-    start = parse_tag(from_tag)
     products: list[str] = []
     omitted: dict[str, str] = {}
     for product in requested or PRODUCTS:
         reason = None
         platforms = PRODUCT_PLATFORMS.get(product, PLATFORMS)
-        if product == "breg" and start < BREG_REHEARSAL_FIRST_PREDECESSOR:
-            if start < (0, 44, 0):
-                reason = BREG_NO_IN_PLACE_UPGRADE
-            else:
-                first = "v{}.{}.{}".format(*BREG_REHEARSAL_FIRST_PREDECESSOR)
-                reason = f"the BReg release rehearsal starts with {first}"
-        elif product == "casework" and start < (0, 54, 0):
-            reason = (CASEWORK_NO_IN_PLACE_UPGRADE if start < (0, 44, 0)
-                      else "the Casework release rehearsal starts with v0.54.0")
-        elif product == "scheduling" and start < SCHEDULING_REHEARSAL_FIRST_PREDECESSOR:
-            first = "v{}.{}.{}".format(*SCHEDULING_REHEARSAL_FIRST_PREDECESSOR)
-            reason = (SCHEDULING_NO_IN_PLACE_UPGRADE if start < (0, 44, 0)
-                      else f"the Scheduling release rehearsal starts with {first}")
-        elif product == "messaging" and not release_roster.messaging_in_release(start):
-            first = release_roster.MESSAGING_FIRST_RELEASE
-            if first is None:
-                reason = (f"{product} has not joined a release yet "
-                          "(release_roster.MESSAGING_FIRST_RELEASE is unset), "
-                          f"so {from_tag} holds no {product} state to upgrade")
-            else:
-                reason = (f"{product} was first shipped in v{first[0]}.{first[1]}.{first[2]}, "
-                          f"so {from_tag} holds no {product} state to upgrade")
-        elif downloading and platform not in platforms:
+        if downloading and platform not in platforms:
             reason = f"{product} publishes no {platform} asset to download"
         if reason is None:
             products.append(product)
@@ -537,23 +451,18 @@ def audit_event_count(directory: Path, name: str, event: str) -> int:
     return count
 
 
-def ledger_digest_differences(activated: str | None, planned: dict[str, Any],
-                              rebuilt: str | None = None) -> list[str]:
+def ledger_digest_differences(activated: str | None, planned: dict[str, Any]) -> list[str]:
     """Name what keeps a `messagingctl plan` report from describing the
     settled upgrade. `activated` is the package digest the previous release's
     `messagingctl status` reported active: the plan must name it both as
-    active and as the package on disk, with no change to apply. When the
-    upgrade rebuilt the package, `rebuilt` is its digest, and the plan must
-    name that package in both places instead."""
+    active and as the package on disk, with no change to apply."""
 
     if not activated:
         return ["the previous release's ledger recorded no active package"]
-    expected, named = ((rebuilt, "the package rebuilt for this release") if rebuilt
-                       else (activated, "the package the previous release activated"))
     differences = []
     for member in ("activeDigest", "packageDigest"):
-        if planned.get(member) != expected:
-            differences.append(f"the ledger {member} is not {named}")
+        if planned.get(member) != activated:
+            differences.append(f"the ledger {member} is not the package the previous release activated")
     if planned.get("change") != "none":
         differences.append("the package ledger still names a change to apply")
     return differences
@@ -774,16 +683,12 @@ class Keys:
 
 
 class Side:
-    """One side of the upgrade: the previous release or this source.
-    `release` is the published release the binaries come from, or None for a
-    build of this source."""
+    """One side of the upgrade: the previous release or this source."""
 
-    def __init__(self, label: str, bin_dir: Path, ca_file: Path,
-                 release: tuple[int, int, int] | None = None) -> None:
+    def __init__(self, label: str, bin_dir: Path, ca_file: Path) -> None:
         self.label = label
         self.bin_dir = bin_dir
         self.ca_file = ca_file
-        self.release = release
 
     def path(self, binary: str) -> str:
         return str(self.bin_dir / binary)
@@ -1028,7 +933,6 @@ class TransitServer:
     KEY_NAME = "evidence-signing"
 
     def __init__(self, private_key: Path) -> None:
-        self._accept_historical_key_version = False
         public_pem = subprocess.run(["openssl", "ec", "-in", str(private_key), "-pubout"],
                                     check=True, capture_output=True, text=True).stdout
         metadata = json.dumps({"data": {
@@ -1063,15 +967,7 @@ class TransitServer:
                 except (ValueError, KeyError, TypeError):
                     self.refuse("malformed sign request")
                     return
-                key_version = request.get("key_version")
-                key_version_matches = (
-                    type(key_version) is str and key_version == "1"
-                ) or (
-                    transit._accept_historical_key_version
-                    and type(key_version) is int
-                    and key_version == 1
-                )
-                if (self.path != sign_path or not key_version_matches
+                if (self.path != sign_path or request.get("key_version") != "1"
                         or request.get("prehashed") is not True
                         or request.get("marshaling_algorithm") != "jws" or len(digest) != 32):
                     self.refuse("sign request does not match the rehearsal key")
@@ -1091,29 +987,12 @@ class TransitServer:
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
 
-        transit = self
         # A Unix socket path is limited to about 104 bytes on macOS.
         self.directory = Path(tempfile.mkdtemp(prefix="rehearsal-transit-", dir="/tmp"))
         self.socket_path = self.directory / "transit.sock"
         self.server = Server(str(self.socket_path), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-
-    @contextlib.contextmanager
-    def historical_key_version_requests(self) -> Iterator[None]:
-        """Accept the numeric key version emitted by historical FROM binaries.
-
-        Current TO binaries must send the string form and run under the strict
-        default outside this bounded phase.
-        """
-
-        if self._accept_historical_key_version:
-            raise RehearsalError("historical Transit request policy is already active")
-        self._accept_historical_key_version = True
-        try:
-            yield
-        finally:
-            self._accept_historical_key_version = False
 
     def stop(self) -> None:
         self.server.shutdown()
@@ -1138,49 +1017,7 @@ def dump_yaml(path: Path, document: Any) -> None:
 # compare.
 
 
-# The first release whose Messaging runtime names the database CA bundle
-# `caBundleRef`. Earlier releases name it `trustedRootCertificateRef`, and an
-# operator renames the key before upgrading, as the Messaging CHANGELOG says.
-DATABASE_CA_BUNDLE_RENAMED = (0, 47, 0)
-
-
-def database_ca_bundle_key(release: tuple[int, int, int] | None) -> str:
-    """The database CA bundle key the binaries of `release` read; None is a
-    build of this source."""
-    if release is not None and release < DATABASE_CA_BUNDLE_RENAMED:
-        return "trustedRootCertificateRef"
-    return "caBundleRef"
-
-
-# Earlier Messaging releases write issuer members directly under
-# `authentication.oidc`; from `release_roster.MESSAGING_ISSUER_SET_INTRODUCED`
-# onward they live under `authentication.oidc.issuers`, and an operator moves
-# them into an entry before upgrading, as the Messaging CHANGELOG says.
 MESSAGING_ISSUER_ID = "main"
-
-
-def messaging_uses_issuer_set(release: tuple[int, int, int] | None) -> bool:
-    """Whether the binaries of `release` read the issuer set; None is a build
-    of this source."""
-    return release is None or release >= release_roster.MESSAGING_ISSUER_SET_INTRODUCED
-
-
-# Earlier Messaging releases require `--project` for `messagingctl check`; from
-# `release_roster.MESSAGING_POSITIONAL_PROJECT_INTRODUCED` onward `PROJECT` is
-# positional (CFG-CLI-1).
-def messaging_check_project_args(
-    release: tuple[int, int, int] | None, project: Path
-) -> tuple[str, ...]:
-    """The `messagingctl check` arguments for an editable project on `release`;
-    None is a build of this source."""
-    if (
-        release is not None
-        and release < release_roster.MESSAGING_POSITIONAL_PROJECT_INTRODUCED
-    ):
-        return ("--project", str(project))
-    return (str(project),)
-
-
 MESSAGING_ISSUER = "https://issuer.upgrade-rehearsal.invalid"
 MESSAGING_AUDIENCE = "urn:upgrade-rehearsal:messaging"
 MESSAGING_KID = "upgrade-rehearsal-messaging-rsa"
@@ -1204,34 +1041,6 @@ MESSAGING_RETENTION_ERASED = "messaging.retention.erased"
 # the cancellation, and the new submission. `messagingctl` writes the retention erase run's requested
 # and erased records.
 MESSAGING_UPGRADED_AUDIT_RECORDS = {MESSAGING_AUDIT: 7, MESSAGING_OPERATOR_AUDIT: 2}
-# The `messaging.yaml` collections that v0.47.0 reads as a mapping from each
-# entry's id to the rest of the entry, where earlier releases wrote a list.
-# `templates` stays a list, because a template is named by its id and version.
-MESSAGING_KEYED_COLLECTIONS = ("providers", "senderProfiles", "accessProfiles")
-
-
-def messaging_collections_as_maps(project: dict[str, Any]) -> bool:
-    """Rewrite each keyed collection `project` writes as a list into a mapping
-    from each entry's id to the rest of the entry, the migration the Messaging
-    changelog gives for v0.47.0. Returns whether anything changed. An entry
-    without a string id, or an id written twice, is refused rather than
-    dropped."""
-
-    changed = False
-    for member in MESSAGING_KEYED_COLLECTIONS:
-        entries = project.get(member)
-        if not isinstance(entries, list):
-            continue
-        mapping: dict[str, Any] = {}
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-                raise RehearsalError(f"messaging.yaml {member}[{index}] has no id to key it by")
-            if entry["id"] in mapping:
-                raise RehearsalError(f"messaging.yaml {member} writes {entry['id']!r} twice")
-            mapping[entry["id"]] = {key: value for key, value in entry.items() if key != "id"}
-        project[member] = mapping
-        changed = True
-    return changed
 
 
 class Messaging:
@@ -1278,18 +1087,14 @@ class Messaging:
 
     def author(self, side: Side) -> None:
         side.run("messagingctl", "init", str(self.project))
-        side.run("messagingctl", "check", *messaging_check_project_args(side.release, self.project))
+        side.run("messagingctl", "check", str(self.project))
         side.run("messagingctl", "package", str(self.project), "--output", str(self.package))
         side.run("messagingctl", "check", "--package", str(self.package))
         issuer = {
             "issuer": MESSAGING_ISSUER, "audience": MESSAGING_AUDIENCE,
             "allowedClients": ["case-system", "operations-console"],
-            # The scope claim default differs between releases, and one
-            # runtime file serves both sides, so it is named explicitly.
             "scopeClaim": "registry_scopes",
             "jwksSource": {"type": "static", "documentRef": "secret:file/jwks.json"}}
-        oidc = ({"issuers": {MESSAGING_ISSUER_ID: issuer}}
-                if messaging_uses_issuer_set(side.release) else issuer)
         dump_yaml(self.runtime, {
             "apiVersion": "id.registrystack.org/formats/messaging/runtime/v1alpha1",
             "kind": "MessagingRuntimeConfig",
@@ -1301,62 +1106,11 @@ class Messaging:
             "secretProviders": {"file": {"root": str(self.secrets)}},
             "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
                          "migrationUrlRef": "secret:file/migration-database-url",
-                         database_ca_bundle_key(side.release): "secret:file/postgres-ca.pem"},
-            "authentication": {"oidc": oidc},
+                         "caBundleRef": "secret:file/postgres-ca.pem"},
+            "authentication": {"oidc": {"issuers": {MESSAGING_ISSUER_ID: issuer}}},
             "audit": {"path": str(self.audit / MESSAGING_AUDIT),
                       "hashKeyRef": "secret:file/messaging-audit-key", "retentionDays": 90},
         })
-
-    def rename_database_ca_bundle(self, side: Side) -> None:
-        """Rename the runtime file's database CA bundle key to the one `side`
-        reads, the edit an operator makes before upgrading."""
-        runtime = load_yaml(self.runtime)
-        database = runtime["database"]
-        wanted = database_ca_bundle_key(side.release)
-        for key in ("trustedRootCertificateRef", "caBundleRef"):
-            if key != wanted and key in database:
-                database[wanted] = database.pop(key)
-        dump_yaml(self.runtime, runtime)
-
-    def move_issuer_into_set(self, side: Side) -> None:
-        """Move the runtime file's issuer members into an issuer entry when
-        `side` reads the issuer set, the edit an operator makes before
-        upgrading."""
-        if not messaging_uses_issuer_set(side.release):
-            return
-        runtime = load_yaml(self.runtime)
-        oidc = runtime["authentication"]["oidc"]
-        if "issuers" not in oidc:
-            runtime["authentication"]["oidc"] = {"issuers": {MESSAGING_ISSUER_ID: oidc}}
-            dump_yaml(self.runtime, runtime)
-
-    def rewrite_in_map_form(self, side: Side) -> str | None:
-        """Rewrite the keyed collections the previous release wrote as lists
-        in map form, build and check a package from the project with `side`,
-        and point the runtime file at it: the edit and rebuild the Messaging
-        changelog gives for v0.47.0. Returns the rebuilt package's digest, or
-        None when the project already writes maps and its package stands."""
-        manifest = self.project / "messaging.yaml"
-        project = load_yaml(manifest)
-        if not messaging_collections_as_maps(project):
-            return None
-        dump_yaml(manifest, project)
-        package = self.work / "package-map-form"
-        side.run("messagingctl", "check", *messaging_check_project_args(side.release, self.project))
-        built = side.run_json("messagingctl", "--format", "json", "package", str(self.project),
-                              "--output", str(package))
-        digest = built.get("projectDigest") if isinstance(built, dict) else None
-        if not isinstance(digest, str) or not digest:
-            raise RehearsalError("messagingctl package reported no projectDigest "
-                                 "for the package rebuilt in map form")
-        side.run("messagingctl", "check", "--package", str(package))
-        runtime = load_yaml(self.runtime)
-        runtime["package"]["root"] = str(package)
-        dump_yaml(self.runtime, runtime)
-        self.package = package
-        print("messaging: rewrote {} in map form and rebuilt the package".format(
-            ", ".join(MESSAGING_KEYED_COLLECTIONS)), flush=True)
-        return digest
 
     def call(self, method: str, path: str, body: Any = None,
              headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], Any]:
@@ -1395,27 +1149,22 @@ class Messaging:
             views[f"message/{message_id}"] = body
         return views
 
-    def upgrade(self, side: Side, activated: str | None,
-                rebuilt: str | None = None) -> list[str]:
-        """Check the runtime file and plan with `side` over the package on
-        disk: the one the previous release activated, or the one rebuilt in
-        map form when `rebuilt` names its digest. When the plan keeps the
-        previous release's activation and names that package, and has schema
-        versions pending or the rebuilt package to activate, apply with the
-        migration credential, the upgrade step the Messaging changelog names,
-        and plan again. Returns what keeps the settled plan from naming the
-        package on disk as active with nothing left to change."""
+    def upgrade(self, side: Side, activated: str | None) -> list[str]:
+        """Check the runtime file and plan with `side` over the package the
+        previous release activated. When the plan keeps that activation and has
+        schema versions pending, apply with the migration credential, the
+        upgrade step the Messaging changelog names, and plan again. Returns
+        what keeps the settled plan from naming the package on disk as active
+        with nothing left to change."""
         config = ["--runtime-config", str(self.runtime)]
         side.run("messagingctl", "check", *config)
         planned = side.run_json("messagingctl", "--format", "json", "plan", *config)
-        package = rebuilt or activated
-        pending = planned.get("pendingSchemaVersions")
-        if (pending or package != activated) and activated and (
+        if planned.get("pendingSchemaVersions") and activated and (
                 planned.get("activeDigest") == activated
-                and planned.get("packageDigest") == package):
+                and planned.get("packageDigest") == activated):
             side.run("messagingctl", "apply", *config)
             planned = side.run_json("messagingctl", "--format", "json", "plan", *config)
-        return ledger_digest_differences(activated, planned, rebuilt)
+        return ledger_digest_differences(activated, planned)
 
 
 def dispatch_shape_differences(definition: str | None) -> list[str]:
@@ -1463,14 +1212,8 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
     # The new binaries read the runtime file and the package the previous
     # release wrote. The ledger must still name that package as active: a plan
     # that reports a change once any pending schema versions are applied means
-    # the upgrade lost the activation. When the previous release wrote the
-    # keyed collections as lists, the operator rewrites them in map form and
-    # rebuilds the package first, so the upgrade activates that package over
-    # the previous one and the ledger must then name it.
-    messaging.rename_database_ca_bundle(new)
-    messaging.move_issuer_into_set(new)
-    rebuilt = messaging.rewrite_in_map_form(new)
-    differences = messaging.upgrade(new, activated, rebuilt)
+    # the upgrade lost the activation.
+    differences = messaging.upgrade(new, activated)
     differences += dispatch_shape_differences(postgres.sql("messaging", """
         SELECT pg_get_constraintdef(oid) FROM pg_constraint
         WHERE conname = 'messaging_dispatch_jobs_shape';
@@ -1509,7 +1252,6 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
     report["messaging"] = {
         "messages": len(message_ids),
-        "packageRebuilt": rebuilt is not None,
         "tables": len(before_counts),
         "auditRecordsBefore": records_before,
         "auditRecordsAfter": records_after,
@@ -1527,18 +1269,10 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
 
 BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
-# The compiler's row-boundary indexes of the example, which a release-only
-# successor from before v0.61.0 adds.
-BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE = (0, 61, 0)
-BREG_ROLE_SCOPED_FIRST_RELEASE = (0, 61, 0)
-BREG_EXAMPLE_ROW_BOUNDARY_INDEXES = (("contact", "row-boundary:jurisdiction"),)
-# The upgrade to this BReg release blocks a submission an earlier release froze.
-BREG_EVALUATION_CONTRACT_FIRST_RELEASE = (0, 61, 0)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 # The requests each project gets before and after the upgrade.
 BREG_REQUESTS = ROOT / "products/breg/contracts/rebuild-requests.yaml"
 BREG_PURPOSE_CLAIM = "registry_purpose"
-BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
 BREG_RUNTIME_ROLE = "breg_runtime"
 BREG_HOOK_TABLES = (
     "registry_internal.registry_outbox",
@@ -1622,19 +1356,6 @@ def prepare_breg_blocked_action_project(source_project: Path, target_project: Pa
     add_breg_conditional_field(target_project, "remarks")
 
 
-def breg_requires_role_scoped_policies(candidate_tool: str) -> bool:
-    """Whether a candidate release uses role-scoped PostgreSQL RLS policies."""
-    return tool_version(candidate_tool) >= BREG_ROLE_SCOPED_FIRST_RELEASE
-
-
-def breg_crosses_to_role_scoped(previous_tool: str, candidate_tool: str) -> bool:
-    """Whether an upgrade crosses from legacy unscoped policies to role-scoped policies."""
-    return (
-        tool_version(previous_tool) < BREG_ROLE_SCOPED_FIRST_RELEASE
-        <= tool_version(candidate_tool)
-    )
-
-
 def breg_contact_table(package: Path) -> str:
     """Return the compiled physical table name for the contact Record type."""
     inventory = json.loads((package / "inventories/physical-names.json").read_text(encoding="utf-8"))
@@ -1642,29 +1363,6 @@ def breg_contact_table(package: Path) -> str:
     if not isinstance(table, str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", table):
         raise RehearsalError("BReg package physical-names inventory has an invalid contact table identifier")
     return table
-
-
-def check_breg_missing_roles_refused(new: Side, plan_args: list[str]) -> None:
-    """`bregctl plan` must name the missing policy roles before anything changes."""
-    result = new.run("bregctl", "plan", *plan_args, "--format", "json", check=False)
-    try:
-        diagnostics = json.loads(result.stdout).get("diagnostics", [])
-    except json.JSONDecodeError as exc:
-        raise command_failure(["bregctl", "plan"], result) from exc
-    if result.returncode == 0 or not any(
-            item.get("code") == "apply.database.prerequisite-missing"
-            and "required policy role is missing" in item.get("message", "")
-            for item in diagnostics):
-        raise RehearsalError("BReg plan did not refuse a database without its policy roles")
-
-
-def breg_policy_role_statements(plan: dict[str, Any]) -> str:
-    """The statements upgrade-and-retire.mdx has the database administrator run."""
-    statements = [item["sql"] + ";" for item in plan["statements"]
-                  if item["step"].startswith("role.policy")]
-    if not statements:
-        raise RehearsalError("BReg provision printed no policy role statements")
-    return "\n".join(statements)
 
 
 def breg_role_isolation_query(contact_table: str) -> str:
@@ -1828,20 +1526,18 @@ def open_breg_proposals(origin: str, headers: dict[str, str]) -> dict[str, dict[
 
 
 def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str, dict[str, Any]],
-                          *, action_changed: bool, submission_retired: bool) -> dict[str, Any]:
+                          *, action_changed: bool) -> dict[str, Any]:
     """Finish the predecessor's open Proposals under the candidate.
 
     The conditional field changes the shape of the contact the submission creates.
     Only that submission needs recovery. The draft follows the active Action.
-    The upgrade blocks a retired submission, whose Apply is refused. Its owner
-    goes on with Rebase and a new Submit, which keep the first submission time.
     """
     draft, submitted = opened["draft"], opened["submitted"]
     carried, _ = breg_proposal(origin, headers, draft["id"])
     frozen, _ = breg_proposal(origin, headers, submitted["id"])
     failures = breg_proposal_retention_failures("draft", draft, carried)
     failures += breg_proposal_retention_failures("submitted", submitted, frozen,
-                                                 expect_package_block=action_changed or submission_retired)
+                                                 expect_package_block=action_changed)
     if not draft.get("input") or carried.get("input") != draft["input"]:
         failures.append("draft Proposal lost its saved input")
     # Both predecessor Proposals were opened on the same Action. Check the
@@ -1868,35 +1564,10 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
         counts = {"openProposalsRetained": 1, "openProposalsBlocked": 1, "blockedProposalsCancelled": 1}
     else:
         counts = {"openProposalsRetained": 2}
-        applying = submitted
-        if submission_retired:
-            _, etag = breg_proposal(origin, headers, submitted["id"])
-            status, _, refusal = http(
-                "POST", f"{origin}/v1/proposals/{submitted['id']}/apply",
-                headers={**headers, "Idempotency-Key": "rehearsal-proposal-apply-retired", "If-Match": etag},
-                body={"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
-            expect_status("BReg retired Proposal apply", status, refusal, 410)
-            code = refusal.get("code") if isinstance(refusal, dict) else None
-            if code != "proposal.evaluation-contract-retired":
-                raise RehearsalError(f"BReg refused the retired submission with {code!r}")
-            rebased = breg_proposal_transition(origin, headers, submitted["id"], "rebase",
-                                               "rehearsal-proposal-rebase", {"input": frozen["input"]})
-            if rebased.get("state") != "draft" or "blockedReason" in rebased:
-                raise RehearsalError("BReg candidate did not rebase the blocked Proposal into a draft")
-            applying = breg_proposal_transition(origin, headers, submitted["id"], "submit",
-                                                "rehearsal-proposal-submit-rebased", {})
-            if (applying.get("state") != "submitted" or "blockedReason" in applying
-                    or applying.get("submissionVersion") != submitted["submissionVersion"] + 1):
-                raise RehearsalError("BReg candidate did not submit the rebased Proposal")
-            first = frozen.get("firstSubmittedAt")
-            if not first or applying.get("firstSubmittedAt") != first:
-                raise RehearsalError("BReg rebased Proposal lost the first submission time of the predecessor")
-            counts = {"openProposalsRetained": 1, "openProposalsBlocked": 1,
-                      "retiredProposalsRefused": 1, "retiredProposalsRebased": 1}
         applied = breg_proposal_transition(
             origin, headers, submitted["id"], "apply", "rehearsal-proposal-apply",
-            {"submissionVersion": applying["submissionVersion"], "effectDigest": applying["effectDigest"]})
-        record_id = check_breg_applied_proposal(applying, applied)
+            {"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
+        record_id = check_breg_applied_proposal(submitted, applied)
         status, _, body = http("GET", f"{origin}/v1/records/contacts/{record_id}", headers=headers)
         expect_status("BReg GET applied contact", status, body, 200)
         effect = {key: body["data"]["domainData"].get(key) for key in ("name", "email", "jurisdiction")}
@@ -1938,39 +1609,11 @@ def breg_change_name(change: dict[str, Any]) -> str:
                     if part)
 
 
-def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
-                                 changes: list[dict[str, Any]], migration_statements: int) -> None:
-    # From v0.61.0 the compiler indexes the row-boundary fields of each Record
-    # type a profile lists, and the next activation adds those indexes to a
-    # registry a predecessor built without them. From v0.61.0 role-scoped
-    # policies replace policies, grants, and source views without adding
-    # model changes. Nothing else may change.
-    adds_row_boundary_indexes = (
-        tool_version(previous_tool) < BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE
-        <= tool_version(candidate_tool)
-    )
-
-    def row_boundary_index(change: dict[str, Any]) -> bool:
-        target = change.get("target", {})
-        return (change.get("code") == "index-added" and target.get("kind") == "index"
-                and str(target.get("memberId", "")).startswith("row-boundary:"))
-    unexpected = [change for change in changes
-                  if not (adds_row_boundary_indexes and row_boundary_index(change))]
-    if unexpected:
+def check_breg_release_only_plan(changes: list[dict[str, Any]]) -> None:
+    """Refuse a successor of an unchanged project that changes the registry model."""
+    if changes:
         raise RehearsalError("BReg release-only successor changed the registry model: "
-                             + "; ".join(breg_change_name(change) for change in unexpected))
-    if adds_row_boundary_indexes:
-        added = {(change["target"].get("recordTypeId"), change["target"]["memberId"]) for change in changes}
-        missing = sorted(set(BREG_EXAMPLE_ROW_BOUNDARY_INDEXES) - added)
-        extra = sorted(added - set(BREG_EXAMPLE_ROW_BOUNDARY_INDEXES))
-        if missing or extra:
-            raise RehearsalError(
-                "BReg release-only successor added other row-boundary indexes than the example's: "
-                + "; ".join([f"missing {record_type} {index}" for record_type, index in missing]
-                            + [f"unexpected {record_type} {index}" for record_type, index in extra]))
-    if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
-        if migration_statements:
-            raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
+                             + "; ".join(breg_change_name(change) for change in changes))
 
 
 def tool_version(tool: str) -> tuple[int, int, int]:
@@ -1999,15 +1642,6 @@ def breg_answers_skipped(previous_tool: str, candidate_tool: str) -> str | None:
     if tool_version(previous_tool) == tool_version(candidate_tool):
         return "both sides are v{}.{}.{}".format(*tool_version(candidate_tool))
     return None
-
-
-def breg_retires_submissions(previous_tool: str, candidate_tool: str) -> bool:
-    return tool_version(previous_tool) < BREG_EVALUATION_CONTRACT_FIRST_RELEASE <= tool_version(candidate_tool)
-
-
-def breg_requires_hook_retention_privileges(candidate_tool: str) -> bool:
-    """Whether a candidate release must narrow BReg runtime hook DELETE to the bounded function."""
-    return tool_version(candidate_tool) >= BREG_HOOK_RETENTION_FIRST_RELEASE
 
 
 def breg_hook_privilege_query() -> str:
@@ -2141,10 +1775,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     prepare_breg_proposal_action(model)
     previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
-    predecessor_role_scoped = breg_requires_role_scoped_policies(previous_tool)
-    requires_role_scoped = breg_requires_role_scoped_policies(candidate_tool)
-    if requires_role_scoped:
-        prepare_breg_auto_proposal_action(model)
+    prepare_breg_auto_proposal_action(model)
     dump_yaml(project_path, model)
     journey_path = predecessor_project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
@@ -2189,11 +1820,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         draft_migration_id: str | None = None,
     ) -> tuple[Path, str]:
         runtime = runtime_config(name, f"breg_{name}", empty_package)
-        project_args: list[str] = []
-        if requires_role_scoped if side is new else predecessor_role_scoped:
-            project_args = [str(project)]
-            if baseline is not None:
-                project_args += ["--baseline-package", str(baseline)]
+        project_args = [str(project)]
+        if baseline is not None:
+            project_args += ["--baseline-package", str(baseline)]
         side.run("bregctl", "provision", "--runtime-config", str(runtime),
                  *project_args, "--admin-url-file", str(admin_url))
         reviewed_args: list[str] = []
@@ -2231,9 +1860,8 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     baseline, old_digest = build(old, "baseline", predecessor_project)
     provision = runtime_config("provision", "breg_rehearsal", empty_package)
-    baseline_roles = ["--package", str(baseline)] if predecessor_role_scoped else []
     old.run("bregctl", "provision", "--runtime-config", str(provision),
-            "--admin-url-file", str(admin_url), *baseline_roles)
+            "--admin-url-file", str(admin_url), "--package", str(baseline))
     old_runtime = ["--runtime-config",
                    str(runtime_config("runtime-from", "breg_rehearsal", baseline, old_digest))]
     old.run("bregctl", "apply", *old_runtime, "--package", str(baseline),
@@ -2290,7 +1918,6 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         new.run("bregctl", "doctor", *old_runtime)
         untouched_seconds = round(time.monotonic() - started, 1)
 
-    crosses_role_scoped = breg_crosses_to_role_scoped(previous_tool, candidate_tool)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
     release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool)
@@ -2302,35 +1929,13 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     if migration.get("fromPackageDigest") != old_digest:
         raise RehearsalError("BReg migration plan did not bind the predecessor package")
     if release_only:
-        check_breg_release_only_plan(previous_tool, candidate_tool, changes, migration_statements)
+        check_breg_release_only_plan(changes)
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
     target = ["--package", str(successor), "--expected-digest", digest]
-    if crosses_role_scoped:
-        # The path for a database whose administrator creates the roles. The
-        # carried and blocked steps below take the other one, `provision`.
-        check_breg_missing_roles_refused(new, [*old_runtime, *target])
-        postgres.sql("breg_rehearsal", breg_policy_role_statements(new.run_json(
-            "bregctl", "provision", *old_runtime, "--package", str(successor),
-            "--print-sql", "--format", "json")))
-    elif requires_role_scoped:
-        new.run("bregctl", "provision", *old_runtime, "--package", str(successor),
-                "--admin-url-file", str(admin_url))
-    predecessor_served_after_provision = False
-    if crosses_role_scoped:
-        predecessor_service = Service(
-            old, "breg", old_runtime, work / "breg-from-after-provision.log", origin + "/ready")
-        try:
-            predecessor_read = record(
-                "GET", contact, 200,
-                headers={"Authorization": f"Bearer {token(retained_jurisdiction)}"})
-            if predecessor_read != before:
-                raise RehearsalError(
-                    "BReg predecessor did not serve the legacy activation accurately after candidate provision")
-            predecessor_served_after_provision = True
-        finally:
-            predecessor_service.stop()
+    new.run("bregctl", "provision", *old_runtime, "--package", str(successor),
+            "--admin-url-file", str(admin_url))
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
             or plan["activation"] != "successor" or plan["pending"] is not True):
@@ -2341,20 +1946,12 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     losses = row_count_losses(rows_before, postgres.row_counts("breg_rehearsal"))
     if losses:
         raise RehearsalError("BReg activation dropped rows: " + "; ".join(losses))
-    hook_retention_privileges_verified = breg_requires_hook_retention_privileges(candidate_tool)
-    if hook_retention_privileges_verified:
-        check_breg_hook_privileges(postgres.sql("breg_rehearsal", breg_hook_privilege_query()))
-    role_isolation_verified = False
-    if requires_role_scoped:
-        contact_table = breg_contact_table(successor)
-        check_breg_role_isolation(postgres.sql("breg_rehearsal", breg_role_isolation_query(contact_table)))
-        role_isolation_verified = True
+    check_breg_hook_privileges(postgres.sql("breg_rehearsal", breg_hook_privilege_query()))
+    contact_table = breg_contact_table(successor)
+    check_breg_role_isolation(postgres.sql("breg_rehearsal", breg_role_isolation_query(contact_table)))
     # The retained jurisdiction continues its sequence while the new jurisdiction starts independently.
     expected_allocations = (("zone-b", first_number), (retained_jurisdiction, "SEQ-0002"),
                             ("zone-b", "SEQ-0002"))
-    automatic_proposal_applied = False
-    carried_proposal_applied = False
-    blocked_proposal_apply_refused = False
     service = Service(new, "breg", new_runtime, work / "breg-to.log", origin + "/ready")
     try:
         status = new.run_json("bregctl", "status", *new_runtime, "--format", "json")
@@ -2373,105 +1970,97 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                                               "email": f"{key}@example.test"}})["domainData"]
             if (allocated.get("jurisdiction"), allocated.get("number")) != (jurisdiction, number):
                 raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
-        submission_retired = breg_retires_submissions(previous_tool, candidate_tool)
         proposals = finish_breg_proposals(origin, proposal_headers, opened,
-                                          action_changed=not release_only,
-                                          submission_retired=submission_retired)
-        if requires_role_scoped:
-            verify_breg_automatic_proposal(origin, proposal_headers)
-            automatic_proposal_applied = True
+                                          action_changed=not release_only)
+        verify_breg_automatic_proposal(origin, proposal_headers)
     finally:
         service.stop()
-    if requires_role_scoped:
-        # Exercise a carried Proposal across an intermediate compatible actionRevision change.
-        service = Service(new, "breg", new_runtime, work / "breg-to-carry-open.log", origin + "/ready")
-        try:
-            status, _, carry_body = http(
-                "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
-                headers={**proposal_headers, "Idempotency-Key": "rehearsal-carry-open"},
-                body={"input": {"name": "Proposal carried", "email": "proposal-carried@example.test",
-                                "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
-            expect_status("BReg start carried Proposal", status, carry_body, 201)
-            carry_id = carry_body["id"]
-            carry_submitted = breg_proposal_transition(
-                origin, proposal_headers, carry_id, "submit", "rehearsal-carry-submit", {})
-        finally:
-            service.stop()
-        carried_project = work / "carried-project"
-        prepare_breg_carried_action_project(successor_project, carried_project)
-        carried_pkg, carried_digest = build(
-            new, "carried", carried_project, successor,
-            draft_migration_id="carry-proposal-input",
-        )
-        new.run("bregctl", "provision", *new_runtime, "--package", str(carried_pkg),
-                "--admin-url-file", str(admin_url))
-        carried_runtime = ["--runtime-config",
-                           str(runtime_config("runtime-carried", "breg_rehearsal", carried_pkg, carried_digest))]
-        new.run("bregctl", "verify", *carried_runtime)
-        carried_target = ["--package", str(carried_pkg), "--expected-digest", carried_digest]
-        new.run_json("bregctl", "plan", *new_runtime, *carried_target, "--format", "json")
-        new.run("bregctl", "apply", *new_runtime, *carried_target)
-        service = Service(new, "breg", carried_runtime, work / "breg-to-carried.log", origin + "/ready")
-        try:
-            carried_after_read, _ = breg_proposal(origin, proposal_headers, carry_id)
-            if "blockedReason" in carried_after_read:
-                raise RehearsalError(
-                    f"BReg compatible actionRevision change blocked Proposal: {carried_after_read['blockedReason']}"
-                )
-            if carried_after_read.get("actionRevision") == carry_submitted.get("actionRevision"):
-                raise RehearsalError("BReg carried step did not advance actionRevision")
-            carried_applied = breg_proposal_transition(
-                origin, proposal_headers, carry_id, "apply", "rehearsal-carry-apply",
-                {"submissionVersion": carry_submitted["submissionVersion"],
-                 "effectDigest": carry_submitted["effectDigest"]})
-            check_breg_applied_proposal(carry_submitted, carried_applied)
-            carried_proposal_applied = True
-            # Open one more submission to prove an incompatible change blocks it and refuses Apply.
-            status, _, block_body = http(
-                "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
-                headers={**proposal_headers, "Idempotency-Key": "rehearsal-block-open"},
-                body={"input": {"name": "Proposal blocked", "email": "proposal-blocked@example.test",
-                                "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
-            expect_status("BReg start blocked Proposal", status, block_body, 201)
-            block_id = block_body["id"]
-            block_submitted = breg_proposal_transition(
-                origin, proposal_headers, block_id, "submit", "rehearsal-block-submit", {})
-        finally:
-            service.stop()
-        blocked_project = work / "blocked-project"
-        prepare_breg_blocked_action_project(carried_project, blocked_project)
-        blocked_pkg, blocked_digest = build(new, "blocked", blocked_project, carried_pkg)
-        new.run("bregctl", "provision", *carried_runtime, "--package", str(blocked_pkg),
-                "--admin-url-file", str(admin_url))
-        blocked_runtime = ["--runtime-config",
-                           str(runtime_config("runtime-blocked", "breg_rehearsal", blocked_pkg, blocked_digest))]
-        new.run("bregctl", "verify", *blocked_runtime)
-        blocked_target = ["--package", str(blocked_pkg), "--expected-digest", blocked_digest]
-        blocked_plan = new.run_json("bregctl", "plan", *carried_runtime, *blocked_target, "--format", "json")
-        new.run("bregctl", "apply", *carried_runtime, *blocked_target,
-                *shlex.split(blocked_plan.get("applyCommand", ""))[-2:])
-        service = Service(new, "breg", blocked_runtime, work / "breg-to-blocked.log", origin + "/ready")
-        try:
-            blocked_after, _ = breg_proposal(origin, proposal_headers, block_id)
-            if blocked_after.get("blockedReason") != "package-changed":
-                raise RehearsalError("BReg incompatible change did not block the open submission")
-            check_breg_blocked_apply_refused(
-                origin, proposal_headers, block_id,
-                block_submitted["submissionVersion"], block_submitted["effectDigest"])
-            blocked_proposal_apply_refused = True
-            cancelled = breg_proposal_transition(
-                origin, proposal_headers, block_id, "cancel", "rehearsal-block-cancel", {})
-            if cancelled.get("state") != "cancelled":
-                raise RehearsalError("BReg did not cancel the blocked Proposal after refusing Apply")
-        finally:
-            service.stop()
+    # Exercise a carried Proposal across an intermediate compatible actionRevision change.
+    service = Service(new, "breg", new_runtime, work / "breg-to-carry-open.log", origin + "/ready")
+    try:
+        status, _, carry_body = http(
+            "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
+            headers={**proposal_headers, "Idempotency-Key": "rehearsal-carry-open"},
+            body={"input": {"name": "Proposal carried", "email": "proposal-carried@example.test",
+                            "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
+        expect_status("BReg start carried Proposal", status, carry_body, 201)
+        carry_id = carry_body["id"]
+        carry_submitted = breg_proposal_transition(
+            origin, proposal_headers, carry_id, "submit", "rehearsal-carry-submit", {})
+    finally:
+        service.stop()
+    carried_project = work / "carried-project"
+    prepare_breg_carried_action_project(successor_project, carried_project)
+    carried_pkg, carried_digest = build(
+        new, "carried", carried_project, successor,
+        draft_migration_id="carry-proposal-input",
+    )
+    new.run("bregctl", "provision", *new_runtime, "--package", str(carried_pkg),
+            "--admin-url-file", str(admin_url))
+    carried_runtime = ["--runtime-config",
+                       str(runtime_config("runtime-carried", "breg_rehearsal", carried_pkg, carried_digest))]
+    new.run("bregctl", "verify", *carried_runtime)
+    carried_target = ["--package", str(carried_pkg), "--expected-digest", carried_digest]
+    new.run_json("bregctl", "plan", *new_runtime, *carried_target, "--format", "json")
+    new.run("bregctl", "apply", *new_runtime, *carried_target)
+    service = Service(new, "breg", carried_runtime, work / "breg-to-carried.log", origin + "/ready")
+    try:
+        carried_after_read, _ = breg_proposal(origin, proposal_headers, carry_id)
+        if "blockedReason" in carried_after_read:
+            raise RehearsalError(
+                f"BReg compatible actionRevision change blocked Proposal: {carried_after_read['blockedReason']}"
+            )
+        if carried_after_read.get("actionRevision") == carry_submitted.get("actionRevision"):
+            raise RehearsalError("BReg carried step did not advance actionRevision")
+        carried_applied = breg_proposal_transition(
+            origin, proposal_headers, carry_id, "apply", "rehearsal-carry-apply",
+            {"submissionVersion": carry_submitted["submissionVersion"],
+             "effectDigest": carry_submitted["effectDigest"]})
+        check_breg_applied_proposal(carry_submitted, carried_applied)
+        # Open one more submission to prove an incompatible change blocks it and refuses Apply.
+        status, _, block_body = http(
+            "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
+            headers={**proposal_headers, "Idempotency-Key": "rehearsal-block-open"},
+            body={"input": {"name": "Proposal blocked", "email": "proposal-blocked@example.test",
+                            "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
+        expect_status("BReg start blocked Proposal", status, block_body, 201)
+        block_id = block_body["id"]
+        block_submitted = breg_proposal_transition(
+            origin, proposal_headers, block_id, "submit", "rehearsal-block-submit", {})
+    finally:
+        service.stop()
+    blocked_project = work / "blocked-project"
+    prepare_breg_blocked_action_project(carried_project, blocked_project)
+    blocked_pkg, blocked_digest = build(new, "blocked", blocked_project, carried_pkg)
+    new.run("bregctl", "provision", *carried_runtime, "--package", str(blocked_pkg),
+            "--admin-url-file", str(admin_url))
+    blocked_runtime = ["--runtime-config",
+                       str(runtime_config("runtime-blocked", "breg_rehearsal", blocked_pkg, blocked_digest))]
+    new.run("bregctl", "verify", *blocked_runtime)
+    blocked_target = ["--package", str(blocked_pkg), "--expected-digest", blocked_digest]
+    blocked_plan = new.run_json("bregctl", "plan", *carried_runtime, *blocked_target, "--format", "json")
+    new.run("bregctl", "apply", *carried_runtime, *blocked_target,
+            *shlex.split(blocked_plan.get("applyCommand", ""))[-2:])
+    service = Service(new, "breg", blocked_runtime, work / "breg-to-blocked.log", origin + "/ready")
+    try:
+        blocked_after, _ = breg_proposal(origin, proposal_headers, block_id)
+        if blocked_after.get("blockedReason") != "package-changed":
+            raise RehearsalError("BReg incompatible change did not block the open submission")
+        check_breg_blocked_apply_refused(
+            origin, proposal_headers, block_id,
+            block_submitted["submissionVersion"], block_submitted["effectDigest"])
+        cancelled = breg_proposal_transition(
+            origin, proposal_headers, block_id, "cancel", "rehearsal-block-cancel", {})
+        if cancelled.get("state") != "cancelled":
+            raise RehearsalError("BReg did not cancel the blocked Proposal after refusing Apply")
+    finally:
+        service.stop()
     # Each candidate request writes a request and a response record: the Record
     # read, the allocations, two Proposal reads and three transitions (each
     # a read, write and read). A release-only upgrade adds one read of the
-    # created Record after Apply. A retired submission adds a read and its
-    # refused Apply, then two transitions: Rebase and Submit. The start on the
-    # untouched predecessor package adds one Record read.
-    proposal_calls = 2 + 3 * 3 + int(release_only) + (2 + 2 * 3) * int(submission_retired)
+    # created Record after Apply. The start on the untouched predecessor package
+    # adds one Record read.
+    proposal_calls = 2 + 3 * 3 + int(release_only)
     candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls
                              + int(not untouched_skipped))
     losses = audit_stream_losses("BReg", audit_before,
@@ -2486,21 +2075,15 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         "scopedSequenceAllocations": len(expected_allocations),
         "modelChanges": model_changes, "migrationStatements": migration_statements,
         **proposals,
+        "hookRetentionPrivilegesVerified": True, "roleScopedPoliciesVerified": True,
+        "roleIsolationVerified": True, "automaticProposalApplied": True,
+        "carriedProposalApplied": True, "blockedProposalApplyRefused": True,
     }
     if untouched_skipped:
         breg_report["untouchedPackageSkipped"] = untouched_skipped
     else:
         breg_report["untouchedPackageServed"] = True
         breg_report["untouchedPackageSeconds"] = untouched_seconds
-    if hook_retention_privileges_verified:
-        breg_report["hookRetentionPrivilegesVerified"] = True
-    if requires_role_scoped:
-        breg_report["roleScopedPoliciesVerified"] = True
-        breg_report["roleIsolationVerified"] = role_isolation_verified
-        breg_report["predecessorServedAfterProvision"] = predecessor_served_after_provision
-        breg_report["automaticProposalApplied"] = automatic_proposal_applied
-        breg_report["carriedProposalApplied"] = carried_proposal_applied
-        breg_report["blockedProposalApplyRefused"] = blocked_proposal_apply_refused
     report["breg"] = breg_report
 
 
@@ -3251,15 +2834,6 @@ def evidence_issuer(oidc: dict[str, Any]) -> dict[str, Any]:
     return oidc["issuers"]["primary"] if "issuers" in oidc else oidc
 
 
-def move_evidence_key(document: dict[str, Any], old: str, new: str) -> bool:
-    if old not in document:
-        return False
-    if new in document:
-        raise RehearsalError(f"Evidence authoring contains both {old} and {new}")
-    document[new] = document.pop(old)
-    return True
-
-
 def evidence_activation_audit(service: Path) -> Path:
     return service.with_name(f"{service.stem}.activation{service.suffix}")
 
@@ -3326,8 +2900,7 @@ def evidence_audit_entries(active: Path) -> list[dict[str, Any]]:
 
 
 def verify_evidence_audit(active: Path, history: tuple[str, str, str],
-                          evidence_id: str, signing_kid: str, *, current: bool,
-                          continued: bool = False) -> None:
+                          evidence_id: str, signing_kid: str, *, continued: bool = False) -> None:
     try:
         activation_request, activation_response = evidence_audit_entries(evidence_activation_audit(active))
         service = evidence_audit_entries(active)
@@ -3340,7 +2913,7 @@ def verify_evidence_audit(active: Path, history: tuple[str, str, str],
                 or any(entry["correlation"] == request["correlation"] for entry in preceding)
                 or not all(isinstance(entry[field], str) and entry[field]
                            for entry in entries for field in ("eventId", "correlation", "time"))
-                or any(entry.get("posture", None if current else "production") != "production"
+                or any(entry.get("posture") != "production"
                        for entry in entries)
                 or [entry["phase"] for entry in entries] != ["request", "response"] * 2
                 or activation_request["correlation"] == request["correlation"]):
@@ -3358,8 +2931,6 @@ def verify_evidence_audit(active: Path, history: tuple[str, str, str],
              activation["packageDigest"]) != (revision, digest, package)
                 or applied["outcome"] != "applied" or applied["activationSequence"] != 1):
             raise ValueError
-        lookup_key = "lookup" if current else "selectorProfile"
-        incompatible_key = "selectorProfile" if current else "lookup"
         for entry, phase, decision in ((request, "access-attempt", "authorized"),
                                        (response, "disclosure-release", "released")):
             record = entry["record"]
@@ -3369,8 +2940,8 @@ def verify_evidence_audit(active: Path, history: tuple[str, str, str],
                     or record["operation"] != entry["correlation"]
                     or record["phase"] != phase or record["decision"] != decision
                     or record["authorityRevision"] != revision or record["bundleRevision"] != package
-                    or subject["role"] != "subject" or subject[lookup_key] != "record-reference"
-                    or incompatible_key in subject
+                    or subject["role"] != "subject" or subject["lookup"] != "record-reference"
+                    or "selectorProfile" in subject
                     or record["responseProtection"] != "signed"
                     or record["assuranceProfile"] != "production"
                     or record["requirement"] != EVIDENCE_REQUIREMENT
@@ -3545,12 +3116,7 @@ class Evidence:
     def author(self, side: Side) -> None:
         side.run("evidencectl", "init", "--transport", "sqlite-extract", "--profile", "local",
                  str(self.project))
-        if side.release is not None and side.release < (0, 60, 0):
-            side.run("evidencectl", "target", "new", "--local", "--project", str(self.project),
-                     str(self.target))
-        else:
-            side.run("evidencectl", "target", "new", str(self.target), str(self.project),
-                     "--local")
+        side.run("evidencectl", "target", "new", str(self.target), str(self.project), "--local")
         # `evidencectl package` refuses a local target, so the rehearsal
         # deploys a production one signing through Transit.
         public_keys = self.target / "public-keys"
@@ -3563,91 +3129,6 @@ class Evidence:
         dump_yaml(target_path, self.target_document)
         self.authority = load_yaml(self.target / self.target_document["authority"])
         self.package(side, self.candidate)
-
-    def stage_upgrade(self) -> Evidence:
-        """Carry authored inputs forward beside the stopped predecessor."""
-        current = copy(self)
-        current.work = private_directory(self.work / "current")
-        current.project = current.work / "project"
-        current.target = current.work / "target"
-        current.candidate = current.work / "candidate"
-        current.installed = current.work / "installed"
-        current.runtime = current.work / "runtime.yaml"
-        current.audit = private_directory(current.work / "audit")
-        current.port = free_port()
-        ignore = shutil.ignore_patterns(".generated")
-        shutil.copytree(self.project, current.project, ignore=ignore)
-        shutil.copytree(self.target, current.target, ignore=ignore)
-
-        current.move_project_to_current_shape()
-        project_path = current.project / "evidence.yaml"
-        project = load_yaml(project_path)
-        changed = move_evidence_key(project, "selectorProfiles", "lookups")
-        changed |= move_evidence_key(project, "functions", "derivations")
-        for definition in project.get("assertionDefinitions", {}).values():
-            if "derive" in definition:
-                changed |= move_evidence_key(definition["derive"], "function", "derivation")
-        if changed:
-            dump_yaml(project_path, project)
-
-        target_path = current.target / "target.yaml"
-        target = load_yaml(target_path)
-        oidc = target["authentication"]["oidc"]
-        issuer_fields = ("issuer", "audience", "algorithms", "jwksSource",
-                         "maximumTokenLifetimeSeconds", "tlsTrustProfile")
-        if "issuers" in oidc:
-            if any(field in oidc for field in (*issuer_fields, "tokenTypes")):
-                raise RehearsalError("Evidence target mixes flat and named issuers")
-        else:
-            if oidc.pop("tokenTypes", None) != ["at+jwt"]:
-                raise RehearsalError("Evidence predecessor target has unexpected token types")
-            issuer = {field: oidc.pop(field) for field in issuer_fields}
-            oidc["issuers"] = {"primary": {**issuer, "accessTokenType": "at+jwt",
-                                          "actorKind": "service"}}
-        target["package"]["root"] = str(current.installed / "bundle")
-        target["listener"]["bind"] = f"127.0.0.1:{current.port}"
-        target["audit"]["path"] = str(current.audit / "evidence.jsonl")
-        dump_yaml(target_path, target)
-        current.target_document = target
-
-        authority_path = current.target / target["authority"]
-        current.authority = load_yaml(authority_path)
-        changed = False
-        for profile in current.authority["accessProfiles"].values():
-            for grant in profile["grants"]:
-                for subject in grant["subjects"]:
-                    if move_evidence_key(subject, "selectorProfile", "lookup"):
-                        changed = True
-        if changed:
-            dump_yaml(authority_path, current.authority)
-        return current
-
-    def move_project_to_current_shape(self) -> None:
-        """Make the edit the Evidence CHANGELOG asks of an operator before
-        upgrading a 0.47.0 project: the top-level `id` moves into a `project`
-        block with a `version`, and the `functions` list becomes a map keyed
-        by each entry's `id`. A project already in that shape is left as
-        written."""
-
-        path = self.project / "evidence.yaml"
-        document = load_yaml(path)
-        if "id" not in document and not isinstance(document.get("functions"), list):
-            return
-        moved: dict[str, Any] = {}
-        for key, value in document.items():
-            if key == "id":
-                moved["project"] = {"id": value, "version": "1"}
-            elif key == "functions" and isinstance(value, list):
-                functions: dict[str, Any] = {}
-                for position, entry in enumerate(value, start=1):
-                    if "id" not in entry:
-                        raise RehearsalError(f"{path}: Function entry {position} of the "
-                                             "previous release's project has no `id`")
-                    functions[entry["id"]] = {k: v for k, v in entry.items() if k != "id"}
-                moved["functions"] = functions
-            else:
-                moved[key] = value
-        dump_yaml(path, moved)
 
     def extract(self) -> Path:
         """Publish the starter's synthetic extract as a fresh read-only SQLite file."""
@@ -3687,12 +3168,8 @@ class Evidence:
                       "profile": "record-reference",
                       "values": {"record-reference": "REC-0001"}}}]})
 
-    def signed_use(self, side: Side, nonce: str, *, runtime: Path,
-                   current: bool) -> tuple[str, str]:
-        check = evidence_arguments(runtime, "check")
-        if current:
-            check.append("--require-runtime-dependencies")
-        side.run("evidence", *check)
+    def signed_use(self, side: Side, nonce: str, *, runtime: Path) -> tuple[str, str]:
+        side.run("evidence", *evidence_arguments(runtime, "check"), "--require-runtime-dependencies")
         origin = f"http://127.0.0.1:{self.port}"
         service = Service(side, "evidence", evidence_arguments(runtime, "serve"),
                           self.work / "evidence.log", f"{origin}/ready")
@@ -3713,99 +3190,53 @@ class Evidence:
 
 def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                       report: dict[str, Any]) -> None:
-    historical = old.release == EVIDENCE_FRESH_AUTHORITY_PREDECESSOR
-    continued = old.release is not None and not historical
     evidence = Evidence(work, keys, tls)
     try:
-        historical_transit = (evidence.transit.historical_key_version_requests()
-                              if historical else contextlib.nullcontext())
-        with historical_transit:
-            evidence.author(old)
-            old_nonce = b64url(secrets.token_bytes(32))
-            old_id, old_kid = evidence.signed_use(old, old_nonce, runtime=evidence.runtime,
-                                                  current=not historical)
+        evidence.author(old)
+        old_nonce = b64url(secrets.token_bytes(32))
+        old_id, old_kid = evidence.signed_use(old, old_nonce, runtime=evidence.runtime)
         old_history = evidence_history(old, evidence.runtime, evidence.activation)
         runtime_document = load_yaml(evidence.runtime)
         authority, _, audit = evidence.runtime_paths(runtime_document)
         retained = evidence_snapshot(authority, audit)
-        verify_evidence_audit(audit, old_history, old_id, old_kid, current=not historical)
-        if continued:
-            if runtime_document.get("apiVersion") not in (
-                EVIDENCE_ALPHA_RUNTIME_API_VERSION, EVIDENCE_RUNTIME_API_VERSION
-            ):
-                raise RehearsalError("Evidence predecessor runtime has an unexpected apiVersion")
-            # Keep the predecessor's runtime and carry its deployment bindings
-            # into the successor with just the stable runtime envelope. Both
-            # documents need the basename required by Evidence.
-            successor_runtime = private_directory(evidence.work / "successor-runtime") / "runtime.yaml"
-            successor_document = {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION}
-            audit_block = dict(successor_document.get("audit") or {})
-            if audit_block.get("destination", "file") == "file" and "retentionDays" not in audit_block:
-                audit_block["retentionDays"] = 90
-                successor_document["audit"] = audit_block
-            dump_yaml(successor_runtime, successor_document)
-            successor_runtime.chmod(0o444)
-            nonce = b64url(secrets.token_bytes(32))
-            evidence_id, kid = evidence.signed_use(new, nonce, runtime=successor_runtime,
-                                                  current=True)
-            after = evidence_snapshot(authority, audit)
-            # This small fixture fits in one active segment. The earlier
-            # disclosure stays as a byte prefix and every other file is intact.
-            if (not after[audit][2].startswith(retained[audit][2])
-                    or {path: item for path, item in after.items() if path != audit}
-                    != {path: item for path, item in retained.items() if path != audit}):
-                raise RehearsalError("retained Evidence state or audit changed")
-            if evidence_history(new, successor_runtime, evidence.activation) != old_history:
-                raise RehearsalError("Evidence predecessor authority history changed")
-            if nonce == old_nonce or evidence_id == old_id or kid != old_kid:
-                raise RehearsalError("Evidence did not produce a fresh assertion with the retained signing key")
-            verify_evidence_audit(audit, old_history, evidence_id, kid, current=True, continued=True)
-            report["evidence"] = {
-                "scope": "in-place",
-                "continuedCurrent": {"authorityHistoryReadable": True,
-                                     "predecessorStateAndAuditRetained": True,
-                                     "disclosureAuditVerified": True,
-                                     "signedAssertionVerified": True,
-                                     "signingKeyUnchanged": True,
-                                     "auditFileCounts": evidence_audit_file_counts(audit)},
-            }
-            return
-        try:
-            current = evidence.stage_upgrade()
-            current.package(new, current.candidate)
-            history = evidence_history(new, current.runtime, current.activation)
-            nonce = b64url(secrets.token_bytes(32))
-            evidence_id, kid = current.signed_use(new, nonce, runtime=current.runtime, current=True)
-            if nonce == old_nonce or evidence_id == old_id:
-                raise RehearsalError("Evidence current request did not produce a fresh assertion")
-            if kid != old_kid:
-                raise RehearsalError("Evidence current signing key differs from the predecessor")
-            _, _, current_audit = current.runtime_paths(load_yaml(current.runtime))
-            verify_evidence_audit(current_audit, history, evidence_id, kid, current=True)
-        finally:
-            # Keep a transition failure visible if retention fails as well.
-            transition_error = sys.exc_info()[1]
-            try:
-                if evidence_snapshot(authority, audit) != retained:
-                    raise RehearsalError("Evidence predecessor authority or audit bytes changed")
-                if evidence_history(old, evidence.runtime, evidence.activation) != old_history:
-                    raise RehearsalError("Evidence predecessor authority history changed")
-                verify_evidence_audit(audit, old_history, old_id, old_kid, current=not historical)
-            except (RehearsalError, OSError) as preservation_error:
-                if transition_error is None:
-                    raise
-                print(f"error: predecessor retention check also failed: {preservation_error}",
-                      file=sys.stderr)
+        verify_evidence_audit(audit, old_history, old_id, old_kid)
+        if runtime_document.get("apiVersion") not in (
+            EVIDENCE_ALPHA_RUNTIME_API_VERSION, EVIDENCE_RUNTIME_API_VERSION
+        ):
+            raise RehearsalError("Evidence predecessor runtime has an unexpected apiVersion")
+        # Keep the predecessor's runtime and carry its deployment bindings
+        # into the successor with just the stable runtime envelope. Both
+        # documents need the basename required by Evidence.
+        successor_runtime = private_directory(evidence.work / "successor-runtime") / "runtime.yaml"
+        successor_document = {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION}
+        audit_block = dict(successor_document.get("audit") or {})
+        if audit_block.get("destination", "file") == "file" and "retentionDays" not in audit_block:
+            audit_block["retentionDays"] = 90
+            successor_document["audit"] = audit_block
+        dump_yaml(successor_runtime, successor_document)
+        successor_runtime.chmod(0o444)
+        nonce = b64url(secrets.token_bytes(32))
+        evidence_id, kid = evidence.signed_use(new, nonce, runtime=successor_runtime)
+        after = evidence_snapshot(authority, audit)
+        # This small fixture fits in one active segment. The earlier
+        # disclosure stays as a byte prefix and every other file is intact.
+        if (not after[audit][2].startswith(retained[audit][2])
+                or {path: item for path, item in after.items() if path != audit}
+                != {path: item for path, item in retained.items() if path != audit}):
+            raise RehearsalError("retained Evidence state or audit changed")
+        if evidence_history(new, successor_runtime, evidence.activation) != old_history:
+            raise RehearsalError("Evidence predecessor authority history changed")
+        if nonce == old_nonce or evidence_id == old_id or kid != old_kid:
+            raise RehearsalError("Evidence did not produce a fresh assertion with the retained signing key")
+        verify_evidence_audit(audit, old_history, evidence_id, kid, continued=True)
         report["evidence"] = {
-            "scope": "current-source only" if old.release is None else "v0.48.0 transition",
-            "retainedPredecessor": {"authorityAndAuditBytesEqual": True,
-                                    "authorityHistoryReadable": True, "auditReadable": True,
-                                    "fileCount": len(retained),
-                                    "auditFileCounts": evidence_audit_file_counts(audit)},
-            "freshCurrent": {"activationSequence": 1, "posture": "production",
-                             "activationAuditVerified": True, "disclosureAuditVerified": True,
-                             "signedAssertionVerified": True, "signingKeyUnchanged": True,
-                             "auditFileCounts": evidence_audit_file_counts(current_audit)},
+            "scope": "in-place",
+            "continuedCurrent": {"authorityHistoryReadable": True,
+                                 "predecessorStateAndAuditRetained": True,
+                                 "disclosureAuditVerified": True,
+                                 "signedAssertionVerified": True,
+                                 "signingKeyUnchanged": True,
+                                 "auditFileCounts": evidence_audit_file_counts(audit)},
         }
     finally:
         evidence.stop()
@@ -3894,7 +3325,7 @@ def rehearse_casework_v053_migration(work: Path, platform: str, keys: Keys,
     binaries = product_binaries(["casework"])
     bin_dir = work / "bin"
     fetch_release(tag, platform, work / "download", bin_dir, binaries, require_provenance=True)
-    old = Side("migration fixture", bin_dir, postgres.ca_file, parse_tag(tag))
+    old = Side("migration fixture", bin_dir, postgres.ca_file)
     versions = check_binaries(old, tag[1:], binaries)
     fixture: dict[str, Any] = {}
     rehearse_casework(work / "rehearsal", keys, postgres, old, candidate, fixture, require_203=True)
@@ -3978,8 +3409,7 @@ def main(argv: list[str]) -> int:
                 "no release from v{}.{}.{} onward is published, so there is no predecessor "
                 "to rehearse workspace version {} from".format(*FORWARD_PATH_FLOOR, version))
         check_forward_path(from_tag, version)
-        products, omitted = select_products(args.product, from_tag, args.platform,
-                                            args.from_bin_dir is None)
+        products, omitted = select_products(args.product, args.platform, args.from_bin_dir is None)
         if not products:
             raise RehearsalError("no predecessor leg is selected: " + "; ".join(
                 f"{product}: {reason}" for product, reason in omitted.items()))
@@ -4012,7 +3442,7 @@ def main(argv: list[str]) -> int:
             from_bin = args.from_bin_dir.resolve()
             report["fromProvenance"] = "UNVERIFIED local override"
             print(f"warning: {from_bin} is not authenticated as {from_tag}", file=sys.stderr)
-        old = Side("from", from_bin, tls / "ca.pem", parse_tag(from_tag))
+        old = Side("from", from_bin, tls / "ca.pem")
         # A build of this source reports a development version, not the tag.
         report["fromVersions"] = check_binaries(
             old, from_tag[1:], binaries)

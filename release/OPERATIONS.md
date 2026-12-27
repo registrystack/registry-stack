@@ -1422,11 +1422,9 @@ below; `v0.45.0` retained Messaging state and moved Evidence projects to Adapter
 packs, described above. `v0.46.0` retained Evidence and Messaging state and
 renamed Messaging's `role` to `actsAs`, so Messaging projects from `v0.45.0` are
 re-authored as the Messaging changelog describes. `v0.47.0` reads Messaging's
-`providers`, `senderProfiles` and `accessProfiles` as maps keyed by id. The
-rehearsal rewrites a `v0.46.0` project in that form, rebuilds its package, and
-applies the rebuilt package over the previous activation, as the Messaging
-changelog describes. `v0.48.0` retained both products' state without a
-migration. In the move to `v0.49.0`, Messaging continued its state. Evidence
+`providers`, `senderProfiles` and `accessProfiles` as maps keyed by id, so a
+`v0.46.0` project is rewritten as the Messaging changelog describes.
+`v0.48.0` retained both products' state without a migration. In the move to `v0.49.0`, Messaging continued its state. Evidence
 kept `v0.48.0` authority and audit readable with the matching release and
 started fresh authority and audit for the migrated authoring. `v0.50.0`
 retained both products' state without a migration. Bring older Evidence and
@@ -1451,16 +1449,13 @@ attachment verification schema at startup, in `bregctl doctor`
 (`apply.database.pre-1-0-schema`). For each, keep the old release and its
 database, provision a fresh database, and activate the current package on it;
 for BReg, rebuild the package with the current `bregctl test` and
-`bregctl package`, then run `bregctl apply --package DIR --initial`. The rehearsal
-gives that fresh database guidance if you name `--product scheduling` with a
-starting release before `v0.44.0`. Messaging keeps its
-version 100 baseline and migrates a `v0.43.0` ledger forward through
+`bregctl package`, then run `bregctl apply --package DIR --initial`. Messaging
+keeps its version 100 baseline and migrates a `v0.43.0` ledger forward through
 version 101; its leg also checks that the upgraded dispatch job shape refuses
 a leased job without a lease expiry.
 
-Casework joins the default rehearsal from the supported predecessor. The
-starting release activates its standalone review package, accepts a review
-request, and serves the pending reviewer task. The candidate must plan against
+In the Casework leg, the starting release activates its standalone review
+package, accepts a review request, and serves the pending reviewer task. The candidate must plan against
 the same package and role-bound database. It applies the package only if the
 plan has pending schema migrations. The rehearsal checks the activation
 history and compares the Review request view before and after the upgrade. It
@@ -1472,9 +1467,8 @@ record a `confirmed` answer. The requester must receive HTTP 200 and an
 submission digest. The runtime audit must keep every earlier byte and append
 the committed claim and decision in order for the same review and task.
 
-Scheduling joins the default rehearsal from `v0.60.0`. The starting release
-initializes the `standalone-exact-time` starter, activates its package,
-applies its supply records, and books one appointment through the runtime
+In the Scheduling leg, the starting release initializes the
+`standalone-exact-time` starter, activates its package, applies its supply records, and books one appointment through the runtime
 API. The rehearsal then stops the service, dumps the database, and restores it
 into a second database in the same PostgreSQL container. Every table count
 must match before the upgrade continues on the restored database.
@@ -1507,11 +1501,8 @@ release selected under `FORWARD_PATH_FLOOR`. For ledgers below version 200,
 drain or reconcile reviews under the writing release, keep that database, and
 provision a fresh database with the current release.
 
-Messaging joins the rehearsal from `v0.38.0`, which is earlier than the floor.
-`MESSAGING_FIRST_RELEASE` in `release/scripts/release_roster.py` owns that
-boundary. The shared platform activation crate supplies the ledger behind
-`messagingctl plan`, `apply`, and `status`. When the starting release ships
-Messaging, the old
+The shared platform activation crate supplies the ledger behind
+`messagingctl plan`, `apply`, and `status`. In the Messaging leg, the old
 binaries apply the `messagingctl init` starter package, then submit scheduled
 email and SMS messages whose delivery window starts a day later, so no provider
 is contacted, and cancel one of them. The rehearsal then upgrades the way an
@@ -1528,11 +1519,9 @@ An operator retention erase (`messagingctl retention erase-expired --apply`) run
 with the new binaries must add a `messaging.retention.requested` and a
 `messaging.retention.erased` record to the `messagingctl` audit stream, the
 companion file beside the runtime's, and both streams must keep every earlier
-record. A default run from a release that did not ship
-Messaging omits it and records the reason under `omitted` in the report;
-naming it with `--product messaging` from such a release is refused. Messaging
-publishes Linux amd64 binaries only, so a macOS rehearsal that downloads the
-previous release omits it the same way.
+record. Messaging publishes Linux amd64 binaries only, so a macOS rehearsal
+that downloads the previous release omits it and records the reason under
+`omitted` in the report. Naming it with `--product messaging` is then refused.
 
 For Evidence, the rehearsal runs the current binary against the predecessor's
 installed bundle and runtime file, with its original authority root and audit
