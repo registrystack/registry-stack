@@ -451,3 +451,87 @@ fn retained_receipts_pin_the_owner_work_but_not_its_later_retention_timestamp() 
         assert!(Body::prior(&legacy).is_ok());
     }
 }
+
+#[test]
+fn the_decision_sends_only_the_exact_permitted_answer_reference() {
+    use registry_review_protocol::{ReviewGroupSnapshot, ReviewGroupWork};
+    let config = configuration();
+    let (values, mut protected) = filing();
+    protected["occurrence"] = json!({"step":"ask"});
+    protected["workId"] = json!(Uuid::new_v4());
+    protected["round"] = json!(1);
+    let mut approve = configuration();
+    approve.policy.id = LocalId::new("licence").unwrap();
+    let decision_policy = approve.binding().unwrap();
+    let rule = json!({"policy":config.binding().unwrap(),"procedure":"test_water","step":"ask","cardinality":"one","outcomes":["sampled"]});
+    let binding = group::Group::Question {
+        decision_policy: decision_policy.clone(),
+        role: "sample".to_owned(),
+    };
+    let raw = config
+        .body("ask", "op-1", None, &values, &protected, "source")
+        .unwrap();
+    let answer = binding.bind(raw, &config, &protected).unwrap();
+    let receipt = acceptance(&config, &answer);
+    let result = ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status: TimedReviewResultStatus::Review(ReviewResultStatus::Answered),
+        subject: receipt.accepted.subject.clone(),
+        policy: receipt.accepted.policy.clone(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        outcome: Some("sampled".into()),
+        public_reason: None,
+        result: Some(json!({"quality":"safe","sampleDate":"2026-03-15"})),
+        completed_at: receipt.created_at + chrono::TimeDelta::seconds(1),
+        available_until: receipt.recovery_deadline,
+    };
+    let prior = json!({"evidence":{"request":answer,"result":result},"acceptance":{"binding":{"receipt":receipt}},
+        "occurrence":protected["occurrence"],"procedure":"test_water","workId":protected["workId"],"round":1,"operationKey":"op-1"});
+    protected["workId"] = json!(Uuid::new_v4());
+    protected["process"] = json!("apply");
+    protected["occurrence"] = json!({"step":"review"});
+    protected["findings"] = json!({"sample":[prior]});
+    let decision = group::Group::Decision(serde_json::from_value(json!({"sample":rule})).unwrap());
+    let bind = |proof: &Value| {
+        let raw = approve.body("review", "op-2", None, &values, proof, "source")?;
+        decision.bind(raw, &approve, proof)
+    };
+    let body = bind(&protected).expect("a single exact verified answer");
+    let ReviewContext::Submitted { snapshot } = &body.request().context else {
+        panic!()
+    };
+    let group = ReviewGroupSnapshot::read(snapshot).unwrap();
+    assert_eq!(group.decision_policy, decision_policy);
+    assert_eq!(group.display, json!({"zone":"33"}));
+    let ReviewGroupWork::Decision { answers } = group.work else {
+        panic!()
+    };
+    let proof = &answers["sample"].entries[0].proof;
+    assert_eq!(proof.request_id, result.request_id);
+    assert_eq!(proof.result_id, result.result_id);
+    assert!(!snapshot.to_string().contains("safe"));
+    for pointer in [
+        "/workId",
+        "/evidence/result/requestId",
+        "/evidence/result/resultId",
+        "/evidence/result/outcome",
+        "/evidence/request/request/context/snapshot/work/role",
+        "/procedure",
+        "/evidence/request/request/subject/version",
+    ] {
+        let mut bad = protected.clone();
+        let slot = bad["findings"]["sample"][0].pointer_mut(pointer).unwrap();
+        *slot = match pointer {
+            "/evidence/result/resultId" => json!(Uuid::nil()),
+            "/workId" | "/evidence/result/requestId" => json!(Uuid::new_v4()),
+            _ => json!("other"),
+        };
+        assert!(bind(&bad).is_err(), "{pointer}");
+    }
+    let mut extra = protected.clone();
+    extra["findings"]["sample"] = json!([prior, prior]);
+    assert!(bind(&extra).is_err());
+    protected["findings"] = json!({});
+    assert!(bind(&protected).is_err());
+}
