@@ -249,3 +249,24 @@ fn report_describes_authoring_and_synthetic_results_only_in_the_new_profile() {
         );
     }
 }
+
+#[test]
+fn report_and_mapping_use_the_same_external_operation_as_the_checked_export() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema = |name: &str| serde_json::from_slice::<Value>(&docs[name]).unwrap();
+    let provider = schema("provider.v1alpha2.schema.json");
+    for name in ["mapping", "report", "provider"] {
+        let v2 = schema(&format!("{name}.v1alpha2.schema.json"));
+        let current = &v2["$defs"];
+        for key in ["Activity", "Operation", "HttpRead", "Recovery"] {
+            assert_eq!(current[key], provider["$defs"][key], "{name}.{key}");
+        }
+        let v1 = schema(&format!("{name}.schema.json"));
+        assert!(v1["$defs"]["Operation"]["properties"].get("http").is_none());
+        assert!(!v1["$defs"]["Activity"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "call-external"));
+    }
+}
