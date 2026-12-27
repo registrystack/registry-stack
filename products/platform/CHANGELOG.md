@@ -139,6 +139,10 @@
   `affinity`. The defaults render as before. `application.relay.resources` no
   longer sizes the proxy: if you raised it for the proxy, set
   `application.egressProxy.resources` too.
+- `rstack dev` starts an application and a preview with the Node.js that a
+  version manager's `node` shim runs, for example the shim of mise. It took the
+  shim for the version manager's own program and stopped. A `node` on `PATH`
+  that is not Node.js is refused with its path and what to do.
 
 ## 0.62.0
 
