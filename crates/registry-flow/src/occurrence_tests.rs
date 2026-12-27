@@ -712,3 +712,5 @@ async fn v2_ignores_unrelated_completion_field() {
 async fn v2_refuses_conflicting_bound_completion_field() {
     completion_projection(false).await;
 }
+
+mod independent;
