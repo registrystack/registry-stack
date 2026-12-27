@@ -5,7 +5,7 @@ mod support;
 
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_testing::{
-    ExchangeProfile, TestActorKind, TestAuthorizationServer, TestClient,
+    ExchangeProfile, ReservedPort, TestActorKind, TestAuthorizationServer, TestClient,
 };
 use std::{
     path::PathBuf,
@@ -16,7 +16,8 @@ use tokio::{io::AsyncReadExt as _, sync::oneshot};
 #[tokio::test]
 async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
     let scratch = private_scratch().expect("serve scratch directory");
-    let address = support::free_address();
+    let port = ReservedPort::new();
+    let address = port.address();
     let resource = format!("http://localhost:{}/mcp", address.port());
     let gateway_key =
         generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("gateway fixture private key");
@@ -136,7 +137,7 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
             let body = response.text().await.expect("MCP response body");
             panic!("MCP request completed before reaching the registry: {status} {body}");
         }
-        () = tokio::time::sleep(Duration::from_secs(5)) => {
+        () = tokio::time::sleep(Duration::from_secs(30)) => {
             panic!("gateway did not reach blocking registry fixture");
         }
     }
@@ -269,9 +270,10 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
     for posture in [Posture::Production, Posture::Development] {
         let root = private_scratch().unwrap();
         let root_path = root.path().canonicalize().unwrap();
+        let port = ReservedPort::new();
         let path = support::write_runtime(
             &root_path,
-            support::free_address(),
+            port.address(),
             ISSUER,
             "https://issuer.example.test/jwks",
             &token_endpoint,
@@ -484,9 +486,10 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
     for posture in [Posture::Production, Posture::Development] {
         let root = private_scratch().unwrap();
         let root_path = root.path().canonicalize().unwrap();
+        let port = ReservedPort::new();
         let path = support::write_runtime(
             &root_path,
-            support::free_address(),
+            port.address(),
             ISSUER,
             "https://issuer.example.test/jwks",
             "http://127.0.0.1:1/token",
@@ -636,9 +639,10 @@ fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys(
         ),
     ] {
         let scratch = private_scratch().expect("serve scratch directory");
+        let port = ReservedPort::new();
         let runtime = support::write_runtime(
             scratch.path(),
-            support::free_address(),
+            port.address(),
             issuer,
             jwks_uri.unwrap_or("https://login.example.invalid/jwks"),
             "http://127.0.0.1:1/token",

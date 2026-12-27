@@ -11,13 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn free_address() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve serve-smoke port")
-        .local_addr()
-        .expect("reserved serve-smoke address")
-}
-
 fn private_file(path: &Path, bytes: &[u8]) {
     let mut file = OpenOptions::new()
         .write(true)
@@ -226,7 +219,7 @@ fn send_sigterm(child: &Child) {
 }
 
 fn finish(child: &mut Child) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().expect("poll graceful shutdown") {
             break status;

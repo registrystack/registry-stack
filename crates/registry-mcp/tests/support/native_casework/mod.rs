@@ -17,7 +17,7 @@ use database::NativeDatabases;
 use registry_mcp::{config::RuntimeConfig, runtime};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_httputil::client::BearerToken;
-use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestActorKind, TestAuthorizationServer, TestClient};
 use rmcp::{
     model::{CallToolRequestParams, CallToolResult, ErrorCode},
     service::RunningService,
@@ -188,9 +188,9 @@ impl NativeCaseworkStack {
             "casework:request",
             now() + 300,
         );
-        let casework_address = process::free_address();
+        let casework_port = ReservedPort::new();
         let future_casework =
-            url::Url::parse(&format!("http://{casework_address}/")).expect("future Casework URL");
+            url::Url::parse(&format!("{}/", casework_port.origin())).expect("future Casework URL");
         let breg = Breg::start(
             &directory.path().join("breg"),
             &fixtures,
@@ -207,7 +207,7 @@ impl NativeCaseworkStack {
             &authorization,
             &breg.base_url,
             &breg.package,
-            casework_address,
+            casework_port,
             &secrets.join("status-key"),
             &secrets.join("source-key"),
         )

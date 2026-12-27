@@ -78,13 +78,6 @@ pub fn operator(binary: &Path, args: &[&std::ffi::OsStr], log: &Path) {
     );
 }
 
-pub fn free_address() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve native service port")
-        .local_addr()
-        .expect("reserved native service address")
-}
-
 pub struct FixtureDirectory(Option<tempfile::TempDir>);
 
 impl FixtureDirectory {

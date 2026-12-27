@@ -6,7 +6,7 @@ use registry_casework_client::{
     HumanSourceCredential, IssuerPrincipal, ReviewStaffingQuery, ReviewTask, ReviewTaskOwnership,
 };
 use registry_platform_httputil::client::BearerToken;
-use registry_platform_testing::TestAuthorizationServer;
+use registry_platform_testing::{ReservedPort, TestAuthorizationServer};
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
@@ -36,6 +36,7 @@ pub struct Casework {
     pub audit_path: PathBuf,
     client: CaseworkClient,
     _process: ServiceProcess,
+    _port: ReservedPort,
 }
 
 impl Casework {
@@ -47,10 +48,11 @@ impl Casework {
         issuer: &TestAuthorizationServer,
         breg_origin: &Url,
         breg_package: &Path,
-        address: std::net::SocketAddr,
+        port: ReservedPort,
         status_client_key: &Path,
         source_client_key: &Path,
     ) -> Self {
+        let address = port.address();
         let ctl = required_binary("CASEWORKCTL_BIN");
         let binary = required_binary("CASEWORK_BIN");
         let project = root.join("project");
@@ -196,6 +198,7 @@ impl Casework {
             audit_path,
             client,
             _process: process,
+            _port: port,
         }
     }
 

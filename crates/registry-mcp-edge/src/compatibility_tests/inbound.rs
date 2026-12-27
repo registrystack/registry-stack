@@ -499,14 +499,8 @@ async fn an_unreachable_key_set_is_the_operators_failure() {
         tracing::dispatcher::set_default(&logs.subscriber_with_max_level(tracing::Level::TRACE));
     let auth = authorization_server().await;
     let token = auth.issue_access_token(CHAT_HOST, "citizen-a", RESOURCE, SCOPE, now() + 300);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let closed = format!(
-        "http://{}/jwks.json",
-        listener.local_addr().expect("address")
-    );
-    drop(listener);
+    let refusing = registry_platform_testing::RefusingPort::new();
+    let closed = format!("{}/jwks.json", refusing.origin());
     let options = options(&auth);
     let server = Arc::new(
         ResourceServer::new_with_posture(

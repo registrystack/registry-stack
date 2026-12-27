@@ -12,7 +12,7 @@ pub use source::{fixture_response, Reply, Source};
 
 use registry_mcp::{config::RuntimeConfig, runtime};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestActorKind, TestAuthorizationServer, TestClient};
 use registry_platform_yaml::Reader;
 use rmcp::{
     model::{CallToolRequestParams, CallToolResult},
@@ -229,6 +229,7 @@ pub struct NativeStack {
     authorization: TestAuthorizationServer,
     adapter: AdapterProcess,
     directory: tempfile::TempDir,
+    _adapter_port: ReservedPort,
 }
 
 impl NativeStack {
@@ -276,7 +277,8 @@ impl NativeStack {
             .await;
         let source = Source::start().await;
         let database = isolated_database_url().await;
-        let adapter_port = free_port();
+        let reserved = ReservedPort::new();
+        let adapter_port = reserved.port();
         let runtime_path = directory.path().join("adapter-runtime.yaml");
         let audit_directory = directory.path().join("adapter-audit");
         std::fs::create_dir(&audit_directory).expect("create the Adapter audit directory");
@@ -403,6 +405,7 @@ impl NativeStack {
             authorization,
             adapter,
             directory,
+            _adapter_port: reserved,
         }
     }
 
@@ -866,14 +869,6 @@ fn write_secret(path: &Path, value: &str) {
         .open(path)
         .expect("create owner-only test secret");
     file.write_all(value.as_bytes()).expect("write test secret");
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind adapter test port")
-        .local_addr()
-        .expect("adapter test port")
-        .port()
 }
 
 fn now() -> i64 {
