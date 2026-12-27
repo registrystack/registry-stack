@@ -625,6 +625,13 @@ mod tests {
             false
         )
         .is_err());
+        let mut single = original.clone();
+        single["request"]["context"]["snapshot"] = json!({"label":"file"});
+        let single_wire: ReviewWorkSubmission = serde_json::from_value(single.clone()).unwrap();
+        let (_, single_digest, _) = submission(&serde_json::to_vec(&single).unwrap(), "sender", "source", false)
+            .expect("an ordinary decision may also bind one independent work ID");
+        assert_eq!(single_digest, work_submission_digest("sender","source",&single_wire).unwrap());
+        assert!(parse(&single).is_err());
         assert!(parse(&original["request"]).is_err());
         assert!(parse(&json!({"request":original["request"], "expiresAfterSeconds":60})).is_err());
         let work: ReviewWorkSubmission = serde_json::from_value(original.clone()).unwrap();
