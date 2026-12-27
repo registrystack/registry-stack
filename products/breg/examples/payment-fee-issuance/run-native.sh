@@ -244,13 +244,9 @@ write_jwt payment-adapter synthetic-unauthorized-adapter payment-processing \
 write_jwt service-coordinator synthetic-coordinator service-orchestration \
 	'registry:fee-bill:read' "$secrets/service-coordinator-token"
 
+# The port stays reserved for this script's servers until the script ends.
 select_free_listener() {
-	python3 - <<'PY'
-import socket
-with socket.socket() as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(f"127.0.0.1:{sock.getsockname()[1]}")
-PY
+	python3 "$repository_root/products/breg/scripts/reserve_port.py" --for-process "$$"
 }
 readonly listener=${listener_override:-$(select_free_listener)}
 [[ "$listener" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] ||

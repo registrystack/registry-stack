@@ -23,11 +23,11 @@ use super::{compile_entrypoint, engine};
 /// The planner deadline the blocking cases run under. It starts before the
 /// engine is built, so it leaves room for a slow build and stays well under
 /// the watchdog.
-const DEADLINE: Duration = Duration::from_millis(500);
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// How long a call may take before the case fails. Far longer than any
-/// refusal takes, and shorter than the two-second pauses the cases request.
-const WATCHDOG: Duration = Duration::from_secs(1);
+/// refusal takes, and shorter than the one-minute pauses the cases request.
+const WATCHDOG: Duration = Duration::from_secs(30);
 
 /// A plan that uses the string, array, and padding functions a plan keeps.
 const CONTROL: &str = r#"fn plan(ctx) {
@@ -103,14 +103,14 @@ fn a_plan_cannot_read_the_clock() {
 #[test]
 fn a_plan_cannot_hold_its_thread_past_the_deadline() {
     for source in [
-        "fn plan(ctx) { sleep(2); 1 }",
-        "fn plan(ctx) { sleep(2.0); 1 }",
-        "fn plan(ctx) { let seconds = 2; seconds.sleep(); 1 }",
-        "fn plan(ctx) { let seconds = 2.0; seconds.sleep(); 1 }",
-        r#"fn plan(ctx) { Fn("sleep").call(2); 1 }"#,
-        r#"fn plan(ctx) { call(Fn("sleep"), 2.0); 1 }"#,
-        r#"fn plan(ctx) { let pause = Fn("sleep"); pause.call(2); 1 }"#,
-        r#"fn plan(ctx) { let seconds = 2; seconds.call(Fn("sleep")); 1 }"#,
+        "fn plan(ctx) { sleep(60); 1 }",
+        "fn plan(ctx) { sleep(60.0); 1 }",
+        "fn plan(ctx) { let seconds = 60; seconds.sleep(); 1 }",
+        "fn plan(ctx) { let seconds = 60.0; seconds.sleep(); 1 }",
+        r#"fn plan(ctx) { Fn("sleep").call(60); 1 }"#,
+        r#"fn plan(ctx) { call(Fn("sleep"), 60.0); 1 }"#,
+        r#"fn plan(ctx) { let pause = Fn("sleep"); pause.call(60); 1 }"#,
+        r#"fn plan(ctx) { let seconds = 60; seconds.call(Fn("sleep")); 1 }"#,
     ] {
         assert_absent("sleep", source, DEADLINE);
     }

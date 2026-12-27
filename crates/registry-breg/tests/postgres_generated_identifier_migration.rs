@@ -161,7 +161,7 @@ async fn false_reviewed_precondition_preserves_the_predecessor_catalog() {
     let status = read_activation_status(
         &database.migration_config,
         &database.migration_role,
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("status timeouts are bounded"),
     )
     .await
@@ -628,7 +628,7 @@ fn apply_request<'a>(
         ActivationDeployment::new(ENVIRONMENT, INSTANCE, DATABASE),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
         database.activation_audit(),
     )

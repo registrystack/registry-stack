@@ -8,8 +8,8 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,9 +19,16 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import yaml
 
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.append(str(SCRIPTS))
+
+from reserve_port import ReservedPort  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[5]
 INPUTS = Path(__file__).resolve().parents[1]
 OPEN = build_opener(ProxyHandler({})).open
+RESERVED = []
 
 
 def write(path, value):
@@ -34,9 +41,9 @@ def yaml_write(path, value):
 
 
 def port():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+    """Reserve a port until this process ends."""
+    RESERVED.append(ReservedPort())
+    return RESERVED[-1].number
 
 
 class Harness:
@@ -129,7 +136,7 @@ class Harness:
         process = subprocess.Popen(list(map(str, command)), env=self.env, stdout=log, stderr=log)
         log.close()
         self.processes.append(process)
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 120
         while True:
             if process.poll() is not None:
                 raise RuntimeError(f"{name} stopped before readiness; inspect protected log")
@@ -239,7 +246,7 @@ class Harness:
             env=dict(self.env, POSTGRES_PASSWORD=password),
         ).strip()
         self.container = container
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 120
         while True:
             result = subprocess.run(
                 ["docker", "exec", container, "pg_isready", "-U", "postgres"], capture_output=True

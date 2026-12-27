@@ -4145,7 +4145,7 @@ impl Prepared {
 }
 
 async fn answer(request: JoinHandle<Reply>) -> Reply {
-    tokio::time::timeout(Duration::from_secs(10), request)
+    tokio::time::timeout(Duration::from_secs(30), request)
         .await
         .expect("the request is answered in time")
         .expect("the request task completes")
@@ -4273,7 +4273,7 @@ impl Held {
 
 /// The backend that waits for a lock `blocker` holds.
 async fn wait_for_waiter(fixture: &client_http::ClientFixture, blocker: i32) -> i32 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let waiter = fixture
             .database

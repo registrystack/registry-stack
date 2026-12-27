@@ -16,7 +16,7 @@
 #![cfg(feature = "runtime")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::{to_bytes, Body};
@@ -33,7 +33,7 @@ use registry_breg::{compile_project, parse_project_yaml, CompileProfile, Compile
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
-    fixtures, oidc_verifier_config, sign_ed25519_compact_jwt, MockIdp,
+    fixtures, oidc_verifier_config, sign_ed25519_compact_jwt, CapturedDiagnosticLogs, MockIdp,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -289,47 +289,16 @@ fn read_request(path: &str, token: Option<&str>) -> Request<Body> {
 }
 
 #[derive(Clone, Default)]
-struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for CapturedLogs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .expect("captured log buffer")
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for CapturedLogs {
-    type Writer = Self;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        self.clone()
-    }
-}
+struct CapturedLogs(CapturedDiagnosticLogs);
 
 impl CapturedLogs {
     fn subscriber(&self) -> tracing::Dispatch {
-        let writer = self.clone();
-        tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .json()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(writer)
-                .finish(),
-        )
+        self.0.subscriber()
     }
 
     fn events(&self) -> Vec<Value> {
-        let bytes = self.0.lock().expect("captured log buffer").clone();
-        String::from_utf8(bytes)
-            .expect("log lines are UTF-8")
+        self.0
+            .text()
             .lines()
             .map(|line| serde_json::from_str(line).expect("JSON log line"))
             .collect()

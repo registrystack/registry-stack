@@ -121,13 +121,13 @@ struct Gate {
 }
 impl Gate {
     async fn reached(&self) {
-        tokio::time::timeout(Duration::from_secs(5), self.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), self.entered.notified())
             .await
             .expect("bounded authority request arrives");
     }
     async fn pause(&self) {
         self.entered.notify_one();
-        tokio::time::timeout(Duration::from_secs(10), self.release.notified())
+        tokio::time::timeout(Duration::from_secs(30), self.release.notified())
             .await
             .expect("test releases bounded authority response");
     }
@@ -575,6 +575,18 @@ async fn fixture(authority: &Authority) -> client_http::ClientFixture {
 async fn single_connection_fixture(authority: &Authority) -> client_http::ClientFixture {
     let bindings = authority.registry.clone();
     client_http::ClientFixture::start_with_pool(registry(), claims(), 1, move |service| {
+        service.with_review_result_source(bindings)
+    })
+    .await
+}
+
+/// The same, for a test that keeps the connection until another checkout has
+/// given up. Everything else here takes turns with the one connection.
+async fn exhausted_pool_fixture(authority: &Authority) -> client_http::ClientFixture {
+    let bindings = authority.registry.clone();
+    let database =
+        postgres_harness::TestDatabase::create_with_checkout_wait(1, Duration::from_secs(3)).await;
+    client_http::ClientFixture::start_on_database(registry(), claims(), database, move |service| {
         service.with_review_result_source(bindings)
     })
     .await
@@ -1617,7 +1629,7 @@ async fn wait_for_checkout_failure(fixture: &client_http::ClientFixture) {
     // The only connection stays checked out. Start a second wait after
     // the worker's. Both have the same pool timeout, so by the time the
     // second one times out the first checkout has also failed.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while fixture.pool.status().waiting == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1654,7 +1666,7 @@ async fn failed_token_backoff_checkout_still_lets_the_next_authority_submit() {
         ]))
         .unwrap(),
     );
-    let fixture = single_connection_fixture(&authority).await;
+    let fixture = exhausted_pool_fixture(&authority).await;
     let delayed = submitted(&fixture, "blocked").await;
     let ready = submitted(&fixture, "ready").await;
     fixture
@@ -1685,7 +1697,7 @@ async fn failed_token_backoff_checkout_still_lets_the_next_authority_submit() {
 #[tokio::test]
 async fn submission_retries_settlement_without_repeating_the_call() {
     let authority = Authority::start(true, true).await;
-    let fixture = single_connection_fixture(&authority).await;
+    let fixture = exhausted_pool_fixture(&authority).await;
     let id = submitted(&fixture, "retry").await;
     let worker = run_worker(&fixture, &authority);
     authority.state.gates[0].reached().await;
@@ -1714,7 +1726,7 @@ async fn submission_allows_record_reads_during_delivery() {
 #[tokio::test]
 async fn submission_recovers_one_acceptance_after_settlement_pool_timeout() {
     let authority = Authority::start(true, true).await;
-    let fixture = single_connection_fixture(&authority).await;
+    let fixture = exhausted_pool_fixture(&authority).await;
     let id = submitted(&fixture, "recover").await;
     let pool = fixture.pool.clone();
     let review = authority.client.clone();
@@ -1735,7 +1747,7 @@ async fn submission_recovers_one_acceptance_after_settlement_pool_timeout() {
     let held = fixture.pool.get_for_test().await.unwrap();
     authority.state.gates[0].release.notify_one();
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(4), first)
+        tokio::time::timeout(Duration::from_secs(30), first)
             .await
             .unwrap()
             .unwrap(),
@@ -1814,7 +1826,7 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
             .is_none());
         drop(client);
         authority.state.gates[0].release.notify_one();
-        let old = tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+        let old = tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
             .await
             .unwrap()
             .unwrap();
@@ -1830,7 +1842,7 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
         );
         authority.state.gates[1].release.notify_one();
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+            tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1999,7 +2011,7 @@ async fn native_cancellation_reclaims_exact_work_and_rolls_back_stale_reconcilia
         );
         authority.state.gates[0].release.notify_one();
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+            tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
                 .await
                 .unwrap()
                 .unwrap()
@@ -2031,7 +2043,7 @@ async fn native_cancellation_reclaims_exact_work_and_rolls_back_stale_reconcilia
         );
         authority.state.gates[1].release.notify_one();
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+            tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
                 .await
                 .unwrap()
                 .unwrap()
@@ -2072,7 +2084,7 @@ async fn completed_lookup_releases_claim(reply: ResultReply, expected_error: Opt
     authority.state.gates[0].reached().await;
     let original_lease: chrono::DateTime<chrono::Utc> = fixture.database.admin.query_one("SELECT lease_until FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&id]).await.unwrap().get(0);
     authority.state.gates[0].release.notify_one();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), first)
+    let outcome = tokio::time::timeout(Duration::from_secs(30), first)
         .await
         .unwrap()
         .unwrap();
@@ -2130,7 +2142,7 @@ async fn completed_lookup_releases_claim(reply: ResultReply, expected_error: Opt
         "a due review is re-polled before its completed claim would have expired"
     );
     authority.state.gates[1].release.notify_one();
-    assert!(tokio::time::timeout(Duration::from_secs(5), second)
+    assert!(tokio::time::timeout(Duration::from_secs(30), second)
         .await
         .unwrap()
         .unwrap()
@@ -2238,7 +2250,7 @@ async fn native_stale_result_lookup_preserves_replacement_claim_and_schedule() {
             "the replacement claim excludes a third worker"
         );
         authority.state.gates[0].release.notify_one();
-        let old = tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+        let old = tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
             .await
             .unwrap()
             .unwrap();
@@ -2255,7 +2267,7 @@ async fn native_stale_result_lookup_preserves_replacement_claim_and_schedule() {
         assert_eq!(result_poll_job(&fixture, id).await, replacement, "a stale completed lookup and its worker fallback preserve the replacement lease and schedule");
         authority.state.gates[1].release.notify_one();
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), workers.remove(0))
+            tokio::time::timeout(Duration::from_secs(30), workers.remove(0))
                 .await
                 .unwrap()
                 .unwrap()

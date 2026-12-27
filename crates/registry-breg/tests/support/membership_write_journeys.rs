@@ -213,7 +213,7 @@ impl Fixture {
             ActivationDeployment::new("production", PACKAGE, PACKAGE),
             ApplyPrecondition::InitialActivation,
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
             database.activation_audit(),
         ))
         .await
@@ -1609,7 +1609,7 @@ async fn a_fresh_principal_with_no_membership_lists_empty_and_cannot_write() {
 }
 
 async fn wait_for_blocker(database: &TestDatabase, blocker: i32) -> i32 {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(row) = database.admin.query_opt(
                 "SELECT pid FROM pg_catalog.pg_stat_activity
@@ -2646,7 +2646,7 @@ async fn membership_file_action_commits_and_replays_with_one_ordinary_connection
     let durable_before = fixture.durable_state().await;
     let body = membership_file_body(&fixture.keys.allowed, "one-connection");
     let key = "one-connection-file";
-    let (reply, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+    let (reply, ()) = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(
             membership_file_action(&fixture, &token, &body, key),
             async {
@@ -2678,7 +2678,7 @@ async fn membership_file_action_commits_and_replays_with_one_ordinary_connection
     assert_eq!(s3.puts.load(Ordering::SeqCst), 1);
 
     let replay = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         membership_file_action(&fixture, &token, &body, key),
     )
     .await
@@ -2863,7 +2863,7 @@ async fn membership_file_action_and_apply_settle_with_one_shared_blob() {
     assert_eq!(puts_before, 1);
 
     let barrier = tokio::sync::Barrier::new(2);
-    let (applied, invoked) = tokio::time::timeout(Duration::from_secs(12), async {
+    let (applied, invoked) = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(
             async {
                 barrier.wait().await;
@@ -5823,11 +5823,7 @@ async fn a_reference_type_the_caller_cannot_read_answers_as_missing_and_logs_why
     })
     .await;
     let member = fixture.member();
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(logs.clone())
-        .finish();
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
     let label = "names-unreadable-type";
     let reply = tracing::instrument::WithSubscriber::with_subscriber(
         request(
@@ -5839,11 +5835,11 @@ async fn a_reference_type_the_caller_cannot_read_answers_as_missing_and_logs_why
             json!({"data":{"organization":fixture.keys.allowed,"label":label,"partner":fixture.keys.allowed}}),
             None,
         ),
-        subscriber,
+        logs.subscriber(),
     )
     .await;
     reply.problem(StatusCode::CONFLICT, "mutation.conflict");
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let output = logs.text();
     let line = output
         .lines()
         .find(|line| line.contains("reference-target-unauthorized"))
@@ -6080,24 +6076,6 @@ async fn a_tombstone_refused_by_a_hidden_record_type_does_not_name_it() {
     // The same caller tombstones an organization nothing references.
     tombstone(unreferenced).await.success(StatusCode::OK);
     fixture.database.cleanup().await;
-}
-
-#[derive(Clone, Default)]
-struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 #[tokio::test]

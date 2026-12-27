@@ -357,7 +357,7 @@ async fn a_repair_and_a_role_change_keep_the_list() {
         ActivationDeployment::new("local", "action-continuation", &repaired.database_id),
         ApplyPrecondition::RoleChange { current: &repaired },
         ApplyRoles::new(role, role),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
         fixture.database.activation_audit(),
     ))
     .await
@@ -417,7 +417,7 @@ async fn interrupt(fixture: &ClientFixture, archive: &PublishedPackage, target: 
                 &fixture.database.migration_role,
                 &fixture.database.runtime_role,
             ),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
             fixture.database.activation_audit(),
         )
         .with_verified_predecessor(&archive)
@@ -607,7 +607,7 @@ async fn a_successor_sealed_without_the_table_is_refused_over_a_register_with_it
                 &fixture.database.migration_role,
                 &fixture.database.runtime_role,
             ),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
         )
         .with_verified_predecessor(&archive),
     )

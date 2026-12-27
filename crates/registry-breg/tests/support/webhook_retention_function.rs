@@ -630,7 +630,7 @@ async fn hook_retention_skips_locked_rows() {
         .await
         .expect("admin locks eligible outbox row FOR UPDATE");
 
-    let first_pass = tokio::time::timeout(Duration::from_secs(5), fixture.prune_via_service())
+    let first_pass = tokio::time::timeout(Duration::from_secs(30), fixture.prune_via_service())
         .await
         .expect("prune_terminal_for_test must skip locked rows instead of waiting");
     assert_eq!(first_pass, (1, false));
@@ -643,7 +643,7 @@ async fn hook_retention_skips_locked_rows() {
     drop(locker);
     locker_task.abort();
 
-    let second_pass = tokio::time::timeout(Duration::from_secs(5), fixture.prune_via_service())
+    let second_pass = tokio::time::timeout(Duration::from_secs(30), fixture.prune_via_service())
         .await
         .expect("second pass completes promptly after lock release");
     assert_eq!(second_pass, (2, false));

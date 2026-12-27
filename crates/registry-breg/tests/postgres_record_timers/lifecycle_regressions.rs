@@ -915,7 +915,7 @@ async fn assert_technical_exhaustion_preserved(
 }
 
 async fn wait_until_database_time(database: &TestDatabase, instant: chrono::DateTime<Utc>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let reached: bool = database
                 .admin

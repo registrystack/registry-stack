@@ -1578,7 +1578,7 @@ async fn proposal_disclosures_refuse_a_signed_grant_expiring_during_terminal_aud
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()
-            + 3;
+            + 4;
         let mut short = token(81 + index as u64, bounds.clone());
         short["registry_grant_exp"] = json!(expiry);
         let caller = auth.authenticate(&idp.mint_token(short)).await.unwrap();
@@ -1916,7 +1916,7 @@ async fn applicant_progress_rechecks_withdrawal_and_audit_before_release() {
         send(&fixture.http, Method::GET, &path, Value::Null, None, None),
         async {
             tokio::time::timeout(
-                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(30),
                 authority.entered.notified(),
             )
             .await
@@ -2338,7 +2338,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
             .await
         },
         async {
-            tokio::time::timeout(std::time::Duration::from_secs(1), loaded.notified())
+            tokio::time::timeout(std::time::Duration::from_secs(30), loaded.notified())
                 .await
                 .expect("task context resolved the current accepted source binding");
             let withdrawal = fixture.database.admin.execute(
@@ -2390,7 +2390,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
             .await
         },
         async {
-            tokio::time::timeout(std::time::Duration::from_secs(1), loaded.notified())
+            tokio::time::timeout(std::time::Duration::from_secs(30), loaded.notified())
                 .await
                 .expect("task context loaded the frozen proposal");
             let withdrawal = fixture.database.admin.execute(

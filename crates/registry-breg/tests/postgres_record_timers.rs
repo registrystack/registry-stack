@@ -5085,7 +5085,7 @@ async fn concurrent_stale_refreshers_commit_once_without_losing_work() {
     let first = tokio::spawn(async move { first.run_once().await });
     let second = tokio::spawn(async move { second.run_once().await });
     wait_for_role_lock_wait(&harness, &harness.database.runtime_role).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !first.is_finished() && !second.is_finished() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -6700,7 +6700,7 @@ async fn wait_for_role_lock_waits(
     role: &SqlIdentifier,
     minimum: i64,
 ) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting: i64 = harness
                 .database

@@ -204,7 +204,7 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::Successor { current: &active },
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
     ))
     .await;
@@ -803,7 +803,7 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::RoleChange { current: &initial },
         ApplyRoles::new(&database.migration_role, &database.migration_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -942,7 +942,7 @@ async fn assert_role_change_retires_the_former_role(former_login: FormerLogin) {
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::RoleChange { current: &initial },
         ApplyRoles::new(&database.migration_role, &next_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
         database.activation_audit(),
     ))
@@ -1110,7 +1110,7 @@ async fn assert_successor_narrows_profile(
             ActivationDeployment::new("local", INSTANCE, DATABASE),
             precondition,
             ApplyRoles::new(&database.migration_role, runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
                 .expect("test timeouts are bounded"),
             database.activation_audit(),
         ))
@@ -3184,7 +3184,7 @@ fn request<'a>(
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
         database.activation_audit(),
     )

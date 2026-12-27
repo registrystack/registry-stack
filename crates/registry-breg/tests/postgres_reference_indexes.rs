@@ -446,7 +446,7 @@ async fn activation_names_the_outside_objects_that_depend_on_what_it_drops() {
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         ApplyPrecondition::Successor { current: &active },
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
     ))
     .await;
@@ -825,7 +825,7 @@ async fn apply(
         ActivationDeployment::new("local", INSTANCE, DATABASE),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(60))
             .expect("test timeouts are bounded"),
         database.activation_audit(),
     ))

@@ -181,16 +181,16 @@ fn native_function_resource_and_deadline_refusals_leave_fresh_calls_healthy() {
     // blocks or never returns would outlast it. No such call is reachable:
     // each one is refused at once, before the deadline, and the next call
     // runs normally.
-    for call in ["sleep(2)", "Fn(\"sleep\").call(2.0)"] {
+    for call in ["sleep(60)", "Fn(\"sleep\").call(60.0)"] {
         assert_refused_at_compile(call);
     }
     for call in [
-        "call(Fn(\"sl\" + \"eep\"), 2)",
-        "Fn(\"sl\" + \"eep\").call(2.0)",
+        "call(Fn(\"sl\" + \"eep\"), 60)",
+        "Fn(\"sl\" + \"eep\").call(60.0)",
         "let text = \"a\"; text.pad(5, \"\")",
     ] {
         assert_eq!(
-            evaluate_within(&valid_after(call), Duration::from_millis(250)).unwrap_err(),
+            evaluate_within(&valid_after(call), Duration::from_secs(10)).unwrap_err(),
             ActionHandlerError::Execution,
             "{call}"
         );

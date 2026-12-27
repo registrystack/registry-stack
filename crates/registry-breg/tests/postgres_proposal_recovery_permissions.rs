@@ -1150,7 +1150,7 @@ async fn refused_split_recovery_successor_preserves_activation_and_pending_work(
             &fixture.database.migration_role,
             &fixture.database.runtime_role,
         ),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
         fixture.database.activation_audit(),
     );
     let ProposalRetentionError::ActiveProposalRecoveryUnavailable(expected) =

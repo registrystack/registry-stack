@@ -1196,7 +1196,7 @@ async fn thread_activity_during_automatic_application_does_not_strand_the_reques
             .clone()
             .with_automatic_apply_barrier_for_test(loaded.clone(), resume.clone());
         let (attempt, ()) = tokio::join!(worker.run_automatic_proposal_once_for_test(), async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), loaded.notified())
+            tokio::time::timeout(std::time::Duration::from_secs(30), loaded.notified())
                 .await
                 .expect("the worker reached Apply");
             match through.as_deref() {

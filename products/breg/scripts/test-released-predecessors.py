@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,12 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 FORMATS = "id.registrystack.org/formats/breg"
@@ -344,7 +349,7 @@ def serving(binary, config, port):
         ) as process,
     ):
         try:
-            for _ in range(120):
+            for _ in range(1200):
                 if process.poll() is not None:
                     logs.seek(0)
                     errors = []
@@ -418,9 +423,9 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     compiler_release = baseline_manifest["compiler"].get("release")
     expected_release = predecessor_version if release == "55" else None
     assert compiler_release == expected_release, (expected_release, compiler_release)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Held until this function returns: both versions serve on this port.
+    reserved = ReservedPort()
+    port = reserved.number
     old_config = runtime(root, f"r{release}_old", postgres_port, baseline, port)
     ctl(legacy[0], "apply", "--runtime-config", old_config, "--package", baseline, "--initial")
     with serving(legacy[1], old_config, port):
@@ -594,7 +599,7 @@ def main():
             .strip()
         )
         try:
-            for _ in range(120):
+            for _ in range(480):
                 try:
                     run(
                         "docker",

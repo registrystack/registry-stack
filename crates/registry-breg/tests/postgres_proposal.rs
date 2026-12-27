@@ -1090,12 +1090,8 @@ async fn proposal_list_scans_hidden_rows_without_exposing_their_continuation() {
 
 #[tokio::test]
 async fn holder_list_never_reads_other_holders_proposals_or_exposes_them_as_cursors() {
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        registry(false),
-        claims("author", "zone-a"),
-        |mutations| mutations.with_action_timeout_for_test(std::time::Duration::from_secs(2)),
-    )
-    .await;
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
     let other = fixture.client_for(claims("other", "zone-a")).await;
     // More concealed rows than several raw candidate batches, all readable
     // under the row boundary, so only ownership conceals them.
@@ -1174,12 +1170,8 @@ async fn holder_list_never_reads_other_holders_proposals_or_exposes_them_as_curs
 
 #[tokio::test]
 async fn proposal_list_deadline_refuses_a_partial_page_and_cancels_the_wait() {
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        registry(false),
-        claims("author", "zone-a"),
-        |mutations| mutations.with_action_timeout_for_test(std::time::Duration::from_secs(2)),
-    )
-    .await;
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
     let mut drafts = Vec::new();
     for index in 0..2 {
         drafts.push(start(&fixture, "Draft", &format!("deadline-draft-{index}")).await);
@@ -1189,15 +1181,22 @@ async fn proposal_list_deadline_refuses_a_partial_page_and_cancels_the_wait() {
     let (mut blocker, task) = fixture.database.connect_migration().await;
     let transaction = blocker.transaction().await.unwrap();
     transaction.query_one("SELECT proposal_id FROM registry_internal.registry_proposal_state WHERE proposal_id=$1 FOR UPDATE", &[&id]).await.unwrap();
-    let metadata = fixture
-        .http
+    let short = fixture
+        .client_with_mutations(
+            claims("author", "zone-a"),
+            (*fixture.mutations)
+                .clone()
+                .with_action_timeout_for_test(std::time::Duration::from_secs(2)),
+        )
+        .await;
+    // A client only takes a selection that its own registry contract made.
+    let metadata = short
         .client
         .registry_contract(Some("clerk"))
         .await
         .unwrap()
         .value;
-    let error = fixture
-        .http
+    let error = short
         .client
         .list_proposals(
             &metadata.select_proposals("clerk").unwrap(),
@@ -1271,7 +1270,7 @@ async fn retain_queue_review(
 
 // Observe relation locks rather than pg_stat_activity SQL text, which PostgreSQL truncates.
 async fn proposal_state_lock_wait(fixture: &client_http::ClientFixture, minimum: i64) -> bool {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let waiting: i64 = fixture
                 .database
@@ -1329,7 +1328,7 @@ async fn coherent_observation_waits_for_automatic_application() {
     let mutations = fixture.mutations.clone();
     let applying =
         tokio::spawn(async move { mutations.run_automatic_proposal_once_for_test().await });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting: i64 = fixture
                 .database
@@ -3337,12 +3336,8 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
 async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() {
     use std::time::Duration;
 
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        registry(false),
-        claims("author", "zone-a"),
-        |mutations| mutations.with_action_timeout_for_test(Duration::from_secs(2)),
-    )
-    .await;
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
     let client = &fixture.http.client;
     let metadata = client.registry_contract(Some("clerk")).await.unwrap();
     let BRegDirectWrite::Create(create) = metadata
@@ -3397,7 +3392,7 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
     let mut pages = 0usize;
     loop {
         let page = tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(30),
             client.list_proposals(
                 &collection,
                 &BRegProposalQuery {
@@ -4737,7 +4732,7 @@ async fn timer_proposal_apply_takes_control_before_the_proposal_parent_lock() {
         drop(worker);
         result
     });
-    let waiter_pid = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let waiter_pid = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let waiting = blocker
                 .query_opt(
@@ -4788,7 +4783,7 @@ async fn timer_proposal_apply_takes_control_before_the_proposal_parent_lock() {
     blocker.rollback().await.unwrap();
     blocker_task.abort();
 
-    let applied = tokio::time::timeout(std::time::Duration::from_secs(3), application)
+    let applied = tokio::time::timeout(std::time::Duration::from_secs(30), application)
         .await
         .expect("Apply continues after timer control releases")
         .expect("Apply task joins")
@@ -5161,13 +5156,13 @@ async fn ordinary_get_remains_coherent_while_automatic_application_commits() {
     let (observation, (progress, application)) = tokio::join!(
         async {
             tokio::time::timeout(
-                Duration::from_secs(5),
+                Duration::from_secs(60),
                 observer.client.get_proposal(&get, submitted.id()),
             )
             .await
         },
         async {
-            tokio::time::timeout(Duration::from_secs(1), loaded.notified())
+            tokio::time::timeout(Duration::from_secs(30), loaded.notified())
                 .await
                 .expect("ordinary HTTP Get loaded its lifecycle header");
             let application = fixture.mutations.run_automatic_proposal_once_for_test();
@@ -5175,7 +5170,7 @@ async fn ordinary_get_remains_coherent_while_automatic_application_commits() {
             // Without the shared lifecycle lock, the worker commits here and
             // the one resumed Get deterministically composes Submitted with
             // an Applied job. Do not hide that refusal behind a retry.
-            let progress = tokio::time::timeout(Duration::from_secs(1), async {
+            let progress = tokio::time::timeout(Duration::from_secs(30), async {
                 tokio::select! {
                     result = &mut application => Some(result),
                     () = proposal_lifecycle_writer_waits(&fixture.database.admin, None) => None,
@@ -5187,7 +5182,7 @@ async fn ordinary_get_remains_coherent_while_automatic_application_commits() {
                 Ok(Some(result)) => (Ok(true), result),
                 other => (
                     other.map(|_| false),
-                    tokio::time::timeout(Duration::from_secs(3), application)
+                    tokio::time::timeout(Duration::from_secs(30), application)
                         .await
                         .expect("automatic application completes after Get releases its row lock"),
                 ),
@@ -5269,8 +5264,8 @@ async fn automatic_lease_expiring_during_a_write_rolls_back_and_recovers_within_
         claims("author", "zone-a"),
         |mutations| {
             mutations
-                .with_action_timeout_for_test(std::time::Duration::from_secs(2))
-                .with_automatic_proposal_lease_for_test(std::time::Duration::from_millis(400))
+                .with_action_timeout_for_test(std::time::Duration::from_secs(20))
+                .with_automatic_proposal_lease_for_test(std::time::Duration::from_secs(3))
         },
     )
     .await;
@@ -5292,8 +5287,14 @@ async fn automatic_lease_expiring_during_a_write_rolls_back_and_recovers_within_
     // trigger ran, even when the expired-lease transaction rolls back.
     fixture.database.admin.batch_execute(&format!("CREATE SEQUENCE registry_data.lease_probe;
         GRANT USAGE,SELECT ON SEQUENCE registry_data.lease_probe TO PUBLIC;
-        CREATE FUNCTION registry_data.expire_during_write() RETURNS trigger LANGUAGE plpgsql AS $body$
-        BEGIN PERFORM nextval('registry_data.lease_probe'); PERFORM pg_sleep(0.65); RETURN NEW; END $body$;
+        CREATE FUNCTION registry_data.expire_during_write() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $body$
+        BEGIN
+          PERFORM nextval('registry_data.lease_probe');
+          WHILE EXISTS (SELECT 1 FROM registry_internal.registry_proposal_application_jobs WHERE next_attempt_at > clock_timestamp()) LOOP
+            PERFORM pg_sleep(0.05);
+          END LOOP;
+          RETURN NEW;
+        END $body$;
         CREATE TRIGGER expire_lease BEFORE UPDATE ON registry_data.\"{}\" FOR EACH ROW EXECUTE FUNCTION registry_data.expire_during_write()",
         table)).await.unwrap();
     assert!(fixture
@@ -5350,13 +5351,13 @@ async fn automatic_lease_expiring_during_a_write_rolls_back_and_recovers_within_
         .unwrap();
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs SET next_attempt_at=clock_timestamp()",&[]).await.unwrap();
     // Only the first attempt deliberately expires inside its write. Recovery
-    // retains the two-second action deadline, with lease headroom so ordinary
-    // CI contention cannot turn this success check into a second expiry probe.
+    // retains the action deadline, with lease headroom so ordinary CI
+    // contention cannot turn this success check into a second expiry probe.
     let recovery_worker = fixture
         .mutations
         .as_ref()
         .clone()
-        .with_automatic_proposal_lease_for_test(std::time::Duration::from_secs(5));
+        .with_automatic_proposal_lease_for_test(std::time::Duration::from_secs(60));
     assert!(recovery_worker
         .run_automatic_proposal_once_for_test()
         .await
@@ -5560,13 +5561,13 @@ async fn ordinary_get_excludes_review_result_and_job_publication_until_observati
     let (observation, (progress, before_release, reconciled)) = tokio::join!(
         async {
             tokio::time::timeout(
-                Duration::from_secs(5),
+                Duration::from_secs(60),
                 observer.client.get_proposal(&get, submitted.id()),
             )
             .await
         },
         async {
-            tokio::time::timeout(Duration::from_secs(1), loaded.notified())
+            tokio::time::timeout(Duration::from_secs(30), loaded.notified())
                 .await
                 .expect("ordinary HTTP Get loaded its lifecycle header");
             let reconcile = async {
@@ -5587,7 +5588,7 @@ async fn ordinary_get_excludes_review_result_and_job_publication_until_observati
             // This proves writer exclusion at the lifecycle boundary. The
             // barrier is before projection, so it does not itself force the
             // narrower job-None then approved-result statement interleaving.
-            let progress = tokio::time::timeout(Duration::from_secs(1), async {
+            let progress = tokio::time::timeout(Duration::from_secs(30), async {
                 tokio::select! {
                     result = &mut reconcile => Some(result),
                     () = proposal_lifecycle_writer_waits(&fixture.database.admin, Some(writer_pid)) => None,
@@ -5609,7 +5610,7 @@ async fn ordinary_get_excludes_review_result_and_job_publication_until_observati
                 Ok(Some(result)) => (Ok(true), result),
                 other => (
                     other.map(|_| false),
-                    tokio::time::timeout(Duration::from_secs(3), reconcile)
+                    tokio::time::timeout(Duration::from_secs(30), reconcile)
                         .await
                         .expect(
                             "review publication finishes after the reader releases its row lock",
@@ -7508,7 +7509,7 @@ async fn replaced_automatic_worker_resumes_without_changing_successor_or_effects
     let mutations = fixture.mutations.clone();
     let original =
         tokio::spawn(async move { mutations.run_automatic_proposal_once_for_test().await });
-    tokio::time::timeout(Duration::from_secs(5), review.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), review.entered.notified())
         .await
         .expect("original worker reached external observation after claiming");
     let old_token: uuid::Uuid = fixture.database.admin.query_one("SELECT claim_token FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1", &[&id]).await.unwrap().get(0);
@@ -7533,7 +7534,7 @@ async fn replaced_automatic_worker_resumes_without_changing_successor_or_effects
     let applied = client.read_proposal(&submitted).await.unwrap().value;
     let receipt = serde_json::to_value(applied.application().unwrap()).unwrap();
     review.resume.notify_one();
-    assert!(tokio::time::timeout(Duration::from_secs(5), original)
+    assert!(tokio::time::timeout(Duration::from_secs(30), original)
         .await
         .expect("replaced worker resumes")
         .unwrap()
@@ -7834,7 +7835,7 @@ async fn a_concurrent_cancel_and_apply_never_both_commit() {
     .await
     .unwrap();
     let release = async move {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             hold.execute("SELECT pg_stat_clear_snapshot()", &[])
                 .await
@@ -7969,6 +7970,30 @@ async fn prepared_lifecycle_recovery_uses_current_authority_and_the_original_exa
     fixture.finish().await;
 }
 
+/// Wait until a statement waits for a lock the backend `holder` holds.
+async fn wait_until_blocked_by(observer: &tokio_postgres::Client, holder: i32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let blocked: bool = observer
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                  WHERE $1 = ANY(pg_blocking_pids(pid)))",
+                &[&holder],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if blocked {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no statement waited for backend {holder}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() {
     let mut source = registry_source(false);
@@ -8030,6 +8055,14 @@ async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() 
         "UPDATE registry_data.\"{}\" SET \"{}\"=$2 WHERE record_id=$1",
         entity.physical_table, entity.fields["jurisdiction"].physical_name
     );
+    let (observer, observer_task) = fixture.database.connect_admin().await;
+    let holder: i32 = fixture
+        .database
+        .admin
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
     let tx = fixture.database.admin.transaction().await.unwrap();
     tx.execute(&change, &[&linked, &"zone-b"]).await.unwrap();
     let submit = client
@@ -8038,12 +8071,12 @@ async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() 
     let refused = {
         let waiting = client.execute_proposal(&submit);
         tokio::pin!(waiting);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(75), &mut waiting)
-                .await
-                .is_err(),
-            "submit must wait for the reference-only row lock"
-        );
+        tokio::select! {
+            answer = &mut waiting => {
+                panic!("submit must wait for the reference-only row lock: {:?}", answer.err())
+            }
+            () = wait_until_blocked_by(&observer, holder) => {}
+        }
         tx.commit().await.unwrap();
         waiting.await.unwrap_err()
     };
@@ -8078,12 +8111,12 @@ async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() 
     let refused = {
         let waiting = client.execute_proposal(&apply);
         tokio::pin!(waiting);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(75), &mut waiting)
-                .await
-                .is_err(),
-            "apply must wait for the reference-only row lock"
-        );
+        tokio::select! {
+            answer = &mut waiting => {
+                panic!("apply must wait for the reference-only row lock: {:?}", answer.err())
+            }
+            () = wait_until_blocked_by(&observer, holder) => {}
+        }
         tx.commit().await.unwrap();
         waiting.await.unwrap_err()
     };
@@ -8115,6 +8148,7 @@ async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() 
         .await
         .unwrap();
     assert_eq!(state.get::<_, String>(0), "submitted");
+    observer_task.abort();
     fixture.finish().await;
 }
 
@@ -9840,7 +9874,7 @@ async fn apply_receipt_replay_refuses_a_task_grant_expiring_at_the_idempotency_l
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + 3;
+        + 8;
     let token = json!({"aud":"urn:example:breg","sub":"author","azp":"agent-client","registry_actor_kind":"agent",
         "registry_purpose":"registry-administration","scope":"proposal:manage",
         "registry_grant_id":"00000000-0000-4000-8000-000000000071","registry_approver":"h:approver",
@@ -9860,11 +9894,11 @@ async fn apply_receipt_replay_refuses_a_task_grant_expiring_at_the_idempotency_l
         fixture.identity.clone(),
         "task-expiry",
         registry_breg::postgres::RegistryLockKey::derive(fixture.registry.registry_id()).unwrap(),
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         audit,
     )
     .with_task_status(Arc::new(Current))
-    .with_action_timeout_for_test(Duration::from_secs(8));
+    .with_action_timeout_for_test(Duration::from_secs(20));
     let task = fixture.client_with_mutations(caller, service).await;
     let metadata = task
         .client
@@ -9902,7 +9936,7 @@ async fn apply_receipt_replay_refuses_a_task_grant_expiring_at_the_idempotency_l
         .unwrap();
     let waiting = task.client.execute_proposal(&apply);
     let release = async {
-        tokio::time::timeout(Duration::from_secs(1),async{loop{
+        tokio::time::timeout(Duration::from_secs(30),async{loop{
             let blocked:i64=fixture.database.admin.query_one("SELECT count(*)::bigint FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",&[]).await.unwrap().get(0);
             if blocked>0{break;}tokio::time::sleep(Duration::from_millis(10)).await;
         }}).await.expect("replay passed current admission and reached the idempotency lock");

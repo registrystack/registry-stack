@@ -2502,7 +2502,7 @@ async fn plan_activation(
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
         ApplyTimeouts::new(
             std::time::Duration::from_secs(2),
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(60),
         )
         .unwrap(),
     ))
@@ -3302,7 +3302,7 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     authority.state.gates[0].reached().await;
     let _ = activate(&fixture, &source).await;
     authority.state.gates[0].release.notify_one();
-    let first = tokio::time::timeout(Duration::from_secs(5), first)
+    let first = tokio::time::timeout(Duration::from_secs(30), first)
         .await
         .unwrap()
         .unwrap();
@@ -3314,7 +3314,7 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     let recovery = submit();
     authority.state.gates[1].reached().await;
     authority.state.gates[1].release.notify_one();
-    assert!(tokio::time::timeout(Duration::from_secs(5), recovery)
+    assert!(tokio::time::timeout(Duration::from_secs(30), recovery)
         .await
         .unwrap()
         .unwrap()

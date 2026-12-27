@@ -1759,7 +1759,7 @@ mod tests {
                 metrics
                     .with_scrape_deadline(|_| async move {
                         let _ = held.send(());
-                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
                     })
                     .await;
             })
@@ -1770,7 +1770,8 @@ mod tests {
             .await;
         first.await.expect("the first scrape finishes");
         assert!(
-            remaining > Duration::from_millis(4_900),
+            // Counted from before its two second wait, at most three are left.
+            remaining > Duration::from_millis(3_500),
             "the second scrape's deadline starts after its wait: {remaining:?}"
         );
     }

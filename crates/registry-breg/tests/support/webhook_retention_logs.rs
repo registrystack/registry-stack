@@ -1,43 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use std::io;
+use registry_platform_testing::CapturedDiagnosticLogs;
 use tracing::instrument::WithSubscriber;
-
-#[derive(Clone, Default)]
-struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
 
 async fn tick(
     service: &HookDeliveryService,
     batches: usize,
 ) -> (Result<(u64, bool), HookDeliveryError>, Vec<Value>) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_current_span(false)
-        .with_span_list(false)
-        .with_writer(logs.clone())
-        .finish();
+    let logs = CapturedDiagnosticLogs::default();
     let result = service
         .prune_terminal_for_test(batches)
-        .with_subscriber(subscriber)
+        .with_subscriber(logs.subscriber())
         .await;
-    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let text = logs.text();
     for canary in ["canary-retention", RECORD_VALUE_CANARY, "postgresql://"] {
         assert!(
             !text.contains(canary),

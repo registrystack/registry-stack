@@ -11,7 +11,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::Read as _,
-    net::{SocketAddr, TcpListener},
+    net::SocketAddr,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -57,7 +57,7 @@ use registry_breg_client::{
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_testing::{
-    fixtures as testing_fixtures, jwks_from_private_jwk, sign_ed25519_compact_jwt,
+    fixtures as testing_fixtures, jwks_from_private_jwk, sign_ed25519_compact_jwt, ReservedPort,
 };
 use serde::Deserialize;
 use serde_json::{json, Map};
@@ -74,7 +74,7 @@ const DATABASE_ID: &str = "record-timer-native-database";
 const ENVIRONMENT: &str = "local";
 const INSTANCE_ID: &str = "record-timer-native-deployment";
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
-const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bounds on process log lines quoted in a failure message. Quoting happens
 /// only after the whole log passed the forbidden-value check.
 const LOG_EXCERPT_LINES: usize = 5;
@@ -134,6 +134,8 @@ pub struct NativeReplica {
     expected_non_info_errors:
         std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     stopped: bool,
+    /// The Registry and metrics ports, kept from every other process.
+    _ports: (ReservedPort, Option<ReservedPort>),
 }
 
 pub struct NativeHeldAnchorLock {
@@ -148,7 +150,7 @@ impl NativeHeldAnchorLock {
             .ok_or_else(|| "native anchor lock was already released".to_owned())?
             .send(())
             .map_err(|_| "native anchor lock task stopped before release".to_owned())?;
-        tokio::time::timeout(Duration::from_secs(5), self.task)
+        tokio::time::timeout(Duration::from_secs(60), self.task)
             .await
             .map_err(|_| "native anchor lock did not release within the bound".to_owned())?
             .map_err(|error| format!("native anchor lock task failed: {error}"))?
@@ -656,8 +658,10 @@ impl NativeTimerHarness {
                 .ok_or_else(|| "native timer replica identity budget is exhausted".to_owned())?;
             active_replicas.insert(replica_id.clone());
             let launch_id = format!("{replica_id}-launch-{}", self.replicas.len() + 1);
-            let (address, metrics_address) =
-                replica_loopback_addresses(self.metrics_for_new_replicas)?;
+            let port = ReservedPort::new();
+            let metrics_port = self.metrics_for_new_replicas.then(ReservedPort::new);
+            let address = port.address();
+            let metrics_address = metrics_port.as_ref().map(ReservedPort::address);
             let http_request_milliseconds = if self.mutation_checkpoint_for_new_replicas {
                 MUTATION_CHECKPOINT_HTTP_REQUEST_MILLISECONDS
             } else {
@@ -787,6 +791,7 @@ impl NativeTimerHarness {
                 expected_non_info_codes: std::collections::BTreeMap::new(),
                 expected_non_info_errors: std::collections::BTreeMap::new(),
                 stopped: false,
+                _ports: (port, metrics_port),
             });
             self.wait_ready(self.replicas.len() - 1).await?;
         }
@@ -853,7 +858,7 @@ impl NativeTimerHarness {
     /// package again, which installs the computed policy.
     #[cfg(feature = "tooling")]
     pub async fn repair_row_policy(&self) -> Result<(), String> {
-        let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+        let timeouts = ApplyTimeouts::new(Duration::from_secs(30), Duration::from_secs(60))
             .map_err(|_| "native timer repair timeouts were invalid".to_owned())?;
         let active = read_recorded_registry_state(
             &self.database().migration_config,
@@ -904,7 +909,7 @@ impl NativeTimerHarness {
             &self.database().migration_config,
             &self.package_id,
             &self.database().migration_role,
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+            ApplyTimeouts::new(Duration::from_secs(30), Duration::from_secs(60))
                 .map_err(|_| "native timer predecessor read timeouts were invalid".to_owned())?,
         )
         .await
@@ -956,7 +961,7 @@ impl NativeTimerHarness {
             &self.database().migration_role,
             &self.database().runtime_role,
         );
-        let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+        let timeouts = ApplyTimeouts::new(Duration::from_secs(30), Duration::from_secs(60))
             .map_err(|_| "native timer successor timeouts were invalid".to_owned())?;
         self.database()
             .provision_policy_roles(successor.registry())
@@ -1072,7 +1077,8 @@ impl NativeTimerHarness {
         let path = self.write_runtime_config(
             INSTANCE_ID,
             &launch_id,
-            available_loopback_address()?,
+            // An operator command reads this address and never listens on it.
+            ReservedPort::new().address(),
             None,
             HTTP_REQUEST_MILLISECONDS,
         )?;
@@ -1132,7 +1138,7 @@ impl NativeTimerHarness {
             .stderr(Stdio::from(stderr))
             .spawn()
             .map_err(|_| "bregctl did not start".to_owned())?;
-        let status = match tokio::time::timeout(Duration::from_secs(15), async {
+        let status = match tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if let Some(status) = child
                     .try_wait()
@@ -1214,7 +1220,7 @@ impl NativeTimerHarness {
                 base.join("metrics")
                     .map_err(|_| "native timer metrics URL was invalid".to_owned())?,
             )
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .send()
             .await
             .map_err(|_| "native timer metrics scrape failed".to_owned())?;
@@ -1374,7 +1380,7 @@ impl NativeTimerHarness {
                 base.join(path.trim_start_matches('/'))
                     .map_err(|_| "native timer probe URL was invalid".to_owned())?,
             )
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .send()
             .await
             .map(|response| response.status().as_u16())
@@ -1828,7 +1834,7 @@ impl NativeTimerHarness {
         BaseRegistryClient::new(
             BaseRegistryClientConfig::new_without_peer_policy(base_url)
                 .with_attempt_timeout(attempt_timeout)
-                .with_connect_timeout(Duration::from_secs(2))
+                .with_connect_timeout(Duration::from_secs(30))
                 .with_maximum_mutation_retries(0),
         )
         .map(|client| client.with_bearer_token(token))
@@ -2869,7 +2875,7 @@ impl NativeTimerHarness {
             connection.abort();
             result
         });
-        tokio::time::timeout(Duration::from_secs(5), acquired_receive)
+        tokio::time::timeout(Duration::from_secs(60), acquired_receive)
             .await
             .map_err(|_| "native anchor lock was not acquired within the bound".to_owned())?
             .map_err(|_| "native anchor lock task stopped before acknowledgement".to_owned())??;
@@ -3049,6 +3055,37 @@ impl NativeTimerHarness {
         replica
             .expected_non_info_codes
             .insert(code.to_owned(), (minimum, maximum));
+        Ok(())
+    }
+
+    /// Accept the warnings a predecessor process logs from the moment a
+    /// successor may be active until the process stops. Call it once the
+    /// process has stopped: each worker loop refuses the successor on every
+    /// pass, so the elapsed time bounds how often it can have done so. The
+    /// hook worker polls every 100 ms and the others retry after a second.
+    pub fn expect_fenced_worker_warnings(
+        &mut self,
+        replica: usize,
+        minimum_timer_warnings: usize,
+        since: Instant,
+    ) -> Result<(), String> {
+        let elapsed = since.elapsed().as_millis();
+        let maximum = |interval_milliseconds: u128| {
+            usize::try_from(elapsed.div_ceil(interval_milliseconds) + 4)
+                .map_err(|_| "native timer warning bound exceeded the integer range".to_owned())
+        };
+        for (code, minimum, maximum) in [
+            (
+                "record_timer.worker.iteration_failed",
+                minimum_timer_warnings,
+                maximum(1_000)?,
+            ),
+            ("review.worker.iteration_failed", 0, maximum(1_000)?),
+            ("hook.claim.identity_refused", 0, maximum(100)?),
+            ("hook.worker.iteration_failed", 0, maximum(100)?),
+        ] {
+            self.expect_non_info_code_range(replica, code, minimum, maximum)?;
+        }
         Ok(())
     }
 
@@ -5050,94 +5087,6 @@ fn read_bounded_text(path: &Path, label: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{label} was not UTF-8"))
 }
 
-fn available_loopback_address() -> Result<SocketAddr, String> {
-    let (listener, address) = reserve_loopback_port()?;
-    drop(listener);
-    Ok(address)
-}
-
-/// Reserve a replica's Registry address and, when asked, its metrics address.
-/// Both listeners stay open until both addresses are read, so the operating
-/// system cannot hand the same free port out twice.
-fn replica_loopback_addresses(
-    with_metrics: bool,
-) -> Result<(SocketAddr, Option<SocketAddr>), String> {
-    let (registry_listener, address) = reserve_loopback_port()?;
-    let metrics = with_metrics.then(reserve_loopback_port).transpose()?;
-    drop(registry_listener);
-    Ok((address, metrics.map(|(_, address)| address)))
-}
-
-/// Ports this test process has already handed to a replica or operator.
-static HANDED_OUT_LOOPBACK_PORTS: std::sync::Mutex<std::collections::BTreeSet<u16>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// Lowest port a reservation may use; below it sit well-known and commonly
-/// configured service ports.
-const RESERVED_PORT_FLOOR: u16 = 20_000;
-/// Used when the kernel range cannot be read, as off Linux: it covers both
-/// the Linux default and the IANA dynamic range.
-const FALLBACK_EPHEMERAL_PORT_RANGE: (u16, u16) = (32_768, u16::MAX);
-const PORT_RESERVATION_ATTEMPTS: usize = 256;
-
-/// Reserve a loopback port the replica binds seconds later. A port from
-/// `bind(0)` lies in the kernel's ephemeral range, where another reservation
-/// or an outgoing PostgreSQL connection's source port can take it before the
-/// replica binds. Choosing outside that range leaves only explicit binds as
-/// competitors, and the process-wide record keeps this binary from handing the
-/// same port out twice.
-fn reserve_loopback_port() -> Result<(TcpListener, SocketAddr), String> {
-    let (ephemeral_low, ephemeral_high) = ephemeral_port_range();
-    // Candidates are the ports from the floor up, less the ephemeral range:
-    // a band below it and a band above it, either of which may be empty.
-    let below = u32::from(ephemeral_low).saturating_sub(u32::from(RESERVED_PORT_FLOOR));
-    let above_start = (u32::from(ephemeral_high) + 1).max(u32::from(RESERVED_PORT_FLOOR));
-    let above = u32::from(u16::MAX) + 1 - above_start;
-    let candidates = below + above;
-    if candidates == 0 {
-        return Err("native timer loopback ports leave no room outside the ephemeral range".into());
-    }
-    let mut handed_out = HANDED_OUT_LOOPBACK_PORTS
-        .lock()
-        .map_err(|_| "native timer loopback port record was poisoned".to_owned())?;
-    for _ in 0..PORT_RESERVATION_ATTEMPTS {
-        let pick = (Uuid::new_v4().as_u128() % u128::from(candidates)) as u32;
-        let port = if pick < below {
-            u32::from(RESERVED_PORT_FLOOR) + pick
-        } else {
-            above_start + (pick - below)
-        };
-        let port = u16::try_from(port)
-            .map_err(|_| "native timer loopback port fell outside the port space".to_owned())?;
-        if handed_out.contains(&port) {
-            continue;
-        }
-        let Ok(listener) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))) else {
-            continue;
-        };
-        let address = listener
-            .local_addr()
-            .map_err(|_| "native timer loopback address could not be read".to_owned())?;
-        handed_out.insert(port);
-        return Ok((listener, address));
-    }
-    Err("native timer loopback port reservation failed".to_owned())
-}
-
-/// The kernel's ephemeral port range, inclusive.
-fn ephemeral_port_range() -> (u16, u16) {
-    fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|range| {
-            let mut bounds = range.split_whitespace().map(str::parse::<u16>);
-            match (bounds.next(), bounds.next()) {
-                (Some(Ok(low)), Some(Ok(high))) if low <= high => Some((low, high)),
-                _ => None,
-            }
-        })
-        .unwrap_or(FALLBACK_EPHEMERAL_PORT_RANGE)
-}
-
 /// The held sample was taken while the worker was parked at a barrier, so
 /// any later age below it means the worker completed an iteration since.
 fn worker_succeeded_since_hold(held_age: f64, age: f64) -> bool {
@@ -5316,44 +5265,4 @@ fn worker_progress_counts_any_success_after_the_held_sample() {
     assert!(worker_succeeded_since_hold(0.9, 0.1));
     assert!(!worker_succeeded_since_hold(0.9, 0.9));
     assert!(!worker_succeeded_since_hold(0.9, 1.4));
-}
-
-#[test]
-fn replica_listener_and_metrics_addresses_never_share_a_port() {
-    // BReg refuses a runtime whose metrics listener binds the Registry
-    // listener's socket, so a launch must never reserve the same port twice.
-    for _ in 0..200 {
-        let (address, metrics) = replica_loopback_addresses(true).expect("addresses reserve");
-        assert_ne!(Some(address), metrics);
-        assert!(metrics.is_some());
-    }
-    let (_, metrics) = replica_loopback_addresses(false).expect("address reserves");
-    assert_eq!(metrics, None);
-}
-
-#[test]
-fn replica_ports_avoid_the_ephemeral_range_and_never_repeat() {
-    // A port inside the kernel's ephemeral range can be taken between the
-    // reservation and the replica's bind by another `bind(0)` or by the
-    // source port of an outgoing PostgreSQL connection. Read the range
-    // independently of the allocator so the check cannot share its mistake.
-    let (low, high) = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|range| {
-            let mut bounds = range.split_whitespace().map(str::parse::<u16>);
-            Some((bounds.next()?.ok()?, bounds.next()?.ok()?))
-        })
-        .unwrap_or((32_768, u16::MAX));
-    let mut handed_out = std::collections::BTreeSet::new();
-    for _ in 0..1_000 {
-        let (address, metrics) = replica_loopback_addresses(true).expect("addresses reserve");
-        let metrics = metrics.expect("metrics address reserves");
-        for port in [address.port(), metrics.port()] {
-            assert!(
-                !(low..=high).contains(&port),
-                "port {port} lies inside the ephemeral range {low}-{high}"
-            );
-            assert!(handed_out.insert(port), "port {port} was handed out twice");
-        }
-    }
 }

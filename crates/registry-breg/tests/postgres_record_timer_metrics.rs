@@ -332,7 +332,7 @@ async fn native_worker_progress(harness: &mut NativeTimerHarness) -> Result<(), 
 }
 
 async fn wait_for_timer_worker_progress(harness: &NativeTimerHarness) -> Result<(), String> {
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let body = harness.scrape_metrics(0).await?;
             let samples = body

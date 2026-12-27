@@ -34,13 +34,13 @@ mod maintenance_cli;
 mod postgres_harness;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use frozen_snapshot::{frozen_snapshot, FrozenEffect, FrozenGuard, FrozenWrite};
 use registry_platform_audit::AuditProfile;
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::{json, Value};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
@@ -2481,13 +2481,7 @@ async fn erasure_reports_an_unreadable_cached_response_rather_than_an_outage() {
             .await
             .expect("unreadable cached response commits");
 
-        let logs = CapturedOperationalLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_current_span(false)
-            .with_span_list(false)
-            .with_writer(logs.clone())
-            .finish();
+        let logs = CapturedDiagnosticLogs::default();
         let result = erase_record_history(
             &mut migration,
             HistoryErasureRequest {
@@ -2505,7 +2499,7 @@ async fn erasure_reports_an_unreadable_cached_response_rather_than_an_outage() {
                 target: RecordHistoryErasureTarget::new(ENTITY, record_id, 1),
             },
         )
-        .with_subscriber(subscriber)
+        .with_subscriber(logs.subscriber())
         .await;
         assert_eq!(
             result,
@@ -2557,40 +2551,6 @@ async fn erasure_reports_an_unreadable_cached_response_rather_than_an_outage() {
 
     migration_task.abort();
     database.cleanup().await;
-}
-
-/// Collect the operational log a call emits, so a test can assert on the
-/// rendered record instead of letting it print.
-#[derive(Clone, Default)]
-struct CapturedOperationalLogs(Arc<Mutex<Vec<u8>>>);
-
-impl CapturedOperationalLogs {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("operational log buffer").clone())
-            .expect("operational logs are UTF-8")
-    }
-}
-
-impl io::Write for CapturedOperationalLogs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("operational log buffer poisoned"))?
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for CapturedOperationalLogs {
-    type Writer = Self;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 /// Deterministic per-table SHA-256 digests over the isolated fixture tables

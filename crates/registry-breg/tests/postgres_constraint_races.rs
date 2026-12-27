@@ -577,7 +577,7 @@ async fn backend_pid(client: &Client) -> i32 {
 }
 
 async fn wait_until_blocked_by(observer: &Client, blocked_pids: &[i32], blocker_pid: i32) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let mut all_blocked = true;
             for blocked_pid in blocked_pids {

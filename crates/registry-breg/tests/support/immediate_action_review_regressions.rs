@@ -862,7 +862,7 @@ async fn wait_for_lock_order_waiters(
 ) -> bool {
     let entity = &registry.entities()["lock-record"];
     let table_pattern = format!("%registry_data.{}%", q(&entity.physical_table));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         database
             .admin

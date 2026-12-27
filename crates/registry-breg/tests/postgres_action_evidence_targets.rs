@@ -429,7 +429,7 @@ async fn final_local_target_checks_refuse_changes_during_external_wait_even_for_
             };
             if let Some(assignment) = assignment {
                 tokio::time::timeout(
-                    Duration::from_secs(1),
+                    Duration::from_secs(30),
                     database.admin.execute(
                         &format!(
                             "UPDATE registry_data.{table} SET {assignment} WHERE record_id=$1"

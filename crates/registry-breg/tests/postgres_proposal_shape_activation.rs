@@ -399,7 +399,7 @@ async fn shape_journey(change: Change) {
             &fixture.database.migration_role,
             &fixture.database.runtime_role,
         ),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
     )
     .with_destructive_backup_evidence(&evidence)
     .with_verified_predecessor(&archive);
@@ -424,7 +424,7 @@ async fn shape_journey(change: Change) {
                 &fixture.database.migration_role,
                 &fixture.database.runtime_role,
             ),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
             fixture.database.activation_audit(),
         )
         .with_accepted_blocks(registry_breg::open_work_report::blocked_open_work(

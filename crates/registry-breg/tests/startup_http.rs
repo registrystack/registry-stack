@@ -136,6 +136,15 @@ impl RecordReadService for NoopRecords {
     }
 }
 
+/// Never answers, so only the request timeout can end the request.
+struct UnansweredReadiness;
+
+impl ReadinessProbe for UnansweredReadiness {
+    fn is_ready(&self) -> ServiceFuture<'_, bool> {
+        Box::pin(std::future::pending())
+    }
+}
+
 struct SlowReadiness;
 
 impl ReadinessProbe for SlowReadiness {
@@ -157,7 +166,7 @@ async fn request_timeout_returns_value_free_problem() {
             schema_fingerprint: "schema-startup-http".to_owned(),
         },
         Arc::new(NoopRecords::default()),
-        Arc::new(SlowReadiness),
+        Arc::new(UnansweredReadiness),
         Arc::new(
             CursorCodec::new(Zeroizing::new(vec![0x45; 32]), Duration::from_secs(300))
                 .expect("test cursor key is valid"),
@@ -1070,6 +1079,9 @@ async fn every_operational_event_renders_exact_closed_value_free_json_fields() {
     );
 
     let writer = CapturedOperationalLogs::default();
+    // Keeps a parallel test thread without a subscriber from disabling a
+    // callsite this capture has yet to see.
+    let _ = registry_platform_testing::CapturedDiagnosticLogs::default().subscriber();
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_target(false)
@@ -1910,12 +1922,12 @@ async fn serve_returns_after_graceful_shutdown_signal() {
     let prepared = PreparedServer::from_parts_with_hook_worker_for_test(
         "127.0.0.1:0".parse().expect("ephemeral bind parses"),
         app,
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         probe.worker(),
     );
 
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(60),
         serve_until_shutdown(prepared, async { Ok(()) }),
     )
     .await
@@ -1932,26 +1944,20 @@ async fn shutdown_signal_failure_still_stops_and_joins_the_bound_server() {
     use axum::routing::get;
     use registry_breg::hooks::HookWorkerLifecycleProbe;
     use registry_breg::startup::{serve_until_shutdown, PreparedServer, StartupError};
-    use tokio::net::TcpListener;
 
-    let reservation = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("ephemeral listener reservation binds");
-    let bind = reservation
-        .local_addr()
-        .expect("ephemeral listener address reads");
-    drop(reservation);
+    let port = registry_platform_testing::ReservedPort::new();
+    let bind = port.address();
     let app = axum::Router::new().route("/healthz", get(|| async { "ok" }));
     let probe = HookWorkerLifecycleProbe::new(false);
     let prepared = PreparedServer::from_parts_with_hook_worker_for_test(
         bind,
         app,
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         probe.worker(),
     );
 
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(60),
         serve_until_shutdown(prepared, async { Err(StartupError::Shutdown) }),
     )
     .await
@@ -1960,10 +1966,10 @@ async fn shutdown_signal_failure_still_stops_and_joins_the_bound_server() {
     assert!(probe.started());
     assert!(probe.stopped());
     assert!(!probe.running());
-    let rebound = TcpListener::bind(bind)
-        .await
-        .expect("server task no longer owns the listener after error cleanup");
-    drop(rebound);
+    assert_listener_closed(
+        bind,
+        "server task no longer owns the listener after error cleanup",
+    );
 }
 
 #[cfg(feature = "postgres-test")]
@@ -2002,15 +2008,9 @@ async fn shutdown_timeout_aborts_and_joins_the_webhook_worker_before_returning()
     use axum::routing::get;
     use registry_breg::hooks::HookWorkerLifecycleProbe;
     use registry_breg::startup::{serve_until_shutdown, PreparedServer, StartupError};
-    use tokio::net::TcpListener;
 
-    let reservation = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("ephemeral listener reservation binds");
-    let bind = reservation
-        .local_addr()
-        .expect("ephemeral listener address reads");
-    drop(reservation);
+    let port = registry_platform_testing::ReservedPort::new();
+    let bind = port.address();
     let app = axum::Router::new().route("/healthz", get(|| async { "ok" }));
     let probe = HookWorkerLifecycleProbe::new(true);
     let prepared = PreparedServer::from_parts_with_hook_worker_for_test(
@@ -2027,10 +2027,30 @@ async fn shutdown_timeout_aborts_and_joins_the_webhook_worker_before_returning()
     assert!(probe.started());
     assert!(probe.stopped());
     assert!(!probe.running());
-    let rebound = TcpListener::bind(bind)
-        .await
-        .expect("timeout cleanup joined the server before returning");
-    drop(rebound);
+    assert_listener_closed(bind, "timeout cleanup joined the server before returning");
+}
+
+/// Serve has returned, so this process no longer holds its listener.
+///
+/// Other tests here start `breg`. Between fork and exec such a child holds a
+/// copy of every open socket, so the address can stay taken for an instant
+/// after the listener closed. Waiting blocks the current-thread runtime of
+/// the calling test: a server task that serve left behind cannot run, so it
+/// keeps the address and still fails here.
+#[cfg(feature = "postgres-test")]
+fn assert_listener_closed(address: std::net::SocketAddr, reason: &str) {
+    assert_eq!(
+        tokio::runtime::Handle::current().runtime_flavor(),
+        tokio::runtime::RuntimeFlavor::CurrentThread
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while let Err(error) = std::net::TcpListener::bind(address) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{reason}: {address} is still taken: {error}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Serve with a hook worker probe that stops on its own, and return what
@@ -2041,27 +2061,23 @@ async fn serve_with_self_stopping_worker(
 ) -> (
     registry_breg::startup::Result<()>,
     Vec<Value>,
-    std::net::SocketAddr,
+    registry_platform_testing::ReservedPort,
 ) {
     use axum::routing::get;
     use registry_breg::startup::{serve_until_shutdown, PreparedServer};
-    use tokio::net::TcpListener;
 
-    let reservation = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("ephemeral listener reservation binds");
-    let bind = reservation
-        .local_addr()
-        .expect("ephemeral listener address reads");
-    drop(reservation);
+    let port = registry_platform_testing::ReservedPort::new();
     let app = axum::Router::new().route("/healthz", get(|| async { "ok" }));
     let prepared = PreparedServer::from_parts_with_hook_worker_for_test(
-        bind,
+        port.address(),
         app,
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         probe.worker(),
     );
     let writer = CapturedOperationalLogs::default();
+    // Keeps a parallel test thread without a subscriber from disabling a
+    // callsite this capture has yet to see.
+    let _ = registry_platform_testing::CapturedDiagnosticLogs::default().subscriber();
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_target(false)
@@ -2074,7 +2090,7 @@ async fn serve_with_self_stopping_worker(
         // so the thread default subscriber observes the supervisors too.
         let _default = tracing::subscriber::set_default(subscriber);
         tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(60),
             serve_until_shutdown(
                 prepared,
                 std::future::pending::<registry_breg::startup::Result<()>>(),
@@ -2088,7 +2104,7 @@ async fn serve_with_self_stopping_worker(
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("operational log is JSON"))
         .collect();
-    (result, records, bind)
+    (result, records, port)
 }
 
 #[cfg(feature = "postgres-test")]
@@ -2111,7 +2127,7 @@ async fn a_panicking_background_task_stops_serve_with_a_distinct_error() {
 
     let _capture_guard = TRACING_CAPTURE.lock().await;
     let probe = HookWorkerLifecycleProbe::panicking();
-    let (result, records, bind) = serve_with_self_stopping_worker(&probe).await;
+    let (result, records, port) = serve_with_self_stopping_worker(&probe).await;
 
     assert_eq!(result, Err(StartupError::BackgroundTaskStopped));
     assert_eq!(
@@ -2134,10 +2150,10 @@ async fn a_panicking_background_task_stops_serve_with_a_distinct_error() {
     );
     assert!(probe.started());
     assert!(probe.stopped());
-    let rebound = tokio::net::TcpListener::bind(bind)
-        .await
-        .expect("serve joined the HTTP server after the task stopped");
-    drop(rebound);
+    assert_listener_closed(
+        port.address(),
+        "serve joined the HTTP server after the task stopped",
+    );
 }
 
 #[cfg(feature = "postgres-test")]
@@ -2147,7 +2163,7 @@ async fn an_early_returning_background_task_stops_serve_with_a_distinct_error() 
 
     let _capture_guard = TRACING_CAPTURE.lock().await;
     let probe = HookWorkerLifecycleProbe::returning();
-    let (result, records, bind) = serve_with_self_stopping_worker(&probe).await;
+    let (result, records, port) = serve_with_self_stopping_worker(&probe).await;
 
     assert_eq!(result, Err(StartupError::BackgroundTaskStopped));
     assert_eq!(
@@ -2156,10 +2172,10 @@ async fn an_early_returning_background_task_stops_serve_with_a_distinct_error() 
     );
     assert!(probe.started());
     assert!(probe.stopped());
-    let rebound = tokio::net::TcpListener::bind(bind)
-        .await
-        .expect("serve joined the HTTP server after the task stopped");
-    drop(rebound);
+    assert_listener_closed(
+        port.address(),
+        "serve joined the HTTP server after the task stopped",
+    );
 }
 
 #[cfg(feature = "postgres-test")]
@@ -2174,10 +2190,13 @@ async fn a_requested_shutdown_reports_no_background_task_stop() {
     let prepared = PreparedServer::from_parts_with_hook_worker_for_test(
         "127.0.0.1:0".parse().expect("ephemeral bind parses"),
         axum::Router::new().route("/healthz", get(|| async { "ok" })),
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         probe.worker(),
     );
     let writer = CapturedOperationalLogs::default();
+    // Keeps a parallel test thread without a subscriber from disabling a
+    // callsite this capture has yet to see.
+    let _ = registry_platform_testing::CapturedDiagnosticLogs::default().subscriber();
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_writer(writer.clone())

@@ -1251,7 +1251,7 @@ async fn activation_fence_pins_read_committed_despite_role_default_isolation() {
         .map(|_| ())
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let waiting: bool = database
             .admin

@@ -19839,10 +19839,9 @@ mod tests {
                 }
             }
         }
-        // A closed local listener proves transport failures stay distinct from domain refusals.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        // A refused connection proves transport failures stay distinct from domain refusals.
+        let port = registry_platform_testing::RefusingPort::new();
+        let url = port.origin();
         let error = statistics_lifecycle::publish(
             DEFAULT_POSTURE,
             StatisticsPublishRequest {

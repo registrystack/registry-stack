@@ -763,7 +763,7 @@ async fn retained_deadline_is_rechecked_after_live_status_before_effects() {
         .admin
         .query_one(
             "UPDATE registry_internal.registry_proposal_task_authority
-             SET binding=jsonb_set(binding,'{expiresAt}',to_jsonb(extract(epoch FROM clock_timestamp())::bigint+3))
+             SET binding=jsonb_set(binding,'{expiresAt}',to_jsonb(extract(epoch FROM clock_timestamp())::bigint+8))
              WHERE proposal_id=$1 RETURNING (binding->>'expiresAt')::bigint",
             &[&uuid::Uuid::parse_str(&proposal_id).unwrap()],
         )
@@ -774,7 +774,7 @@ async fn retained_deadline_is_rechecked_after_live_status_before_effects() {
 
     let apply = fixture.mutations.run_automatic_proposal_once_for_test();
     let expire = async {
-        tokio::time::timeout(Duration::from_secs(2), status.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), status.entered.notified())
             .await
             .expect("automatic Apply checks the retained grant");
         wait_until_epoch(retained_deadline).await;
@@ -805,7 +805,7 @@ async fn exact_retained_binding_is_rechecked_after_live_status() {
 
     let apply = fixture.mutations.run_automatic_proposal_once_for_test();
     let substitute = async {
-        tokio::time::timeout(Duration::from_secs(2), status.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), status.entered.notified())
             .await
             .expect("automatic Apply checks the retained grant");
         let proposal_uuid = uuid::Uuid::parse_str(&proposal_id).unwrap();
@@ -864,7 +864,7 @@ async fn retained_deadline_is_rechecked_after_slow_effect_before_commit() {
         .admin
         .query_one(
             "UPDATE registry_internal.registry_proposal_task_authority
-             SET binding=jsonb_set(binding,'{expiresAt}',to_jsonb(extract(epoch FROM clock_timestamp())::bigint+3))
+             SET binding=jsonb_set(binding,'{expiresAt}',to_jsonb(extract(epoch FROM clock_timestamp())::bigint+8))
              WHERE proposal_id=$1 RETURNING (binding->>'expiresAt')::bigint",
             &[&uuid::Uuid::parse_str(&proposal_id).unwrap()],
         )
@@ -875,7 +875,7 @@ async fn retained_deadline_is_rechecked_after_slow_effect_before_commit() {
     fixture.database.admin.batch_execute(&format!(
         "CREATE FUNCTION registry_data.pause_task_authority_effect() RETURNS trigger LANGUAGE plpgsql AS $body$
          BEGIN
-             PERFORM set_config('lock_timeout','10s',true);
+             PERFORM set_config('lock_timeout','60s',true);
              PERFORM pg_advisory_xact_lock(732995002);
              RETURN NEW;
          END $body$;
@@ -891,7 +891,7 @@ async fn retained_deadline_is_rechecked_after_slow_effect_before_commit() {
     let mutations = fixture.mutations.clone();
     let applying =
         tokio::spawn(async move { mutations.run_automatic_proposal_once_for_test().await });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let waiting: i64 = fixture
                 .database

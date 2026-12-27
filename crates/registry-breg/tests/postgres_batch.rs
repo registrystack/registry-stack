@@ -918,7 +918,7 @@ async fn timer_batch_stages_once_in_canonical_order_and_rolls_back_after_staging
         batch_for(reversed, "right canonical-order contender"),
     );
     let (left, right) =
-        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(left, right) })
+        tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(left, right) })
             .await
             .expect("opposite caller orders cannot invert Record and timer locks");
     let mut statuses = [left.status(), right.status()];

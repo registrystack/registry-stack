@@ -785,7 +785,7 @@ async fn apply_active(
                 &fixture.database.migration_role,
                 &fixture.database.runtime_role,
             ),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
             fixture.database.activation_audit(),
         )
         .with_accepted_blocks(accepted),
@@ -836,7 +836,7 @@ pub async fn apply(
                 &fixture.database.migration_role,
                 &fixture.database.runtime_role,
             ),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
             fixture.database.activation_audit(),
         )
         .with_accepted_blocks(u64::MAX)
@@ -874,7 +874,7 @@ async fn activate(
             &fixture.database.migration_role,
             &fixture.database.runtime_role,
         ),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60)).unwrap(),
         fixture.database.activation_audit(),
     )
     .with_accepted_blocks(u64::MAX);

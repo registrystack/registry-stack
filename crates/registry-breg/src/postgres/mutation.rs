@@ -78,6 +78,8 @@ pub struct PostgresRecordMutationService {
     task_context_barrier_for_test: Option<ProposalReadBarrier>,
     #[cfg(feature = "postgres-test")]
     automatic_apply_barrier_for_test: Option<ProposalReadBarrier>,
+    #[cfg(feature = "postgres-test")]
+    proposal_write_expiry_for_test: Option<Arc<tokio::sync::Notify>>,
     evidence_timeout: Duration,
     evidence_evaluator: Option<Arc<crate::action_evidence::ActionEvidenceEvaluator>>,
     review_result_source: Option<Arc<dyn crate::review_store::ReviewResultSource>>,
@@ -847,6 +849,8 @@ impl PostgresRecordMutationService {
             task_context_barrier_for_test: None,
             #[cfg(feature = "postgres-test")]
             automatic_apply_barrier_for_test: None,
+            #[cfg(feature = "postgres-test")]
+            proposal_write_expiry_for_test: None,
             evidence_timeout: REQUEST_ACTION_TIMEOUT,
             evidence_evaluator: None,
             review_result_source: None,
@@ -891,6 +895,16 @@ impl PostgresRecordMutationService {
         resume: Arc<tokio::sync::Notify>,
     ) -> Self {
         self.task_context_barrier_for_test = Some(ProposalReadBarrier { loaded, resume });
+        self
+    }
+
+    /// Let a Proposal write run out of time when `expiry` is notified, so a
+    /// test can end it at a point it has observed instead of after a delay.
+    #[cfg(feature = "postgres-test")]
+    #[must_use]
+    #[doc(hidden)]
+    pub fn with_proposal_write_expiry_for_test(mut self, expiry: Arc<tokio::sync::Notify>) -> Self {
+        self.proposal_write_expiry_for_test = Some(expiry);
         self
     }
 

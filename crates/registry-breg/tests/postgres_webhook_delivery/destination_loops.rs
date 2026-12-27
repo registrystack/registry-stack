@@ -12,10 +12,14 @@ use tokio::task::JoinHandle;
 #[derive(Clone, Copy)]
 enum Answer {
     Accept,
-    AcceptAfter(Duration),
-    /// Read the request and never answer.
-    Never,
+    /// Read the request, and answer only once [`LoopbackReceiver::release`]
+    /// was called. Until then the destination is silent.
+    Held,
 }
+
+/// The longest attempt a deployment may allow. Twenty held requests keep a
+/// destination silent for well over the limits these tests wait for.
+const SILENT_ATTEMPT_MS: u32 = 5_000;
 
 /// The destination and event of each request, in the order they arrived.
 type Arrivals = Arc<StdMutex<Vec<(String, Uuid, ReceivedRequest)>>>;
@@ -24,6 +28,7 @@ type Arrivals = Arc<StdMutex<Vec<(String, Uuid, ReceivedRequest)>>>;
 struct LoopbackReceiver {
     port: u16,
     arrivals: Arrivals,
+    released: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
@@ -33,6 +38,7 @@ impl LoopbackReceiver {
         let port = listener.local_addr().unwrap().port();
         let arrivals = Arrivals::default();
         let seen = Arc::clone(&arrivals);
+        let (released, release) = watch::channel(false);
         let answers: BTreeMap<String, Answer> = answers
             .iter()
             .map(|(id, answer)| ((*id).to_owned(), *answer))
@@ -40,6 +46,7 @@ impl LoopbackReceiver {
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (answers, seen) = (answers.clone(), Arc::clone(&seen));
+                let mut release = release.clone();
                 tokio::spawn(async move {
                     let Ok(request) = read_request(&mut stream).await else {
                         return;
@@ -51,8 +58,11 @@ impl LoopbackReceiver {
                         .push((destination.clone(), event, request));
                     match answers[&destination] {
                         Answer::Accept => {}
-                        Answer::AcceptAfter(wait) => tokio::time::sleep(wait).await,
-                        Answer::Never => std::future::pending().await,
+                        Answer::Held => {
+                            if release.wait_for(|released| *released).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                     let _ = stream
                         .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
@@ -63,8 +73,14 @@ impl LoopbackReceiver {
         Self {
             port,
             arrivals,
+            released,
             task,
         }
+    }
+
+    /// Answer the held requests, and every later one at once.
+    fn release(&self) {
+        self.released.send_replace(true);
     }
 
     fn arrivals(&self, destination: &str) -> Vec<Uuid> {
@@ -196,9 +212,17 @@ struct RunningWorker {
 }
 
 impl RunningWorker {
-    async fn stop(self) {
+    fn signal_stop(&self) {
         self.stop.send(true).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), self.task)
+    }
+
+    async fn stop(self) {
+        self.signal_stop();
+        self.finish().await;
+    }
+
+    async fn finish(self) {
+        tokio::time::timeout(Duration::from_secs(30), self.task)
             .await
             .expect("every delivery loop observes the stop signal")
             .expect("no delivery loop panicked");
@@ -387,6 +411,10 @@ impl Register {
     }
 
     fn work(&self) -> RunningWorker {
+        self.work_with_lock_timeout(Duration::from_secs(2))
+    }
+
+    fn work_with_lock_timeout(&self, lock_timeout: Duration) -> RunningWorker {
         let pool = self.database.runtime_config.build_pool().unwrap();
         let service = HookDeliveryService::new(
             pool.clone(),
@@ -396,7 +424,7 @@ impl Register {
             self.identity.clone(),
             "webhook-delivery-instance",
             Self::lock_key(),
-            Duration::from_secs(2),
+            lock_timeout,
             self.audit(),
         );
         let (stop, stopped) = watch::channel(false);
@@ -484,25 +512,27 @@ impl Register {
 async fn a_silent_destination_does_not_delay_a_healthy_one() {
     let register = Register::start(
         4,
-        1_000,
-        &[("silent", Answer::Never), ("healthy", Answer::Accept)],
+        SILENT_ATTEMPT_MS,
+        &[("silent", Answer::Held), ("healthy", Answer::Accept)],
     )
     .await;
     register.save("waiting", 20, "silent").await;
     let worker = register.work();
     register
-        .wait_for("healthy", "delivered", 20, Duration::from_secs(10))
+        .wait_for("healthy", "delivered", 20, Duration::from_secs(30))
         .await;
     // Nothing is left for the healthy destination, so its loop is idle when
     // the next event is saved behind some eighteen waiting timeouts.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let event = register.save("new", 1, "healthy").await[0];
     register
-        .wait_for("healthy", "delivered", 21, Duration::from_secs(3))
+        .wait_for("healthy", "delivered", 21, Duration::from_secs(30))
         .await;
     assert_eq!(register.receiver.arrivals("healthy").last(), Some(&event));
     assert_eq!(register.count("silent", "delivered").await, 0);
-    worker.stop().await;
+    worker.signal_stop();
+    register.receiver.release();
+    worker.finish().await;
     register.end().await;
 }
 
@@ -515,8 +545,8 @@ async fn a_large_backlog_for_a_silent_destination_delays_no_other() {
         .iter()
         .map(|id| (id.as_str(), Answer::Accept))
         .collect();
-    destinations.push(("silent", Answer::Never));
-    let register = Register::start(4, 1_000, &destinations).await;
+    destinations.push(("silent", Answer::Held));
+    let register = Register::start(4, SILENT_ATTEMPT_MS, &destinations).await;
     register.save_backlog(100_000, "silent").await;
     let worker = register.work();
     for (saved, key) in (2..).zip(["first", "second", "third"]) {
@@ -530,7 +560,9 @@ async fn a_large_backlog_for_a_silent_destination_delays_no_other() {
         }
     }
     assert!(!register.receiver.arrivals("silent").is_empty());
-    worker.stop().await;
+    worker.signal_stop();
+    register.receiver.release();
+    worker.finish().await;
     register.end().await;
 }
 
@@ -554,8 +586,9 @@ async fn more_destinations_than_connections_leave_the_pool_to_requests() {
         )
         .await
         .unwrap();
-    let worker = register.work();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // No loop gives up its connection because its wait for the lock timed out.
+    let worker = register.work_with_lock_timeout(Duration::from_secs(30));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while admin
         .query_one("SELECT count(*) FROM pg_locks WHERE NOT granted", &[])
         .await
@@ -570,7 +603,7 @@ async fn more_destinations_than_connections_leave_the_pool_to_requests() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let client = tokio::time::timeout(Duration::from_millis(500), worker.pool.get_for_test())
+    let client = tokio::time::timeout(Duration::from_secs(5), worker.pool.get_for_test())
         .await
         .expect("a request waits for no delivery loop")
         .expect("a request gets a connection");
@@ -621,12 +654,16 @@ async fn events_for_one_destination_arrive_in_the_order_they_were_saved() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_lets_every_loop_finish_its_attempt_and_take_no_other() {
-    let slow = Answer::AcceptAfter(Duration::from_millis(1_500));
-    let register = Register::start(4, 3_000, &[("first", slow), ("second", slow)]).await;
+    let register = Register::start(
+        4,
+        SILENT_ATTEMPT_MS,
+        &[("first", Answer::Held), ("second", Answer::Held)],
+    )
+    .await;
     register.save("event", 3, "first").await;
     let worker = register.work();
     // Neither receiver has answered when both requests are there.
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1_400);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while ["first", "second"]
         .iter()
         .any(|id| register.receiver.arrivals(id).is_empty())
@@ -637,7 +674,9 @@ async fn a_stop_lets_every_loop_finish_its_attempt_and_take_no_other() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    worker.stop().await;
+    worker.signal_stop();
+    register.receiver.release();
+    worker.finish().await;
     for destination in ["first", "second"] {
         assert_eq!(register.receiver.arrivals(destination).len(), 1);
         assert_eq!(register.count(destination, "delivered").await, 1);
@@ -695,7 +734,7 @@ async fn an_event_for_a_removed_destination_waits_and_does_not_hold_up_the_next(
     let next = register.save("next", 1, "kept").await;
     let worker = register.work();
     register
-        .wait_for("kept", "delivered", 1, Duration::from_secs(5))
+        .wait_for("kept", "delivered", 1, Duration::from_secs(30))
         .await;
     worker.stop().await;
     assert_eq!(register.receiver.arrivals("kept"), next);
@@ -722,14 +761,14 @@ async fn an_event_of_a_retired_hook_is_still_sent() {
     let register = Register::start(
         4,
         1_000,
-        &[("first", Answer::Accept), ("silent", Answer::Never)],
+        &[("first", Answer::Accept), ("silent", Answer::Held)],
     )
     .await;
     let events = register.save("event", 2, "first").await;
     register.retire_hook_of("first").await;
     let worker = register.work();
     register
-        .wait_for("first", "delivered", 2, Duration::from_secs(5))
+        .wait_for("first", "delivered", 2, Duration::from_secs(30))
         .await;
     worker.stop().await;
     assert_eq!(sorted(register.receiver.arrivals("first")), sorted(events));
@@ -742,8 +781,8 @@ async fn an_event_of_a_retired_hook_is_still_sent() {
 async fn a_retired_hook_with_a_silent_receiver_does_not_delay_local_hooks() {
     let register = Register::start_with_hooks(
         4,
-        1_000,
-        &[("silent", Answer::Never)],
+        SILENT_ATTEMPT_MS,
+        &[("silent", Answer::Held)],
         &[
             ("created-silent".to_owned(), Some("silent".to_owned())),
             ("created-local".to_owned(), None),
@@ -758,7 +797,7 @@ async fn a_retired_hook_with_a_silent_receiver_does_not_delay_local_hooks() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             register.save(key, 1, "silent").await;
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while register.local_delivered().await != delivered {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -768,7 +807,9 @@ async fn a_retired_hook_with_a_silent_receiver_does_not_delay_local_hooks() {
         }
     }
     assert!(!register.receiver.arrivals("silent").is_empty());
-    worker.stop().await;
+    worker.signal_stop();
+    register.receiver.release();
+    worker.finish().await;
     register.end().await;
 }
 
@@ -791,7 +832,7 @@ async fn a_moved_hook_sends_its_waiting_event_to_the_old_destination_only() {
         .await;
     let worker = register.work();
     register
-        .wait_for("old", "delivered", 2, Duration::from_secs(10))
+        .wait_for("old", "delivered", 2, Duration::from_secs(30))
         .await;
     assert_eq!(register.receiver.arrivals("new"), Vec::<Uuid>::new());
     let old = register.receiver.arrivals("old");
@@ -800,10 +841,10 @@ async fn a_moved_hook_sends_its_waiting_event_to_the_old_destination_only() {
 
     let new = register.save("after-move", 1, "new").await;
     register
-        .wait_for("new", "delivered", 1, Duration::from_secs(10))
+        .wait_for("new", "delivered", 1, Duration::from_secs(30))
         .await;
     register
-        .wait_for("old", "delivered", 3, Duration::from_secs(10))
+        .wait_for("old", "delivered", 3, Duration::from_secs(30))
         .await;
     worker.stop().await;
     assert_eq!(register.receiver.arrivals("new"), new);

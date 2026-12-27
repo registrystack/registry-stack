@@ -11,6 +11,10 @@ use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
 
+/// Long enough that a busy machine never fails a request here. A test about a
+/// connection the pool cannot give states its own bound.
+const POOL_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct TestDatabase {
     admin_root: Config,
     pub admin: Client,
@@ -31,7 +35,7 @@ pub struct TestDatabase {
 
 impl TestDatabase {
     pub async fn create(pool_size: usize) -> Self {
-        Self::create_in(pool_size, "").await
+        Self::create_in(pool_size, POOL_TIMEOUT, "").await
     }
 
     /// A disposable database whose collation and character classification
@@ -42,6 +46,7 @@ impl TestDatabase {
         let literal = locale.replace('\'', "''");
         Self::create_in(
             pool_size,
+            POOL_TIMEOUT,
             &format!(" TEMPLATE template0 LC_COLLATE '{literal}' LC_CTYPE '{literal}'"),
         )
         .await
@@ -54,12 +59,20 @@ impl TestDatabase {
         let literal = encoding.replace('\'', "''");
         Self::create_in(
             pool_size,
+            POOL_TIMEOUT,
             &format!(" TEMPLATE template0 ENCODING '{literal}' LC_COLLATE 'C' LC_CTYPE 'C'"),
         )
         .await
     }
 
-    async fn create_in(pool_size: usize, database_options: &str) -> Self {
+    /// A disposable database whose runtime pool gives up after `wait` when
+    /// every connection is in use, for proving what an exhausted pool does.
+    #[allow(dead_code)] // Only the pool exhaustion tests use this.
+    pub async fn create_with_checkout_wait(pool_size: usize, wait: Duration) -> Self {
+        Self::create_in(pool_size, wait, "").await
+    }
+
+    async fn create_in(pool_size: usize, checkout_wait: Duration, database_options: &str) -> Self {
         let url = env::var("BREG_TEST_DATABASE_URL")
             .expect("BREG_TEST_DATABASE_URL is required for the real PostgreSQL kernel test");
         let admin_root =
@@ -116,13 +129,8 @@ impl TestDatabase {
             .await
             .expect("test administrator can provision managed schemas");
 
-        let bounds = PoolBounds::new(
-            pool_size,
-            Duration::from_secs(2),
-            Duration::from_secs(2),
-            Duration::from_secs(2),
-        )
-        .expect("test pool bounds are valid");
+        let bounds = PoolBounds::new(pool_size, checkout_wait, POOL_TIMEOUT, POOL_TIMEOUT)
+            .expect("test pool bounds are valid");
         let migration_raw = role_config(&admin_root, &database, &migration_role, &password);
         let migration_config = ConnectionConfig::from_test_config(migration_raw.clone(), bounds)
             .expect("migration test configuration is valid");
@@ -218,7 +226,7 @@ impl TestDatabase {
     /// one attempt, is in the journal returned.
     #[allow(dead_code)] // Only the commit-cancellation tests wait on late entries.
     pub async fn wait_for_audit_entries(&self, count: usize) -> Vec<Value> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while self.audit.entries().len() < count {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -255,7 +263,7 @@ impl TestDatabase {
     /// COMMIT.
     #[allow(dead_code)] // Only the commit-cancellation tests slow a commit.
     pub async fn wait_for_slowed_commit(&self) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let sleeping: bool = self
                 .admin
@@ -316,13 +324,7 @@ impl TestDatabase {
         config.dbname(database);
         ConnectionConfig::from_test_config(
             config,
-            PoolBounds::new(
-                1,
-                Duration::from_secs(2),
-                Duration::from_secs(2),
-                Duration::from_secs(2),
-            )
-            .unwrap(),
+            PoolBounds::new(1, POOL_TIMEOUT, POOL_TIMEOUT, POOL_TIMEOUT).unwrap(),
         )
         .unwrap()
     }

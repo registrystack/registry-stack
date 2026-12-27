@@ -515,11 +515,8 @@ fn the_runtime_configuration_can_follow_the_subcommand() {
 fn serve_answers_health_and_stops_on_terminate() {
     use std::io::{Read as _, Write as _};
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("free port")
-        .local_addr()
-        .expect("port")
-        .port();
+    let reserved = registry_platform_testing::ReservedPort::new();
+    let port = reserved.port();
     let project = Project::new();
     project.rewrite("bind: 127.0.0.1:8110", &format!("bind: 127.0.0.1:{port}"));
     project.rewrite(
@@ -537,7 +534,7 @@ fn serve_answers_health_and_stops_on_terminate() {
     // Retry until an HTTP answer arrives: under load a first connection can
     // close before the server answers it.
     let mut answer = String::new();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
             answer.clear();
             let written = stream

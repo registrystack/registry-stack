@@ -350,7 +350,7 @@ async fn run_automatic_application_journeys(
         };
         tokio::select! {
             result = &mut execution => panic!("journey finished before Apply reached the barrier: {result:?}"),
-            observed = tokio::time::timeout(Duration::from_secs(10), observe_blocked_insert) => {
+            observed = tokio::time::timeout(Duration::from_secs(30), observe_blocked_insert) => {
                 observed.expect("Apply reaches the PostgreSQL barrier");
             }
         }
@@ -366,7 +366,7 @@ async fn run_automatic_application_journeys(
             .await
             .expect("application barrier releases");
         let result = execution.await;
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let job = database
                     .admin

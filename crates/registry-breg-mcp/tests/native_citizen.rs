@@ -33,7 +33,8 @@ use axum::{
 use base64::Engine as _;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_testing::{
-    sign_compact_jwt_with_key, ExchangeProfile, TestActorKind, TestAuthorizationServer, TestClient,
+    sign_compact_jwt_with_key, ExchangeProfile, ReservedPort, TestActorKind,
+    TestAuthorizationServer, TestClient,
 };
 use serde_json::{json, Value};
 use std::{
@@ -171,9 +172,14 @@ async fn status(
     )
 }
 
-struct Process(Child);
+/// A running service, with the port that is kept for it.
+struct Process {
+    child: Child,
+    _port: ReservedPort,
+}
 impl Process {
-    async fn start(binary: &Path, config: &Path, origin: &str) -> Self {
+    async fn start(binary: &Path, config: &Path, port: ReservedPort) -> Self {
+        let origin = port.origin();
         let log_path = config.with_extension("log");
         support::private_file(&log_path, b"");
         let log = std::fs::OpenOptions::new()
@@ -183,20 +189,22 @@ impl Process {
         let mut command = Command::new(binary);
         command.arg("--runtime-config").arg(config);
         command.args(["serve", "--posture", "development"]);
-        let mut process = Self(
-            command
+        let mut process = Self {
+            child: command
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(30);
+            _port: port,
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
         let http = registry_platform_httputil::reqwest_client();
         loop {
             assert!(
-                process.0.try_wait().unwrap().is_none(),
-                "native service exited; inspect {}",
-                log_path.display()
+                process.child.try_wait().unwrap().is_none(),
+                "native service exited; {} ends with:\n{}",
+                log_path.display(),
+                breg_service::log_tail(&log_path)
             );
             if http
                 .get(format!("{origin}/health"))
@@ -208,8 +216,9 @@ impl Process {
             }
             assert!(
                 Instant::now() < deadline,
-                "native service not ready; inspect {}",
-                log_path.display()
+                "native service not ready; {} ends with:\n{}",
+                log_path.display(),
+                breg_service::log_tail(&log_path)
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -217,18 +226,11 @@ impl Process {
 }
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-async fn address() -> std::net::SocketAddr {
-    tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
 fn correction() -> Value {
     json!({"startAttemptId":"53e14a1a-6e19-4b2e-af6e-b9c39a9a3250",
         "newAddressLine":"2 Quay","newLocality":"Port Selene","newPostalCode":"PS-200"})
@@ -239,8 +241,8 @@ fn correction() -> Value {
 async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     use gateway::{call, connect, structured};
     use review_support::{browser, cookie_pair, page, sign_in_to};
-    let gateway_address = address().await;
-    let review_address = address().await;
+    let (gateway_port, review_port) = (ReservedPort::new(), ReservedPort::new());
+    let (gateway_address, review_address) = (gateway_port.address(), review_port.address());
     let gateway_origin = format!("http://{gateway_address}");
     let resource = format!("{gateway_origin}/mcp");
     let review_origin = format!("http://{review_address}");
@@ -333,7 +335,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     let gateway_process = Process::start(
         Path::new(env!("CARGO_BIN_EXE_breg-mcp")),
         &config,
-        &gateway_origin,
+        gateway_port,
     )
     .await;
     let review_config = root.as_path().join("review.yaml");
@@ -341,7 +343,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     let review_binary = std::env::var_os("BREG_REVIEW_NATIVE_BIN")
         .expect("BREG_REVIEW_NATIVE_BIN names matching built breg-review");
     let review_process =
-        Process::start(Path::new(&review_binary), &review_config, &review_origin).await;
+        Process::start(Path::new(&review_binary), &review_config, review_port).await;
     let http = registry_platform_httputil::reqwest_client();
     let service_token = issuer.issue_access_token(
         "application-reader",

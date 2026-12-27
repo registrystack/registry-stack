@@ -37,7 +37,7 @@ use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_config::Posture;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
-use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use registry_platform_testing::{ReservedPort, TestActorKind, TestAuthorizationServer, TestClient};
 use sealed_release::record_release;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -543,11 +543,6 @@ impl Drop for Deployment {
             }
         }
     }
-}
-
-fn free_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1152,7 +1147,13 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         .unwrap()
         .get(0);
     assert_eq!(installed, marker);
-    let successor = deployment.write_runtime("successor", &database, &rebuilt, &free_address());
+    let port = ReservedPort::new();
+    let successor = deployment.write_runtime(
+        "successor",
+        &database,
+        &rebuilt,
+        &port.address().to_string(),
+    );
     ctl_ok(&[
         "doctor".as_ref(),
         "--runtime-config".as_ref(),
@@ -2689,7 +2690,9 @@ async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
     let mut run = |name: &str| {
         let database = format!("breg_junit_{name}_{}", deployment.suffix);
         deployment.databases.push(database.clone());
-        let runtime = deployment.write_runtime(name, &database, &empty_package, &free_address());
+        let port = ReservedPort::new();
+        let runtime =
+            deployment.write_runtime(name, &database, &empty_package, &port.address().to_string());
         let (code, _) = deployment.provision_project(&runtime, &root);
         assert_eq!(code, 0, "provision the {name} rehearsal");
         let receipt = deployment.path(&format!("{name}-receipt.json"));
@@ -2777,8 +2780,9 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     assert_eq!(provisioned["database"], rehearsal.as_str());
     let package = deployment.build_package(&rehearsal_runtime);
 
-    let address = free_address();
-    let live_runtime = deployment.write_runtime("live", &live, &package, &address);
+    let port = ReservedPort::new();
+    let address = port.address();
+    let live_runtime = deployment.write_runtime("live", &live, &package, &address.to_string());
     let (code, provisioned) = deployment.provision(&live_runtime, Some(&package));
     assert_eq!(code, 0, "{provisioned:#}");
     assert_eq!(provisioned["roleMode"], "split");
@@ -2831,7 +2835,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
         .build()
         .unwrap();
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..600 {
         if let Ok(response) = http.get(format!("http://{address}/ready")).send().await {
             if response.status().is_success() {
                 ready = true;

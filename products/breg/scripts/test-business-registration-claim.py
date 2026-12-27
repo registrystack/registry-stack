@@ -12,8 +12,8 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +27,12 @@ from urllib.request import Request, urlopen
 import yaml
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from reserve_port import ReservedPort  # noqa: E402
 
 PROJECT = (
     Path(__file__).resolve().parents[2]
@@ -420,9 +426,9 @@ def exercise(base, identities, reject_membership_insert, check_live_claim):
 def check_runtime(ctl, breg, project, scratch):
     # This isolated package uses the same canonical lifecycle as the adopter
     # workflow. Schema rehearsal and runtime activation use separate databases.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Held until this function returns, after the server and its database have stopped.
+    reserved = ReservedPort()
+    port = reserved.number
     name = "breg-claim-" + secrets.token_hex(5)
     admin_password = secrets.token_hex(16)
     container = (
@@ -451,7 +457,7 @@ def check_runtime(ctl, breg, project, scratch):
             .strip()
             .rsplit(":", 1)[1]
         )
-        for _ in range(100):
+        for _ in range(600):
             result = subprocess.run(
                 ["docker", "exec", container, "pg_isready", "-h", "127.0.0.1"],
                 capture_output=True,
@@ -743,7 +749,7 @@ def check_runtime(ctl, breg, project, scratch):
             ) as process,
         ):
             try:
-                for _ in range(100):
+                for _ in range(600):
                     require(process.poll() is None, "BReg stopped before ready")
                     try:
                         with urlopen(base + "/ready", timeout=1) as response:

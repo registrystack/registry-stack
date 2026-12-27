@@ -2185,8 +2185,8 @@ async fn migration_plan_lifts_forced_rls_and_apply_refuses_violating_rows() {
         PackageMigrationPlanInput::InitialCompiledDdl,
     );
 
-    let timeouts =
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5)).expect("valid timeouts");
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60))
+        .expect("valid timeouts");
     let active = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &initial,
@@ -2510,7 +2510,7 @@ impl AppliedRegistry {
                 current: &self.active,
             },
             ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
-            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60))
                 .expect("valid timeouts"),
         ))
         .await
@@ -2607,7 +2607,8 @@ async fn apply(
         ActivationDeployment::new("local", INSTANCE_ID, DATABASE_ID),
         precondition,
         ApplyRoles::new(&database.migration_role, &database.runtime_role),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5)).expect("valid timeouts"),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(60))
+            .expect("valid timeouts"),
         database.activation_audit(),
     ))
     .await

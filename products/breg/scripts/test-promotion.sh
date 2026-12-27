@@ -256,13 +256,9 @@ catalog_digest() {
     ) AS catalog"
 }
 
+# The port stays reserved for this script's servers until the script ends.
 select_free_listener() {
-  python3 - <<'PY'
-import socket
-with socket.socket() as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(f"127.0.0.1:{sock.getsockname()[1]}")
-PY
+  python3 "$script_dir/reserve_port.py" --for-process "$$"
 }
 
 # Writes one runtime file. Staging and production pass different environment
@@ -417,7 +413,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-deadline = time.time() + 30
+deadline = time.time() + 120
 last = None
 while time.time() < deadline:
     try:
