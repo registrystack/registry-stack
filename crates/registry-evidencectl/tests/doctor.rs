@@ -183,22 +183,33 @@ fn doctor_reports_an_audit_directory_the_audit_writer_refuses() {
     );
 }
 
+/// The service refuses a relative `audit.path`, so an inspection that resolved
+/// it against the project would pass a runtime file that does not start.
 #[test]
-fn doctor_passes_a_relative_audit_path_from_the_default_current_directory_project() {
+fn doctor_refuses_the_relative_audit_path_the_service_refuses() {
     let workspace = tempfile::tempdir().expect("tempdir");
     let project = workspace.path().join("project");
     provision(&project);
     provision_bearer_token(&project);
-
-    freeze(&project);
-    let output = evidencectl_in(Some(&project), &["artifact", "inspect", "."]);
-    unfreeze(&project);
-
-    assert!(
-        output.status.success(),
-        "artifact inspect failed the current-directory project (exit {:?})",
-        output.status.code()
+    let absolute = runtime_document(&project, LOCAL_SIGNER);
+    let relative = absolute.replace(
+        &project.join("audit/evidence.jsonl").display().to_string(),
+        "audit/evidence.jsonl",
     );
+
+    for (document, passes) in [(absolute, true), (relative, false)] {
+        fs::write(project.join("runtime.yaml"), document).expect("runtime fixture");
+        freeze(&project);
+        let output = evidencectl_in(Some(&project), &["artifact", "inspect", "."]);
+        unfreeze(&project);
+        let stdout = stdout_of(&output);
+        assert_eq!(output.status.success(), passes, "{stdout}");
+        assert_eq!(
+            stdout.contains("audit.path must be absolute"),
+            !passes,
+            "{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -209,10 +220,8 @@ fn doctor_passes_a_stdout_audit_destination_without_inspecting_a_file() {
     provision_bearer_token(&project);
     fs::write(
         project.join("runtime.yaml"),
-        runtime_document(LOCAL_SIGNER).replace(
-            "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n",
-            "audit:\n  destination: stdout\n",
-        ),
+        runtime_document(&project, LOCAL_SIGNER)
+            .replace(&audit_block(&project), "audit:\n  destination: stdout\n"),
     )
     .expect("runtime fixture");
     // A world-writable directory that no destination names is not a finding.
@@ -237,7 +246,6 @@ fn doctor_passes_a_stdout_audit_destination_without_inspecting_a_file() {
 
 #[test]
 fn doctor_refuses_audit_settings_the_service_refuses() {
-    let file = "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n";
     for audit in [
         "audit:\n  destination: stdout\n  path: audit/evidence.jsonl\n",
         "audit:\n  destination: stdout\n  rotateBytes: 1048576\n",
@@ -255,7 +263,13 @@ fn doctor_refuses_audit_settings_the_service_refuses() {
         provision_bearer_token(&project);
         fs::write(
             project.join("runtime.yaml"),
-            runtime_document(LOCAL_SIGNER).replace(file, audit),
+            runtime_document(&project, LOCAL_SIGNER).replace(
+                &audit_block(&project),
+                &audit.replace(
+                    "path: audit/",
+                    &format!("path: {}/", project.join("audit").display()),
+                ),
+            ),
         )
         .expect("runtime fixture");
 
@@ -530,7 +544,8 @@ fn retired_mint_compatibility_option_is_not_accepted() {
         );
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains("error[evidencectl.usage]") && stderr.contains("unsupported arguments"),
+            stderr.contains("error[evidencectl.usage]")
+                && stderr.contains("unexpected argument --mint-config"),
             "retired Mint compatibility option was not refused by the parser"
         );
         assert!(
@@ -808,15 +823,25 @@ const LOCAL_SIGNER: &str =
 /// the target host and exists nowhere in this workspace.
 const TRANSIT_SIGNER: &str = "signer:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 1\n  attemptTimeoutMilliseconds: 2000\n";
 
-fn runtime_document(signer: &str) -> String {
-    format!("package:\n  root: bundle\nsecretProviders:\n  file:\n    root: secrets\n{signer}audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n")
+fn audit_block(project: &Path) -> String {
+    format!(
+        "audit:\n  path: {}\n  retentionDays: 90\n",
+        project.join("audit/evidence.jsonl").display()
+    )
+}
+
+fn runtime_document(project: &Path, signer: &str) -> String {
+    let audit = audit_block(project);
+    format!(
+        "package:\n  root: bundle\nsecretProviders:\n  file:\n    root: secrets\n{signer}{audit}"
+    )
 }
 
 fn rewrite_runtime(project: &Path, signer: &str) {
     let path = project.join("runtime.yaml");
     let mode = mode_of(&path);
     set_mode(&path, 0o600);
-    fs::write(&path, runtime_document(signer)).expect("runtime fixture");
+    fs::write(&path, runtime_document(project, signer)).expect("runtime fixture");
     set_mode(&path, mode);
 }
 
@@ -831,8 +856,11 @@ fn remove_signer(project: &Path) {
 fn provision(project: &Path) {
     fs::create_dir_all(project.join("bundle")).expect("bundle directory");
     fs::create_dir_all(project.join("audit")).expect("audit directory");
-    fs::write(project.join("runtime.yaml"), runtime_document(LOCAL_SIGNER))
-        .expect("runtime fixture");
+    fs::write(
+        project.join("runtime.yaml"),
+        runtime_document(project, LOCAL_SIGNER),
+    )
+    .expect("runtime fixture");
     fs::write(
         project.join("bundle/evidence.yaml"),
         r#"authentication:

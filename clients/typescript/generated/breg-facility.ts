@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 e07c7a9ce2343cb6a387805a13f898ad6a5d6cd651073b8de5f8f31945ba5e86
+// Source SHA-256 72cf6ee965bfb83481f5684756fbc6ec1fcb0b59870d4c2d889c4e6c9a9d96b5
 // Unconstrained JSON /paths/~1v1~1records~1directory-entries~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/0/properties/value
 // Unconstrained JSON /paths/~1v1~1records~1directory-entries~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/1/properties/value
 // Unconstrained JSON /paths/~1v1~1records~1directory-entries~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/2/properties/value

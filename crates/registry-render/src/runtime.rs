@@ -2181,74 +2181,26 @@ fn block_finding(error: &ConfigBlockError) -> Finding {
     }
 }
 
-/// The code, position, and fix for a refusal of the audit block, under the
-/// member names this file uses.
+/// The refusal of the audit block under this file's codes.
 fn audit_finding(error: &AuditDestinationError) -> Finding {
-    let finding = |code, pointer: &str, message: String, action: &str| Finding {
-        code,
-        pointer: pointer.to_owned(),
-        message,
-        action: action.to_owned(),
-    };
-    match error {
-        AuditDestinationError::MissingPath => finding(
-            "render.runtime.missing-audit-path",
-            "/audit",
-            error.to_string(),
-            "Declare audit.path as the absolute path of the active audit file, or set \
-             audit.destination to stdout.",
-        ),
-        AuditDestinationError::MissingRetainDays => finding(
-            "render.runtime.missing-audit-retention-days",
-            "/audit/retentionDays",
-            error.to_string(),
-            "Declare audit.retentionDays (1 to 36500), or set audit.destination to stdout.",
-        ),
-        AuditDestinationError::FileOnlyField { field } => {
-            let member = match *field {
-                "retainDays" => "retentionDays",
-                other => other,
-            };
-            finding(
-                "render.runtime.file-only-audit-member",
-                &format!("/audit/{member}"),
-                format!("audit.{member} applies only when audit.destination is file"),
-                "Remove the member, or set audit.destination to file.",
-            )
-        }
+    let code = match error {
+        AuditDestinationError::MissingPath => "render.runtime.missing-audit-path",
+        AuditDestinationError::MissingRetainDays => "render.runtime.missing-audit-retention-days",
+        AuditDestinationError::FileOnlyField { .. } => "render.runtime.file-only-audit-member",
         AuditDestinationError::RelativePath
         | AuditDestinationError::InvalidPathComponent
         | AuditDestinationError::NoFileName
-        | AuditDestinationError::FileNameTooLong { .. } => finding(
-            "render.runtime.invalid-audit-path",
-            "/audit/path",
-            error.to_string(),
-            "Write audit.path as an absolute file path with no `.` or `..` segment, ending in \
-             a file name.",
-        ),
-        AuditDestinationError::PathNamesReservedCompanion {
-            suffix, companion, ..
-        } => finding(
-            "render.runtime.invalid-audit-path",
-            "/audit/path",
-            format!(
-                "audit.path ends in `{suffix}`, which names the {companion} of another audit \
-                 stream"
-            ),
-            "Choose an audit file name without that ending.",
-        ),
-        AuditDestinationError::RetainDaysOutOfRange { maximum } => finding(
-            "render.runtime.invalid-audit",
-            "/audit/retentionDays",
-            format!("audit.retentionDays must be between 1 and {maximum}"),
-            "Write a number of days within the bounds.",
-        ),
-        _ => finding(
-            "render.runtime.invalid-audit",
-            "/audit",
-            error.to_string(),
-            "Correct the audit block as the message describes.",
-        ),
+        | AuditDestinationError::FileNameTooLong { .. }
+        | AuditDestinationError::PathNamesReservedCompanion { .. } => {
+            "render.runtime.invalid-audit-path"
+        }
+        _ => "render.runtime.invalid-audit",
+    };
+    Finding {
+        code,
+        pointer: error.pointer(),
+        message: error.to_string(),
+        action: error.suggested_action().to_owned(),
     }
 }
 
@@ -2858,7 +2810,7 @@ mod tests {
             (
                 "  path: /a/render.jsonl\n",
                 "render.runtime.missing-audit-retention-days",
-                "/audit/retentionDays",
+                "/audit",
             ),
             (
                 "  path: \"\"\n  retentionDays: 90\n",

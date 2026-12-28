@@ -169,7 +169,7 @@ from pathlib import Path
 
 parts = Path("adult-status.sd-jwt-vc").read_text().strip().split("~")
 parts[1] = ("A" if parts[1][0] != "A" else "B") + parts[1][1:]
-Path("adult-status-tampered.sd-jwt-vc").write_text("~".join(parts) + "\n")
+Path("adult-status-tampered.sd-jwt-vc").write_text("~".join(parts))
 PY
 ```
 
@@ -183,7 +183,7 @@ rstack evidence verify adult-status-tampered.sd-jwt-vc \
 ```
 
 ```text test-expect
-evidencectl: Evidence response verification failed
+evidencectl: Evidence response verification failed: a disclosed claim does not match the signed content; the response was changed, so do not rely on it
 ```
 
 {/* Evidence: crates/registry-platform-sdjwt/src/lib.rs, issue_disclosure. */}

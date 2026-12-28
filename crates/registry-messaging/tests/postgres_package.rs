@@ -678,6 +678,27 @@ async fn package_plan_ignores_a_refused_audit_destination_and_apply_refuses_befo
 }
 
 #[tokio::test]
+async fn a_held_audit_file_is_refused_with_what_to_do_and_not_its_path() {
+    let isolated = isolated_schema().await;
+    let deployment = migrated(&isolated).await;
+    let config = deployment.config();
+    let companion = config
+        .audit
+        .destination()
+        .unwrap()
+        .for_process("messagingctl")
+        .unwrap();
+    let _held = registry_platform_audit::AuditWriter::open_without_posture(companion)
+        .await
+        .unwrap();
+    let refused = apply_package(&config, true).await.unwrap_err();
+    assert!(matches!(refused, RuntimeError::AuditJournal(_)));
+    let refused = refused.to_string();
+    assert!(refused.contains("wait for it to finish"), "{refused}");
+    assert!(!refused.contains("messaging.messagingctl"), "{refused}");
+}
+
+#[tokio::test]
 async fn concurrent_applies_record_the_package_once() {
     let isolated = isolated_schema().await;
     let deployment = migrated(&isolated).await;

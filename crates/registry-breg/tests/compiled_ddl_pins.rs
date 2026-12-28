@@ -222,6 +222,9 @@
 //! Receipt observation, the `action.receipt-absent` Problem and the new
 //! filing, approval and owner binding schemas change the OpenAPI bytes of
 //! all four fixtures. DDL and Action definition fingerprints stay fixed.
+//! The answer limit and the UUID spelling of batch Get, and the UUID spelling
+//! of the Proposal List `id` filter, are now described in
+//! `generated/openapi.json`. Only the compiled revisions move.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -255,7 +258,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
-        revision: "sha256:5f4d201e2d0f789d04aaa752cc76a9decee39ffb2aba2bc884a0c4185bf4c72b",
+        revision: "sha256:b713b0dcd38c028b9e295d5eb6750af13e4e4b80aa9331b8e870c94996960e65",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -266,7 +269,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "5b0b804d39c17b6812179ff177ddba5b31bcfecfbcabb49deb983e334e6306cd",
-        revision: "sha256:49c703e59d8cdfaa3070e15b9855608d8b41d9a5477de4be9851d15af07c805e",
+        revision: "sha256:2b7b19a0c6f03860dd749bf5d789340d3da3875b454d081850d0fa3d94750d0b",
     },
     Fixture {
         name: "household-contact-actions",
@@ -277,7 +280,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
-        revision: "sha256:2d1deb29576dec6ce6bd2b87528a4a216758a336565a0aadc37464a6694eb8dc",
+        revision: "sha256:06c9398b91d9409af13df6649d419239f5203e30bd71be56ac21a6e4d75a0bcb",
     },
 ];
 
@@ -397,7 +400,7 @@ fn examples_keep_their_proposal_action_revisions() {
 }
 
 const PROPOSAL_ACTION_REVISIONS: &[&str] = &[
-    "facility/correct-address: sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
+    "facility/correct-address: sha256:e116144f0d8b680c97dc9ad6d3aa78b5e2f686f5de1bf68e09386b8a05c6716e",
     "facility/deactivate-facility: sha256:12c710b28677c9efb1494822fd3c23c226ebb3bc81a0e40788e38a23f7f5834f",
     "household-head/propose-application: sha256:d1aea1fe1187354adc8c2c08179fc8f83d4b7cdfdf5fb2a3b3616a73bca21145",
     "minimal/register-contact: sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da",

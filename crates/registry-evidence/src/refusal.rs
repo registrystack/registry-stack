@@ -15,7 +15,7 @@ use crate::{
     pack_source::SourceBindingError,
     runtime::{
         AuditInitializationFault, CallContextInitializationFault, RuntimeInitializationError,
-        SigningInitializationFault,
+        SigningInitializationFault, UnavailableDependency,
     },
 };
 
@@ -74,6 +74,8 @@ pub enum CommandError {
     /// diagnostic to the same value-free shape as the rest of `check`.
     AuditRoot(PersistentRootFault),
     Service(String),
+    /// A dependency the deployment check needs is unavailable; it names which.
+    Dependency(UnavailableDependency),
     /// A pack source did not compile against its reviewed connection and
     /// runtime binding. It names the source and endpoint ids and the
     /// value-free rule broken, never an origin, secret reference or trust bytes.
@@ -103,6 +105,11 @@ impl fmt::Display for CommandError {
             Self::CallContext(fault) => fmt::Display::fmt(fault, formatter),
             Self::AuditRoot(fault) => write!(formatter, "audit destination check failed: {fault}"),
             Self::Service(reason) => write!(formatter, "service failed: {reason}"),
+            Self::Dependency(dependency) => write!(
+                formatter,
+                "{DEPENDENCY_UNAVAILABLE}: {}",
+                dependency_help(dependency).0
+            ),
             Self::SourceBinding(error) => write!(
                 formatter,
                 "source pack or connection binding failed compilation: {error}"
@@ -135,6 +142,42 @@ const SOURCES_UNAVAILABLE: &str = "runtime source initialization failed";
 const RATE_LIMIT_UNAVAILABLE: &str = "runtime rate-limit initialization failed";
 const STATUS_DATABASE_UNAVAILABLE: &str = "the credential status database is unavailable";
 const STATUS_INITIALIZATION_FAILED: &str = "runtime credential status initialization failed";
+
+/// What is unavailable, and what the operator does about it. The check asks
+/// no source for data, so it never sends the operator to a source's address
+/// for a fault in this host's own files.
+fn dependency_help(dependency: &UnavailableDependency) -> (String, &'static str) {
+    match dependency {
+        UnavailableDependency::TokenIssuerKeys => (
+            "the key set of an access-token issuer could not be fetched".to_owned(),
+            "Make the issuer's jwksSource.uri reachable from this host and trusted by its trust profile, then run the check again.",
+        ),
+        UnavailableDependency::Audit => (
+            "the audit destination is not ready".to_owned(),
+            "Check the space and permissions of the audit destination, then run the check again.",
+        ),
+        UnavailableDependency::SubjectBindingKey => (
+            "the subject-binding key is not usable".to_owned(),
+            "Provision the secret that subjectBinding names, then run the check again.",
+        ),
+        UnavailableDependency::Signer => (
+            "the signer is not ready".to_owned(),
+            "Make the signer in the runtime file reachable from this host, then run the check again.",
+        ),
+        UnavailableDependency::SourceCredential(id) => (
+            format!("the credential of source {id} is not usable"),
+            "Provision the secret files of the source's connection, readable by this user. If the connection gets its token from a token endpoint, make that endpoint reachable. Then run the check again.",
+        ),
+        UnavailableDependency::SourceExtract(id) => (
+            format!("the data extract of source {id} is not usable"),
+            "Provide a current extract at the path the runtime file names, then run the check again.",
+        ),
+        UnavailableDependency::SourceConnection(id) => (
+            format!("the connection of source {id} could not be prepared"),
+            "Check the connection's address, trust and secret files on this host, then run the check again.",
+        ),
+    }
+}
 
 /// Report a failure of the target-host proof as one diagnostic about the
 /// deployment. A dependency that could not be read or reached makes the check
@@ -289,7 +332,7 @@ pub fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                     check,
                     "evidence.deployment.dependency-unavailable",
                     message,
-                    "Make the signer and every source and token issuer reachable from this host, then run the check again.",
+                    "Check the source extracts the runtime file names and the sourceAcquisition time limit, then run the check again.",
                 ),
                 _ => check.push_deployment(
                     Severity::Error,
@@ -298,6 +341,15 @@ pub fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                     "Correct the deployment the message names, then run the check again.",
                 ),
             }
+        }
+        CommandError::Dependency(dependency) => {
+            let action = dependency_help(&dependency).1;
+            unavailable(
+                check,
+                "evidence.deployment.dependency-unavailable",
+                CommandError::Dependency(dependency).to_string(),
+                action,
+            );
         }
         CommandError::Service(reason) => unavailable(
             check,

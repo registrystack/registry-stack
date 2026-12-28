@@ -85,7 +85,6 @@ mod report;
 mod review_recovery;
 mod reviewed_migrations;
 mod safe_path;
-mod selected_binary;
 mod starters;
 mod statistics_lifecycle;
 mod status_extract;
@@ -153,6 +152,7 @@ use statistics_lifecycle::{
 use test_lifecycle::{TestLifecycleError, TestLifecycleRequest};
 
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 
 fn peer_policy(posture: DeclaredPosture) -> registry_platform_httputil::PeerPolicy {
     match posture.posture {
@@ -3439,7 +3439,7 @@ where
                     OPERATIONAL_FAILURE_EXIT
                 });
             }
-            let message = usage_message(&error, &arguments);
+            let message = registry_cli_report::usage_message(&error, &command(), &arguments);
             if !machine_mode {
                 return ExitCode::from(if writeln!(stderr, "error: {message}").is_ok() {
                     USAGE_EXIT
@@ -3766,7 +3766,7 @@ where
                 posture,
                 SupportingServiceInvocation {
                     command: "mcp",
-                    spec: selected_binary::BREG_MCP,
+                    spec: BREG_MCP,
                     explicit_binary: args.breg_mcp_bin,
                     action: args.command,
                 },
@@ -3781,7 +3781,7 @@ where
                 posture,
                 SupportingServiceInvocation {
                     command: "review",
-                    spec: selected_binary::BREG_REVIEW,
+                    spec: BREG_REVIEW,
                     explicit_binary: args.breg_review_bin,
                     action: args.command,
                 },
@@ -4600,6 +4600,30 @@ fn write_posture_usage(
     })
 }
 
+const BREG: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg",
+    component: "breg",
+    explicit_source: "--breg-bin or BREG_BIN",
+    managed_env: "RSTACK_BREG_BIN",
+};
+
+const BREG_MCP: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg-mcp",
+    component: "breg",
+    explicit_source: "--breg-mcp-bin or BREG_MCP_BIN",
+    managed_env: "RSTACK_BREG_MCP_BIN",
+};
+
+const BREG_REVIEW: HelperSpec = HelperSpec {
+    cli: "bregctl",
+    binary: "breg-review",
+    component: "breg",
+    explicit_source: "--breg-review-bin or BREG_REVIEW_BIN",
+    managed_env: "RSTACK_BREG_REVIEW_BIN",
+};
+
 fn serve(
     posture: DeclaredPosture,
     args: ServeArgs,
@@ -4612,15 +4636,14 @@ fn serve(
         return reject_service_format("serve", format, stdout, stderr);
     }
 
-    let binary =
-        match selected_binary::resolve_managed(selected_binary::BREG, args.breg_bin.as_deref()) {
-            Ok(Some(binary)) => binary,
-            Ok(None) => args.breg_bin.unwrap_or_else(|| PathBuf::from("breg")),
-            Err(error) => {
-                let _ = writeln!(stderr, "bregctl serve could not select breg: {error:#}");
-                return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
-            }
-        };
+    let binary = match resolve_managed(BREG, args.breg_bin.as_deref()) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => args.breg_bin.unwrap_or_else(|| PathBuf::from("breg")),
+        Err(error) => {
+            let _ = writeln!(stderr, "bregctl serve could not select breg: {error:#}");
+            return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
+        }
+    };
     let mut command = ProcessCommand::new(binary);
     command
         .arg("--runtime-config")
@@ -4632,7 +4655,7 @@ fn serve(
 
 struct SupportingServiceInvocation {
     command: &'static str,
-    spec: selected_binary::HelperSpec,
+    spec: HelperSpec,
     explicit_binary: Option<PathBuf>,
     action: SupportingServiceCommand,
 }
@@ -4649,10 +4672,7 @@ fn supporting_service(
         return reject_service_format(invocation.command, format, stdout, stderr);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        invocation.spec,
-        invocation.explicit_binary.as_deref(),
-    ) {
+    let binary = match resolve_managed(invocation.spec, invocation.explicit_binary.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => invocation
             .explicit_binary
@@ -6445,7 +6465,7 @@ fn field_encryption_erase_history_failure(
 fn hook_sample(args: &HookSampleArgs) -> Result<HookSampleSuccessReport, FailureReport> {
     let compiled = compile(&args.project, ProfileArg::Authoring, "hook sample")?;
     let outcome = hook_lifecycle::sample(&compiled, &args.event).map_err(|error| match error {
-        HookLifecycleError::Event => unavailable_hook_event(&compiled),
+        HookLifecycleError::Event => unavailable_hook_event(&compiled, &args.event),
         error => hook_lifecycle_failure("hook sample", error),
     })?;
     Ok(HookSampleSuccessReport {
@@ -6525,9 +6545,17 @@ fn hook_discard(
 }
 
 /// Name the authored event ids this project delivers, so an adopter selects one
-/// without reading the project again. The selection an adopter typed is not
-/// rendered back.
-fn unavailable_hook_event(compiled: &CompiledRegistry) -> FailureReport {
+/// without reading the project again. A selection that matches no hook is not
+/// rendered back. Hook ids of statistical datasets are unique within one dataset
+/// only, so a hook id that names several deliveries is answered with their ids.
+fn unavailable_hook_event(compiled: &CompiledRegistry, selected: &str) -> FailureReport {
+    let shared: Vec<&str> = compiled
+        .event_deliveries()
+        .deliveries
+        .iter()
+        .filter(|delivery| delivery.event_id == selected)
+        .map(|delivery| delivery.id.as_str())
+        .collect();
     let mut authored: Vec<&str> = compiled
         .event_deliveries()
         .deliveries
@@ -6536,7 +6564,12 @@ fn unavailable_hook_event(compiled: &CompiledRegistry) -> FailureReport {
         .collect();
     authored.sort_unstable();
     authored.dedup();
-    let message = if authored.is_empty() {
+    let message = if shared.len() > 1 {
+        format!(
+            "more than one delivery uses the hook id {selected}; select one by its delivery id: {}",
+            shared.join(", ")
+        )
+    } else if authored.is_empty() {
         "this project authors no hook delivery, so there is no event to sample".to_owned()
     } else {
         format!(
@@ -7671,9 +7704,6 @@ fn capture_candidate(
                 )
                 .into());
             }
-            let reviewable = rendered_changes(&changes.changes, |change| {
-                change.class != CompiledRegistryChangeClass::CompatibleAdditive
-            });
             let plan = if let Some(directory) = &args.reviewed_migrations {
                 let review =
                     reviewed_migrations::capture(directory).map_err(|refusal| match refusal {
@@ -7694,7 +7724,9 @@ fn capture_candidate(
                         }
                     })?;
                 prevalidation_schema_fingerprint = Some(review.declared_schema_fingerprint);
-                reviewed_changes = reviewable;
+                reviewed_changes = rendered_changes(&changes.changes, |change| {
+                    change.class != CompiledRegistryChangeClass::CompatibleAdditive
+                });
                 PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
                     prior_baseline: Box::new(baseline.migration_baseline().clone()),
                     prior_schema_fingerprint: baseline.schema_fingerprint().to_owned(),
@@ -7704,12 +7736,31 @@ fn capture_candidate(
                 if registry_breg::package::change_set_to_applicable_migration_plan(&changes)
                     .is_err()
                 {
+                    let needing_review = registry_breg::package::changes_needing_review(
+                        baseline.migration_baseline(),
+                        &compiled,
+                        &changes.changes,
+                    );
+                    let reviewable = rendered_changes(&changes.changes, |change| {
+                        needing_review.contains(&change)
+                    });
+                    // A reviewed migration covers every change that is not a
+                    // compatible addition, so name the others apart.
+                    let covered = rendered_changes(&changes.changes, |change| {
+                        change.class != CompiledRegistryChangeClass::CompatibleAdditive
+                            && !needing_review.contains(&change)
+                    });
+                    let covered = if covered.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" These need no review by themselves, but the reviewed migration covers them too: {covered}.")
+                    };
                     return Err(candidate_failure(
                         command,
                         "migration.review.required",
                         "reviewedMigrations",
                         &format!(
-                            "the successor cannot be applied automatically; the changes to review are: {reviewable}. Run diff, review the migration and its rehearsal evidence, then provide --reviewed-migrations to both test and package"
+                            "the successor cannot be applied automatically; the changes to review are: {reviewable}.{covered} Run diff, review the migration and its rehearsal evidence, then provide --reviewed-migrations to both test and package"
                         ),
                         DiagnosticArtifact::DatabaseMigration,
                         SuggestedAction::CorrectPackageBuild,
@@ -8266,11 +8317,17 @@ fn push_open_proposals(heading: &str, impacts: &[OpenProposalImpact], lines: &mu
             );
         }
         if impact.may_be_blocked > 0 {
+            let record_types = impact
+                .may_be_blocked_by_record_type
+                .iter()
+                .map(|(record_type, count)| format!("{record_type} {count}"))
+                .collect::<Vec<_>>();
             lines.listed(
                 2,
                 &format!(
-                    "{} more may be blocked: they change a Record of a type a migration of this package rewrites",
-                    impact.may_be_blocked
+                    "{} more may be blocked: they change a Record of a type a migration of this package rewrites ({})",
+                    impact.may_be_blocked,
+                    record_types.join(", ")
                 ),
             );
         }
@@ -8682,6 +8739,13 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
             "the schema-test credentials were refused",
             DiagnosticArtifact::SchemaTestCredentials,
             SuggestedAction::SupplySchemaTestCredentials,
+        ),
+        TestLifecycleError::CandidateBinding => (
+            "test.candidate.refused",
+            "candidate",
+            "the schema-test candidate was refused before its journeys ran: its sources, its journey suite or the package installed in the test database do not match it, or BReg does not support this PostgreSQL version; correct the candidate, then test again on a newly created disposable database",
+            DiagnosticArtifact::SchemaTestCandidate,
+            SuggestedAction::CorrectSchemaTestCandidate,
         ),
         TestLifecycleError::JourneyStep { .. } => unreachable!("handled before match"),
         TestLifecycleError::Rehearsal(_) => unreachable!("handled before match"),
@@ -10840,162 +10904,6 @@ fn report_format_requested(arguments: &[OsString]) -> bool {
                     .to_str()
                     .is_some_and(|value| value.starts_with("--format="))
         })
-}
-
-/// Describe a command line clap refused by the error kind and the argument
-/// name only, followed by the usage clap renders from the declared arguments.
-/// Clap's own message is never repeated because it quotes the rejected token,
-/// which may carry an operator value such as a change reference that is
-/// otherwise recorded only as a keyed hash. A value one of our own parsers
-/// refused is described by that parser's reason instead, as long as the reason
-/// does not repeat the value; a reason that does not name the argument follows
-/// it. The text is plain, without terminal styling.
-fn usage_message(error: &clap::Error, arguments: &[OsString]) -> String {
-    use clap::error::{ContextKind, ContextValue, ErrorKind};
-    let argument = refused_argument(error, arguments);
-    let named = |text: &str| match &argument {
-        Some(argument) => format!("{text} {argument}"),
-        None => text.to_owned(),
-    };
-    let mut message = match error.kind() {
-        ErrorKind::ValueValidation => {
-            let general = named("invalid value for");
-            let flag = argument
-                .as_deref()
-                .and_then(|name| name.split_whitespace().next());
-            match validator_reason(error) {
-                Some(reason) if flag.is_none_or(|flag| reason.contains(flag)) => reason,
-                Some(reason) => format!("{general}: {reason}"),
-                None => general,
-            }
-        }
-        ErrorKind::InvalidValue => {
-            // The possible values are the declared ones, never the operator's.
-            let general = named("invalid value for");
-            match error.get(ContextKind::ValidValue) {
-                Some(ContextValue::Strings(values)) if !values.is_empty() => {
-                    format!("{general}\n  [possible values: {}]", values.join(", "))
-                }
-                _ => general,
-            }
-        }
-        ErrorKind::UnknownArgument => named("unexpected argument"),
-        ErrorKind::InvalidSubcommand => "unrecognized subcommand".to_owned(),
-        ErrorKind::NoEquals => named("an equals sign is required for"),
-        ErrorKind::TooManyValues | ErrorKind::TooFewValues | ErrorKind::WrongNumberOfValues => {
-            named("wrong number of values for")
-        }
-        ErrorKind::ArgumentConflict => named("conflicting use of"),
-        ErrorKind::MissingRequiredArgument => named("missing required argument"),
-        ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-            "missing subcommand".to_owned()
-        }
-        ErrorKind::InvalidUtf8 => "invalid UTF-8 in the command arguments".to_owned(),
-        _ => "invalid command arguments".to_owned(),
-    };
-    // Clap renders the usage from the declared arguments, never their values.
-    if let Some(ContextValue::StyledStr(usage)) = error.get(ContextKind::Usage) {
-        message.push_str(&format!("\n\n{usage}"));
-    }
-    message.push_str("\n\nFor more information, try '--help'.");
-    message
-}
-
-/// The reason one of our own value parsers gave, kept only while it does not
-/// repeat the rejected value.
-fn validator_reason(error: &clap::Error) -> Option<String> {
-    use clap::error::{ContextKind, ContextValue};
-    let reason = std::error::Error::source(error)?.to_string();
-    let rejected = match error.get(ContextKind::InvalidValue) {
-        Some(ContextValue::String(value)) => value.as_str(),
-        _ => return None,
-    };
-    let repeats = !rejected.is_empty() && reason.contains(rejected);
-    (!reason.is_empty() && !repeats).then_some(reason)
-}
-
-/// Options whose values bregctl records only as a keyed hash.
-const HASHED_VALUE_OPTIONS: [&str; 2] = ["--operator-reference", "--reason"];
-
-/// The name of the argument clap refused, without any value. A declared
-/// argument is named as clap renders its definition. An unknown argument is
-/// the operator's own token, so it is named only when it has the shape of a
-/// long option, only up to any `=`, and never when it sits where an option
-/// expects its value, since `--operator-reference --change-42` refuses the
-/// value itself as an unknown argument. Nor is it named on a command line
-/// that passes an option recorded only as a keyed hash, since an unquoted
-/// `--operator-reference change --private-42` refuses a continuation of that
-/// value.
-fn refused_argument(error: &clap::Error, arguments: &[OsString]) -> Option<String> {
-    use clap::error::{ContextKind, ContextValue, ErrorKind};
-    let names = match error.get(ContextKind::InvalidArg)? {
-        ContextValue::String(name) => vec![name.as_str()],
-        ContextValue::Strings(names) => names.iter().map(String::as_str).collect(),
-        _ => return None,
-    };
-    let names = names
-        .into_iter()
-        .filter_map(|name| {
-            if error.kind() == ErrorKind::UnknownArgument {
-                let option = name.split('=').next()?;
-                let flag = option.strip_prefix("--")?;
-                let shaped = !flag.is_empty()
-                    && flag.chars().all(|character| {
-                        character.is_ascii_lowercase()
-                            || character.is_ascii_digit()
-                            || character == '-'
-                    });
-                (shaped
-                    && !follows_a_value_option(option, arguments)
-                    && !passes_a_hashed_value(arguments))
-                .then(|| option.to_owned())
-            } else {
-                Some(name.to_owned())
-            }
-        })
-        .collect::<Vec<_>>();
-    (!names.is_empty()).then(|| names.join(", "))
-}
-
-/// Whether the command line passes an option whose value is recorded only as a
-/// keyed hash, in either the separate or the attached form.
-fn passes_a_hashed_value(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .filter_map(|argument| argument.to_str())
-        .any(|token| {
-            HASHED_VALUE_OPTIONS
-                .iter()
-                .any(|option| token.split('=').next() == Some(option))
-        })
-}
-
-/// Whether a token starting with `option` directly follows an option that
-/// takes a value anywhere in the command tree, which makes it that value.
-fn follows_a_value_option(option: &str, arguments: &[OsString]) -> bool {
-    fn value_options(command: &clap::Command, names: &mut BTreeSet<String>) {
-        for argument in command.get_arguments() {
-            if argument.get_action().takes_values() {
-                if let Some(long) = argument.get_long() {
-                    names.insert(format!("--{long}"));
-                }
-                if let Some(short) = argument.get_short() {
-                    names.insert(format!("-{short}"));
-                }
-            }
-        }
-        for subcommand in command.get_subcommands() {
-            value_options(subcommand, names);
-        }
-    }
-    let mut names = BTreeSet::new();
-    value_options(&command(), &mut names);
-    arguments.windows(2).any(|pair| {
-        pair[1]
-            .to_str()
-            .is_some_and(|token| token.split('=').next() == Some(option))
-            && pair[0].to_str().is_some_and(|flag| names.contains(flag))
-    })
 }
 
 fn profile(production: bool) -> ProfileArg {
@@ -19302,38 +19210,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_validator_reason_that_repeats_the_value_is_not_the_usage_message() {
-        let refused = |reason: fn(&str) -> Result<String, String>, value: &str| {
-            let error = clap::Command::new("bregctl")
-                .arg(
-                    clap::Arg::new("reference")
-                        .long("reference")
-                        .value_parser(reason),
-                )
-                .try_get_matches_from(["bregctl", "--reference", value])
-                .unwrap_err();
-            usage_message(&error, &[])
-        };
-        let echoing = refused(
-            |value| Err(format!("--reference refused {value}")),
-            "sentinel-7f3a9c",
-        );
-        assert!(!echoing.contains("sentinel-7f3a9c"), "{echoing}");
-        assert!(
-            echoing.starts_with("invalid value for --reference <reference>"),
-            "{echoing}"
-        );
-        let value_free = refused(
-            |_| Err("--reference must not contain control characters".to_owned()),
-            "change\n42",
-        );
-        assert!(
-            value_free.starts_with("--reference must not contain control characters\n"),
-            "{value_free}"
-        );
-    }
-
     fn reconcile_lifecycle_outcome(outcome: &'static str) -> ReconcileLifecycleOutcome {
         ReconcileLifecycleOutcome {
             outcome,
@@ -26584,6 +26460,7 @@ fn an_apply_reports_what_the_activation_blocked() {
         blocked_by_detail: Default::default(),
         review_requests_unsettled: 0,
         may_be_blocked: 1,
+        may_be_blocked_by_record_type: Default::default(),
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),
     };
@@ -26644,6 +26521,8 @@ fn open_proposals_are_reported_by_action() {
             .into(),
             review_requests_unsettled: 1,
             may_be_blocked: 3,
+            may_be_blocked_by_record_type: [("office".to_owned(), 1), ("target".to_owned(), 3)]
+                .into(),
             additional_forms_changed: 2,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".to_owned(),
@@ -26660,6 +26539,7 @@ fn open_proposals_are_reported_by_action() {
             blocked_by_detail: Default::default(),
             review_requests_unsettled: 0,
             may_be_blocked: 0,
+            may_be_blocked_by_record_type: Default::default(),
             additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         },
@@ -26678,7 +26558,7 @@ fn open_proposals_are_reported_by_action() {
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
         "no profile can start this Action, so nobody can Rebase a blocked Proposal: it can only be cancelled. Grant Start again to let its requester Rebase",
-        "3 more may be blocked: they change a Record of a type a migration of this package rewrites",
+        "3 more may be blocked: they change a Record of a type a migration of this package rewrites (office 1, target 3)",
         "1 review request(s) of continuing Proposals may have been sent under the replaced review pin, outcome not known yet",
         "2 open Proposal(s) hold an additional form entry this package asks for in another form; they continue, and the entry shows as changed without its content",
         "`clerk` can no longer read or cancel 4 open Proposal(s), drafts included, that name a `target` Record",
@@ -26695,6 +26575,7 @@ fn open_proposals_are_reported_by_action() {
             "oldestBlockedAt": "2026-03-02T08:30:00Z",
             "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
             "mayBeBlocked": 3,
+            "mayBeBlockedByRecordType": {"office": 1, "target": 3},
             "reviewRequestsUnsettled": 1,
             "additionalFormsChanged": 2,
             "droppedRecoveryTargets": [{"profileId": "clerk", "recordType": "target", "open": 4}],
@@ -26712,6 +26593,7 @@ fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
         oldest_blocked_at: None,
         blocked_by_detail: [("shape-changed".to_owned(), 2)].into(),
         may_be_blocked: 0,
+        may_be_blocked_by_record_type: Default::default(),
         review_requests_unsettled: 0,
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),

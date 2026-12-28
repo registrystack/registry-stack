@@ -37,7 +37,6 @@ chrono = { workspace = true, features = ["serde"] }
 chrono-tz.workspace = true
 clap.workspace = true
 deadpool-postgres.workspace = true
-ed25519-dalek.workspace = true
 fs2.workspace = true
 http.workspace = true
 jsonschema.workspace = true
@@ -97,7 +96,6 @@ x509-cert.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-assert-json-diff.workspace = true
 axum-test.workspace = true
 criterion.workspace = true
 proptest.workspace = true

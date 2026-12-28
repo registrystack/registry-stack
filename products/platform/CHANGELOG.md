@@ -20,6 +20,114 @@
   an editor accepted them.
 - `rstack dev` refuses an `issuer` with a space before or after it, or with a
   backslash, as its schema states.
+- BREAKING: `registry-session gateway envoy --verify-assembled` reads a member of
+  the Envoy file as data by its place, not by its name alone. A filter or a map
+  entry named `metadata`, `filter_metadata`, `typed_filter_metadata`,
+  `json_format` or `static_layer` is configuration, and gets the same rules as one
+  with any other name. So does the content of `typed_filter_metadata`. The
+  verifier therefore refuses a `TypedStruct` in `typed_filter_metadata`, and a
+  capital letter in a key outside the members that the
+  [Session guide](https://docs.registrystack.org/configure/session/) lists, for
+  example in a value of the `set_metadata` filter or in the `filter_metadata` of a
+  per-route `fault` configuration. It now accepts capital letters in the
+  `typed_json_format` of a file access log and, with a functions or review door,
+  any `@type` in all the listed members.
+  - Migration: write the typed message itself in place of a `TypedStruct`. Write
+    Envoy's fields in snake_case. Write a key of your own in lower case, also
+    where it is read. For any other finding, change the member that it names.
+  - Confirm: `registry-session --runtime-config <runtime.yaml> gateway envoy
+    --verify-assembled <envoy.yaml>` passes.
+  - Before:
+    ```yaml
+    metadata:
+      typed_filter_metadata:
+        example.side:
+          "@type": type.googleapis.com/xds.type.v3.TypedStruct
+          type_url: type.googleapis.com/google.protobuf.StringValue
+          value: { value: blue }
+    ```
+    After:
+    ```yaml
+    metadata:
+      typed_filter_metadata:
+        example.side:
+          "@type": type.googleapis.com/google.protobuf.StringValue
+          value: blue
+    ```
+- BREAKING: `registry-session gateway envoy --verify-assembled` requires a list
+  in the lists that the check reads by place: `listeners`, `clusters`, `layers`,
+  `filter_chains`, `filters`, `http_filters`, `access_log`, `upgrade_configs`,
+  `mappers` and `request_mirror_policies`. It refuses a single object there, and a
+  list inside the list, and names the member and its place. An empty (null) list
+  is accepted. It reads a number and a boolean written as text, and a cluster
+  `type` by its number, as Envoy does. It refuses a port or a status in another
+  form, such as a quoted hexadecimal number. In a file whose name does not end in
+  `.yaml` or `.yml`, which Envoy reads as JSON, it refuses a backslash in single
+  quotes.
+  - Migration: write a list, also for one entry. Write a text that has a backslash
+    in double quotes, with each backslash doubled. Write a port and a status in
+    decimal digits. Verify the file under the name that Envoy reads.
+  - Confirm: `registry-session --runtime-config <runtime.yaml> gateway envoy
+    --verify-assembled <envoy.yaml>` passes.
+  - Before:
+    ```yaml
+    access_log:
+      name: envoy.access_loggers.stdout
+    ```
+    After:
+    ```yaml
+    access_log:
+      - name: envoy.access_loggers.stdout
+    ```
+- BREAKING: `registry-platform-audit`: `AuditDestinationError` states each refusal
+  once for every product. Its text names `retentionDays`, as runtime files do, and
+  never a configured value. `member`, `pointer` and `suggested_action` give the
+  member and the fix. `basename_diagnostic` is removed, and so is the `stream` field
+  of `PathNamesReservedCompanion`. `FileOnlyField.field` holds `retentionDays`, before
+  `retainDays`. This concerns Rust code that uses the crate; runtime files do not
+  change.
+  - Migration: replace `error.basename_diagnostic()` with `error.to_string()`,
+    `error.pointer()` and `error.suggested_action()`. Remove `stream` from patterns
+    on `PathNamesReservedCompanion`. Compare `FileOnlyField.field` with
+    `retentionDays`.
+  - Confirm: `cargo check` of your crate passes.
+  - Before: `if let Some((text, action)) = error.basename_diagnostic() { … }`
+    After: `let (text, action) = (error.to_string(), error.suggested_action());`
+- Refusals of the `audit` block of `registry-session` and `registry-mcp` state the
+  rule and what to write instead. `registry-mcp` names the member to correct instead
+  of `/audit` alone. For `registry-session`, a missing `retentionDays` is reported at
+  `/audit`, with its line, and a `rotateBytes` out of range, or a file name that
+  cannot be used, at that member instead of `/audit`. The codes stay the same.
+- Fixed: a migration of the Session database stops after 5 seconds when another
+  session holds a lock on one of its tables. Before, it could wait without limit
+  and block every query that came after it. The error names the lock. End the
+  other database session and start `registry-session` again. Nothing is changed
+  until then.
+- Fixed: `registry-compact` and `registry-service-runtime` log at every level when an
+  event hook delivery is blocked or its payload is about to expire. `registry-compact`
+  and `registry-mcp` log when a development posture loads a secret file that
+  production refuses. Before, the log filter hid these warnings.
+- With `--asset-dir`, the installer and `rstack` name every missing file of a
+  step at once. The files of the components follow once the release manifest is
+  there. Before, they named one file for each attempt.
+- Fixed: `rstack dev check` refuses a BReg project without `tests/journeys.yaml`
+  and a canonical review project that is not paired, as `rstack dev start` does.
+  Before, it called them valid.
+- `rstack <product> --help` prints the usage line, the arguments, the
+  descriptions, the defaults and the allowed values of a command. Before, it
+  listed only names.
+- `rstack dev start` says how to keep the data when a change of a BReg project
+  needs a reviewed migration. Before, it named only `--clean`, which deletes it.
+- Fixed: when a product tool refuses, `rstack dev` names its errors. Before, it
+  listed the first six codes of any severity, so warnings could hide the only
+  error.
+- Fixed: `rstack` and its installer download a release behind a proxy that signs
+  the traffic again. They trust the certificate authorities of the system trust
+  store and of `SSL_CERT_FILE` besides the public ones.
+  Certificates are still checked, and so are the signature and the checksums of
+  the release. A refused certificate now names both ways out: the trust store, or
+  files you download yourself with `--asset-dir`. It also says when the
+  certificates of `SSL_CERT_FILE` could not be loaded.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.
@@ -134,6 +242,56 @@
   that waited in the backup are settled. Messaging sends the ones that still
   wait. Set `messaging.serve: false`, adopt the copy, mark the messages with
   `messagingctl messages park-restored` and settle them. Then turn Messaging on.
+- `install` of the Stack Kubernetes operator reads the chart once, as `upgrade`
+  does. A chart that somebody edits while the command runs no longer changes a
+  later step of the same command.
+- `deploy/one_host_config.py` refuses `:443` and a port with a leading zero in
+  `--public-origin` and `--issuer-origin`, names the option and says what to
+  write. Before, Session refused them later and named its own file.
+- `deploy/one_host_config.py` refuses an empty entry in a one-line redirect
+  list, which it removed without a word, and names the line when an origin
+  member has no value or belongs to another deployment. It now accepts spaces at
+  the end of a line, and a comment after a list, a quoted value or a key whose
+  items follow.
+- The Helm chart sizes and places the function egress proxy on its own, with
+  `application.egressProxy.resources`, `nodeSelector`, `tolerations` and
+  `affinity`. The defaults render as before.
+- BREAKING: In the Helm chart, `application.relay.resources` no longer sizes the
+  function egress proxy. If you raised it, the proxy goes back to the default
+  size at the next upgrade. If the proxy needs the same, set its own value before
+  you upgrade. Before:
+
+  ```yaml
+  application:
+    relay:
+      resources:
+        limits: {memory: 512Mi}
+  ```
+
+  After:
+
+  ```yaml
+  application:
+    relay:
+      resources:
+        limits: {memory: 512Mi}
+    egressProxy:
+      resources:
+        limits: {memory: 512Mi}
+  ```
+
+  To confirm, render the chart with your values and read the resources of the
+  egress proxy.
+- `rstack dev` starts an application and a preview with the Node.js that a
+  version manager's `node` shim runs, for example the shim of mise. It took the
+  shim for the version manager's own program and stopped. A `node` on `PATH`
+  that is not Node.js is refused with its path and what to do.
+- `registry-session gateway envoy --verify-assembled` accepts two kinds of valid
+  Envoy files that it refused: with a functions or review door, an `@type`
+  written as data in `metadata.filter_metadata` or in the `json_format` of an
+  access log or a reply body, and a field named `formatters` in the
+  `typed_json_format` of a file access log. It still refuses an extension that
+  runs code or taps traffic.
 
 ## 0.62.0
 

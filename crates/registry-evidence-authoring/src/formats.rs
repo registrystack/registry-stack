@@ -338,6 +338,7 @@ pub fn finding_action(code: &str) -> &'static str {
         "public-check-existence-disclosure" => "Remove existenceDisclosure or set it to collapse-unresolved.",
         "public-check-code-fact" => "Name a string fact the Source's facts schema declares, and keep it out of the Source's inputs.",
         "public-check-facts-content" => "Keep only `type` on each fact and remove the required list, then check content in the Derivation. For a BReg Source, export it again with `bregctl generate evidence-source --public-check`.",
+        "representation-binding" => "Remove the representation this subjectBinding does not offer, or change subjectBinding.",
         "credential-status-representation" => "List only sd-jwt-vc and sd-jwt-vc-batch in the definition's representations, or remove credentialStatus.",
         "credential-status-source-publisher" => "Name the publisher by the absolute URI its hooks carry as their source.",
         "credential-status-source-subject" => "Give the definition one subject role with one lookup, or remove sourceChanges.",

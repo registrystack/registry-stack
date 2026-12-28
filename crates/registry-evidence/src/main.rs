@@ -1883,22 +1883,20 @@ async fn prove_runtime_dependencies(
     if let Some(root) = proof.audit_root.as_deref() {
         prove_audit_root(runtime.config.audit.path.as_deref().map(Path::new), root)?;
     }
-    let available = if proof.without_audit_lock {
+    let dependencies = if proof.without_audit_lock {
         // The candidate shares the running writer's audit path, so the lock is
         // that writer's. Everything else is proved.
         EvidenceRuntime::check_dependencies_without_audit_lock(deployment)
             .await
             .map_err(runtime_initialization_error)?
     } else {
-        let serving = EvidenceRuntime::initialize_from(deployment)
+        EvidenceRuntime::initialize_from(deployment)
             .await
-            .map_err(runtime_initialization_error)?;
-        serving.key_source_ready().await && serving.ready().await
+            .map_err(runtime_initialization_error)?
+            .check_dependencies()
+            .await
     };
-    if !available {
-        return Err(CliError(DEPENDENCY_UNAVAILABLE).into());
-    }
-    Ok(())
+    dependencies.map_err(CommandError::Dependency)
 }
 
 fn prove_audit_root(audit_path: Option<&Path>, root: &Path) -> Result<(), CommandError> {
@@ -3390,6 +3388,7 @@ fn record_fixture_source_run(
             run.http_cause
                 .iter()
                 .map(|(endpoint, cause)| http_cause_note(endpoint, *cause))
+                .chain(run.fault.clone())
                 .collect(),
         );
     }
@@ -3414,7 +3413,7 @@ fn http_cause_note(
             "answered a response its host protocol could not verify"
         }
         EvidenceHttpDiagnostic::UndeclaredNotFound => {
-            "answered 404 with an undeclared shape; declare the not-found answer in the pack, or correct the recorded response"
+            "answered 404 with an undeclared shape; correct the recorded response, or declare the not-found answer in the pack (https://docs.registrystack.org/configure/adapter-routes/#answer-no-match-for-a-404)"
         }
         EvidenceHttpDiagnostic::DeclaredNotFoundMismatch => {
             "answered 404 that is not the declared `unresolvedProblem`; record that exact Problem, or correct the declaration"

@@ -657,7 +657,7 @@ fn a_validator_reason_survives_as_the_usage_message() {
                 "--before",
                 "last-tuesday",
             ],
-            "invalid value for --before: expected an RFC 3339 instant such as 2026-09-01T00:00:00Z",
+            "invalid value for --before <RFC3339>: expected an RFC 3339 instant such as 2026-09-01T00:00:00Z",
         ),
         (
             &[
@@ -673,7 +673,11 @@ fn a_validator_reason_survives_as_the_usage_message() {
     for (arguments, message) in refusals {
         let (exit, report) = invoke(arguments.iter().map(OsString::from));
         assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{report}");
-        assert_eq!(report["diagnostics"][0]["message"], message);
+        let reported = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert_eq!(
+            reported,
+            format!("{message}\n\nFor more information, try '--help'.")
+        );
 
         let mut all = vec![OsString::from("messagingctl")];
         all.extend(arguments.iter().map(OsString::from));
@@ -683,7 +687,7 @@ fn a_validator_reason_survives_as_the_usage_message() {
         assert_eq!(exit, ExitCode::from(USAGE_EXIT));
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
-            format!("error: {message}\n  next: {USAGE_ACTION}\n")
+            format!("error: {reported}\n  next: {USAGE_ACTION}\n")
         );
     }
 }

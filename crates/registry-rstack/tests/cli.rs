@@ -196,6 +196,42 @@ fn manifest_help_rewrites_the_command_without_rewriting_product_prose() {
         report["command"]["subcommands"][0]["about"],
         "Validate one Registry Manifest metadata document"
     );
+    assert_eq!(report["command"]["usage"], "rstack manifest <COMMAND>");
+}
+
+#[test]
+fn product_help_explains_every_argument_and_option() {
+    let output = run(&["casework", "provider", "add", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Usage: rstack casework provider add [OPTIONS] --breg-project <PROJECT> --action <ACTION> --pattern <PATTERN> <DIRECTORY>\n",
+        "Arguments:\n  <DIRECTORY>\n      New Casework directory",
+        "  --pattern <PATTERN>\n      Approval stages and outcomes shared with rstack casework init [allowed: single-reviewer-approval, two-peer-approval, technical-check-then-authorization]\n",
+        "[default: human] [allowed: human, json, junit]",
+    ] {
+        assert!(help.contains(expected), "{expected}: {help}");
+    }
+
+    let output = run(&["casework", "provider", "--help"]);
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        help.contains("Commands:\n  add   Create an approval project"),
+        "{help}"
+    );
+}
+
+#[test]
+fn product_help_says_that_a_command_is_irreversible() {
+    let output = run(&["documents", "hook", "discard", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        help.starts_with(
+            "rstack documents hook discard: End one dead-lettered hook delivery for good, over HTTP. Irreversible: "
+        ),
+        "{help}"
+    );
 }
 
 #[test]

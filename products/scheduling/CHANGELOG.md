@@ -7,6 +7,17 @@
   `TRIGGER` on new tables from a default privilege of the migration role. The
   refusal gives the statement that takes the privilege away. Before, the plan was
   clean and `apply` then refused.
+- Fixed: `scheduling` logs why the hook delivery worker cannot go on: the database
+  cannot be reached, or the audit entry cannot be written. Before, the log only
+  said that the delivery failed.
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
+  codes stay the same.
+- `schedulingctl test` prints one line for each failing fixture case, with its
+  file, name and reason, and then how many cases passed and failed. Before, it
+  printed the results of all cases as one line of JSON. `--format json` is
+  unchanged.
 - A live hold survives a policy change that leaves its offerings alone. Before,
   every published policy, and some release upgrades, made each open hold answer
   `policy.changed`. Confirming now compares the whole entry of every offering the
@@ -56,6 +67,11 @@
   Rust callers use `StartupInputs::without_sending`. The new gauge
   `scheduling_sending_held` is `1` for a process started this way, and a warning
   at the start names the work that waits. The audit journal does not record it.
+- Usage errors of `schedulingctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
 
 ## 0.61.0
 

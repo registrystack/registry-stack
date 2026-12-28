@@ -13,7 +13,9 @@ use crate::{
     CoordinatorError, Result,
 };
 use registry_platform_activation::{self as activation, Layout, NewActivation, RoleMode};
-use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
+use registry_platform_audit::{
+    AuditDestination, AuditDestinationError, AuditProfile, AuditWriter, FileDestination,
+};
 use registry_platform_config::{
     package::{write_package, PackageLimits},
     DatabaseConfig, DatabasePoolConfig, DatabaseTransport, ListenerNetworkExposure,
@@ -610,15 +612,18 @@ impl DeploymentConfig {
             ));
         }
         if let Err(error) = FileDestination::new(&self.audit_path) {
-            let finding = if let Some((message, action)) = error.basename_diagnostic() {
-                let mut finding = config_fail("deployment.auditFile", action);
-                finding.message = message;
-                finding
-            } else {
+            let finding = if matches!(
+                error,
+                AuditDestinationError::RelativePath | AuditDestinationError::InvalidPathComponent
+            ) {
                 config_fail(
                     "deployment.auditFile",
                     "Use an absolute audit file path without . or .. components.",
                 )
+            } else {
+                let mut finding = config_fail("deployment.auditFile", error.suggested_action());
+                finding.message = error.to_string();
+                finding
             };
             errors.push(finding);
         }

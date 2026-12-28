@@ -171,3 +171,58 @@ fn an_unknown_source_route_is_refused_at_the_route_naming_the_declared_ones() {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }
 }
+
+/// Evidence reads the compiled bundle, so its refusal names a requirement by
+/// position in a staged file. The author sees their own definition instead,
+/// at a path that opens from where the command ran.
+#[test]
+fn a_definition_evidence_refuses_is_named_in_the_authored_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let project = temporary.path().join("project");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone"),
+        &project,
+    );
+    let evidence = temporary.path().join("evidence");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "evidence {}"
+  exit 0
+fi
+cat >&2 <<'REPORT'
+evidence: the configuration reader refused the configuration
+error[evidence.bundle.invalid-requirement] /staged/bundle/evidence.yaml:44:5 /requirements/0
+  observation timezone is not an IANA timezone
+  next: Change this member so it meets the rule the message states.
+1 error, 0 warnings in 1 file
+REPORT
+exit 1
+"#,
+        registry_platform_buildinfo::DISPLAY_VERSION
+    );
+    fs::write(&evidence, script).expect("write stub");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700)).expect("stub mode");
+
+    let (code, report) = run(
+        "test",
+        temporary.path(),
+        Path::new("project"),
+        Some(&evidence),
+    );
+    assert_eq!(code, Some(1), "{report}");
+    let diagnostic = first_diagnostic(&report);
+    assert_eq!(diagnostic["code"], "evidence.definition.invalid");
+    assert_eq!(
+        diagnostic["path"], "/assertionDefinitions/adult-status",
+        "{report}"
+    );
+    assert_eq!(diagnostic["source"]["file"], "project/evidence.yaml");
+    assert_eq!(
+        diagnostic["message"],
+        "Evidence refused this definition: observation timezone is not an IANA timezone"
+    );
+    assert!(!report.to_string().contains("/staged/"));
+}

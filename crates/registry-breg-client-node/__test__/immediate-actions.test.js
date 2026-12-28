@@ -116,6 +116,7 @@ test('metadata-selected immediate action conditions and invocations use exact ca
     assert.match(requests.at(-1).body, /"sequence":9007199254740992/);
     assert.match(requests.at(-1).body, /"preconditions":\{"targetId":\{"ifMatch":"\\"opaque-condition\\""\}\}/);
     const count = requests.length;
+    await assert.rejects(client.invokeAction(binding, { targetId, label: null }, 'unprepared'), error => error.kind === 'invalid-request' && /none were supplied/.test(error.message));
     await assert.rejects(client.invokeAction(binding, { targetId, unknown: true }, 'invalid'), error => error.kind === 'invalid-request');
     await assert.rejects(client.actionAvailability(binding, 'targetId', { targetId, unknown: true }), error => error.kind === 'invalid-request');
     assert.throws(() => client.invokeAction(binding, { targetId, sequence: Number.MAX_SAFE_INTEGER + 1 }, 'unsafe'), error => error.kind === 'invalid-request');

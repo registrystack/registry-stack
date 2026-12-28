@@ -2,6 +2,8 @@
 //! Common CLI output mechanics. Products own payloads and failure decisions.
 
 pub mod junit;
+#[cfg(feature = "usage")]
+mod usage;
 
 use std::io::{self, Write};
 
@@ -12,6 +14,8 @@ pub use registry_platform_posture::declared_from;
 pub use registry_platform_posture::DeclaredPosture;
 use serde::ser::{Serialize, SerializeMap as _, Serializer};
 use serde_json::{json, Map, Value};
+#[cfg(feature = "usage")]
+pub use usage::usage_message;
 
 const EXPLICIT_SETTINGS_MEMBER: &str = "explicitProductionSettings";
 

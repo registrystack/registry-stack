@@ -8,7 +8,13 @@ description = "Shared report envelopes and value-free internal failures for Regi
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+# The usage-error text of the CLIs that parse their command line with clap.
+usage = ["dep:clap"]
+
 [dependencies]
+clap = { workspace = true, optional = true }
 registry-platform-config.workspace = true
 registry-platform-posture.workspace = true
 serde.workspace = true

@@ -948,6 +948,11 @@ Squid Pod using the reference
 Compose proxy image and HTTP rules by default. To use a mirror, set
 `application.egressProxy.image.repository` and `digest` to the mirrored Squid
 image. Its `pullPolicy` defaults to `IfNotPresent`.
+Set `application.egressProxy.resources` to size the proxy. The connection
+relays keep `application.relay.resources`. To choose the proxy's nodes, set
+`application.egressProxy.nodeSelector`, `tolerations` and `affinity`. The proxy
+does not take the placement of `application`, so set both when only one node
+pool may run them.
 Keep `application.networkPolicy.enabled`
 at its default of `true`. That policy allows the application Pod to reach
 the configured cluster DNS Service endpoints on TCP and UDP port 53, the

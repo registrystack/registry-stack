@@ -85,7 +85,8 @@ bregctl diff ./directory --package /srv/registry/build-1/package
 ## Write a reviewed migration descriptor
 
 When a candidate needs review, `bregctl test` refuses with `migration.review.required` and lists
-the uncovered changes.
+the changes to review. It names apart the changes that need no review by themselves, because the
+reviewed migration must cover them too.
 
 For access or disclosure changes that need no SQL (profiles, routes, queries, Actions, timers,
 statistical datasets, optionally paired with compatible-additive changes), generate the descriptor
@@ -544,6 +545,7 @@ Neither count includes Proposals an earlier activation already blocked.
 Nobody can Rebase there, so a blocked Proposal can only be cancelled. To let its requester Rebase, grant Start again.
 `mayBeBlocked` counts more Proposals that change a Record of a type a reviewed migration of this package rewrites.
 The count you accept includes them, so it is an upper bound: BReg blocks only the ones whose Record the migration did rewrite.
+`mayBeBlockedByRecordType` gives the count for each rewritten Record type. A Proposal that changes two of them counts under both.
 
 `openImportRuns` gives the same counts for open import runs.
 Every activation blocks an open run that patches Records, because each `ETag` in its file belongs to the activation that returned it.

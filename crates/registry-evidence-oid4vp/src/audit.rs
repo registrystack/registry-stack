@@ -26,8 +26,11 @@ const SUBJECT_CLASS: &str = "evidence-oid4vp-session-subject-v1";
 /// An audit profile or destination refused startup or an entry.
 #[derive(Debug, Error)]
 pub enum AuditFailure {
-    #[error("the audit profile or destination is unavailable")]
-    Initialization(#[from] AuditError),
+    #[error("the audit hash key cannot be used: {0}")]
+    Key(#[from] AuditError),
+    /// Why the writer could not open the destination, without its path.
+    #[error("{0}")]
+    Destination(String),
     #[error("the audit destination did not accept the entry")]
     Unavailable(#[from] AuditUnavailable),
     #[error("the audit identity could not be pseudonymized")]
@@ -49,7 +52,9 @@ impl SessionAudit {
         posture: registry_platform_config::Posture,
     ) -> Result<Self, AuditFailure> {
         let profile = AuditProfile::production_from_secret_bytes(master_secret)?;
-        let writer = AuditWriter::open(destination, posture).await?;
+        let writer = AuditWriter::open(destination, posture)
+            .await
+            .map_err(|error| AuditFailure::Destination(error.operator_description()))?;
         Ok(Self {
             writer,
             key_hasher: profile.key_hasher(),
@@ -300,6 +305,32 @@ mod tests {
     use super::*;
     use registry_platform_audit::AuditDestinationKind;
     use registry_platform_config::Posture;
+
+    #[tokio::test]
+    async fn a_second_writer_is_told_what_to_stop_and_not_the_configured_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = AuditDestination::from_settings(
+            AuditDestinationKind::File,
+            Some(directory.path().join("canary.jsonl")),
+            None,
+            Some(90),
+        )
+        .unwrap();
+        let open = || {
+            SessionAudit::initialize(
+                destination.clone(),
+                Zeroizing::new(vec![7; 48]),
+                Posture::Production,
+            )
+        };
+        let _held = open().await.unwrap();
+        let refused = open().await.unwrap_err().to_string();
+        assert!(
+            refused.contains("stop it before starting this one"),
+            "{refused}"
+        );
+        assert!(!refused.contains("canary"), "{refused}");
+    }
 
     #[tokio::test]
     async fn caller_pseudonyms_keep_the_single_issuer_bytes_and_separate_two_issuers() {

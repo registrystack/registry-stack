@@ -86,7 +86,21 @@ crates/registry-breg/src/api/mod.rs, authorize_profile_claims, verified_row_boun
 
    `bregctl check` refuses unknown selectors (`breg.access-profile.lookup-selector-unknown`) or `lookup` grants without `lookups` (`breg.access-profile.lookup-grants-required`), warns if row boundaries are omitted (`breg.access.profile-unrestricted-rows`), and lets `bregctl explain access` verify the compiled grant (reporting intentionally omitted selector fields as informational `unreadableLookupSelectorFields` notes).
 
-2. **Admit the client in `runtime.yaml`** under `authentication.oidc.issuers.<id>` (`allowedClients: [esignet-source, ...]`, `audience: urn:breg:population`, `accessProfiles` including `esignet-source`, and matching `authorityClaims.principal: registry_principal`), check with `bregctl check population --runtime-config population/runtime.yaml`, and deploy ([Check, test, package](../../operate/breg/#check-test-package)).
+2. **Admit the client in `runtime.yaml`** under `authentication.oidc.issuers.<id>`, with matching `authorityClaims.principal: registry_principal`. This excerpt is for an issuer that also signs in your administrators:
+
+   ```yaml title="population/runtime.yaml"
+   authentication:
+     oidc:
+       issuers:
+         main:
+           audience: urn:breg:population
+           allowedClients: [registry-admin, esignet-source]
+           accessProfiles: [registry-administrator, esignet-source]
+   ```
+
+   If you leave out `accessProfiles`, tokens from this issuer can reach every access profile that callers can use. Each profile still checks its own scopes and claims. A list replaces that default, so name every profile that people and services of this issuer need, not only `esignet-source`.
+
+   Check with `bregctl check population --runtime-config population/runtime.yaml`, and deploy ([Check, test, package](../../operate/breg/#check-test-package)). If you have more than one issuer, first [limit the lookup to the issuer of the provider](#limit-the-lookup-to-one-issuer).
 3. **Register the `private_key_jwt` client at your OAuth issuer** (ES256 or RS256, scope `registry:esignet:lookup`, `aud: urn:breg:population`, `registry_principal`, and `registry_eligible_status: ["active"]`). Decode one token to verify claims before testing (missing row claims make every lookup look missing).
 4. **Configure the provider** with `MOSIP_ESIGNET_AUTHN_PROVIDER=breg` and `REGISTRY_ESIGNET_CONFIG_FILE` pointing to `provider.yaml`:
 
@@ -134,6 +148,18 @@ The provider's `demo` block accepts static one-time codes instead of proving ide
     crates/registry-bregctl/tests/cli.rs, check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
     check_places_module_lookup_errors_in_module_even_when_project_shares_profile_id,
     explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
+
+### Limit the lookup to one issuer
+
+With several entries under `issuers`, write `accessProfiles` on each one and name `esignet-source` only on the entry whose issuer signs the provider's tokens. An entry without the list still reaches `esignet-source`.
+
+BReg refuses to start when two issuers reach a profile that reads the principal claim to choose Records, names `requesterClients` or attests a Submit guard. The `bregctl check` command above reports it before you deploy, as `breg.runtime.principal-across-issuers`.
+The `esignet-source` profile on this page does none of these: its Record limit reads `registry_eligible_status`. BReg therefore does not warn you when a second issuer reaches it.
+
+{/* Evidence: crates/registry-breg/src/auth.rs, compiled_profile_facts, needs_issuer_boundary, issuer_reaches_profile, PrincipalAcrossIssuers;
+    crates/registry-breg/src/runtime_config.rs, access_profiles, optional_non_empty_access_profiles;
+    crates/registry-breg/tests/http_auth.rs, a_profile_naming_requester_clients_reachable_from_two_issuers_refuses_at_startup,
+    a_profile_without_principal_or_client_rules_may_be_reached_from_two_issuers. */}
 
 ### Use the provider with a lookup-only run
 

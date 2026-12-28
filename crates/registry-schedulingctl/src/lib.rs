@@ -19,7 +19,6 @@ mod project;
 mod provision;
 pub mod records;
 mod report;
-mod selected_binary;
 mod templates;
 
 use anyhow::Result;
@@ -27,6 +26,7 @@ use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_platform_audit::AuditUnavailable;
 use registry_platform_config::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Report};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use registry_scheduling::config::RuntimeConfigError;
 use registry_scheduling::hooks::HookActivationError;
 use registry_scheduling::runtime::RuntimeError;
@@ -353,7 +353,7 @@ where
         .windows(2)
         .any(|pair| pair[0] == OsStr::new("--format") && pair[1] == OsStr::new("json"))
         || args.iter().any(|arg| arg == OsStr::new("--format=json"));
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -365,7 +365,7 @@ where
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let message = report::usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 if write_failure(
                     &usage_failure(message, USAGE_ACTION),
@@ -681,6 +681,14 @@ fn run(cli: Cli, declared: DeclaredPosture) -> Result<Value> {
     }
 }
 
+const SCHEDULING: HelperSpec = HelperSpec {
+    cli: "schedulingctl",
+    binary: "scheduling",
+    component: "scheduling",
+    explicit_source: "--scheduling-bin or SCHEDULING_BIN",
+    managed_env: "RSTACK_SCHEDULING_BIN",
+};
+
 fn serve(
     args: ServeArgs,
     declared: DeclaredPosture,
@@ -714,10 +722,7 @@ fn serve(
         return ExitCode::from(USAGE_EXIT);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::SCHEDULING,
-        args.scheduling_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(SCHEDULING, args.scheduling_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .scheduling_bin
@@ -1263,6 +1268,10 @@ fn render_human(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
             {
                 continue;
             }
+            if key == "fixtures" {
+                write_fixture_results(value, stdout)?;
+                continue;
+            }
             let rendered = value
                 .as_str()
                 .map(str::to_owned)
@@ -1286,6 +1295,32 @@ fn render_human(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// One line for each failing fixture case, then the count of each result.
+fn write_fixture_results(fixtures: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
+    let (mut passed, mut failed) = (0, 0);
+    for fixture in fixtures.as_array().into_iter().flatten() {
+        let file = fixture["file"].as_str().unwrap_or_default();
+        if let Some(refusal) = fixture["calendarRefusal"].as_str() {
+            failed += 1;
+            writeln!(stdout, "failed: {file}: {refusal}")?;
+        }
+        for case in fixture["cases"].as_array().into_iter().flatten() {
+            if case["status"] == "pass" {
+                passed += 1;
+                continue;
+            }
+            failed += 1;
+            writeln!(
+                stdout,
+                "failed: {file}: {}: {}",
+                case["name"].as_str().unwrap_or_default(),
+                case["detail"].as_str().unwrap_or_default()
+            )?;
+        }
+    }
+    writeln!(stdout, "fixture cases: {passed} passed, {failed} failed")
 }
 
 /// The diagnostics a command that read the project's files reports beside
@@ -1673,10 +1708,12 @@ mod tests {
             None,
             Some(sentinel),
         );
+        // The option records its value only as a hash, so an unknown token on
+        // the same command line is not named.
         assert_usage_refusal(
             "unknown-flag",
             &["check", "project", &unknown],
-            "--operator-reference",
+            "unexpected argument",
             None,
             Some(sentinel),
         );
@@ -2400,6 +2437,27 @@ mod tests {
         assert!(detail.contains("expected"), "{detail}");
         assert!(detail.contains("capacity.exhausted"), "{detail}");
         assert!(detail.contains("booking.duplicate-active"), "{detail}");
+
+        let mut stdout = Vec::new();
+        main_entry_from(
+            ["schedulingctl", "test", project.to_str().unwrap()],
+            &mut stdout,
+            &mut Vec::new(),
+        );
+        let text = String::from_utf8(stdout).unwrap();
+        let failures: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("failed: "))
+            .collect();
+        assert_eq!(
+            failures,
+            [format!(
+                "failed: fixtures/counter-stations.yaml: same-key-retry-is-refused: {detail}"
+            )],
+            "{text}"
+        );
+        assert!(text.contains(" passed, 1 failed\n"), "{text}");
+        assert!(!text.contains("\"cases\""), "{text}");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use registry_adapter_engine::{
         EvidenceHookFuture, EvidenceHostHooks, EvidenceLimits, EvidenceSendIntent,
     },
     host_protocol::HostProtocolRegistry,
-    replay::ReplayTranscript,
+    replay::{ReplayFailure, ReplayTranscript},
     route::EvidenceHttpDiagnostic,
 };
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,10 @@ pub struct FixtureRun {
     /// The endpoint and closed HTTP cause the engine retained when the route
     /// failed on a response status, as the runtime reports it to operators.
     pub http_cause: Option<(String, EvidenceHttpDiagnostic)>,
+    /// Why the acquisition failed when no response status explains it. The
+    /// sentence holds only names the pack, its schemas or the recorded request
+    /// spell, never a selector, a header value, a thrown text or a response.
+    pub fault: Option<String>,
 }
 
 #[derive(Default)]
@@ -127,6 +131,64 @@ struct FixtureIntent {
     acquisition_started: AtomicBool,
     data_operations: AtomicU64,
     http_cause: OnceLock<(String, EvidenceHttpDiagnostic)>,
+    fault: OnceLock<String>,
+}
+
+/// Name why one offline route call stopped, without a value.
+fn execution_fault(error: &EvidenceExecutionError) -> Option<String> {
+    let route = match error {
+        EvidenceExecutionError::Route(route) => route,
+        EvidenceExecutionError::LookupInvalid => {
+            return Some(
+                "the route did not end with a lookup result; its last step returns \
+                 `#{lookup: \"matched\", facts: #{...}}`, or `#{lookup: \"no-match\"}`, \
+                 `\"ambiguous\"` or `\"unresolved\"` without facts"
+                    .to_owned(),
+            )
+        }
+        EvidenceExecutionError::FactsInvalid { locations } => {
+            return Some(format!(
+                "the returned facts do not satisfy the route's `factsSchema`{}",
+                named_locations(locations)
+            ))
+        }
+        _ => return None,
+    };
+    let diagnostic = route.evidence_diagnostic.as_ref();
+    if diagnostic.is_some_and(|diagnostic| diagnostic.http_parts().is_some()) {
+        return None;
+    }
+    if let Some((path, locations)) = diagnostic.and_then(|diagnostic| diagnostic.schema_parts()) {
+        return Some(format!(
+            "the body does not satisfy the `validateSchema` schema `{path}`{}",
+            named_locations(locations)
+        ));
+    }
+    let class = route.class.class();
+    Some(
+        match diagnostic.and_then(|diagnostic| diagnostic.script_parts()) {
+            Some((file, entrypoint)) => {
+                format!("script `{file}` failed in `{entrypoint}` with error class `{class}`")
+            }
+            None => format!("the route stopped with error class `{class}`"),
+        },
+    )
+}
+
+/// The places a schema refused, in the schema's own names. The root stands
+/// for a member the schema does not declare, whose name is not repeated.
+fn named_locations(locations: &[String]) -> String {
+    let named = locations
+        .iter()
+        .map(|location| match location.as_str() {
+            "" => "the top level".to_owned(),
+            location => format!("`{location}`"),
+        })
+        .collect::<Vec<_>>();
+    if named.is_empty() {
+        return String::new();
+    }
+    format!(" at {}", named.join(", "))
 }
 
 impl EvidenceHostHooks for FixtureIntent {
@@ -212,6 +274,7 @@ impl OfflineSourceProgram {
             acquisition_started: hooks.acquisition_started.load(Ordering::Acquire),
             data_operations: hooks.data_operations.load(Ordering::Relaxed),
             http_cause: hooks.http_cause.get().cloned(),
+            fault: hooks.fault.get().cloned(),
         }
     }
 
@@ -283,15 +346,38 @@ impl OfflineSourceProgram {
                         let _ = hooks.http_cause.set((endpoint.to_owned(), cause));
                     }
                 }
-                KernelError::SourceProtocol
+                (KernelError::SourceProtocol, execution_fault(&error))
             });
-        transcript
-            .finish()
-            .map_err(|_| KernelError::SourceProtocol)?;
+        // The first differing send explains the route failure it caused. A
+        // send the failed route never reached explains nothing.
+        let replayed = transcript.finish().map_err(|mismatch| {
+            let names = transcript.differing_headers();
+            let detail = if names.is_empty() {
+                mismatch.to_string()
+            } else {
+                format!("{mismatch}: `{}`", names.join("`, `"))
+            };
+            (mismatch, format!("the recording does not fit: {detail}"))
+        });
+        let fault = match (&outcome, &replayed) {
+            (Err((_, fault)), Ok(()) | Err((ReplayFailure::Leftover, _))) => fault.clone(),
+            (_, Err((_, detail))) => Some(detail.clone()),
+            (Ok(_), Ok(())) => None,
+        };
+        if let Some(fault) = fault {
+            // One execution fails once, so the cell is empty here.
+            let _ = hooks.fault.set(fault);
+        }
+        // new-code: allow(discarded-cause): the cell above already holds the cause
+        replayed.map_err(|_| KernelError::SourceProtocol)?;
+        let outcome = outcome.map_err(|(error, _)| error);
         let projected = self
             .closure
             .project_lookup(outcome?, acquisition.deadline().into_std())
-            .map_err(|_| KernelError::SourceProtocol)?;
+            .map_err(|error| {
+                let _ = hooks.fault.set(error.to_string());
+                KernelError::SourceProtocol
+            })?;
         crate::pack_source::lookup_result(projected).map_err(|_| KernelError::SourceProtocol)
     }
 

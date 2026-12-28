@@ -144,6 +144,18 @@ impl ScriptSet {
             .is_some_and(|schema| schema.validate(body))
     }
 
+    /// Where one body breaks a schema compiled into this artifact set.
+    pub(crate) fn provider_schema_fault_locations(
+        &self,
+        reference: &ScriptReference,
+        body: &Value,
+    ) -> Vec<String> {
+        self.provider_schemas
+            .get(&(reference.path.clone(), reference.digest.as_str().to_owned()))
+            .map(|schema| schema.fault_locations(body))
+            .unwrap_or_default()
+    }
+
     /// Compile `(file, entrypoint)` into the set, verifying the file against
     /// the pack's pinned digest first. A pair already compiled is kept.
     pub fn add(

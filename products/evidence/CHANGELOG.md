@@ -31,6 +31,57 @@
   refused them.
 - `evidencectl source mock` refuses a dataset name in a plan that is no local
   identifier.
+- Fixed: `evidence-oid4vci` and `evidence-oid4vp` say why the audit file cannot be
+  opened, for example that another process holds it or that a permission is missing.
+  Before, every cause read the same.
+- A refusal of the `audit` block of `evidence-oid4vci` or `evidence-oid4vp` states the
+  rule and what to write instead. A missing `path` or `retentionDays` is reported at
+  `/audit`, with its line. The codes stay the same.
+- Fixed: when Evidence refuses an audit file name, for example one that ends in
+  `.lock`, the fix states the rule the name breaks. Before, it asked for an absolute
+  path.
+- Fixed: a migration of the credential status ledger stops after 5 seconds when
+  another session holds a lock on one of its tables. Before, it could wait without
+  limit and block every query that came after it. The log names the lock. End the
+  other session and start Evidence again. Nothing is changed until then.
+- A failing fixture case names why its acquisition stopped: the header that
+  differs from the recorded request, the pack script that failed, or the schema
+  and member the data does not satisfy. It prints no value.
+- The refusal for a source's undeclared 404 links to
+  [the pack steps that answer `no-match`](https://docs.registrystack.org/configure/adapter-routes/#answer-no-match-for-a-404).
+- A lookup whose value a source's request path cannot carry is no longer logged
+  and counted as a changed source response, nor counted in
+  `evidence_source_requests_total`. The operator log says that no source request
+  was sent. The caller still receives `source.unavailable`.
+- `evidencectl ask` says that Evidence received too many requests when it answers
+  429, instead of sending the reader to check grants.
+- `evidencectl verify` says which check refused the response: a file that is not
+  a response, an untrusted key, a signature or disclosure that does not match,
+  another request, an expired response, or a wrong `--context` file. It prints
+  no value from either file.
+- When Evidence refuses a compiled definition, for example for an
+  `observationTimezone` that is not an IANA time zone, `evidencectl test` and
+  `package` name that definition in `evidence.yaml` with the code
+  `evidence.definition.invalid`, not the target's `publication` member. The file
+  path is also right when the project is given by a relative path.
+- `evidencectl artifact inspect` refuses a relative `audit.path`, as the service
+  does.
+- `evidence doctor` and `check --require-runtime-dependencies` name the part that
+  is unavailable: the token issuer's key set, the signer, or the source whose
+  credential, extract or connection is not usable, with the matching next step.
+- Metrics count the four credential status operator routes under their own names,
+  not as `unmatched`.
+- `evidencectl check` refuses a definition whose `representations` its
+  `subjectBinding` does not offer, at its own file and line, without a target.
+- An Evidence client made from a profile refuses `prepare`, `send`,
+  `request_and_verify`, `discover` and their batch and holder-bound forms with a
+  configuration error before it sends anything. It sent placeholder text as the
+  access token, and the 401 looked like a wrong key. Use `request`, or build the client with its token and trusted
+  keys.
+- The Evidence OID4VCI refusal of a zero listener port says which port to bind
+  when a TLS proxy serves the published origin.
+- `evidencectl` help offers `--format junit` only for `test` and `fixtures run`, the
+  commands that accept it.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
@@ -69,6 +120,12 @@
 
   Do not restore an older status database instead: it can show a revoked
   credential as valid.
+- Usage errors of `evidencectl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value. Before, every mistake gave the same
+  sentence.
 
 ## 0.61.0
 

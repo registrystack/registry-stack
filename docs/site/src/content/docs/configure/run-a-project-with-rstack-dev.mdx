@@ -69,6 +69,15 @@ Stopping or reaching the time limit keeps the managed PostgreSQL data, project k
 A development run stops within seconds. If Coordinator is just calling an outside service or a function, the case can then wait for a person.
 Run `rstack dev start` in the same directory to resume. Get a fresh URL and header path for the new run.
 
+When you change the BReg project, the next start keeps the data if the change is compatible, such as a new optional field.
+Other changes need a reviewed migration, such as letting a profile that lists Records read one more field.
+A development run cannot apply one: it refuses the start with `migration.review.required` and leaves the data as it was.
+Choose one of these:
+
+- To keep using the data, undo the change and run `rstack dev start` again.
+- To keep data across such a change, use a registry that you operate yourself. The development data does not move there. [Change an active registry](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) covers each step: `rstack breg migration draft`, `test`, `package`, `plan` and `apply`.
+- If you do not need the data, start with `--clean`.
+
 :::danger[Deleting managed project state cannot be undone]
 Use `rstack dev stop <run-id> --clean` or `rstack dev start . --clean` only if you can permanently discard the project's data, keys and audit journals.
 :::
@@ -77,7 +86,8 @@ Use `rstack dev stop <run-id> --clean` or `rstack dev start . --clean` only if y
     products/breg/README.md; products/breg/examples/minimal/dev-journeys.yaml;
     crates/registry-rstack/src/cli.rs, dispatch_dev;
     crates/registry-rstack-dev/src/issuer.rs, token_expiry;
-    crates/registry-rstack-dev/src/lib.rs, header_file and retention. */}
+    crates/registry-rstack-dev/src/lib.rs, header_file and retention;
+    crates/registry-rstack-dev/src/products.rs, retained_breg_refusal. */}
 
 ### Read the run report
 
@@ -146,10 +156,12 @@ An earlier `rstack` compares checksums only, so [check the release yourself](../
 
 For a missing component, run `rstack install breg`, replacing `breg` with its name.
 To use files you have already checked, run either command in their directory and insert `--asset-dir "$PWD"` immediately after `rstack`.
+If a download fails with `invalid peer certificate`, a proxy on your network may sign the traffic again. Add its certificate authority to the system trust store, or name its PEM file in `SSL_CERT_FILE`.
 Check `rstack breg --version` before starting the project.
 
 {/* Evidence: crates/registry-rstack/install.sh; crates/registry-rstack/README.md;
     crates/registry-rstack/src/cli.rs; crates/registry-rstack/src/install.rs, install() and update();
+    crates/registry-rstack/src/assets.rs, download_error;
     crates/registry-rstack/src/publisher.rs, check();
     release/VERIFY.md; release/glibc-floor.env; release/scripts/release_candidate.py. */}
 

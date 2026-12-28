@@ -1785,14 +1785,14 @@ fn a_v060_runtime_audit_block_is_refused_naming_the_member_to_add() {
     let missing_path =
         check("audit:\n  hashKeyRef: secret:env/CASE_AUDIT_KEY\n  retentionDays: 90\n");
     assert_eq!(missing_path["code"], "adapter.runtime.invalid-audit");
-    assert_eq!(missing_path["path"], "/audit/path");
+    assert_eq!(missing_path["path"], "/audit");
     assert_eq!(
         missing_path["message"],
-        "audit.path is required when audit.destination is file"
+        "audit.path is required when audit.destination is file or omitted"
     );
     assert_eq!(
         missing_path["suggestedAction"],
-        "Add audit.path, the absolute path of the active audit file, or set audit.destination to stdout."
+        "Add audit.path, the absolute path of the active audit file, or set audit.destination: stdout."
     );
 }
 
@@ -2059,8 +2059,10 @@ fn assert_usage_refusal(
         report["diagnostics"][0]["code"], "adapterctl.usage-invalid",
         "{report}"
     );
-    assert_eq!(
-        report["diagnostics"][0]["message"], expected_message,
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(expected_message)),
         "{report}"
     );
     let rendered = report.to_string();
@@ -2094,8 +2096,10 @@ fn environment_without_a_runtime_file_is_a_usage_error() {
     assert_eq!(exit, ExitCode::from(2));
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["status"], "usage-error");
-    assert_eq!(
-        report["diagnostics"][0]["message"], "missing required argument --runtime-config",
+    assert!(
+        report["diagnostics"][0]["message"].as_str().is_some_and(
+            |message| message.starts_with("missing required argument --runtime-config")
+        ),
         "{report}"
     );
 }

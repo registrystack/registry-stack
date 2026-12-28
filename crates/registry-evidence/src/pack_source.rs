@@ -230,6 +230,8 @@ pub struct PackSourceFailure {
     category: PackSourceError,
     sqlite_diagnostic: Option<Box<SqliteDiagnostic>>,
     http_diagnostic: Option<Box<(String, EvidenceHttpDiagnostic)>>,
+    /// The route stopped before it asked the source anything.
+    unsent: bool,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -244,6 +246,7 @@ impl PackSourceFailure {
             category,
             sqlite_diagnostic: None,
             http_diagnostic: None,
+            unsent: false,
         }
     }
 
@@ -256,6 +259,7 @@ impl PackSourceFailure {
                 future: fault.cause() == crate::source_sqlite::SqliteExtractError::Future,
             })),
             http_diagnostic: None,
+            unsent: false,
         }
     }
 
@@ -268,12 +272,19 @@ impl PackSourceFailure {
             category,
             sqlite_diagnostic: None,
             http_diagnostic: Some(Box::new((endpoint.into(), diagnostic))),
+            unsent: false,
         }
     }
 
     #[must_use]
     pub const fn category(&self) -> PackSourceError {
         self.category
+    }
+
+    /// Whether the pack route failed before it could build a source request, so
+    /// nothing was asked of the source.
+    fn stopped_before_request(&self) -> bool {
+        self.unsent && self.category == PackSourceError::Protocol && self.http_diagnostic.is_none()
     }
 
     /// The reviewed artifact or governed runtime binding an operator can fix.
@@ -563,10 +574,11 @@ impl PackSourceExecutor {
             .as_ref()
             .is_ok_and(|acquired| acquired.channel_mismatch);
         if let Some(observation) = observation {
-            observation.complete(match diagnosed.as_ref() {
-                Ok(_) => DependencyOutcome::Success,
-                Err(failure) => dependency_outcome(failure),
-            });
+            match diagnosed.as_ref() {
+                Ok(_) => observation.complete(DependencyOutcome::Success),
+                Err(failure) if failure.stopped_before_request() => observation.discard(),
+                Err(failure) => observation.complete(dependency_outcome(failure)),
+            }
         }
         if let (Some(observer), Ok(lookup)) = (&self.observer, &diagnosed) {
             observer.lookup(match &lookup.lookup {
@@ -585,7 +597,14 @@ impl PackSourceExecutor {
             if failure.category() == PackSourceError::Protocol
                 && failure.http_diagnostic().is_none()
             {
-                self.observe_result_contract_violation(observer);
+                // Without a request there is no response to call drifted: a
+                // caller's own value, such as one its path cannot carry, must
+                // not read as a change at the source.
+                if failure.stopped_before_request() {
+                    observer.request_unsent();
+                } else {
+                    self.observe_result_contract_violation(observer);
+                }
             }
         }
         // The wallet dependency answered, so the dependency outcome above is a
@@ -626,11 +645,14 @@ impl PackSourceExecutor {
             None => self.program.begin_acquisition_at(hooks, observed_at).await,
         }
         .map_err(begin_failure)?;
-        let native = self
-            .program
-            .execute(&acquisition, inputs)
-            .await
-            .map_err(execution_failure)?;
+        let native = match self.program.execute(&acquisition, inputs).await {
+            Ok(native) => native,
+            Err(error) => {
+                let mut failure = execution_failure(error);
+                failure.unsent = acquisition.data_operations().await == 0;
+                return Err(failure);
+            }
+        };
         let projected = self
             .closure
             .project_lookup(native, acquisition.deadline().into_std())
@@ -1172,7 +1194,7 @@ fn execution_error(error: EvidenceExecutionError) -> PackSourceError {
     match error {
         EvidenceExecutionError::Terminal(error) => terminal(error),
         EvidenceExecutionError::InputsInvalid => PackSourceError::Inputs,
-        EvidenceExecutionError::LookupInvalid | EvidenceExecutionError::FactsInvalid => {
+        EvidenceExecutionError::LookupInvalid | EvidenceExecutionError::FactsInvalid { .. } => {
             PackSourceError::Protocol
         }
         EvidenceExecutionError::Sqlite(fault) => sqlite_category(fault.code()),

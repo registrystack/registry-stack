@@ -651,6 +651,52 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(edit["scope"], "all")
         self.assertEqual(set(edit["diff"]), {first, second})
 
+    def test_edit_scopes_pass_over_an_excluded_occurrence(self) -> None:
+        self.journal.prepare_series(definition(), admission(), owner=OWNER)
+        processor = SeriesProcessor(self.journal, FakeSchedulingClient(), credential_profile=OWNER)
+        created = processor.process(SERIES_ID, token="token")["occurrences"]
+        self.assertEqual([item["excluded"] for item in created], [False, False, True, False])
+        first, second, excluded, last = [item["occurrenceId"] for item in created]
+        now = datetime(2026, 10, 1, tzinfo=UTC)
+
+        for scope, target, extra in (
+            ("one", excluded, {}),
+            ("this-and-future", excluded, {last: {"action": "cancel"}}),
+            ("all", None, {excluded: {"action": "cancel"}}),
+        ):
+            with (
+                self.subTest(refused=scope),
+                self.assertRaisesRegex(ValidationError, "excluded occurrence"),
+            ):
+                self.journal.prepare_edit(
+                    SERIES_ID,
+                    expected_revision=1,
+                    scope=scope,
+                    target_occurrence_id=target,
+                    changes=extra,
+                    now=now,
+                )
+
+        for revision, scope, target, ids, start in (
+            (1, "all", None, (first, second, last), "19:00:00"),
+            (2, "this-and-future", second, (second, last), "20:00:00"),
+        ):
+            starts = {first: "2026-10-20", second: "2026-10-27", last: "2026-11-10"}
+            with self.subTest(edited=scope):
+                self.journal.prepare_edit(
+                    SERIES_ID,
+                    expected_revision=revision,
+                    scope=scope,
+                    target_occurrence_id=target,
+                    changes={
+                        item: {"action": "reschedule", "localStart": f"{starts[item]}T{start}"}
+                        for item in ids
+                    },
+                    now=now,
+                )
+                result = processor.process(SERIES_ID, token="token")
+                self.assertEqual(result["summary"], {"excluded": 1, "succeeded": 3})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,7 +33,7 @@ entries:
     tests:
       - {path: crates/registry-documentsctl/src/lib.rs, name: a_refused_runtime_configuration_names_the_finding_without_the_value}
       - {path: crates/registry-documents/src/config.rs, name: a_reference_to_a_disabled_provider_is_refused}
-      - {path: crates/registry-documentsctl/src/report.rs, name: a_validator_reason_is_the_message_unless_it_repeats_the_value}
+      - {path: crates/registry-cli-report/src/usage.rs, name: a_validator_reason_is_the_message_unless_it_repeats_the_value, features: [usage]}
   - id: DOCUMENTS-SEC-07
     tests:
       - {path: crates/registry-documents-client/tests/http_boundary.rs, name: a_problem_whose_trace_disagrees_is_a_protocol_failure}

@@ -112,6 +112,46 @@ test('the current-source preview uses the run issuer and a single service invent
   assert.deepEqual(dev.audiences, { breg: 'urn:example:facility-registry', casework: 'urn:example:facility-review' })
 })
 
+test('the permit page shows the officer every page of the queue, or says that it could not', async () => {
+  const nodes = {}
+  const node = () => ({
+    dataset: {}, children: [], listeners: {}, textContent: '',
+    append(...added) { this.children.push(...added) },
+    replaceChildren() { this.children = [] },
+    addEventListener(name, listener) { this.listeners[name] = listener },
+  })
+  const task = number => ({ taskId: 'task-' + number, revision: 1 })
+  const list = '/registry/casework/v1/review-tasks?queue=permit-officers'
+  const pages = {
+    [list]: { items: Array.from({ length: 25 }, (_, index) => task(index + 1)), nextCursor: 'second' },
+    [list + '&cursor=second']: { items: [task(26)] },
+    '/session/me': { claims: { sub: 'officer' } },
+  }
+  const globals = {
+    document: { getElementById: id => nodes[id] ??= node(), createElement: node },
+    fetch: async path => {
+      const body = path.endsWith('/context') ? {} : pages[path]
+      return { status: body ? 200 : 503, json: async () => body }
+    },
+  }
+  const previous = Object.fromEntries(Object.keys(globals).map(name => [name, globalThis[name]]))
+  Object.assign(globalThis, globals)
+  try {
+    await import('../examples/service-previews/permit-review/web/src/page.ts')
+    while (!nodes.refresh?.listeners.click) await new Promise(resolve => setImmediate(resolve))
+    await nodes.refresh.listeners.click()
+    assert.deepEqual(nodes.tasks.children.map(item => item.dataset.taskId),
+      Array.from({ length: 26 }, (_, index) => 'task-' + (index + 1)))
+    assert.equal(nodes.error.textContent, '')
+
+    delete pages[list + '&cursor=second']
+    await nodes.refresh.listeners.click()
+    assert.equal(nodes.error.textContent, 'We could not load all tasks. Try again.')
+  } finally {
+    Object.assign(globalThis, previous)
+  }
+})
+
 test('the lock CLI pins every service preview example to the local client archive', async t => {
   const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
   const names = []

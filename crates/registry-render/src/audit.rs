@@ -214,7 +214,10 @@ impl RenderAudit {
             .map_err(|err| {
                 RenderProblem::new(
                     ProblemKind::AuditFailed,
-                    format!("cannot open audit destination: {err}"),
+                    format!(
+                        "cannot open audit destination: {}",
+                        err.operator_description()
+                    ),
                 )
             })?;
         Ok(Self::new(writer))
@@ -346,6 +349,31 @@ mod tests {
 
     fn started() -> RenderAuditEvent {
         RenderAuditEvent::started("notice", 2, "1", "bundle-hash", "caller", None, None)
+    }
+
+    #[tokio::test]
+    async fn a_second_writer_is_told_what_to_stop_and_not_the_configured_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = AuditDestination::from_settings(
+            registry_platform_audit::AuditDestinationKind::File,
+            Some(directory.path().join("canary.jsonl")),
+            None,
+            Some(90),
+        )
+        .unwrap();
+        let posture = registry_platform_config::Posture::Production;
+        let _held = RenderAudit::open(destination.clone(), posture)
+            .await
+            .unwrap();
+        let refused = RenderAudit::open(destination, posture)
+            .await
+            .expect_err("the writer lock is held");
+        assert!(
+            refused.detail.contains("stop it before starting this one"),
+            "{}",
+            refused.detail
+        );
+        assert!(!refused.detail.contains("canary"), "{}", refused.detail);
     }
 
     fn audit_sink() -> (RenderAudit, tempfile::NamedTempFile) {

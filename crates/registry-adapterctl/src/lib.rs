@@ -40,10 +40,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::process::ExitCode;
 
-use report::{
-    failure, failure_status, usage_message, DOMAIN_REFUSAL_EXIT, OPERATIONAL_FAILURE_EXIT,
-    USAGE_EXIT,
-};
+use report::{failure, failure_status, DOMAIN_REFUSAL_EXIT, OPERATIONAL_FAILURE_EXIT, USAGE_EXIT};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -155,7 +152,7 @@ where
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let message = usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 if write_failure(&usage_failure(message), OutputFormat::Json, stdout, stderr)
                     .is_err()
@@ -1413,7 +1410,7 @@ mod tests {
         ] {
             let err = Cli::try_parse_from(argv).expect_err("invalid or retired flags must refuse");
             assert_eq!(err.kind(), kind);
-            assert_eq!(report::usage_message(&err), message);
+            assert_usage(&err, argv, message);
         }
 
         let root = command();
@@ -1494,10 +1491,23 @@ mod tests {
             registry_platform_buildinfo::DISPLAY_VERSION
         );
         assert_eq!(report["status"], "usage-error");
-        assert_eq!(
-            report["diagnostics"][0]["message"],
-            "unexpected argument --runtime"
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("unexpected argument --runtime")),
+            "{report}"
         );
+    }
+
+    /// The usage-error text opens with `message`, before the usage clap renders.
+    pub(crate) fn assert_usage(error: &clap::Error, argv: &[&str], message: &str) {
+        let arguments = argv
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        let text = registry_cli_report::usage_message(error, &command(), &arguments);
+        assert!(text.starts_with(message), "{text}");
+        assert!(text.contains("\n\nUsage: "), "{text}");
     }
 
     #[test]

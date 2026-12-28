@@ -65,6 +65,9 @@ pub(crate) enum MigrationError {
     /// migrations, or the provided migrations are not positive and strictly
     /// increasing.
     SchemaVersion,
+    /// Another database session kept a lock on a session table for longer than
+    /// the migration lock timeout.
+    TableLocked,
     /// The database could not be asked, a migration statement failed, or the
     /// transaction did not commit.
     Unavailable,
@@ -154,6 +157,12 @@ async fn migrate_in(
         )
         .await
         .map_err(|_| MigrationError::Unavailable)?;
+    // Set after the migration lock, so it bounds only the waits for table
+    // locks and starts that migrate at once still wait for each other.
+    transaction
+        .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await
+        .map_err(|_| MigrationError::Unavailable)?;
     transaction
         .batch_execute(
             "CREATE TABLE IF NOT EXISTS session_schema_migrations ( \
@@ -184,16 +193,26 @@ async fn migrate_in(
                 &[&version],
             )
             .await
-            .map_err(|_| MigrationError::Unavailable)?;
+            .map_err(|error| failed_statement(&error))?;
     }
     Ok(schema)
 }
 
 /// Why a migration statement failed: a privilege the migration role lacks,
-/// or anything else.
+/// a table lock, or anything else.
 fn refused_statement(error: &tokio_postgres::Error) -> MigrationError {
     if error.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
         MigrationError::InsufficientPrivilege
+    } else {
+        failed_statement(error)
+    }
+}
+
+/// Why a statement failed that needs no privilege of its own: a table lock
+/// another session holds, or anything else.
+fn failed_statement(error: &tokio_postgres::Error) -> MigrationError {
+    if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
+        MigrationError::TableLocked
     } else {
         MigrationError::Unavailable
     }
@@ -220,7 +239,7 @@ async fn read_applied_versions(transaction: &Transaction<'_>) -> Result<Vec<i64>
                 | &SqlState::WRONG_OBJECT_TYPE
                 | &SqlState::UNDEFINED_FUNCTION,
             ) => MigrationError::IncompatibleLedger,
-            _ => MigrationError::Unavailable,
+            _ => failed_statement(&error),
         })?;
     let columns = statement.columns();
     if columns.len() != 2
@@ -448,6 +467,36 @@ mod tests {
         assert_eq!(recorded_versions(&client).await, vec![1, 2]);
         assert_eq!(item_count(&client).await, 2);
 
+        schema.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_migration_stops_waiting_for_a_held_table_lock() {
+        let schema = empty_schema().await;
+        let mut client = schema.connect().await;
+        assert_eq!(migrate(&mut client, &MIGRATIONS[..1]).await, Ok(()));
+        let reader = schema.connect().await;
+        ok(
+            reader
+                .batch_execute("BEGIN; SELECT * FROM test_items")
+                .await,
+            "hold the table with a long read",
+        );
+
+        let refused = guarded(
+            migrate(&mut client, &MIGRATIONS),
+            "the wait for the table lock is bounded",
+        )
+        .await;
+        assert_eq!(refused, Err(MigrationError::TableLocked));
+        assert!(RuntimeGrantError::Migration(MigrationError::TableLocked)
+            .to_string()
+            .contains("another database session holds a lock on a session table"));
+        assert_eq!(recorded_versions(&client).await, vec![1]);
+
+        ok(reader.batch_execute("COMMIT").await, "end the long read");
+        assert_eq!(migrate(&mut client, &MIGRATIONS).await, Ok(()));
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
         schema.drop().await;
     }
 

@@ -124,7 +124,7 @@ fn audit_retention_and_rotation_are_refused_at_their_own_member() {
     let retention = "  retentionDays: 90\n";
     assert_eq!(example().matches(retention).count(), 1);
     for (members, code, pointer) in [
-        ("", "evidence.oid4vp.invalid-audit", "/audit/retentionDays"),
+        ("", "evidence.oid4vp.invalid-audit", "/audit"),
         (
             "  retentionDays: 0\n",
             "config.out-of-range",

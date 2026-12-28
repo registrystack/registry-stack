@@ -11,11 +11,11 @@ mod provision;
 mod report;
 #[cfg(feature = "schema")]
 pub mod schema;
-mod selected_binary;
 mod templates;
 use anyhow::Result;
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use registry_platform_config::{declared, DeclaredPosture, Posture};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -551,7 +551,7 @@ fn main_entry_with_posture_resolver(
                 .downcast_ref::<provider_pair::BregctlLaunch>()
                 .filter(|_| explicit_bregctl_check)
             {
-                let helper = selected_binary::BREGCTL;
+                let helper = BREGCTL;
                 diagnostic["path"] = json!(helper.explicit_source);
                 diagnostic["message"] = json!(format!(
                     "Could not start {} at {} selected by {}.",
@@ -1183,6 +1183,22 @@ fn connection(
     }
 }
 
+const BREGCTL: HelperSpec = HelperSpec {
+    cli: "caseworkctl",
+    binary: "bregctl",
+    component: "breg",
+    explicit_source: "--bregctl-bin",
+    managed_env: "RSTACK_BREGCTL_BIN",
+};
+
+const CASEWORK: HelperSpec = HelperSpec {
+    cli: "caseworkctl",
+    binary: "casework",
+    component: "casework",
+    explicit_source: "--casework-bin or CASEWORK_BIN",
+    managed_env: "RSTACK_CASEWORK_BIN",
+};
+
 fn serve(
     args: ServeArgs,
     format: OutputFormat,
@@ -1217,10 +1233,7 @@ fn serve(
         return ExitCode::from(report::USAGE_EXIT);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::CASEWORK,
-        args.casework_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(CASEWORK, args.casework_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .casework_bin
@@ -1276,11 +1289,9 @@ fn replace_with_service(
 }
 
 fn bregctl_binary(explicit: Option<&std::path::Path>) -> Result<PathBuf> {
-    Ok(
-        selected_binary::resolve_managed(selected_binary::BREGCTL, explicit)?
-            .or_else(|| explicit.map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("bregctl")),
-    )
+    Ok(resolve_managed(BREGCTL, explicit)?
+        .or_else(|| explicit.map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("bregctl")))
 }
 
 fn render_human(value: &Value, out: &mut (impl Write + ?Sized)) -> io::Result<()> {

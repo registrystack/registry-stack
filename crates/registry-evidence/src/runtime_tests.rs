@@ -4315,6 +4315,64 @@ async fn a_selector_value_the_source_path_cannot_carry_is_refused_before_source_
     }
 }
 
+/// A value the source path cannot carry sends no request, so the operator log
+/// does not report a changed source response, the drift series stays put and
+/// no source request is counted.
+#[test]
+fn a_lookup_that_sends_no_source_request_is_not_logged_as_source_drift() {
+    let exposition = Arc::new(std::sync::Mutex::new(String::new()));
+    let rendered = Arc::clone(&exposition);
+    let emitted = capture_evidence_logs(|| async move {
+        let server = MockServer::start().await;
+        let prepared = prepare_fixture_with_pack_variant(
+            "subject-binding-secret-canary-32-bytes-minimum",
+            &server.uri(),
+            &FixtureCeilings::deployment_defaults(),
+            AcceptancePackVariant::PathBound,
+            |_| {},
+        );
+        let runtime =
+            EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
+                .await
+                .expect("runtime with a selector-bound source path initializes");
+        for _ in 0..2 {
+            let error = runtime
+                .evaluate(
+                    "operation-unsent-source-request",
+                    &access_token(None),
+                    &adult_request_with_family_name("unsent/canary"),
+                )
+                .await
+                .expect_err("a selector value the source path cannot carry is refused");
+            assert_eq!(error.problem(), ProblemCode::DependencyUnavailable);
+        }
+        *rendered.lock().expect("exposition lock") = crate::observability::Metrics::new(
+            runtime.rate_limiter(),
+            runtime.source_diagnostics(),
+        )
+        .render();
+    });
+
+    assert!(source_records(&emitted, PROJECTION_DRIFT).is_empty());
+    let unsent = source_records(
+        &emitted,
+        "no source request was sent: the pack route could not build one from this lookup",
+    );
+    assert_eq!(unsent.len(), 1, "one record per interval: {emitted:?}");
+    let raw = serde_json::to_string(&emitted).expect("captured records serialize");
+    assert!(!raw.contains("canary"), "an operator log disclosed a value");
+    let exposition = exposition.lock().expect("exposition lock");
+    assert!(exposition
+        .lines()
+        .filter(|line| line.starts_with("evidence_source_shape_drift_total{"))
+        .all(|line| line.ends_with(" 0")));
+    assert!(
+        !exposition.contains("evidence_source_requests_total{")
+            && !exposition.contains("evidence_source_request_duration_seconds_"),
+        "a request that was never sent was counted: {exposition}"
+    );
+}
+
 /// A selector value that passes its profile but that the Source's inputs
 /// schema refuses is a malformed request on the relying routes, as on the
 /// public check route: it is refused during selector resolution, before any

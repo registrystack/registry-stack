@@ -7,6 +7,17 @@
   of the runtime refused it.
 - The payment host refuses a provider pack whose `id` is longer than 64
   characters or starts with a digit, as its schema already did.
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
+  codes stay the same.
+- Fixed: a migration of `adapter-job` stops after 5 seconds when another session
+  holds a lock on one of its tables. Before, it could wait without limit and
+  block every query that came after it. End the other session and run
+  `adapter-job init-store` again. Nothing is changed until then.
+- Fixed: `adapter` logs the warnings of its audit writer, such as an audit file that
+  cannot be written. `adapter` and `adapter-job` log when a development posture loads
+  a secret file that production refuses. Before, the log filter hid these warnings.
 - The receipt lookup of a disbursement answers
   `adapter.payment.receipt-unresolved` when the caller has no saved command
   under the key, as the lookup of a collection does. Before, it answered
@@ -15,6 +26,13 @@
 - An ingestion job reports an SFTP server that stops answering as
   `adapter.job.read-timeout`. Before, it often gave up as much as one second
   early and reported a different code, such as `adapter.job.sftp-malformed`.
+- Usage errors of `adapterctl` are consistent with those of the other operator
+  CLIs. They name the declared argument that is wrong with its value name,
+  list the accepted values or the range where these are declared, show the
+  usage except when only a value was refused, and point to `--help`. They do
+  not repeat what was typed as a value. An extra positional argument is now
+  reported as `unexpected argument`, before as `unexpected positional
+  argument`.
 
 ## 0.62.0
 

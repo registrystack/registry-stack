@@ -4230,6 +4230,45 @@ async fn a_failed_migration_records_no_version_and_retries_whole() {
     );
 }
 
+/// A migration that waits for a table lock makes every later query on that
+/// table wait behind it, so the wait ends and the store is left as it was.
+#[tokio::test]
+async fn a_migration_stops_waiting_for_a_held_table_lock() {
+    let isolated = isolated().await;
+    let mut client = isolated.pool.get().await.expect("a pooled client");
+    client
+        .batch_execute(
+            "DELETE FROM adapter_job_schema_migrations WHERE version = 105; \
+             ALTER TABLE adapter_job_state DROP COLUMN last_pass_posture",
+        )
+        .await
+        .expect("take the store back one version");
+    let reader = connect(&isolated.url).await;
+    reader
+        .batch_execute("BEGIN; SELECT * FROM adapter_job_state")
+        .await
+        .expect("a long read holds the table");
+
+    let error = tokio::time::timeout(Duration::from_secs(60), store::migrate(&mut client))
+        .await
+        .expect("the wait for the table lock is bounded")
+        .expect_err("the table is held");
+    assert_eq!(error.cause(), "sqlstate-55P03");
+    assert_eq!(
+        applied_versions(&client).await,
+        vec![100, 101, 102, 103, 104]
+    );
+
+    reader.batch_execute("COMMIT").await.expect("the read ends");
+    store::migrate(&mut client)
+        .await
+        .expect("the repeated migration applies");
+    assert_eq!(
+        applied_versions(&client).await,
+        vec![100, 101, 102, 103, 104, 105]
+    );
+}
+
 /// Migrating through a pooled connection uses a transaction-scoped advisory
 /// lock (`pg_advisory_xact_lock`), so even when a migration future is dropped
 /// mid-flight while the lock is held, the recycled pooled connection holds no

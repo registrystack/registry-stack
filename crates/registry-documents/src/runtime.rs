@@ -116,12 +116,8 @@ pub fn command() -> Command {
 /// directive that would enable a dependency's own debug or trace logging,
 /// is refused rather than silently accepted.
 pub fn operational_log_level(value: Option<&str>) -> Result<LevelFilter, RuntimeError> {
-    match value.unwrap_or("info") {
-        "error" => Ok(LevelFilter::ERROR),
-        "warn" => Ok(LevelFilter::WARN),
-        "info" => Ok(LevelFilter::INFO),
-        _ => Err(RuntimeError::Logging),
-    }
+    registry_platform_config::logging::operational_log_level(value.unwrap_or("info"))
+        .ok_or(RuntimeError::Logging)
 }
 
 /// Run the parsed command.
@@ -1010,7 +1006,7 @@ async fn open_audit(
     }
     let writer = AuditWriter::open(destination, config.declared_posture().posture)
         .await
-        .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
+        .map_err(|error| RuntimeError::AuditJournal(error.operator_description()))?;
     Ok(DocumentsAudit::new(writer, profile.key_hasher()))
 }
 

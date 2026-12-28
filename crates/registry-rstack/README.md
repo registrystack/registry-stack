@@ -36,6 +36,10 @@ installer or component manager. The installer checks every staged asset against
 the release manifest and `SHA256SUMS`; that checksum comparison alone does not
 authenticate the publisher.
 
+Downloads trust the public certificate authorities and those of the system trust
+store. If a proxy signs the traffic of your network again, add its certificate
+authority to that store, or name its PEM file in `SSL_CERT_FILE`.
+
 Before it adds or updates a component, `rstack` checks offline that the release
 workflow of this repository signed `SHA256SUMS`. The signature is the file
 `registry-stack-vX.Y.Z-SHA256SUMS.sigstore.json` of the release. Put it into the

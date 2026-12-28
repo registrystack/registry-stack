@@ -63,10 +63,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
-rcgen.workspace = true
 registry-platform-testing = { workspace = true, features = ["refusal-parity"] }
 regex.workspace = true
-tokio-rustls.workspace = true
 tower = { workspace = true, features = ["util"] }
 
 [[example]]

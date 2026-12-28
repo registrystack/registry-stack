@@ -97,6 +97,29 @@ def validate_candidate_tag(source: Path, version: str, release_id: str, source_s
             )
 
 
+def patched_paths(source: Path, patch: Path) -> list[str]:
+    """Return what the patch changes, or refuse it.
+
+    Git applies the patch to the index of the disposable clone, so the answer is
+    what the patch does and not what its headers or the container say.
+    """
+    if not patch.read_bytes():
+        return []
+    git(source, "apply", "--cached", str(patch))
+    fields = git(source, "diff-index", "--cached", "--raw", "-z", "--no-renames", "HEAD").split("\0")
+    names = []
+    for change, name in zip(fields[::2], fields[1::2], strict=False):
+        old_mode, new_mode, _, _, status = change.split()
+        if name not in DOCS_INPUTS:
+            raise PreparationError(f"the patch changes a file outside the documentation inputs: {name}")
+        if (old_mode, new_mode, status) != (":100644", "100644", "M"):
+            raise PreparationError(f"the patch does more than edit the text of {name}")
+        if git(source, "diff", "--cached", "--numstat", "HEAD", "--", name).startswith("-"):
+            raise PreparationError(f"the patch does more than edit the text of {name}: it writes binary content")
+        names.append(name)
+    return names
+
+
 def apply_patch(repo: Path, source_sha: str, patch: Path) -> None:
     if git(repo, "rev-parse", "HEAD") != source_sha:
         raise PreparationError("source HEAD changed during preparation; review the patch against the new source")
@@ -106,8 +129,9 @@ def apply_patch(repo: Path, source_sha: str, patch: Path) -> None:
         raise PreparationError("tracked source inputs changed during preparation; retain and review the patch")
     if not patch.read_bytes():
         return
-    git(repo, "apply", "--check", str(patch))
-    git(repo, "apply", str(patch))
+    included = [f"--include={name}" for name in DOCS_INPUTS]
+    git(repo, "apply", "--check", *included, str(patch))
+    git(repo, "apply", *included, str(patch))
 
 
 def prepare_docs(
@@ -152,10 +176,7 @@ def prepare_docs(
         with (output / "prepare.log").open("w") as log:
             subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
         patch = artifacts / "documentation.patch"
-        # Only a patch of these owned inputs can be returned by the helper.
-        changed = json.loads((artifacts / "changed-paths.json").read_text())
-        if not isinstance(changed, list) or any(name not in DOCS_INPUTS for name in changed):
-            raise PreparationError("preparation changed files outside its documentation inputs")
+        changed = patched_paths(source, patch)
         if patch.read_bytes():
             git(repo, "apply", "--check", str(patch))
         report.update(status="ready", changed_paths=changed, patch=str(patch),

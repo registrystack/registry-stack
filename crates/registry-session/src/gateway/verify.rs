@@ -86,22 +86,83 @@ const NAMED_FORMATTERS: [&str; 2] = [
     "envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery",
 ];
 
-/// Members whose contents are free text to Envoy, so their keys may take any
-/// case: metadata, a JSON body format and runtime values.
-const FREE_FORM: [&str; 5] = [
-    "metadata",
-    "filter_metadata",
-    "typed_filter_metadata",
-    "json_format",
-    "static_layer",
+/// Members that hold only data, each after the member it sits in: Envoy reads
+/// an `@type` there as a plain word, and a key there as a name. Both members
+/// are needed, because an author chooses the names of filters and of map
+/// entries. The rule for a pair, read in the Envoy v1.39.6 API and its contrib
+/// extensions:
+///
+/// - No field called by the outer name is a map, so the inner name is always a
+///   field of a message, never an entry's name. This also holds when the outer
+///   name is itself an entry's name, whose value is one message.
+/// - Every field called by the inner name is a `Struct`, or a map of them.
+///
+/// `metadata` as an inner name breaks the second rule: a `Metadata` message
+/// also holds typed messages, and a metadata matcher can hold an extension.
+/// Node metadata is therefore data by its place in the file, in
+/// [`holds_data`], as are the static runtime layers.
+const PLAIN_DATA: [(&str, &str); 7] = [
+    ("metadata", "filter_metadata"),
+    ("metadata_match", "filter_metadata"),
+    // The metadata an ext_authz, ext_proc or fault filter works with.
+    ("typed_config", "filter_metadata"),
+    ("log_format", "json_format"),
+    ("body_format", "json_format"),
+    ("body_format_override", "json_format"),
+    ("format_string", "json_format"),
 ];
 
+/// The access logger that has a JSON format of its own, in the deprecated
+/// members [`FILE_LOG_FORMATS`].
+const FILE_LOG_TYPE: &str =
+    "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog";
+
+const FILE_LOG_FORMATS: [&str; 2] = ["json_format", "typed_json_format"];
+
 /// Members whose own keys are names (of filters or extensions) and whose
-/// values are configuration again.
-const NAMED: [&str; 2] = [
-    "typed_per_filter_config",
-    "typed_extension_protocol_options",
+/// values are configuration again, each after the member it sits in. The
+/// first rule of [`PLAIN_DATA`] holds here too.
+const NAMED: [(&str, &str); 7] = [
+    ("route_config", "typed_per_filter_config"),
+    ("virtual_hosts", "typed_per_filter_config"),
+    ("routes", "typed_per_filter_config"),
+    ("clusters", "typed_per_filter_config"),
+    ("clusters", "typed_extension_protocol_options"),
+    ("metadata", "typed_filter_metadata"),
+    ("metadata_match", "typed_filter_metadata"),
 ];
+
+/// What stands for an entry of a list among the member keys that lead to it.
+const LIST_ENTRY: &str = "";
+
+/// Whether the last of `keys`, the member keys from the file's root, holds
+/// only data by its name and place. The reader's hook reports the keys without
+/// [`LIST_ENTRY`].
+fn holds_data(keys: &[&str]) -> bool {
+    match keys {
+        ["node", "metadata"]
+        | ["layered_runtime", "layers", "static_layer"]
+        | ["layered_runtime", "layers", LIST_ENTRY, "static_layer"] => true,
+        [.., outer, inner] => PLAIN_DATA.contains(&(*outer, *inner)),
+        _ => false,
+    }
+}
+
+/// The member keys that lead to the member or list entry `key` of a value.
+fn inside<'a>(keys: &[&'a str], key: &'a str) -> Vec<&'a str> {
+    [keys, &[key]].concat()
+}
+
+/// The members of `map` that can hold configuration, each with the keys that
+/// lead to it. `keys` lead to `map`.
+fn configured<'a>(
+    keys: &'a [&'a str],
+    map: &'a serde_json::Map<String, Value>,
+) -> impl Iterator<Item = (&'a String, Vec<&'a str>, &'a Value)> {
+    map.iter()
+        .map(|(key, child)| (key, inside(keys, key), child))
+        .filter(|(key, keys, _)| !holds_data(keys) && !is_file_log_format(map, key))
+}
 
 /// The plain words YAML 1.1 reads as booleans. Envoy's YAML reader does; the
 /// platform reader, which follows YAML 1.2, reads them as text.
@@ -109,16 +170,51 @@ const YAML_1_1_BOOLEANS: [&str; 6] = ["y", "n", "yes", "no", "on", "off"];
 
 /// Refuses, while the file is read, what Envoy and this check would read
 /// differently: a field spelled other than in snake_case, which Envoy also
-/// accepts as lowerCamelCase, and a YAML 1.1 boolean.
-struct EnvoyReading;
+/// accepts as lowerCamelCase, a YAML 1.1 boolean, and a backslash in single
+/// quotes where Envoy reads the file as JSON.
+struct EnvoyReading {
+    /// Whether Envoy reads the file as JSON, which it decides by the name.
+    json: bool,
+}
+
+impl EnvoyReading {
+    fn of(file: &Path) -> Self {
+        let yaml = file.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml")
+        });
+        Self { json: !yaml }
+    }
+
+    fn escapes(&self, site: &ScalarSite<'_>) -> Result<(), Refusal> {
+        if !self.json || site.style != ScalarStyle::SingleQuoted || !site.text.contains('\\') {
+            return Ok(());
+        }
+        Err(Refusal {
+            code: "gateway.assembled.single-quoted-escape".to_owned(),
+            message: "the file name does not end in .yaml or .yml, so Envoy reads the file as \
+                      JSON, where a backslash in single quotes starts an escape: this check \
+                      reads it as text"
+                .to_owned(),
+            suggested_action: "Write the text in double quotes, with each backslash doubled."
+                .to_owned(),
+        })
+    }
+}
 
 impl ScalarHook for EnvoyReading {
     fn key(&mut self, site: &ScalarSite<'_>) -> Result<(), Refusal> {
+        self.escapes(site)?;
         let Some((_, ancestors)) = site.keys.split_last() else {
             return Ok(());
         };
-        let free = ancestors.iter().any(|key| FREE_FORM.contains(key))
-            || ancestors.last().is_some_and(|key| NAMED.contains(key));
+        // A key is read before the `@type` beside it, so the formats of a file
+        // access log go by name here.
+        let data = |keys: &[&str]| {
+            holds_data(keys)
+                || matches!(keys, [.., "typed_config", inner] if FILE_LOG_FORMATS.contains(inner))
+        };
+        let free = (1..=ancestors.len()).any(|end| data(&ancestors[..end]))
+            || matches!(ancestors, [.., outer, inner] if NAMED.contains(&(*outer, *inner)));
         if free || !site.text.bytes().any(|byte| byte.is_ascii_uppercase()) {
             return Ok(());
         }
@@ -127,11 +223,14 @@ impl ScalarHook for EnvoyReading {
             message: "this key holds an upper-case letter: Envoy also reads a field by its \
                       lowerCamelCase name, and this check reads only snake_case names"
                 .to_owned(),
-            suggested_action: "Write the field's snake_case name.".to_owned(),
+            suggested_action: "Write the field's snake_case name, or write a name of your own \
+                               in lower case."
+                .to_owned(),
         })
     }
 
     fn value(&mut self, site: &ScalarSite<'_>) -> Result<Option<String>, Refusal> {
+        self.escapes(site)?;
         if site.style == ScalarStyle::Plain
             && YAML_1_1_BOOLEANS
                 .iter()
@@ -1302,7 +1401,7 @@ fn scan_assembly(assembled: &Path, bytes: &[u8]) -> Result<Value, GatewayError> 
             "the assembled configuration is larger than 16 MiB".to_owned(),
         ]));
     }
-    let mut reading = EnvoyReading;
+    let mut reading = EnvoyReading::of(assembled);
     let document = Reader::new(assembled.display().to_string())
         .with_hook(&mut reading)
         .scan(bytes)
@@ -1316,7 +1415,8 @@ fn scan_assembly(assembled: &Path, bytes: &[u8]) -> Result<Value, GatewayError> 
 
 fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayError> {
     let mut findings = Vec::new();
-    unseen_members(document, &mut findings);
+    list_shapes(document, &mut findings);
+    unseen_members(document, &[], &mut findings);
     if let Some(dynamic) = document.get("dynamic_resources") {
         for member in ["lds_config", "ads_config"] {
             if dynamic.get(member).is_some() {
@@ -1338,10 +1438,10 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     runtime_layers(document, &mut findings);
     credential_logs(document, &mut findings);
     if expected.internal_listener.is_some() || expected.review_listener.is_some() {
-        refused_extensions(expected, document, "", &mut findings);
+        refused_extensions(expected, document, &[], "", &mut findings);
     }
     let managers = listener_managers(expected, document, &mut findings);
-    stray_managers(document, &managers, &mut findings);
+    stray_managers(document, &[], &managers, &mut findings);
     let internal = private_door_rules(
         INTERNAL_LISTENER,
         "listener registry-session.internal",
@@ -1471,6 +1571,10 @@ fn private_door_rules(
                 name_of(listener)
             ));
         }
+        let place = format!("listener {}", name_of(listener));
+        for address in &addresses {
+            check_number(address, "port_value", &place, findings);
+        }
         let mut pipes = Vec::new();
         pipe_paths(listener.get("address").unwrap_or(&Value::Null), &mut pipes);
         pipe_paths(
@@ -1479,7 +1583,7 @@ fn private_door_rules(
         );
         let shared = match door.socket_addr() {
             Some(bind) => addresses.iter().any(|address| {
-                let port = address.get("port_value").and_then(status_value);
+                let port = address.get("port_value").and_then(whole_number);
                 let host = text(address, "address")
                     .and_then(|host| host.parse::<IpAddr>().ok())
                     .map(|ip| ip.to_canonical());
@@ -1584,9 +1688,12 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
                  whether it reaches a Session listener: write port_value"
             ));
         }
+        for address in &addresses {
+            check_number(address, "port_value", &format!("cluster {name}"), findings);
+        }
         if addresses.iter().any(|address| {
             let host = text(address, "address").unwrap_or_default();
-            let port = address.get("port_value").and_then(status_value);
+            let port = address.get("port_value").and_then(whole_number);
             port.is_some_and(|port| {
                 expected
                     .private_listeners
@@ -1621,7 +1728,7 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
         }
         if addresses.iter().any(|address| {
             let host = text(address, "address").map(endpoint_host);
-            let port = address.get("port_value").and_then(status_value);
+            let port = address.get("port_value").and_then(whole_number);
             host.zip(port)
                 .is_some_and(|endpoint| expected.session_endpoints.contains(&endpoint))
         }) {
@@ -1641,19 +1748,18 @@ fn unseen_endpoints(cluster: &Value) -> Option<&'static str> {
     if cluster.get("cluster_type").is_some() {
         return Some("is a cluster extension (cluster_type)");
     }
-    let kind = match cluster.get("type") {
-        Some(Value::String(kind)) => kind.to_ascii_uppercase(),
-        Some(Value::Number(kind)) => match kind.as_u64() {
-            Some(3) => "EDS".to_owned(),
-            Some(4) => "ORIGINAL_DST".to_owned(),
-            _ => String::new(),
-        },
-        _ => String::new(),
+    let kind = cluster.get("type")?;
+    let is = |name: &str, number: u64| {
+        kind.as_str()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case(name))
+            || whole_number(kind) == Some(number)
     };
-    match kind.as_str() {
-        "EDS" => Some("takes its endpoints from EDS"),
-        "ORIGINAL_DST" => Some("sends to the request's original destination (ORIGINAL_DST)"),
-        _ => None,
+    if is("EDS", 3) {
+        Some("takes its endpoints from EDS")
+    } else if is("ORIGINAL_DST", 4) {
+        Some("sends to the request's original destination (ORIGINAL_DST)")
+    } else {
+        None
     }
 }
 
@@ -1722,7 +1828,7 @@ fn socket_addresses<'a>(value: &'a Value, out: &mut Vec<&'a Value>) {
 
 /// A finding for every member anywhere in the file that delivers
 /// configuration this check cannot read: discovery and wrapped configuration.
-fn unseen_members(value: &Value, findings: &mut Vec<String>) {
+fn unseen_members(value: &Value, keys: &[&str], findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -1758,14 +1864,14 @@ fn unseen_members(value: &Value, findings: &mut Vec<String>) {
                 if let Some(finding) = finding {
                     findings.push(finding.to_owned());
                 }
-                if !FREE_FORM.contains(&key.as_str()) {
-                    unseen_members(child, findings);
-                }
+            }
+            for (_, keys, child) in configured(keys, map) {
+                unseen_members(child, &keys, findings);
             }
         }
         Value::Array(items) => {
             for item in items {
-                unseen_members(item, findings);
+                unseen_members(item, &inside(keys, LIST_ENTRY), findings);
             }
         }
         _ => {}
@@ -1859,9 +1965,9 @@ fn listener_managers<'a>(
         }
         // Listener access logs apply to the connection across its filter chains.
         if expected.public_routes
-            && listener
-                .get("access_log")
-                .is_some_and(|logs| logs.as_array().is_none_or(|entries| !entries.is_empty()))
+            && listener.get("access_log").is_some_and(|logs| {
+                !logs.is_null() && logs.as_array().is_none_or(|entries| !entries.is_empty())
+            })
             && managers[first_manager..]
                 .iter()
                 .any(|(_, manager)| can_serve(manager, &expected.authority))
@@ -1878,7 +1984,12 @@ fn listener_managers<'a>(
 /// listener's filter chains, where this check does not follow it, and for
 /// every router's `upstream_http_filters`, which run on the requests a router
 /// sends whatever the route.
-fn stray_managers(value: &Value, managers: &[(String, &Value)], findings: &mut Vec<String>) {
+fn stray_managers(
+    value: &Value,
+    keys: &[&str],
+    managers: &[(String, &Value)],
+    findings: &mut Vec<String>,
+) {
     match value {
         Value::Object(map) => {
             let known = managers
@@ -1900,15 +2011,13 @@ fn stray_managers(value: &Value, managers: &[(String, &Value)], findings: &mut V
                         .to_owned(),
                 );
             }
-            for (key, child) in map {
-                if !FREE_FORM.contains(&key.as_str()) {
-                    stray_managers(child, managers, findings);
-                }
+            for (_, keys, child) in configured(keys, map) {
+                stray_managers(child, &keys, managers, findings);
             }
         }
         Value::Array(items) => {
             for item in items {
-                stray_managers(item, managers, findings);
+                stray_managers(item, &inside(keys, LIST_ENTRY), managers, findings);
             }
         }
         _ => {}
@@ -2016,6 +2125,8 @@ fn header_option(value: &Value) -> bool {
     })
 }
 
+/// Refuses a member that is not a list where Envoy's field is one, or a list
+/// with an entry that `valid` refuses. Envoy reads null as an empty list.
 fn check_list(
     value: &Value,
     member: &str,
@@ -2025,11 +2136,60 @@ fn check_list(
     findings: &mut Vec<String>,
 ) {
     if value.get(member).is_some_and(|list| {
-        list.as_array()
-            .is_none_or(|entries| !entries.iter().all(valid))
+        !list.is_null()
+            && list
+                .as_array()
+                .is_none_or(|entries| !entries.iter().all(valid))
     }) {
-        findings.push(format!("{place}: {member} must be a list of {entry_type}"));
+        findings.push(format!(
+            "{place}: {member} must be a list of {entry_type}: write a list, also for one entry"
+        ));
     }
+}
+
+/// The lists between the file's root and the route configurations that this
+/// check reads with [`array`], which gives nothing for any other value.
+/// [`verify_route_shapes`] does the same for a route configuration.
+fn list_shapes(document: &Value, findings: &mut Vec<String>) {
+    let mut objects = |value: &Value, member: &str, place: &str| {
+        check_list(value, member, place, "objects", Value::is_object, findings);
+    };
+    let resources = document.get("static_resources").unwrap_or(&Value::Null);
+    for member in ["listeners", "clusters"] {
+        objects(resources, member, "static_resources");
+    }
+    let runtime = document.get("layered_runtime").unwrap_or(&Value::Null);
+    objects(runtime, "layers", "layered_runtime");
+    for listener in array(resources, "listeners") {
+        let place = format!("listener {}", name_of(listener));
+        objects(listener, "filter_chains", &place);
+        for chain in filter_chains(listener) {
+            objects(chain, "filters", &format!("{place}, filter chain"));
+            for manager in array(chain, "filters")
+                .iter()
+                .filter_map(|filter| filter.get("typed_config"))
+            {
+                for member in ["http_filters", "access_log", "upgrade_configs"] {
+                    objects(manager, member, &place);
+                }
+                if let Some(reply) = manager.get("local_reply_config") {
+                    objects(reply, "mappers", &format!("{place}, local_reply_config"));
+                }
+            }
+        }
+    }
+}
+
+/// Refuses mirror policies of a route level that are not a list.
+fn mirror_shapes(value: &Value, place: &str, findings: &mut Vec<String>) {
+    check_list(
+        value,
+        "request_mirror_policies",
+        place,
+        "objects",
+        Value::is_object,
+        findings,
+    );
 }
 
 fn route_header_shapes(value: &Value, place: &str, findings: &mut Vec<String>) {
@@ -2062,6 +2222,7 @@ fn verify_route_shapes(configuration: &Value, place: &str, findings: &mut Vec<St
     }
     let place = format!("{place}: route configuration {}", name_of(configuration));
     route_header_shapes(configuration, &place, findings);
+    mirror_shapes(configuration, &place, findings);
     check_list(
         configuration,
         "virtual_hosts",
@@ -2076,6 +2237,7 @@ fn verify_route_shapes(configuration: &Value, place: &str, findings: &mut Vec<St
     {
         let place = format!("{place}, virtual host {}", name_of(host));
         route_header_shapes(host, &place, findings);
+        mirror_shapes(host, &place, findings);
         check_list(
             host,
             "domains",
@@ -2130,6 +2292,7 @@ fn verify_route_shapes(configuration: &Value, place: &str, findings: &mut Vec<St
             let Some(action) = route.get("route").filter(|action| action.is_object()) else {
                 continue;
             };
+            mirror_shapes(action, &place, findings);
             for member in ["cluster", "cluster_header", "cluster_specifier_plugin"] {
                 if action.get(member).is_some_and(|target| !target.is_string()) {
                     findings.push(format!("{place}: {member} must be a string"));
@@ -2172,8 +2335,16 @@ fn adds_marker(value: &Value) -> bool {
         .any(|key| key == ANSWER_MARKER_HEADER)
 }
 
+/// Whether a member is true. Envoy also reads a boolean from a text, and
+/// refuses a text that is neither a true nor a false word.
 fn truthy(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_bool) == Some(true)
+    match value {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(text)) => !["false", "f", "no", "n", "0"]
+            .iter()
+            .any(|word| text.eq_ignore_ascii_case(word)),
+        _ => false,
+    }
 }
 
 /// Whether any text in `value`, key or string, holds `needle`, in any case.
@@ -2194,7 +2365,7 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
         Value::Object(map) => {
             for (key, child) in map {
                 if matches!(key.as_str(), "access_log" | "upstream_log") {
-                    if log_can_read_credentials(child) {
+                    if log_can_read_credentials(child, key) {
                         findings.push(format!(
                             "{key} references a credential header or an external format the check cannot read"
                         ));
@@ -2291,27 +2462,41 @@ fn correlation_format(format: &str) -> bool {
     true
 }
 
-fn log_can_read_credentials(value: &Value) -> bool {
+fn log_can_read_credentials(value: &Value, member: &str) -> bool {
     let reads = |format: &str| {
         CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
             || formats_credential(format)
     };
     match value {
         Value::String(format) => reads(format),
-        Value::Array(items) => items.iter().any(log_can_read_credentials),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| log_can_read_credentials(item, LIST_ENTRY)),
         Value::Object(map) => map.iter().any(|(key, value)| {
             // A JSON format's text is written out as given: only a command
             // operator in it reads anything. A literal that names a header,
             // such as the door value `cookie`, reads nothing.
-            if key == "json_format" {
+            if is_json_format(map, member, key) {
                 return any_text(value, &formats_credential);
             }
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(value))
-                || log_can_read_credentials(value)
+                || log_can_read_credentials(value, key)
         }),
         _ => false,
     }
+}
+
+/// Whether the member `key` of `map` is a JSON format: an output object whose
+/// keys are only labels. `member` is the member that holds `map`.
+fn is_json_format(map: &serde_json::Map<String, Value>, member: &str, key: &str) -> bool {
+    (key == "json_format" && PLAIN_DATA.contains(&(member, key))) || is_file_log_format(map, key)
+}
+
+/// Whether the member `key` of `map` is a file access log's own JSON format.
+fn is_file_log_format(map: &serde_json::Map<String, Value>, key: &str) -> bool {
+    FILE_LOG_FORMATS.contains(&key)
+        && map.get("@type").and_then(Value::as_str) == Some(FILE_LOG_TYPE)
 }
 
 /// Whether any string in `value`, an output object such as a JSON format
@@ -2366,17 +2551,24 @@ fn unnamed_formatters(formatters: &Value) -> bool {
 /// `value`, a format read from a file, or a formatter extension outside
 /// `NAMED_FORMATTERS`.
 fn copies_credential(value: &Value) -> bool {
+    copies_credential_in(value, "")
+}
+
+/// [`copies_credential`] for the value of the member `member`.
+fn copies_credential_in(value: &Value, member: &str) -> bool {
     match value {
         Value::String(text) => formats_credential(text),
-        Value::Array(items) => items.iter().any(copies_credential),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| copies_credential_in(item, LIST_ENTRY)),
         Value::Object(map) => map.iter().any(|(key, child)| {
-            if key == "json_format" {
+            if is_json_format(map, member, key) {
                 return any_text(child, &formats_credential);
             }
             key == "raw_value"
                 || (key == "text_format_source" && text(child, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(child))
-                || copies_credential(child)
+                || copies_credential_in(child, key)
         }),
         _ => false,
     }
@@ -2508,9 +2700,10 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
                  on a guarded route would hand the browser its bearer"
             ));
         }
+        check_number(mapper, "status_code", &place, findings);
         if mapper
             .get("status_code")
-            .and_then(status_value)
+            .and_then(whole_number)
             .is_some_and(|status| (300..400).contains(&status))
         {
             findings.push(format!(
@@ -2530,7 +2723,7 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
     }
     if manager
         .pointer("/local_reply_config/body_format")
-        .is_some_and(copies_credential)
+        .is_some_and(|format| copies_credential_in(format, "body_format"))
     {
         findings.push(
             "the local reply body format copies a credential header into the answer, or holds \
@@ -2618,8 +2811,15 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
 /// naming either where this check reads, and a tap writes credentials out
 /// whatever its configuration names. The generated filters, as generated,
 /// are exempt, and so is a per-route configuration that only switches its
-/// filter off, as the generated routes write for the cookie strip.
-fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
+/// filter off, as the generated routes write for the cookie strip. An `@type`
+/// inside plain data configures nothing. `keys` lead to `value`.
+fn refused_extensions(
+    expected: &Expected,
+    value: &Value,
+    keys: &[&str],
+    place: &str,
+    findings: &mut Vec<String>,
+) {
     match value {
         Value::Object(map) => {
             if expected.filters.contains(value)
@@ -2637,19 +2837,25 @@ fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings:
                     return;
                 }
             }
-            for (key, child) in map {
+            for (key, keys, child) in configured(keys, map) {
                 let inner = if place.is_empty() {
                     key.clone()
                 } else {
                     format!("{place}.{key}")
                 };
-                refused_extensions(expected, child, &inner, findings);
+                refused_extensions(expected, child, &keys, &inner, findings);
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
                 let label = text(item, "name").map_or_else(|| index.to_string(), str::to_owned);
-                refused_extensions(expected, item, &format!("{place}[{label}]"), findings);
+                refused_extensions(
+                    expected,
+                    item,
+                    &inside(keys, LIST_ENTRY),
+                    &format!("{place}[{label}]"),
+                    findings,
+                );
             }
         }
         _ => {}
@@ -3480,11 +3686,37 @@ fn verify_host_route(
     }
 }
 
-/// A status as a number, whether written as one or as a string.
-fn status_value(value: &Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+/// A whole number as Envoy reads one: a number, or a text that holds one, also
+/// with an exponent or a fraction of zero. Envoy reads more forms, which give
+/// none here: [`check_number`] refuses them.
+fn whole_number(value: &Value) -> Option<u64> {
+    let whole = |number: f64| {
+        (number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number))
+            .then_some(number as u64)
+    };
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| number.as_f64().and_then(whole)),
+        Value::String(text) => {
+            let text = text.trim();
+            text.parse()
+                .ok()
+                .or_else(|| text.parse().ok().and_then(whole))
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a number member that [`whole_number`] cannot read. Envoy reads null
+/// as an absent member.
+fn check_number(value: &Value, member: &str, place: &str, findings: &mut Vec<String>) {
+    if value
+        .get(member)
+        .is_some_and(|number| !number.is_null() && whole_number(number).is_none())
+    {
+        findings.push(format!(
+            "{place}: {member} is not a whole number this check reads: write it in decimal digits"
+        ));
+    }
 }
 
 /// Whether a route redirects: a `redirect` action, an internal redirect
@@ -3497,7 +3729,7 @@ pub(super) fn redirects(route: &Value) -> bool {
         || route
             .get("direct_response")
             .and_then(|reply| reply.get("status"))
-            .and_then(status_value)
+            .and_then(whole_number)
             .is_some_and(|status| (300..400).contains(&status))
 }
 
@@ -3525,6 +3757,11 @@ fn redirects_in(value: &Value, findings: &mut Vec<String>) {
                         ));
                     }
                     for route in array(host, "routes") {
+                        if let Some(reply) = route.get("direct_response") {
+                            let place =
+                                format!("route {} of virtual host {host_name}", name_of(route));
+                            check_number(reply, "status", &place, findings);
+                        }
                         if redirects(route) {
                             findings.push(format!(
                                 "route {} of virtual host {host_name} redirects",
@@ -4224,8 +4461,11 @@ end
                 main["filter_chains"] = json!([]);
                 main["default_filter_chain"] = chain;
             }
-            main["access_log"] = json!([]);
-            verified_against(&runtime, &document).expect("the public listener has no access logs");
+            for none in [json!([]), Value::Null] {
+                listeners(&mut document)[0]["access_log"] = none;
+                verified_against(&runtime, &document)
+                    .expect("the public listener has no access logs");
+            }
 
             listeners(&mut document)[0]["access_log"] =
                 file_log(json!({"text_format": "%RESPONSE_CODE%"}));
@@ -6680,6 +6920,960 @@ end
         manager(&mut document)["local_reply_config"]["body_format"] =
             json!({"json_format": {"code": "%RESPONSE_CODE%"}, "formatters": unknown});
         refuses(&document, "copies a credential header");
+    }
+
+    #[test]
+    fn a_typed_json_format_of_a_file_log_is_read_as_a_json_format() {
+        let log = |kind: &str, format: Value| {
+            json!([{"name": "envoy.access_loggers.file", "typed_config": {
+                "@type": kind, "path": "/dev/stdout", "typed_json_format": format}}])
+        };
+        for format in [
+            json!({"formatters": "%START_TIME%"}),
+            json!({"door": "cookie", "nested": {"text_format_source": "%RESPONSE_CODE%"}}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = log(FILE_LOG_TYPE, format.clone());
+            verified_against(FIXTURE, &document)
+                .unwrap_or_else(|error| panic!("{format}: {error:?}"));
+            // Another logger's member of that name is not known to be one.
+            let mut document = assembled();
+            manager(&mut document)["access_log"] =
+                log("type.googleapis.com/acme.side.v1.Logger", format);
+            refuses(&document, "access_log references a credential");
+        }
+        for format in [
+            json!({"seen": "%REQ(cookie)%"}),
+            json!({"formatters": "%REQ(Authorization)%"}),
+            json!({"nested": [{"seen": "%CEL(request.headers['cookie'])%"}]}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = log(FILE_LOG_TYPE, format.clone());
+            refuses(&document, "access_log references a credential");
+            // A host filter that writes such a log is read the same way.
+            let mut document = assembled();
+            chain(&mut document).last_mut().expect("the router")["typed_config"]["upstream_log"] =
+                log(FILE_LOG_TYPE, format.clone());
+            refuses(&document, "upstream_log references a credential");
+            assert!(copies_credential(&log(FILE_LOG_TYPE, format)));
+        }
+        assert!(!copies_credential(&log(
+            FILE_LOG_TYPE,
+            json!({"formatters": "%START_TIME%"})
+        )));
+        // The format members beside it are still judged.
+        let mut document = assembled();
+        let mut beside = log(FILE_LOG_TYPE, json!({"code": "%RESPONSE_CODE%"}));
+        beside[0]["typed_config"]["log_format"] = json!({"text_format": "%RESPONSE_CODE%",
+            "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/acme.side.v1.Formatter"}}]});
+        manager(&mut document)["access_log"] = beside;
+        refuses(&document, "access_log references a credential");
+    }
+
+    #[test]
+    fn with_a_review_door_a_type_name_in_plain_data_is_not_an_extension() {
+        let runtime = review_text();
+        let lua = json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"});
+        let data = json!({"side": {"note": lua, "nested": [{"note": lua}]}});
+        let verified = |document: &Value, case: &str| {
+            verified_against(&runtime, document)
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        };
+        let mut document = assembled_from(&runtime);
+        route(&mut document, "host-api")["metadata"] = json!({"filter_metadata": data});
+        verified(&document, "route metadata");
+        let mut document = assembled_from(&runtime);
+        listeners(&mut document)[0]["metadata"] = json!({"filter_metadata": data});
+        verified(&document, "listener metadata");
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"note": lua, "code": "%RESPONSE_CODE%"}}));
+        verified(&document, "an access log format");
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"json_format": {"note": lua}});
+        verified(&document, "a reply body format");
+    }
+
+    /// The names that hold plain data may also be the names of a filter, a
+    /// map entry or an unknown member. An extension there is refused.
+    #[test]
+    fn with_a_review_door_an_extension_with_a_data_members_name_is_refused() {
+        let runtime = review_text();
+        let lua = json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute",
+            "source_code": {"filename": "/etc/envoy/route.lua"}});
+        let refused = |document: &Value, case: &str| {
+            let found = review_findings(document);
+            assert!(
+                found.iter().any(|finding| finding.contains("runs code")),
+                "{case}: {found:?}"
+            );
+        };
+        // As the name of a filter in a per-route or a protocol configuration.
+        for name in [
+            "metadata",
+            "filter_metadata",
+            "typed_filter_metadata",
+            "log_format",
+            "body_format",
+            "body_format_override",
+            "json_format",
+            "static_layer",
+        ] {
+            for member in [
+                "typed_per_filter_config",
+                "typed_extension_protocol_options",
+            ] {
+                let mut document = assembled_from(&runtime);
+                route(&mut document, "host-api")[member] = json!({ name: lua });
+                refused(&document, &format!("{member}.{name}"));
+            }
+            // As a key of a matcher's map, whose value is a message.
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")["matcher_tree"] = json!({"exact_match_map": {
+                "map": {name: {"action": {"name": "side", "typed_config": lua}}}}});
+            refused(&document, &format!("a matcher entry {name}"));
+        }
+        for (case, value) in [
+            // Beside the data, in the member that holds it.
+            ("metadata", json!({"filter_metadata": {}, "side": lua})),
+            ("metadata", lua.clone()),
+            (
+                "log_format",
+                json!({"json_format": {}, "formatters": [{"name": "side", "typed_config": lua}]}),
+            ),
+            // Typed messages, not plain data.
+            ("metadata", json!({"typed_filter_metadata": {"side": lua}})),
+            // The pair must be direct, and in this order.
+            ("metadata", json!([{"filter_metadata": lua}])),
+            ("metadata", json!({"side": {"filter_metadata": lua}})),
+            ("metadata", json!({"json_format": lua})),
+            ("side", json!({"filter_metadata": lua})),
+            ("side", json!({"json_format": lua})),
+        ] {
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")[case] = value.clone();
+            refused(&document, &format!("{case}: {value}"));
+        }
+    }
+
+    /// The members that hold data in some place, each also a valid name for a
+    /// filter or a map entry, and a name that no member has.
+    const ENTRY_NAMES: [&str; 6] = [
+        "side",
+        "metadata",
+        "filter_metadata",
+        "typed_filter_metadata",
+        "json_format",
+        "static_layer",
+    ];
+
+    /// A passing assembled file and what its runtime file generates, read once
+    /// for the many changes a test judges.
+    struct Base {
+        expected: Expected,
+        document: Value,
+    }
+
+    impl Base {
+        fn new(runtime: &str) -> Self {
+            let config = crate::config::tests::load(runtime).expect("gateway fixture");
+            Self {
+                expected: Expected::new(&config).expect("the generated fragments"),
+                document: assembled_from(runtime),
+            }
+        }
+
+        /// Asserts that the file with `change` passes, or is refused for
+        /// `reason`.
+        fn judges(&self, change: impl FnOnce(&mut Value), reason: Option<&str>, case: &str) {
+            let mut document = self.document.clone();
+            change(&mut document);
+            let bytes = serde_json::to_vec(&document).expect("json");
+            let found = match scan_assembly(Path::new("envoy.yaml"), &bytes)
+                .and_then(|document| verify_document(&self.expected, &document))
+            {
+                Ok(()) => String::new(),
+                Err(GatewayError::Assembled(findings)) => findings.join("\n"),
+                Err(GatewayError::AssembledSyntax(report)) => report.render_human(),
+                Err(error) => panic!("{case}: {error:?}"),
+            };
+            match reason {
+                None => assert_eq!(found, "", "{case}"),
+                Some(reason) => assert!(found.contains(reason), "{case}: {found:?}"),
+            }
+        }
+    }
+
+    /// A host filter in the public chain, in the place of a listed one.
+    fn set_host_filter(document: &mut Value, typed: Value) {
+        let filter = chain(document)
+            .iter_mut()
+            .find(|filter| text(filter, "name") == Some("envoy.filters.http.cors"))
+            .expect("the listed host filter");
+        filter["typed_config"] = typed;
+    }
+
+    /// A composite filter whose one named filter chain is `entry`.
+    fn composite(name: &str, entry: Value) -> Value {
+        json!({
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.composite.v3.Composite",
+            "named_filter_chains": {name: entry},
+        })
+    }
+
+    /// The configuration of one filter in a named filter chain.
+    fn one_filter(typed: Value) -> Value {
+        json!({"typed_config": [{"name": "side", "typed_config": typed}]})
+    }
+
+    #[test]
+    fn a_named_filter_chain_is_read_whatever_its_name() {
+        let mutation = |key: &str, value: &str| {
+            one_filter(json!({
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+                "mutations": {"response_mutations": [{"append": {"header": {
+                    "key": "x-side", key: value}}}]}}))
+        };
+        let transform = |format: Value| {
+            one_filter(json!({
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.transform.v3.TransformConfig",
+                "response_transformation": {"body_transformation": {"body_format": format}}}))
+        };
+        let wrapped = json!({
+            "@type": "type.googleapis.com/xds.type.v3.TypedStruct",
+            "type_url": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
+            "value": {"default_source_code": {"inline_string": "function envoy_on_request(h) end"}}});
+        let lua = json!({
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
+            "default_source_code": {"inline_string": "function envoy_on_request(h) end"}});
+        let cases = [
+            ("a plain filter", mutation("value", "1"), None),
+            (
+                "a JSON format",
+                transform(json!({"json_format": {"Code": "%RESPONSE_CODE%"}})),
+                None,
+            ),
+            (
+                "a wrapped configuration",
+                one_filter(wrapped),
+                Some("TypedStruct wraps"),
+            ),
+            (
+                "discovery",
+                json!({"typed_config": [{"name": "side", "config_discovery": {
+                    "config_source": {"ads": {}}}}]}),
+                Some("(config_discovery)"),
+            ),
+            (
+                "a connection manager",
+                one_filter(json!({"@type": MANAGER_TYPE})),
+                Some("sits outside a listener's filter chains"),
+            ),
+            (
+                "upstream filters",
+                one_filter(
+                    json!({"@type": ROUTER_TYPE, "upstream_http_filters": [{"name": "side"}]}),
+                ),
+                Some("sets upstream_http_filters"),
+            ),
+            (
+                "upstream filters in lowerCamelCase",
+                one_filter(
+                    json!({"@type": ROUTER_TYPE, "upstreamHttpFilters": [{"name": "side"}]}),
+                ),
+                Some("snake_case"),
+            ),
+            (
+                "the entry's own field in lowerCamelCase",
+                json!({"typedConfig": []}),
+                Some("snake_case"),
+            ),
+            (
+                "raw_value",
+                mutation("raw_value", "JVJFUShjb29raWUpJQ=="),
+                Some("copies a credential header"),
+            ),
+            (
+                "rawValue",
+                mutation("rawValue", "JVJFUShjb29raWUpJQ=="),
+                Some("snake_case"),
+            ),
+            (
+                "a format from a file",
+                transform(json!({"text_format_source": {"filename": "/etc/envoy/format"}})),
+                Some("copies a credential header"),
+            ),
+            (
+                "an unnamed formatter",
+                transform(json!({"text_format": "side", "formatters": [{"name": "side"}]})),
+                Some("copies a credential header"),
+            ),
+        ];
+        for runtime in [FIXTURE.to_owned(), review_text()] {
+            let base = Base::new(&runtime);
+            for name in ENTRY_NAMES {
+                for (case, entry, reason) in &cases {
+                    base.judges(
+                        |document| set_host_filter(document, composite(name, entry.clone())),
+                        *reason,
+                        &format!("{name}: {case}"),
+                    );
+                }
+            }
+        }
+        let base = Base::new(&review_text());
+        for name in ENTRY_NAMES {
+            base.judges(
+                |document| set_host_filter(document, composite(name, one_filter(lua.clone()))),
+                Some("runs code"),
+                name,
+            );
+        }
+    }
+
+    #[test]
+    fn a_configuration_by_name_is_read_whatever_its_name() {
+        type Place = fn(&mut Value, Value);
+        let places: [(&str, Place); 3] = [
+            (
+                "typed_per_filter_config",
+                (|document: &mut Value, entries: Value| {
+                    route(document, "host-api")["typed_per_filter_config"] = entries;
+                }),
+            ),
+            (
+                "typed_extension_protocol_options",
+                (|document: &mut Value, entries: Value| {
+                    let mut cluster = endpoint_cluster("side", "192.0.2.10", 8443);
+                    cluster["typed_extension_protocol_options"] = entries;
+                    clusters_of(document).push(cluster);
+                }),
+            ),
+            (
+                "a matcher's map",
+                (|document: &mut Value, entries: Value| {
+                    set_host_filter(
+                        document,
+                        json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC",
+                            "matcher": {"matcher_tree": {"exact_match_map": {"map": entries}}}}),
+                    );
+                }),
+            ),
+        ];
+        let base = Base::new(FIXTURE);
+        let side = "type.googleapis.com/acme.side.v1.Side";
+        for (place, set) in places {
+            for name in ENTRY_NAMES.into_iter().chain([
+                "node",
+                "layers",
+                "layered_runtime",
+                "typed_config",
+                "log_format",
+                "typed_per_filter_config",
+            ]) {
+                for (entry, reason) in [
+                    (json!({"@type": side, "side": 1}), None),
+                    (
+                        json!({"@type": "type.googleapis.com/xds.type.v3.TypedStruct"}),
+                        Some("TypedStruct wraps"),
+                    ),
+                    (
+                        json!({"@type": side, "http_filters": []}),
+                        Some("sits outside a listener's filter chains"),
+                    ),
+                    // An entry holds a field called `metadata` or
+                    // `static_layer` as any other.
+                    (
+                        json!({"@type": side, "metadata": [{"typed_value": {
+                            "@type": "type.googleapis.com/xds.type.v3.TypedStruct"}}]}),
+                        Some("TypedStruct wraps"),
+                    ),
+                    (
+                        json!({"@type": side, "static_layer": {"config_discovery": {}}}),
+                        Some("(config_discovery)"),
+                    ),
+                    (
+                        json!({"@type": side, "upstreamHttpFilters": []}),
+                        Some("snake_case"),
+                    ),
+                    (
+                        json!({"@type": side, "metadata": {"upstreamHttpFilters": []}}),
+                        Some("snake_case"),
+                    ),
+                ] {
+                    let case = format!("{place}.{name}: {entry}");
+                    base.judges(
+                        |document| set(document, json!({ name: entry })),
+                        reason,
+                        &case,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_format_in_a_named_log_configuration_is_read_whatever_its_name() {
+        let base = Base::new(FIXTURE);
+        for name in ENTRY_NAMES {
+            for (format, passes) in [
+                (json!({"text_format": "%RESPONSE_CODE%"}), true),
+                (json!({"json_format": {"door": "cookie"}}), true),
+                (json!({"json_format": {"door": "%REQ(cookie)%"}}), false),
+                (
+                    json!({"text_format_source": {"filename": "/etc/envoy/format"}}),
+                    false,
+                ),
+                (
+                    json!({"text_format": "side", "formatters": [{"name": "side"}]}),
+                    false,
+                ),
+            ] {
+                let log = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/acme.side.v1.Logger",
+                    "sinks": {name: {"log_format": format}}}}]);
+                let case = format!("{name}: {format}");
+                let reason = (!passes).then_some("access_log references a credential");
+                base.judges(
+                    |document| manager(document)["access_log"] = log.clone(),
+                    reason,
+                    &case,
+                );
+                let reason = (!passes).then_some("upstream_log references a credential");
+                base.judges(
+                    |document| {
+                        chain(document).last_mut().expect("the router")["typed_config"]
+                            ["upstream_log"] = log;
+                    },
+                    reason,
+                    &case,
+                );
+            }
+        }
+    }
+
+    /// A metadata matcher and the set_metadata filter have a field called
+    /// `metadata` that is not a `Metadata` message.
+    #[test]
+    fn with_a_review_door_a_matcher_in_a_metadata_member_is_read() {
+        let base = Base::new(&review_text());
+        let custom =
+            |kind: &str| json!({"custom": {"name": "side", "typed_config": {"@type": kind}}});
+        for (kind, reason) in [
+            ("type.googleapis.com/acme.side.v1.Matcher", None),
+            (
+                "type.googleapis.com/envoy.extensions.string_matcher.lua.v3.Lua",
+                Some("runs code"),
+            ),
+        ] {
+            base.judges(|document| set_host_filter(document,
+                json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC",
+                    "rules": {"policies": {"side": {
+                        "permissions": [{"any": true}],
+                        "principals": [{"metadata": {"filter": "side", "path": [{"key": "side"}],
+                            "value": {"string_match": custom(kind)}}}]}}}})), reason, kind);
+        }
+    }
+
+    #[test]
+    fn data_is_accepted_with_keys_in_any_case_and_any_type_name() {
+        type Place = fn(&mut Value, Value);
+        let metadata: [(&str, Place); 10] = [
+            ("a route", |document, data| {
+                route(document, "host-api")["metadata"] = json!({"filter_metadata": data});
+            }),
+            ("a route's endpoint choice", |document, data| {
+                route(document, "host-api")["route"]["metadata_match"] =
+                    json!({"filter_metadata": data});
+            }),
+            ("a virtual host", |document, data| {
+                virtual_hosts_of(document)[0]["metadata"] = json!({"filter_metadata": data});
+            }),
+            ("a route configuration", |document, data| {
+                manager(document)["route_config"]["metadata"] = json!({"filter_metadata": data});
+            }),
+            ("a listener", |document, data| {
+                listeners(document)[0]["metadata"] = json!({"filter_metadata": data});
+            }),
+            ("a filter chain", |document, data| {
+                listeners(document)[0]["filter_chains"][0]["metadata"] =
+                    json!({"filter_metadata": data});
+            }),
+            ("a cluster and its endpoints", |document, data| {
+                let mut cluster = endpoint_cluster("side", "192.0.2.10", 8443);
+                cluster["metadata"] = json!({"filter_metadata": data});
+                let locality = &mut cluster["load_assignment"]["endpoints"][0];
+                locality["metadata"] = json!({"filter_metadata": data});
+                locality["lb_endpoints"][0]["metadata"] = json!({"filter_metadata": data});
+                clusters_of(document).push(cluster);
+            }),
+            ("the node", |document, data| {
+                document["node"] = json!({"id": "side", "cluster": "side", "metadata": data});
+            }),
+            ("a runtime layer", |document, data| {
+                document["layered_runtime"] =
+                    json!({"layers": [{"name": "side", "static_layer": data}]});
+            }),
+            ("a host filter", |document, data| {
+                set_host_filter(
+                    document,
+                    json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                        "filter_metadata": data}),
+                );
+            }),
+        ];
+        let formats: [(&str, Place); 7] = [
+            ("an access log", |document, data| {
+                manager(document)["access_log"] = file_log(json!({"json_format": data}));
+            }),
+            ("a file access log's json_format", |document, data| {
+                manager(document)["access_log"] = json!([{"name": "side", "typed_config": {
+                    "@type": FILE_LOG_TYPE, "path": "/dev/stdout", "json_format": data}}]);
+            }),
+            ("a file access log's typed_json_format", |document, data| {
+                manager(document)["access_log"] = json!([{"name": "side", "typed_config": {
+                    "@type": FILE_LOG_TYPE, "path": "/dev/stdout", "typed_json_format": data}}]);
+            }),
+            ("a reply body", |document, data| {
+                manager(document)["local_reply_config"]["body_format"] =
+                    json!({"json_format": data});
+            }),
+            ("a reply mapper's body", |document, data| {
+                manager(document)["local_reply_config"]["mappers"]
+                    .as_array_mut()
+                    .expect("the mappers")
+                    .push(json!({"body_format_override": {"json_format": data}}));
+            }),
+            ("a direct response", |document, data| {
+                let route = route(document, "host-api")
+                    .as_object_mut()
+                    .expect("a route");
+                route.remove("route");
+                route.insert(
+                    "direct_response".to_owned(),
+                    json!({"status": 404, "body_format": {"json_format": data}}),
+                );
+            }),
+            ("a filter state value", |document, data| {
+                set_host_filter(
+                    document,
+                    json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "on_request_headers": [{"object_key": "side", "format_string": {
+                            "json_format": data}}]}),
+                );
+            }),
+        ];
+        let data = json!({"Side.Filter": {
+            "SomeKey": "%RESPONSE_CODE%",
+            "upstreamHttpFilters": [],
+            "http_filters": [{"rds": "side", "config_discovery": "side"}],
+            "wrapped": {"@type": "type.googleapis.com/xds.type.v3.TypedStruct"},
+            "typed": {"@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"},
+        }});
+        for runtime in [FIXTURE.to_owned(), review_text()] {
+            let base = Base::new(&runtime);
+            for (place, set) in metadata.iter().chain(&formats) {
+                base.judges(|document| set(document, data.clone()), None, place);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_in_any_case_is_accepted_for_a_typed_configuration() {
+        type Place = fn(&mut Value, Value);
+        let typed_metadata: Place = |document, entries| {
+            route(document, "host-api")["metadata"] = json!({"typed_filter_metadata": entries});
+        };
+        let places: [(&str, Place); 7] = [
+            ("a route's typed metadata", typed_metadata),
+            (
+                "an endpoint choice's typed metadata",
+                |document, entries| {
+                    route(document, "host-api")["route"]["metadata_match"] =
+                        json!({"typed_filter_metadata": entries});
+                },
+            ),
+            ("a route", |document, entries| {
+                route(document, "host-api")["typed_per_filter_config"] = entries;
+            }),
+            ("a weighted cluster", |document, entries| {
+                route(document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
+                    {"name": "api", "weight": 1, "typed_per_filter_config": entries}]}});
+            }),
+            ("a virtual host", |document, entries| {
+                virtual_hosts_of(document)[0]["typed_per_filter_config"] = entries;
+            }),
+            ("a route configuration", |document, entries| {
+                manager(document)["route_config"]["typed_per_filter_config"] = entries;
+            }),
+            ("a cluster", |document, entries| {
+                let mut cluster = endpoint_cluster("side", "192.0.2.10", 8443);
+                cluster["typed_extension_protocol_options"] = entries;
+                clusters_of(document).push(cluster);
+            }),
+        ];
+        let base = Base::new(FIXTURE);
+        for (place, set) in places {
+            for (entry, reason) in [
+                (
+                    json!({"@type": "type.googleapis.com/acme.side.v1.Side", "some_field": 1}),
+                    None,
+                ),
+                (
+                    json!({"@type": "type.googleapis.com/acme.side.v1.Side", "someField": 1}),
+                    Some("snake_case"),
+                ),
+                (
+                    json!({"@type": "type.googleapis.com/xds.type.v3.TypedStruct", "value": {}}),
+                    Some("TypedStruct wraps"),
+                ),
+            ] {
+                let case = format!("{place}: {entry}");
+                base.judges(
+                    |document| set(document, json!({"Side.Filter": entry})),
+                    reason,
+                    &case,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_must_be_written_as_a_list() {
+        const LISTENER: &str = "/static_resources/listeners/0";
+        const CHAIN: &str = "/static_resources/listeners/0/filter_chains/0";
+        // The member's holder, the member, and an entry for a list that the
+        // passing file does not have.
+        let lists = [
+            ("/static_resources", "listeners", None),
+            ("/static_resources", "clusters", None),
+            (LISTENER, "filter_chains", None),
+            (CHAIN, "filters", None),
+            (MANAGER, "http_filters", None),
+            (&format!("{MANAGER}/local_reply_config"), "mappers", None),
+            (
+                &format!("{MANAGER}/route_config/virtual_hosts/0"),
+                "routes",
+                None,
+            ),
+            (
+                "/layered_runtime",
+                "layers",
+                Some(json!({"name": "side", "static_layer": {"side.key": 1}})),
+            ),
+            (
+                MANAGER,
+                "access_log",
+                Some(file_log(json!({"text_format": "%REQ(x-fixture)%"}))[0].clone()),
+            ),
+            (
+                MANAGER,
+                "upgrade_configs",
+                Some(json!({"upgrade_type": "websocket"})),
+            ),
+        ];
+        let base = Base::new(FIXTURE);
+        for (holder, member, entry) in lists {
+            let set = |value: Value| {
+                move |document: &mut Value| {
+                    if holder == "/layered_runtime" {
+                        document["layered_runtime"] = json!({});
+                    }
+                    document.pointer_mut(holder).expect("the holder")[member] = value;
+                }
+            };
+            let list = match entry {
+                Some(entry) => vec![entry],
+                None => base
+                    .document
+                    .pointer(&format!("{holder}/{member}"))
+                    .and_then(Value::as_array)
+                    .expect("a list")
+                    .clone(),
+            };
+            let reason = format!("{member} must be a list of objects");
+            base.judges(set(json!(list)), None, &format!("{member} as a list"));
+            base.judges(
+                set(list[0].clone()),
+                Some(&reason),
+                &format!("{member} as an object"),
+            );
+            let mut nested = list.clone();
+            nested.push(json!([list[0]]));
+            base.judges(
+                set(json!(nested)),
+                Some(&reason),
+                &format!("{member} with a list in the list"),
+            );
+        }
+        // Envoy reads null as an empty list.
+        base.judges(
+            |document| {
+                document["layered_runtime"] = json!({"layers": null});
+                for member in ["access_log", "upgrade_configs"] {
+                    manager(document)[member] = Value::Null;
+                }
+                manager(document)["route_config"]["request_mirror_policies"] = Value::Null;
+                manager(document)["route_config"]["request_headers_to_add"] = Value::Null;
+            },
+            None,
+            "null",
+        );
+    }
+
+    #[test]
+    fn the_rules_for_the_entries_of_a_list_need_a_list() {
+        type Place = fn(&mut Value, Value);
+        let listener = |chains: Value| {
+            json!({"name": "side", "filter_chains": chains, "address": {
+                "socket_address": {"address": "192.0.2.1", "port_value": 9999}}})
+        };
+        let proxy = json!({"name": "side", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+            "stat_prefix": "side", "cluster": CHECK_CLUSTER}});
+        let public = public_fixture_text();
+        let cases: [(&str, &str, Place, Value, Value, &str); 6] = [
+            (
+                FIXTURE,
+                "a listener's filter_chains",
+                |document, listener| listeners(document).push(listener),
+                listener(json!([{"filters": [proxy]}])),
+                listener(json!({"filters": [proxy]})),
+                "listener side: filter_chains must be a list",
+            ),
+            (
+                FIXTURE,
+                "a filter chain's filters",
+                |document, listener| listeners(document).push(listener),
+                listener(json!([{"filters": [proxy]}])),
+                listener(json!([{"filters": proxy}])),
+                "listener side, filter chain: filters must be a list",
+            ),
+            (
+                FIXTURE,
+                "runtime layers",
+                |document, layers| document["layered_runtime"] = json!({"layers": layers}),
+                json!([{"name": "side", "static_layer": {"registry-session.side": 1}}]),
+                json!({"name": "side", "static_layer": {"registry-session.side": 1}}),
+                "layered_runtime: layers must be a list",
+            ),
+            (
+                FIXTURE,
+                "a route configuration's mirror policies",
+                |document, policies| {
+                    manager(document)["route_config"]["request_mirror_policies"] = policies;
+                },
+                json!([{"cluster": "api"}]),
+                json!({"cluster": "api"}),
+                "request_mirror_policies must be a list",
+            ),
+            (
+                FIXTURE,
+                "a virtual host's mirror policies",
+                |document, policies| {
+                    virtual_hosts_of(document)[0]["request_mirror_policies"] = policies;
+                },
+                json!([{"cluster": "api"}]),
+                json!({"cluster": "api"}),
+                "request_mirror_policies must be a list",
+            ),
+            (
+                &public,
+                "a public manager's access logs",
+                |document, logs| manager(document)["access_log"] = logs,
+                file_log(json!({"text_format": "%REQ(x-fixture)%"})),
+                file_log(json!({"text_format": "%REQ(x-fixture)%"}))[0].clone(),
+                "listener main: access_log must be a list",
+            ),
+        ];
+        for (runtime, case, set, list, object, reason) in cases {
+            let base = Base::new(runtime);
+            // As a list, the entry is refused by its own rule.
+            let mut document = base.document.clone();
+            set(&mut document, list);
+            assert!(
+                verify_document(&base.expected, &document).is_err(),
+                "{case}"
+            );
+            base.judges(|document| set(document, object), Some(reason), case);
+        }
+        let base = Base::new(FIXTURE);
+        base.judges(
+            |document| {
+                route(document, "host-api")["route"]["request_mirror_policies"] =
+                    json!({"cluster": "side"});
+            },
+            Some("request_mirror_policies must be a list"),
+            "a route's mirror policies",
+        );
+    }
+
+    #[test]
+    fn a_number_in_another_form_is_the_same_number() {
+        let base = Base::new(FIXTURE);
+        for port in [
+            json!("8120"),
+            json!("8120.0"),
+            json!("8.12e3"),
+            json!(8120.0),
+        ] {
+            base.judges(
+                |document| {
+                    let mut cluster = endpoint_cluster("side", "registry-session", 0);
+                    cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+                        ["address"]["socket_address"]["port_value"] = port.clone();
+                    clusters_of(document).push(cluster);
+                },
+                Some("cluster side"),
+                &format!("port {port}"),
+            );
+        }
+        for kind in [json!("3"), json!(3.0), json!("4"), json!(4.0)] {
+            base.judges(
+                |document| {
+                    let mut cluster = endpoint_cluster("side", "192.0.2.1", 80);
+                    cluster["type"] = kind.clone();
+                    clusters_of(document).push(cluster);
+                },
+                Some("cluster side"),
+                &format!("type {kind}"),
+            );
+        }
+        for kind in [json!("1"), json!(1), json!("strict_dns")] {
+            base.judges(
+                |document| {
+                    let mut cluster = endpoint_cluster("side", "192.0.2.1", 80);
+                    cluster["type"] = kind.clone();
+                    clusters_of(document).push(cluster);
+                },
+                None,
+                &format!("type {kind}"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_not_in_decimal_digits_is_refused() {
+        type Place = fn(&mut Value, Value);
+        const REPLY: &str = "/route_config/virtual_hosts/0/routes";
+        let places: [(&str, &str, Place, u64); 4] = [
+            (
+                FIXTURE,
+                "cluster side: port_value",
+                |document, port| {
+                    let mut cluster = endpoint_cluster("side", "registry-session", 0);
+                    *cluster
+                        .pointer_mut("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address/port_value")
+                        .expect("the port") = port;
+                    clusters_of(document).push(cluster);
+                },
+                9000,
+            ),
+            (
+                &review_text(),
+                "listener side: port_value",
+                |document, port| {
+                    listeners(document).push(json!({"name": "side", "address": {
+                        "socket_address": {"address": "192.0.2.1", "port_value": port}}}));
+                },
+                9000,
+            ),
+            (
+                FIXTURE,
+                "route side of virtual host app: status",
+                |document, status| {
+                    let mut route = marker_removing_route("side", json!({"prefix": "/side/"}));
+                    route.as_object_mut().expect("a route").remove("route");
+                    route["direct_response"] = json!({"status": status});
+                    manager(document)
+                        .pointer_mut(REPLY)
+                        .and_then(Value::as_array_mut)
+                        .expect("the routes")
+                        .push(route);
+                },
+                404,
+            ),
+            (
+                FIXTURE,
+                "status_code",
+                |document, status| {
+                    manager(document)["local_reply_config"]["mappers"]
+                        .as_array_mut()
+                        .expect("the mappers")
+                        .push(json!({"status_code": status}));
+                },
+                404,
+            ),
+        ];
+        for (runtime, member, set, number) in places {
+            let base = Base::new(runtime);
+            for number in [json!(number), json!(number.to_string()), Value::Null] {
+                base.judges(
+                    |document| set(document, number.clone()),
+                    None,
+                    &format!("{member} {number}"),
+                );
+            }
+            for number in ["0x1FB8", "0x1.fb8p12", "0x12E", "", "-1"] {
+                let reason = format!("{member} is not a whole number this check reads");
+                base.judges(
+                    |document| set(document, json!(number)),
+                    Some(&reason),
+                    &format!("{member} {number:?}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_boolean_written_as_text_is_the_same_boolean() {
+        let base = Base::new(&FIXTURE.replacen(
+            "publicOrigin: https://app.example",
+            "publicOrigin: https://app.example:8443",
+            1,
+        ));
+        for (value, reason) in [
+            ("true", Some("strips the port")),
+            ("T", Some("strips the port")),
+            ("yes", Some("strips the port")),
+            ("1", Some("strips the port")),
+            ("false", None),
+            ("No", None),
+            ("0", None),
+        ] {
+            base.judges(
+                |document| manager(document)["strip_any_host_port"] = json!(value),
+                reason,
+                value,
+            );
+        }
+    }
+
+    #[test]
+    fn a_backslash_in_single_quotes_is_read_only_in_a_yaml_file() {
+        for (file, text, passes) in [
+            ("envoy.yaml", r"{'side': 'a\.b'}", true),
+            ("envoy.YML", r"{'a\.b': 1}", true),
+            ("envoy.json", r"{'side': 'a\.b'}", false),
+            ("envoy.json", r"{'\u0073ide': 1}", false),
+            ("envoy.conf", r"{'\u0073ide': 1}", false),
+            ("envoy.json", r"{'side': 'a.b'}", true),
+            ("envoy.json", r#"{"side": "a\\.b"}"#, true),
+        ] {
+            match scan_assembly(Path::new(file), text.as_bytes()) {
+                Ok(_) => assert!(passes, "{file}: {text}"),
+                Err(GatewayError::AssembledSyntax(report)) => assert!(
+                    !passes
+                        && report
+                            .render_human()
+                            .contains("Envoy reads the file as JSON"),
+                    "{file}: {text}: {report:?}"
+                ),
+                Err(error) => panic!("{file}: {text}: {error:?}"),
+            }
+        }
     }
 
     #[test]

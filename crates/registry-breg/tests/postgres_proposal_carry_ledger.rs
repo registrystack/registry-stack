@@ -23,7 +23,9 @@ use carry_fixture::*;
 use axum::http::StatusCode;
 use registry_breg::postgres::ExpectedRegistryIdentity;
 use registry_breg::CompiledRegistry;
-use registry_breg_client::BRegProposal;
+use registry_breg_client::{
+    BRegActionInvocationRequest, BRegCreateRequest, BRegDirectWrite, BRegProposal, BRegRecordFormat,
+};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -3351,6 +3353,11 @@ async fn rewrite_blocks_once_accepted(source: &Value, candidate: &Value, continu
         [("correct-name", continues, 0, 1)]
     );
     assert_eq!(
+        plan.open_proposals[0].may_be_blocked_by_record_type,
+        [("target".to_owned(), 1)].into(),
+        "the plan names the Record type the migration rewrites"
+    );
+    assert_eq!(
         registry_breg::open_work_report::blocked_open_work(
             &plan.open_proposals,
             &plan.open_import_runs
@@ -3407,6 +3414,151 @@ async fn rewrite_blocks_once_accepted(source: &Value, candidate: &Value, continu
     assert_eq!(
         response["record"]["blockedOpenWork"],
         json!({"proposals": {"target-changed": 1}, "importRuns": 0})
+    );
+    fixture.finish().await;
+}
+
+/// A package that rewrites two Record types counts a submission under each
+/// type it changes, and once in the total.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_plan_counts_open_submissions_by_each_record_type_a_package_rewrites() {
+    // The package renames and rewrites `memo` in both types. No Action sets it.
+    let memo = json!({"id":"memo","type":"string","required":false,"maximumLength":64,"classification":"internal"});
+    let mut source = registry_source(false);
+    source["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(memo.clone());
+    source["recordTypes"]["office"] = json!({
+        "primaryDataset":"directory",
+        "route":"offices",
+        "mutationMode":"mutable",
+        "fields":[
+            {"id":"label","type":"string","required":true,"maximumLength":64,"classification":"internal"},
+            memo
+        ]
+    });
+    // `correct-name` changes its target and an office, `correct-note` its
+    // target alone.
+    let action = &mut source["actions"]["correct-name"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"office","type":"reference","target":"office","required":true,"classification":"internal"
+    }));
+    action["commitGuards"]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"input":"office","revision":"unchanged"}));
+    action["plan"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"office-label",
+            "target":{"fromInput":"office"},
+            "operation":"patch",
+            "set":{"label":{"fromInput":"value"}}
+        }));
+    let office_target = json!({"recordType":"office","rowBoundaries":"unrestricted"});
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    permissions["records"].as_array_mut().unwrap().push(json!({
+        "recordType":"office","operations":["create","get"],
+        "readableFields":["label"],"writableFields":["label"],
+        "rowBoundaries":"unrestricted"
+    }));
+    for grant in ["actions", "proposals"] {
+        permissions[grant][0]["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(office_target.clone());
+    }
+    permissions["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("office"));
+
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let metadata = fixture
+        .http
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let BRegDirectWrite::Create(create) = metadata
+        .value
+        .select_direct_write("records.office.create", "clerk")
+        .unwrap()
+    else {
+        panic!("office create route must be direct");
+    };
+    let office = fixture
+        .http
+        .client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(map(json!({"label":"Before"}))).unwrap(),
+            &key("office-record"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id;
+    let target = create_target(&fixture.http, "both").await;
+    let both = metadata
+        .value
+        .select_action("correct-name", "clerk")
+        .unwrap();
+    let input = BRegActionInvocationRequest::new(
+        &both,
+        map(json!({"target":target,"office":office,"value":"After"})),
+        None,
+    )
+    .unwrap();
+    let draft = fixture
+        .http
+        .client
+        .start_proposal(&both, &input, &key("both-start"))
+        .await
+        .unwrap()
+        .value;
+    submit(&fixture.http, &draft, "both").await;
+    submitted(&fixture.http, "correct-note", "target-only").await;
+
+    let candidate = rewriting(&fixture, &source, "office", "memo", "remark");
+    let candidate = rewriting(&fixture, &candidate, "target", "memo", "remark");
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &candidate,
+    )
+    .await;
+    let plan = registry_breg::migration::plan_verified_package(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        plan.open_proposals
+            .iter()
+            .map(|impact| (
+                impact.action_id.as_str(),
+                impact.may_be_blocked,
+                json!(impact.may_be_blocked_by_record_type),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("correct-name", 1, json!({"office": 1, "target": 1})),
+            ("correct-note", 1, json!({"target": 1})),
+        ]
     );
     fixture.finish().await;
 }

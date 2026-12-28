@@ -5,6 +5,7 @@ import io
 from contextlib import redirect_stdout
 import json
 import shlex
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -62,7 +63,6 @@ class PreparationTest(TestCase):
         (artifacts / "documentation.patch").write_text(
             REAL_RUN(["git", "-C", str(source), "diff", "HEAD"], check=True, capture_output=True, text=True).stdout
         )
-        (artifacts / "changed-paths.json").write_text(json.dumps([prep.DOCS_INPUTS[0]]))
         (artifacts / "v0.29.0.tar.gz").write_bytes(b"fixture archive")
         return subprocess.CompletedProcess(args, 0)
 
@@ -81,6 +81,90 @@ class PreparationTest(TestCase):
         self.assertEqual(prep.git(self.repo, "rev-parse", "HEAD"), head)
         self.assertEqual(prep.git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(json.loads((output / "report.json").read_text())["source_sha"], head)
+
+    def assert_patch_refused(self, patch, error):
+        def swap_patch(args, **kwargs):
+            result = self.fake_docker(args, **kwargs)
+            if args[0] == "docker":
+                artifacts = args[args.index("--workdir") - 1].split("src=", 1)[1].split(",dst=", 1)[0]
+                (Path(artifacts) / "documentation.patch").write_text(patch)
+            return result
+
+        before = {
+            path: path.read_bytes() for path in self.root.rglob("*")
+            if path.is_file() and ".git" not in path.parts
+        }
+        for apply in (False, True):
+            output = Path(tempfile.mkdtemp()) / "review"
+            self.addCleanup(shutil.rmtree, output.parent)
+            with self.subTest(apply=apply), mock.patch.object(prep.subprocess, "run", side_effect=swap_patch):
+                with self.assertRaises(prep.PreparationError):
+                    self.prepare(output_dir=output, apply=apply)
+                report = json.loads((output / "report.json").read_text())
+                self.assertEqual((report["status"], report["applied"]), ("failed", False))
+                self.assertIn(error, report["error"])
+        self.assertEqual(prep.git(self.repo, "status", "--porcelain"), "")
+        after = {
+            path: path.read_bytes() for path in self.root.rglob("*")
+            if path.is_file() and ".git" not in path.parts
+        }
+        self.assertEqual(after, before)
+
+    def patch_after(self, *commands):
+        """The patch of a docs edit plus these git or shell commands in a scratch clone."""
+        clone = Path(tempfile.mkdtemp(dir=self.root.parent)) / "scratch"
+        self.addCleanup(shutil.rmtree, clone.parent)
+        prep.git(self.repo, "clone", str(self.repo), str(clone))
+        docs = clone / prep.DOCS_INPUTS[0]
+        docs.write_text(docs.read_text() + "candidate: v0.29.0\n")
+        for command in commands:
+            REAL_RUN(command, cwd=clone, shell=True, check=True, capture_output=True)
+        prep.git(clone, "add", "--all")
+        # A binary patch ends with a blank line, which prep.git strips.
+        return prep.git(clone, "diff", "--cached", "--binary", "-M", "HEAD") + "\n\n"
+
+    def test_patch_outside_the_documentation_inputs_is_refused(self):
+        docs = prep.DOCS_INPUTS[1]
+        outside = "changes a file outside the documentation inputs"
+        for name, command in {
+            "edit": "echo changed >> Cargo.toml",
+            "new file": "echo new > docs/site/src/data/new.yaml",
+            "deletion": "rm Cargo.toml",
+            "executable": "chmod +x Cargo.toml",
+            "symlink": "ln -s Cargo.toml link",
+            "renamed input": f"git mv {docs} docs/site/src/data/moved.yaml",
+            "input replaced by another file": f"git rm -q {docs} && git mv Cargo.toml {docs}",
+        }.items():
+            with self.subTest(name):
+                self.assert_patch_refused(self.patch_after(command), outside)
+
+    def test_patch_that_does_more_than_edit_a_documentation_input_is_refused(self):
+        docs = prep.DOCS_INPUTS[1]
+        for name, command in {
+            "deletion": f"rm {docs}",
+            "executable": f"chmod +x {docs}",
+            "symlink": f"ln -sf ../../../../Cargo.toml {docs}",
+            "binary content": f"printf 'a\\0b' > {docs}",
+        }.items():
+            with self.subTest(name):
+                self.assert_patch_refused(self.patch_after(command), "does more than edit the text")
+
+    def test_patch_that_leaves_the_checkout_is_refused(self):
+        for path in ("../escaped.txt", "docs/../../escaped.txt", str(self.root / "escaped.txt")):
+            with self.subTest(path):
+                self.assert_patch_refused(
+                    f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
+                    f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+escaped\n",
+                    "'apply', '--cached'",
+                )
+
+    def test_apply_leaves_out_a_file_outside_the_documentation_inputs(self):
+        patch = self.root / "mixed.patch"
+        patch.write_text(self.patch_after("echo changed >> Cargo.toml"))
+        prep.apply_patch(self.repo, prep.git(self.repo, "rev-parse", "HEAD"), patch)
+        self.assertEqual(
+            prep.git(self.repo, "diff", "--name-only"), prep.DOCS_INPUTS[0]
+        )
 
     def test_container_installs_only_documentation_tools(self):
         script = CONTAINER_SCRIPT.read_text(encoding="utf-8").replace("\\\n", " ")

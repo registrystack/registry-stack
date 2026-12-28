@@ -18,7 +18,9 @@ use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{ConnectionConfig, ExpectedRegistryIdentity};
-use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
+use registry_breg::runtime_config::{
+    load_runtime_config_without_package_root, RuntimeConfig, RuntimeConfigError,
+};
 use registry_breg::unattended::{unattended_reasons, SuccessorChecks, UnattendedReason};
 use sha2::{Digest, Sha256};
 
@@ -311,6 +313,9 @@ pub(crate) fn plan(
 
 /// Reads what the database records about its activations, as the migration
 /// role, without the apply lock. `None` means it was never activated.
+///
+/// It reads no package, so `package.root` may be missing: the operator needs
+/// the active digest to restore it.
 pub(crate) fn status(
     posture: registry_platform_config::DeclaredPosture,
     runtime_config: &Path,
@@ -318,8 +323,8 @@ pub(crate) fn status(
     if !runtime_config.is_absolute() {
         return Err(ApplyLifecycleError::RuntimeConfigPath);
     }
-    let config =
-        load_runtime_config(runtime_config, posture).map_err(ApplyLifecycleError::RuntimeConfig)?;
+    let config = load_runtime_config_without_package_root(runtime_config, posture)
+        .map_err(ApplyLifecycleError::RuntimeConfig)?;
     let access = DatabaseAccess::resolve(&config)?;
     access
         .runtime

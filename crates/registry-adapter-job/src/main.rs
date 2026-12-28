@@ -23,6 +23,7 @@ use registry_adapter_job::pass::{run_pass, PassOptions, PassReport, StopReason};
 use registry_adapter_job::runtime_destination::{activate_destination, check_destination_runtime};
 use registry_adapter_job::store;
 use registry_adapter_job::trigger::{self, Edits, HookPassGate, JobState, LastPass, Step};
+use registry_platform_config::logging::operational_targets;
 use registry_platform_config::{DeclaredPosture, SecretResolver};
 use std::path::Path;
 use std::process::ExitCode;
@@ -36,11 +37,10 @@ use tracing_subscriber::prelude::*;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     tracing_subscriber::registry()
-        .with(
-            Targets::new()
-                .with_target("registry_adapter", LevelFilter::INFO)
-                .with_target("registry_platform_config::posture", LevelFilter::INFO),
-        )
+        .with(Targets::from_iter(operational_targets(
+            &["registry_adapter"],
+            LevelFilter::INFO,
+        )))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()

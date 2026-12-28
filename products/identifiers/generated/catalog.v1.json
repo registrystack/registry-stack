@@ -79,7 +79,7 @@
       "description": "JSON-LD namespace for Registry Manifest terms.",
       "source": {
         "path": "crates/registry-manifest-core/src/lib.rs",
-        "sha256": "9cacd8698a0a03f1d4da45d1b3f189cc94a53c99217268ecf3f7754ee0cc672a"
+        "sha256": "ffb37c3c6eda46d6c297fb316e5ef0a8d6c532eca2f423fbeed34ac122862914"
       }
     },
     {
@@ -7526,7 +7526,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "ea211ee46c4229cb2fb707cf777b1a2cfe7ecd5071247f5208c29b95dfc51be8"
+        "sha256": "4dc3f5e70a2303790ba2a9ea1aa90d182442851c151b366cdfd5676f78256ac0"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -8763,11 +8763,11 @@
       "description": "Registry Manifest metadata manifest and profile descriptor JSON Schema.",
       "source": {
         "path": "crates/registry-manifest-cli/src/schema.rs",
-        "sha256": "e45bdf4ca0bd37e855daea721e83040321d8bc03f4280cd4e77d0e33eeaff807"
+        "sha256": "f92672e3bc242c87055d9a0378a68d07421c9697248b3377deae40d7047d4860"
       },
       "artifact": {
         "path": "products/manifest/schemas/metadata.schema.json",
-        "sha256": "fe2abf8aafbd72ac34b6a4b6f349c105d3605dacce2bce2ecc6499fd5437b130",
+        "sha256": "1516665042730caf1a0e84adbda35c35b9682412bf88513e58c52c36b21126b4",
         "mediaType": "application/schema+json"
       }
     },
@@ -8781,7 +8781,7 @@
       "description": "Registry Manifest metadata manifest and profile descriptor JSON Schema.",
       "source": {
         "path": "crates/registry-manifest-cli/src/schema.rs",
-        "sha256": "e45bdf4ca0bd37e855daea721e83040321d8bc03f4280cd4e77d0e33eeaff807"
+        "sha256": "f92672e3bc242c87055d9a0378a68d07421c9697248b3377deae40d7047d4860"
       },
       "artifact": {
         "path": "products/manifest/schemas/profile.schema.json",
@@ -9069,7 +9069,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "9b15520c79b513e63fef408436d5be9d767efcd81007ba962948b1000f196e03"
+        "sha256": "2368f9e3c48bcd505d3b1f1613b9d76ab7715f1dc1ca4e9f2aee5f5e6c89909e"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",

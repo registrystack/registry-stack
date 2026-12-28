@@ -7005,51 +7005,17 @@ pub fn check_runtime(workspace: &Workspace<'_>, runtime: &AdapterRuntimeConfig) 
     findings
 }
 
-/// The refusal of the runtime's `audit` block, at the member to fix and under
-/// the member names the runtime file uses. `adapter serve` refuses startup
+/// The refusal of the runtime's `audit` block. `adapter serve` refuses startup
 /// with the same message.
 #[must_use]
 pub fn audit_destination_finding(
     error: &registry_platform_audit::AuditDestinationError,
 ) -> Diagnostic {
-    use registry_platform_audit::AuditDestinationError as Refused;
-    // The shared writer names the retention member `retainDays`; the runtime
-    // file writes it `retentionDays`.
-    let message = error
-        .to_string()
-        .replace("audit.retainDays", "audit.retentionDays");
-    let (member, action) = match error {
-        Refused::FileOnlyField { field } => (
-            match *field {
-                "retainDays" => "retentionDays",
-                other => other,
-            },
-            "Remove the member, or write the audit to a file.",
-        ),
-        Refused::RotateBytesOutOfRange { .. } => {
-            ("rotateBytes", "Write a size within the bounds.")
-        }
-        Refused::MissingRetainDays => (
-            "retentionDays",
-            "Write a positive retention period (1 to 36500 days), or write the audit to stdout.",
-        ),
-        Refused::RetainDaysOutOfRange { .. } => {
-            ("retentionDays", "Write a number of days within the bounds.")
-        }
-        Refused::MissingPath => (
-            "path",
-            "Add audit.path, the absolute path of the active audit file, or set audit.destination to stdout.",
-        ),
-        _ => (
-            "path",
-            "Write audit.path as an absolute file path with no . or .. segment, ending in a portable file name.",
-        ),
-    };
     finding(
         CheckCode::RuntimeInvalidAudit,
-        &format!("/audit/{member}"),
-        &message,
-        action,
+        &error.pointer(),
+        &error.to_string(),
+        error.suggested_action(),
     )
 }
 
@@ -14108,7 +14074,7 @@ mod tests {
             block
         };
         for (members, path) in [
-            (serde_json::json!({}), "/audit/path"),
+            (serde_json::json!({}), "/audit"),
             (
                 serde_json::json!({ "path": "relative/audit.jsonl" }),
                 "/audit/path",

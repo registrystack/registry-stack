@@ -866,8 +866,10 @@ fn verify_live_refuses_retired_runtime_flag() {
         report["diagnostics"][0]["code"], "adapterctl.usage-invalid",
         "{report}"
     );
-    assert_eq!(
-        report["diagnostics"][0]["message"], "unexpected argument --runtime",
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("unexpected argument --runtime")),
         "{report}"
     );
     let rendered = report.to_string();
@@ -892,8 +894,10 @@ fn verify_requires_the_live_flag_and_a_runtime() {
     assert_eq!(exit, ExitCode::from(2));
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["command"], "usage");
-    assert_eq!(
-        report["diagnostics"][0]["message"], "missing required argument --live",
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("missing required argument --live")),
         "{report}"
     );
 
@@ -901,8 +905,10 @@ fn verify_requires_the_live_flag_and_a_runtime() {
     assert_eq!(exit, ExitCode::from(2));
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["command"], "usage");
-    assert_eq!(
-        report["diagnostics"][0]["message"], "missing required argument --runtime-config",
+    assert!(
+        report["diagnostics"][0]["message"].as_str().is_some_and(
+            |message| message.starts_with("missing required argument --runtime-config")
+        ),
         "{report}"
     );
 }

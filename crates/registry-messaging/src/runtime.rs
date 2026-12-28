@@ -97,12 +97,8 @@ pub fn command() -> Command {
 /// that would enable a dependency's own debug or trace logging, is refused
 /// rather than silently accepted.
 pub fn operational_log_level(value: Option<&str>) -> Result<LevelFilter, RuntimeError> {
-    match value.unwrap_or("info") {
-        "error" => Ok(LevelFilter::ERROR),
-        "warn" => Ok(LevelFilter::WARN),
-        "info" => Ok(LevelFilter::INFO),
-        _ => Err(RuntimeError::Logging),
-    }
+    registry_platform_config::logging::operational_log_level(value.unwrap_or("info"))
+        .ok_or(RuntimeError::Logging)
 }
 
 /// Run the parsed command. `serve` sends through `transports`, the
@@ -604,18 +600,7 @@ async fn assemble_package(
     let authenticator =
         Arc::new(build_authenticator(config, &secrets, loaded.package.access_profiles()).await?);
 
-    let audit_secret = resolve_audit_secret(&secrets, config.audit.key.hash_key_ref.as_str())?;
-    let audit_profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
-        audit_secret.expose_secret().to_vec(),
-    ))
-    .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
-    let writer = AuditWriter::open(
-        config.audit.destination()?,
-        config.posture_report().posture(),
-    )
-    .await
-    .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
-    let audit = Arc::new(MessagingAudit::new(writer, audit_profile.key_hasher()));
+    let audit = Arc::new(open_audit(config, &secrets, None).await?);
     let schema = store
         .current_schema()
         .await
@@ -880,7 +865,7 @@ async fn open_audit(
     }
     let writer = AuditWriter::open(destination, config.posture_report().posture())
         .await
-        .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?;
+        .map_err(|error| RuntimeError::AuditJournal(error.operator_description()))?;
     Ok(MessagingAudit::new(writer, profile.key_hasher()))
 }
 

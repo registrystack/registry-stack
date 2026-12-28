@@ -47,6 +47,63 @@
   commit. Existing `lookupReceipt` requests keep their original response.
 - The runtime schema no longer limits `package.root` to 512 characters. `breg`
   never had that limit.
+
+- Refusals of the `audit` block of `breg-mcp` and `breg-review` use the same text as
+  the other products: the rule, and what to write instead. Without
+  `audit.retentionDays`, `breg-review` now names that setting to add.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. A
+  `rotateBytes` out of range, or a file name that cannot be used, is reported at
+  that member instead of `/audit`. The codes stay the same.
+- Fixed: `breg` logs at every level when an event hook delivery is blocked or its
+  payload is about to expire. `breg`, `breg-mcp` and `breg-review` log when a development
+  posture loads a secret file that production refuses. Before, the log filter hid
+  these warnings.
+- Fixed: when a `temporal-non-overlap` constraint refuses a Proposal during its
+  application, `breg` handles it as it does a `unique` constraint. Before, it
+  logged a warning about an unmapped error. The answer still names no field,
+  constraint or other Record.
+- `bregctl status` answers when the directory of `package.root` is missing. It
+  reads only the database, so an operator can see which package is active and
+  put it back. Before, it refused with `breg.runtime.package-root-unavailable`.
+- `migration.review.required` lists as changes to review only those that stop
+  an automatic migration. The other changes that the reviewed migration must
+  cover are named apart. Before, the list also held changes that need no review.
+- Fixed: the module digest that `bregctl` adds to `registry.yaml` goes directly
+  after the last line of its module entry. Before, it went after the blank
+  lines and comments before the next entry.
+- BREAKING: `bregctl test` reports a candidate that does not match its own sources or
+  journeys as `test.candidate.refused` and says to correct the candidate.
+  Before, it reported `test.database.unavailable` and said to create the
+  database again. A test database that is not ready after the setup, or that
+  changes during the journeys, is now `test.execution.refused`. It was
+  `test.database.unavailable` too, and the next step is the same: create the
+  database again.
+  - Migration: a script that acts on `test.database.unavailable` also handles
+    `test.candidate.refused`, by correcting the candidate, and
+    `test.execution.refused`, by creating the database again.
+  - Confirm: `bregctl test --format json` on a candidate that does not match its
+    sources gives the code `test.candidate.refused`.
+  - Before: `if [ "$code" = test.database.unavailable ]; then recreate; fi`
+    After: `case "$code" in test.candidate.refused) correct ;; test.database.unavailable | test.execution.refused) recreate ;; esac`
+- `bregctl statistics publish` and `statistics withdraw` check the dataset, the
+  period, the version and the access profile before they read the token file.
+- `bregctl plan` names the Record types whose rewrite may block open Proposals,
+  with a count for each, also as `mayBeBlockedByRecordType` in the JSON report.
+- `bregctl hook sample` lists the delivery ids to choose from when several
+  statistical datasets use the same hook id.
+- The OpenAPI document says that a batch Get answers at most 8 MiB, that a
+  larger answer is refused as a whole, and that IDs are lowercase UUIDs with
+  hyphens. It also says that the `id` filter of a Proposal List accepts any
+  UUID spelling.
+- The ODRL export names `mandate-checks` among the surfaces it leaves out.
+- The Rust client answers an Action that needs target conditions, invoked
+  without any, with `BRegActionError::TargetConditionsMissing`. Before, it said
+  that the conditions did not match. The Node.js and Python clients show the
+  new message under the same `invalid-request` kind.
+- The Rust facade `registry-stack-client` exports `BRegBatchGetItem`,
+  `BRegBatchGetProblem` and `BRegProposalTarget`.
+- Fixed: the `correct-address` Action of the facility example writes the postal
+  code without the spaces around it, as it checks it.
 - Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
   when the restore changed how PostgreSQL writes some of its definitions. The
   row policies of many Proposal Actions and of `disclosureConditions` with
@@ -324,6 +381,9 @@
 - Fixed: a change that a hook proposes and that is outside what its principal may
   write is refused once with `hook.proposal.mutation-refused`. BReg delivered it
   again before.
+- A usage error of `bregctl` about a number out of range gives the accepted
+  range, for example `must be in 1..=1000`, without the number. An argument
+  after `--` is not named, because it is a value.
 
 ## 0.62.0
 

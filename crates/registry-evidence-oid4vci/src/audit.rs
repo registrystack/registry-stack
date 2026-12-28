@@ -26,8 +26,11 @@ const SUBJECT_CLASS: &str = "evidence-oid4vci-offer-subject-v1";
 /// An audit profile or destination refused startup or an entry.
 #[derive(Debug, Error)]
 pub enum DeliveryAuditError {
-    #[error("the audit profile or destination is unavailable")]
-    Initialization(#[from] AuditError),
+    #[error("the audit hash key cannot be used: {0}")]
+    Key(#[from] AuditError),
+    /// Why the writer could not open the destination, without its path.
+    #[error("{0}")]
+    Destination(String),
     #[error("the audit destination did not accept the entry")]
     Unavailable(#[from] AuditUnavailable),
     #[error("the audit identity could not be pseudonymized")]
@@ -71,7 +74,9 @@ impl DeliveryAudit {
         posture: registry_platform_config::Posture,
     ) -> Result<Self, DeliveryAuditError> {
         let profile = AuditProfile::production_from_secret_bytes(master_secret)?;
-        let writer = AuditWriter::open(destination, posture).await?;
+        let writer = AuditWriter::open(destination, posture)
+            .await
+            .map_err(|error| DeliveryAuditError::Destination(error.operator_description()))?;
         Ok(Self {
             writer,
             key_hasher: profile.key_hasher(),

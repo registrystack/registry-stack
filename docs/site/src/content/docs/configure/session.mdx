@@ -380,10 +380,31 @@ HTTP-to-HTTPS redirect outside this Envoy), deferred env listener addresses, dyn
 `upstream_http_filters`, credential-copying headers or local replies, other managers or host
 filters reaching private Session clusters, `%CEL(...)%`/`%TYPED_CEL(...)%`/`%COALESCE(...)%`/
 `%SECRET(...)%`/`%FILE_CONTENT(...)%` log formatters, and (when a functions or review door is
-enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file.
+enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file. That last rule
+exempts the filters Session generates, kept exactly as generated, and a per-route configuration that
+holds only its type and `disabled: true`.
+
+The verifier reads the members in this list as data, so their keys may have capital letters and a
+type name in them is not an extension:
+
+- `filter_metadata` directly in `metadata`, in `metadata_match`, or in a filter's `typed_config`
+- `metadata` of the top-level `node`, and each `static_layer` in `layered_runtime.layers`
+- `json_format` directly in `log_format`, `body_format`, `body_format_override`, or `format_string`
+- `json_format` and `typed_json_format` of a file access log
+
+Everything else is configuration, also when a filter or a map entry has one of these names. Write its
+fields in snake_case and its typed configuration without a `TypedStruct`. This includes the messages
+in `typed_filter_metadata`. The filter names in `typed_filter_metadata`, `typed_per_filter_config`,
+and `typed_extension_protocol_options` may have capital letters.
+
+Write each list as a list, also when it has one entry: the verifier refuses a single object in
+`filter_chains`, `access_log`, or `request_mirror_policies`, for example. In a file whose name does
+not end in `.yaml` or `.yml`, which Envoy reads as JSON, write a text that has a backslash in double
+quotes, with each backslash doubled. Write a port and a status in decimal digits. Verify the file
+under the name that Envoy reads.
 
 {/* Evidence: crates/registry-session/src/gateway.rs;
-    crates/registry-session/src/gateway/verify.rs, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
+    crates/registry-session/src/gateway/verify.rs, PLAIN_DATA, holds_data, list_shapes, EnvoyReading, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
 
 ## 4. Runtime calls, errors, and sign-out
 

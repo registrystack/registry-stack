@@ -25,7 +25,7 @@ use registry_breg::migration_plan::{
     ReviewedMigrationStepDescriptor,
 };
 use registry_breg::package::{
-    change_set_to_applicable_migration_plan, compiled_registry_change_set,
+    change_set_to_applicable_migration_plan, changes_needing_review, compiled_registry_change_set,
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, PackageBuildRequest,
     PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
 };
@@ -298,6 +298,13 @@ fn a_widened_list_or_read_path_ceiling_requires_review_before_apply() {
             change_set_to_applicable_migration_plan(&control).is_ok(),
             "the same new field stays automatic when an explicit grant leaves the query unchanged: {query}"
         );
+        let baseline =
+            registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled("", &previous);
+        assert_eq!(
+            changes_needing_review(&baseline, &explicit, &control.changes),
+            Vec::<&registry_breg::package::CompiledRegistryChange>::new(),
+            "a successor that applies automatically names nothing to review: {query}"
+        );
         let change_set = compiled_registry_change_set(&previous, &candidate, PRIOR_REVISION);
         assert!(
             change_set.changes.iter().any(|change| {
@@ -310,6 +317,26 @@ fn a_widened_list_or_read_path_ceiling_requires_review_before_apply() {
             change_set_to_applicable_migration_plan(&change_set),
             Err(PackageError::MigrationPlan),
             "an automatic apply plan must refuse this change for {query}"
+        );
+        let needing_review = changes_needing_review(&baseline, &candidate, &change_set.changes);
+        assert_eq!(
+            needing_review
+                .iter()
+                .map(|change| (change.code, change.target.member_id.as_deref()))
+                .collect::<Vec<_>>(),
+            [(
+                CompiledRegistryChangeCode::QueryInventoryChanged,
+                Some(query)
+            )],
+            "only the change that refuses the automatic plan is to review"
+        );
+        assert!(
+            change_set.changes.iter().any(|change| {
+                change.class == CompiledRegistryChangeClass::AccessOrDisclosureChange
+                    && !needing_review.contains(&change)
+            }),
+            "the access change beside it needs no review: {:#?}",
+            change_set.changes
         );
 
         let mut request = build_request(

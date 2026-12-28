@@ -4410,6 +4410,11 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
     }))
 }
 
+/// The most Records one batch Get reads.
+pub(crate) const MAXIMUM_BATCH_GET_IDS: usize = 100;
+/// The most one batch Get answers, over all of its Records.
+pub(crate) const MAXIMUM_BATCH_GET_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
 pub(crate) fn append_batch_get_openapi(
     paths: &mut Map<String, Value>,
     spec: OpenApiOperationSpec<'_>,
@@ -4420,7 +4425,7 @@ pub(crate) fn append_batch_get_openapi(
     let id = json!({"type":"string","format":"uuid"});
     let record = single_response_schema(spec, record_member_schema(spec), false);
     let response = json!({"type":"object","additionalProperties":false,"required":["items"],
-    "properties":{"items":{"type":"array","minItems":1,"maxItems":100,"items":{"oneOf":[
+    "properties":{"items":{"type":"array","minItems":1,"maxItems":MAXIMUM_BATCH_GET_IDS,"items":{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["id","record"],
             "properties":{"id":id,"record":record}},
         {"type":"object","additionalProperties":false,"required":["id","problem"],
@@ -4459,14 +4464,17 @@ pub(crate) fn append_batch_get_openapi(
     append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     let mut operation = json!({
         "operationId": format!("{}.many", spec.route.id),
-        "description":"Read up to 100 distinct Records under the selected Get grant. Missing and concealed Records share one per-item problem code.",
+        "description":format!(
+            "Read up to {MAXIMUM_BATCH_GET_IDS} distinct Records under the selected Get grant. Missing and concealed Records share one per-item problem code. Send each ID as a lowercase UUID with hyphens, the spelling BReg returns; any other spelling is refused. The answer holds at most {} MiB. A larger one is refused as a whole with source.unavailable: split the IDs over more requests.",
+            MAXIMUM_BATCH_GET_RESPONSE_BYTES / (1024 * 1024)
+        ),
         "security":bearer_security(),
         "x-registry-recordType":spec.entity.id,
         "x-registry-operation":"get_many",
         "parameters":parameters,
         "requestBody":{"required":true,"content":{"application/json":{"schema":{
             "type":"object","additionalProperties":false,"required":["ids"],
-            "properties":{"ids":{"type":"array","items":id,"minItems":1,"maxItems":100,"uniqueItems":true}}
+            "properties":{"ids":{"type":"array","items":id,"minItems":1,"maxItems":MAXIMUM_BATCH_GET_IDS,"uniqueItems":true}}
         }}}},
         "responses":responses
     });

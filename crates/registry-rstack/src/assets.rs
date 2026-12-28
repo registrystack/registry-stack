@@ -7,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
@@ -57,6 +58,30 @@ impl AssetProvider {
             release: release.to_owned(),
             asset_dir,
         })
+    }
+
+    /// Refuse an asset directory that lacks any of these files, and name every
+    /// one it lacks. A release from the network is not looked at here.
+    pub fn check_present<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let Some(directory) = &self.asset_dir else {
+            return Ok(());
+        };
+        let missing: Vec<&str> = names
+            .into_iter()
+            .filter(|name| fs::symlink_metadata(directory.join(name)).is_err())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "asset directory {} lacks {}. Download each from the page of release {}",
+            directory.display(),
+            missing.join(", "),
+            self.release
+        ))
     }
 
     /// Fetch a small manifest or checksum list before its digest is known.
@@ -151,24 +176,80 @@ impl AssetProvider {
             "https://github.com/registrystack/registry-stack/releases/download/{}/{name}",
             self.release
         );
-        let config = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(300)))
-            .max_redirects(5)
-            .build();
-        let agent: ureq::Agent = config.into();
-        let response = agent
-            .get(&url)
-            .call()
-            .map_err(|error| download_error(name, &error))?;
+        let response = download(&url).map_err(|error| download_error(name, &error))?;
         Ok(Box::new(response.into_body().into_reader()))
     }
 }
 
+/// Download with the trust of the shared `registry-platform-httputil` clients:
+/// the built-in public authorities and the system ones, which `SSL_CERT_FILE`
+/// replaces. `ureq` takes one set at a time, so the system set is tried only
+/// for a certificate that the built-in one does not confirm.
+fn download(url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let get = |roots| {
+        let config = ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(300)))
+            .max_redirects(5)
+            .tls_config(TlsConfig::builder().root_certs(roots).build())
+            .build();
+        ureq::Agent::from(config).get(url).call()
+    };
+    get(RootCerts::WebPki).or_else(|error| {
+        if !is_certificate_error(&error) {
+            return Err(error);
+        }
+        let system = rustls_native_certs::load_native_certs()
+            .certs
+            .iter()
+            .map(|certificate| Certificate::from_der(certificate).to_owned())
+            .collect::<Vec<_>>();
+        get(RootCerts::from(system))
+    })
+}
+
+/// `ureq` hands on the TLS library's certificate refusal as an I/O error, so
+/// only its text tells it from other failures.
+fn is_certificate_error(error: &ureq::Error) -> bool {
+    // new-code: allow(error-text-match): the launcher does not depend on `rustls` itself, and a test pins this text
+    error.to_string().contains("invalid peer certificate")
+}
+
+/// Why the bundle that `SSL_CERT_FILE` names adds no authority, if it is set.
+fn unloaded_certificate_file() -> Option<String> {
+    let file = std::env::var_os("SSL_CERT_FILE")?;
+    let loaded = rustls_native_certs::load_native_certs();
+    let reason = if !loaded.errors.is_empty() {
+        let errors: Vec<_> = loaded.errors.iter().map(ToString::to_string).collect();
+        errors.join("; ")
+    } else if loaded.certs.is_empty() {
+        "it holds no PEM certificate".into()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "SSL_CERT_FILE is set to {}, but its certificates could not be loaded: {reason}",
+        Path::new(&file).display()
+    ))
+}
+
 fn download_error(name: &str, error: &ureq::Error) -> OpenError {
+    let mut message = format!("cannot fetch release asset {name}: {error}");
+    if is_certificate_error(error) {
+        if let Some(reason) = unloaded_certificate_file() {
+            message.push_str(&format!(". {reason}"));
+        }
+        message.push_str(
+            ". If a proxy on your network signs HTTPS traffic again, add its certificate \
+             authority to the system trust store or name a bundle that holds it in \
+             SSL_CERT_FILE. Or download the release files another way and pass their \
+             directory with --asset-dir DIR",
+        );
+    }
     OpenError {
         missing: matches!(error, ureq::Error::StatusCode(404)),
-        message: format!("cannot fetch release asset {name}: {error}"),
+        message,
     }
 }
 
@@ -244,5 +325,120 @@ mod tests {
             let error = download_error("name", &error);
             assert!(!error.missing, "{}", error.message);
         }
+    }
+
+    /// Answer HTTPS for `localhost` under a new private authority, as a proxy
+    /// that signs traffic again does. Returns the URL and the authority.
+    fn serve_under_private_authority() -> (String, String) {
+        use base64::Engine as _;
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        let mut authority = CertificateParams::new(Vec::new()).unwrap();
+        authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let authority_key = KeyPair::generate().unwrap();
+        let authority_pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            base64::engine::general_purpose::STANDARD
+                .encode(authority.self_signed(&authority_key).unwrap().der())
+        );
+        let key = KeyPair::generate().unwrap();
+        let certificate = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .signed_by(&key, &Issuer::new(authority, authority_key))
+            .unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                key.serialize_der().try_into().unwrap(),
+            )
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut stream = rustls::StreamOwned::new(connection, stream.unwrap());
+                // A client that refuses the certificate ends the connection.
+                if stream.read(&mut [0; 4096]).is_ok() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nasset",
+                    );
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
+                }
+            }
+        });
+        (format!("https://localhost:{port}/asset"), authority_pem)
+    }
+
+    /// Set for a test that another test runs in its own process.
+    const CHILD: &str = "RSTACK_TEST_ASSETS_CHILD";
+
+    /// Run a test below in its own process, because it reads `SSL_CERT_FILE`.
+    fn run_child(name: &str) {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = directory.path().join("roots.pem");
+        fs::write(&bundle, "").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("assets::tests::{name}")])
+            .env(CHILD, "1")
+            .env("SSL_CERT_FILE", &bundle)
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn a_download_trusts_the_authority_that_the_system_trusts() {
+        run_child("child_trusts_the_named_authority");
+    }
+
+    #[test]
+    fn child_trusts_the_named_authority() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let (url, authority) = serve_under_private_authority();
+        // Nothing names this authority yet, so the certificate is refused.
+        let error = download(&url).unwrap_err();
+        assert!(is_certificate_error(&error), "{error}");
+        let message = download_error("asset", &error).message;
+        for part in [
+            "invalid peer certificate",
+            "it holds no PEM certificate",
+            "--asset-dir",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+
+        let bundle = PathBuf::from(std::env::var_os("SSL_CERT_FILE").unwrap());
+        fs::remove_file(&bundle).unwrap();
+        let error = download(&url).unwrap_err();
+        let message = download_error("asset", &error).message;
+        let named = format!("SSL_CERT_FILE is set to {}", bundle.display());
+        for part in [named.as_str(), "could not be loaded", "--asset-dir"] {
+            assert!(message.contains(part), "{message}");
+        }
+
+        fs::write(&bundle, authority).unwrap();
+        let mut body = download(&url).unwrap().into_body();
+        assert_eq!(body.read_to_string().unwrap(), "asset");
+    }
+
+    #[test]
+    fn a_download_refuses_plain_http() {
+        let error = download("http://localhost:1/asset").unwrap_err();
+        assert!(matches!(error, ureq::Error::RequireHttpsOnly(_)), "{error}");
     }
 }

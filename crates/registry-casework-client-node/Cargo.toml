@@ -41,4 +41,3 @@ uuid.workspace = true
 napi-build.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true

@@ -80,6 +80,7 @@ use registry_messaging_core::{
     MESSAGING_PROJECT_KIND, MESSAGING_RUNTIME_KIND,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
+use registry_rstack_dev::selected_binary::{resolve_managed, HelperSpec};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -88,7 +89,6 @@ mod cli_contract_tests;
 mod identity_facts;
 mod provision;
 mod report;
-mod selected_binary;
 mod starter;
 mod template_contracts;
 
@@ -811,7 +811,7 @@ where
             };
         }
         Err(error) => {
-            let message = report::usage_message(&error);
+            let message = registry_cli_report::usage_message(&error, &command(), &args);
             if machine_mode {
                 let outcome = Outcome::refused(USAGE_EXIT, "usage.invalid", "arguments", message);
                 return finish(&outcome, "usage", OutputFormat::Json, stdout, stderr);
@@ -1002,6 +1002,14 @@ fn connection(
     }
 }
 
+const MESSAGING: HelperSpec = HelperSpec {
+    cli: "messagingctl",
+    binary: "messaging",
+    component: "messaging",
+    explicit_source: "--messaging-bin or MESSAGING_BIN",
+    managed_env: "RSTACK_MESSAGING_BIN",
+};
+
 fn serve(
     args: ServeArgs,
     declared: DeclaredPosture,
@@ -1025,10 +1033,7 @@ fn serve(
         return ExitCode::from(USAGE_EXIT);
     }
 
-    let binary = match selected_binary::resolve_managed(
-        selected_binary::MESSAGING,
-        args.messaging_bin.as_deref(),
-    ) {
+    let binary = match resolve_managed(MESSAGING, args.messaging_bin.as_deref()) {
         Ok(Some(binary)) => binary,
         Ok(None) => args
             .messaging_bin
@@ -1386,6 +1391,7 @@ fn check(args: &CheckArgs, declared: DeclaredPosture) -> Outcome {
         return match given {
             Some((root, Ok(loaded))) => {
                 let mut warnings = loaded.warnings().clone();
+                warnings.extend(oversized_samples(root, &loaded));
                 if args.project.is_some() {
                     registry_platform_config::apply_check_acceptances(root, &mut warnings);
                 }
@@ -1481,6 +1487,13 @@ fn check(args: &CheckArgs, declared: DeclaredPosture) -> Outcome {
         outcome.explicit_settings = settings;
         return outcome;
     }
+    match (&given, &runtime.package, runtime.config()) {
+        (Some((root, loaded)), _, _) => report.extend(oversized_samples(root, loaded)),
+        (None, Some(loaded), Some(config)) => {
+            report.extend(oversized_samples(&config.package.root, loaded));
+        }
+        _ => {}
+    }
     if let Some(root) = &args.project {
         registry_platform_config::apply_check_acceptances(root, &mut report);
     }
@@ -1552,6 +1565,27 @@ fn runtime_report(given: &Path, absolute: &Path, runtime: &RuntimeCheck) -> Repo
     let mut report = Report::new(runtime.diagnostics.iter().map(named).collect());
     report.set_files_checked(runtime.files_checked);
     report
+}
+
+/// The samples of the package under `root` that the service would refuse for
+/// their SMS segments, each at the text that is too long.
+fn oversized_samples(root: &Path, loaded: &LoadedPackage) -> Report {
+    Report::new(
+        loaded
+            .package
+            .oversized_samples()
+            .iter()
+            .map(|finding| {
+                let mut diagnostic = finding.to_unplaced_diagnostic();
+                diagnostic.source = finding.file.as_ref().map(|file| Source {
+                    file: root.join(file).display().to_string(),
+                    line: None,
+                    column: None,
+                });
+                diagnostic
+            })
+            .collect(),
+    )
 }
 
 /// The package part of a `check` report: its digest, its templates with
@@ -3302,9 +3336,13 @@ audit:
         assert_eq!(report["status"], "usage-error");
         let (exit, _, stderr) = run(&[OsStr::new("send")]);
         assert_eq!(exit, ExitCode::from(USAGE_EXIT));
-        assert_eq!(
-            stderr,
-            format!("error: unrecognized subcommand\n  next: {USAGE_ACTION}\n")
+        assert!(
+            stderr.starts_with("error: unrecognized subcommand\n\nUsage: messagingctl "),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with(&format!("\n  next: {USAGE_ACTION}\n")),
+            "{stderr}"
         );
     }
 
@@ -3599,6 +3637,74 @@ audit:
             "{stdout}"
         );
         assert!(stdout.contains("sample en: 1 segment(s), gsm7"), "{stdout}");
+    }
+
+    #[test]
+    fn check_refuses_a_sample_with_more_segments_than_the_sender_profiles_allow() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = starter(root.path());
+        // 200 GSM-7 letters need two segments.
+        let text = directory.join("templates/appointment-reminder-sms/1/en/text.j2");
+        std::fs::write(&text, "a".repeat(200)).unwrap();
+        let project = directory.join("messaging.yaml");
+        let two = std::fs::read_to_string(&project).unwrap();
+        assert_eq!(two.matches("maximumSegments: 2").count(), 1, "{two}");
+        let one = two.replace("maximumSegments: 2", "maximumSegments: 1");
+        let check = || json_run(&[OsStr::new("check"), directory.as_os_str()]);
+
+        let (exit, report) = check();
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert_eq!(report["templates"][1]["samples"][0]["sms"]["segments"], 2);
+
+        std::fs::write(&project, &one).unwrap();
+        let (exit, report) = check();
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(
+            diagnostics[0]["code"],
+            "messaging.template.sample-too-many-segments"
+        );
+        assert_eq!(diagnostics[0]["severity"], "error");
+        assert_eq!(diagnostics[0]["source"]["file"], text.display().to_string());
+
+        // An installed package and a runtime file get the same comparison.
+        let package = directory.join("built");
+        write_package_inputs(&package, &package_inputs(&directory).unwrap(), None).unwrap();
+        let runtime = directory.join("runtime.example.yaml");
+        let named = std::fs::read_to_string(&runtime).unwrap().replace(
+            "/srv/registry-messaging/package",
+            &package.display().to_string(),
+        );
+        std::fs::write(&runtime, named).unwrap();
+        let flag = OsStr::new("--runtime-config");
+        for arguments in [
+            vec![OsStr::new("--package"), package.as_os_str()],
+            vec![directory.as_os_str(), flag, runtime.as_os_str()],
+            vec![flag, runtime.as_os_str()],
+        ] {
+            let (exit, report) = json_run(&[&[OsStr::new("check")], &arguments[..]].concat());
+            assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
+            assert_eq!(
+                report["diagnostics"][0]["code"], "messaging.template.sample-too-many-segments",
+                "{report}"
+            );
+        }
+
+        // The preview still renders, so that the author can count.
+        let sample = directory.join("templates/appointment-reminder-sms/1/sample.json");
+        let (exit, report) = json_run(&[
+            OsStr::new("preview"),
+            OsStr::new("--locale"),
+            OsStr::new("en"),
+            OsStr::new("--data"),
+            sample.as_os_str(),
+            OsStr::new("appointment-reminder-sms"),
+            OsStr::new("1"),
+            directory.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert_eq!(report["sms"]["segments"], 2);
     }
 
     #[test]

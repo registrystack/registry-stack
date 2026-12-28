@@ -12,21 +12,23 @@ For profile fixture validation, see [Validate against profile fixtures](./profil
 
 ## Prerequisites
 
-- Rust 1.95.0 through rustup, the version the checkout's `rust-toolchain.toml` pins.
-- A Registry Stack checkout
-  (`git clone https://github.com/registrystack/registry-stack.git`). Run every command below
-  from its root.
+- `rstack` ([install it](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)) with the `manifest` component:
 
-Build the CLI before running commands:
+  ```sh
+  rstack install manifest
+  ```
 
-```sh
-cargo build --bin registry-manifest
-```
+- A `metadata.yaml` file. To use the example files of this page, clone the repository and run
+  every command below from its root:
 
-Each command below uses `cargo run --bin registry-manifest --` as a prefix. Each release also
-publishes the Linux amd64 binary `registry-manifest-<tag>-linux-amd64`, with `<tag>` from the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest); installed as
-`registry-manifest`, it replaces that prefix.
+  ```sh
+  git clone https://github.com/registrystack/registry-stack.git
+  cd registry-stack
+  ```
+
+To run the code of a checkout instead of a release, use Rust 1.95.0 through rustup, the version
+that the checkout's `rust-toolchain.toml` pins, and write
+`cargo run --bin registry-manifest --` in place of `rstack manifest`.
 
 The fixtures of the five `example-*` profiles serve as ready-made manifest inputs.
 Each command below uses
@@ -38,7 +40,7 @@ as the example path.
 ### 1. Validate the manifest
 
 ```sh
-cargo run --bin registry-manifest -- validate \
+rstack manifest validate \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml
 ```
 
@@ -46,9 +48,11 @@ On success, the CLI prints:
 
 ```text
 metadata manifest valid: products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml
-source_manifest_digest: sha256:3867f310494f2817077e8fc44f5c64d424a60ed9caa047d8284ff650f85a4abc
+source_manifest_digest: sha256:<digest>
 0 errors, 0 warnings in 1 file
 ```
+
+`<digest>` stands for 64 hexadecimal digits that change with the content of the manifest.
 
 On a refusal, the CLI prints one sentence and then every finding to standard error, and
 exits 1. Each finding names its code, the file, line, and column, the member's JSON
@@ -90,7 +94,7 @@ apply to this artifact stream.
 Render the catalog JSON:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format catalog
 ```
@@ -98,7 +102,7 @@ cargo run --bin registry-manifest -- render \
 Render base DCAT JSON-LD:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format dcat
 ```
@@ -110,7 +114,7 @@ A missing offer leaves the terms unspecified and grants no permission.
 Render a Core Public Service Vocabulary Application Profile (CPSV-AP) service catalogue:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/fixtures/cpsv-ap/health-linked-child-support.metadata.yaml \
   --artifact-format cpsv-ap
 ```
@@ -121,7 +125,7 @@ To render the BRegDCAT-AP profile variant with `--artifact-format dcat`, pass
 Render BRegDCAT-AP JSON-LD:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format bregdcat-ap
 ```
@@ -133,7 +137,7 @@ BRegDCAT-AP artifacts, see
 Render SHACL (Shapes Constraint Language) node shapes:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format shacl
 ```
@@ -143,7 +147,7 @@ The civil-registration fixture has dataset `vital-events` with entities `person`
 `vital_event`. Substitute accordingly for your manifest:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format json-schema \
   --dataset vital-events \
@@ -153,7 +157,7 @@ cargo run --bin registry-manifest -- render \
 Render a form JSON Schema Draft 2020-12 document:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/fixtures/cpsv-ap/health-linked-child-support.metadata.yaml \
   --artifact-format form-json-schema \
   --form child-support-review-form
@@ -162,7 +166,7 @@ cargo run --bin registry-manifest -- render \
 Render OGC API Records item bodies:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format ogc-records
 ```
@@ -170,7 +174,7 @@ cargo run --bin registry-manifest -- render \
 Render the ODRL (Open Digital Rights Language) policy collection:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format policies
 ```
@@ -184,7 +188,7 @@ None of the checked-in example fixtures author dataset policies. Substitute your
 path and dataset ID:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   path/to/metadata.yaml \
   --artifact-format policy \
   --dataset my-dataset
@@ -196,7 +200,7 @@ Render evidence offerings (the civil-registration fixture declares none, so this
 CPSV-AP fixture):
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/fixtures/cpsv-ap/health-linked-child-support.metadata.yaml \
   --artifact-format evidence-offerings
 ```
@@ -205,7 +209,7 @@ Render a single evidence offering by ID (substitute the offering ID defined in y
 `evidenceOfferings` list):
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/fixtures/cpsv-ap/health-linked-child-support.metadata.yaml \
   --artifact-format evidence-offering \
   --offering health-coverage-evidence-offering
@@ -215,7 +219,7 @@ All `render` output goes to stdout.
 Redirect to a file when you want to inspect or diff it:
 
 ```sh
-cargo run --bin registry-manifest -- render \
+rstack manifest render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format bregdcat-ap > /tmp/breg.jsonld
 ```
@@ -227,7 +231,7 @@ cargo run --bin registry-manifest -- render \
 digest.
 
 ```sh
-cargo run --bin registry-manifest -- publish \
+rstack manifest publish \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --output target/metadata/public
 ```
@@ -257,7 +261,7 @@ By default, `.well-known/*` writes under `--output` alongside every other artifa
 useful when the metadata bundle is published as a sibling of a larger site root:
 
 ```sh
-cargo run --bin registry-manifest -- publish \
+rstack manifest publish \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --output target/metadata/public \
   --site-root target/site
@@ -295,7 +299,7 @@ and any response link parameters and request bodies before publishing. These ret
 data, including fields named `example` and `examples`.
 
 ```sh
-cargo run --bin registry-manifest -- select-openapi \
+rstack manifest select-openapi \
   products/adapter/examples/openspp-consultation/generated/openapi.json \
   --operation lookupIndividuals > /tmp/status.openapi.json
 ```
@@ -304,7 +308,7 @@ Repeat `--operation` for each operation to publish. Pass `--server <url>` to rep
 projected document's `servers` list with an explicit public endpoint URL:
 
 ```sh
-cargo run --bin registry-manifest -- select-openapi \
+rstack manifest select-openapi \
   products/adapter/examples/openspp-consultation/generated/openapi.json \
   --operation lookupIndividuals \
   --server https://adapter.example.org/govstack/registries > /tmp/status.openapi.json
@@ -337,7 +341,7 @@ Use `validate-dcat` to check a W3C DCAT 3 JSON-LD catalogue offline before publi
 submitting it to Registry Discovery. Pass `--document-url` as the base IRI for JSON-LD expansion:
 
 ```sh
-cargo run --bin registry-manifest -- validate-dcat \
+rstack manifest validate-dcat \
   target/metadata/public/dcat.jsonld \
   --document-url https://civil.example.org/metadata/dcat.jsonld
 ```
@@ -359,7 +363,7 @@ After `validate` or `validate-dcat`, confirm the exit code is zero (1 means refu
 2 that the arguments were not understood, and 3 that the file could not be read):
 
 ```sh
-cargo run --bin registry-manifest -- validate \
+rstack manifest validate \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml
 echo "exit code: $?"
 ```

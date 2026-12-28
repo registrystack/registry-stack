@@ -182,16 +182,36 @@ function line(label: string, value: unknown) {
   return item
 }
 
+// Casework answers one page of the queue at a time. A page can be short and
+// still name a next one.
+async function queuedTasks() {
+  const tasks: unknown[] = []
+  let cursor: unknown
+  do {
+    const next = typeof cursor === 'string' ? '&cursor=' + cursor : ''
+    const page = await call('/registry/casework/v1/review-tasks?queue=permit-officers' + next)
+    const items = field(page.body, 'items')
+    if (page.status !== 200 || !Array.isArray(items)) throw new Error('tasks')
+    tasks.push(...items)
+    cursor = field(page.body, 'nextCursor')
+  } while (typeof cursor === 'string')
+  return tasks
+}
+
 // The officer sees the content under review before claiming, and claims and
 // approves in two separate steps.
 async function officer() {
   element('officer').hidden = false
   const list = element('tasks')
   element<HTMLButtonElement>('refresh').addEventListener('click', async () => {
-    const tasks = await call('/registry/casework/v1/review-tasks?queue=permit-officers')
-    const items = field(tasks.body, 'items')
+    alert.textContent = ''
+    const tasks = await queuedTasks().catch(() => undefined)
+    if (!tasks) {
+      alert.textContent = 'We could not load all tasks. Try again.'
+      return
+    }
     list.replaceChildren()
-    for (const task of Array.isArray(items) ? items : []) {
+    for (const task of tasks) {
       const taskId = field(task, 'taskId')
       if (typeof taskId !== 'string') continue
       const context = await call('/registry/casework/v1/review-tasks/' + taskId + '/context')

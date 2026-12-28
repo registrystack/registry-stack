@@ -6,17 +6,17 @@ use registry_mcp::{
     runtime,
 };
 use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
+use registry_platform_config::logging::{self, POSTURE_LOG_TARGET};
 use std::process::ExitCode;
-use tracing::Level;
-use tracing_subscriber::filter::Targets;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 
-fn operational_targets(level: Level) -> Targets {
-    Targets::new()
-        .with_target("registry_mcp", level)
-        .with_target("registry_mcp_edge", level)
-        .with_target("registry_platform_config::posture", Level::INFO)
-        .with_target("registry_breg_mcp", level)
-        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+/// The posture is declared at any level of the gateway's own.
+fn operational_targets(level: LevelFilter) -> Targets {
+    Targets::from_iter(logging::operational_targets(
+        &["registry_mcp", "registry_mcp_edge", "registry_breg_mcp"],
+        level,
+    ))
+    .with_target(POSTURE_LOG_TARGET, LevelFilter::INFO)
 }
 
 #[tokio::main]
@@ -197,11 +197,8 @@ async fn main() -> ExitCode {
     // Restrict logging to the gateway's operational namespace.
     use tracing_subscriber::{fmt::writer::MakeWriterExt, prelude::*};
     let config = &loaded.config;
-    let level = match config.log_level {
-        registry_mcp_edge::config::LogLevel::Error => Level::ERROR,
-        registry_mcp_edge::config::LogLevel::Warn => Level::WARN,
-        registry_mcp_edge::config::LogLevel::Info => Level::INFO,
-    };
+    let level = logging::operational_log_level(config.log_level.as_str())
+        .expect("the runtime log level was validated");
     tracing_subscriber::registry()
         .with(operational_targets(level))
         .with(
@@ -277,7 +274,7 @@ mod tests {
 
     #[test]
     fn operational_logs_include_the_runtime_edge_and_breg_provider_only() {
-        let targets = operational_targets(tracing::Level::INFO);
+        let targets = operational_targets(LevelFilter::INFO);
         assert!(targets.would_enable("registry_mcp", &tracing::Level::INFO));
         assert!(targets.would_enable("registry_mcp_edge::core", &tracing::Level::INFO));
         assert!(targets.would_enable("registry_breg_mcp::client", &tracing::Level::INFO));
@@ -306,14 +303,5 @@ mod tests {
         assert!(insecure.allow_http_non_loopback);
         assert!(insecure.deny_cloud_metadata);
         assert!(!insecure.allow_http_private_network);
-    }
-}
-
-#[cfg(test)]
-mod audit_logging_tests {
-    #[test]
-    fn the_default_filter_reports_audit_warnings() {
-        let filter = super::operational_targets(tracing::Level::INFO);
-        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

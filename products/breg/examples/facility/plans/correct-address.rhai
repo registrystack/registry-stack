@@ -17,7 +17,7 @@ fn plan(ctx) {
                 set: #{
                     "address-line": ctx.inputs["address-line"],
                     "city": ctx.inputs["city"],
-                    "postal-code": ctx.inputs["postal-code"]
+                    "postal-code": postal_code
                 }
             }
         ]

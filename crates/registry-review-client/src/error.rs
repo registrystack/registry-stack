@@ -18,6 +18,10 @@ pub enum ReviewProtocolFailure {
 
 /// Whether a failed mutation can be safely corrected without first
 /// reconciling the original idempotency key.
+///
+/// A connection that was never established is `Deterministic`, a connect
+/// timeout included, because no request was sent on it. Every other transport
+/// failure is `Ambiguous`: the service may have committed the mutation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReviewMutationErrorClass {
@@ -205,9 +209,11 @@ impl ReviewClientError {
     #[must_use]
     pub fn mutation_class(&self) -> ReviewMutationErrorClass {
         match self {
-            Self::Configuration { .. } | Self::InvalidRequest { .. } => {
-                ReviewMutationErrorClass::Deterministic
-            }
+            Self::Configuration { .. }
+            | Self::InvalidRequest { .. }
+            | Self::Transport {
+                kind: TransportKind::Connect,
+            } => ReviewMutationErrorClass::Deterministic,
             Self::Problem { status, .. } if *status < 500 => {
                 ReviewMutationErrorClass::Deterministic
             }
@@ -222,7 +228,33 @@ impl ReviewClientError {
 
 #[cfg(test)]
 mod tests {
-    use super::ReviewValidationReason;
+    use registry_platform_httputil::client::TransportKind;
+
+    use super::{ReviewClientError, ReviewMutationErrorClass, ReviewValidationReason};
+
+    /// A connection that was never established carried no request. After any
+    /// other transport failure the service may have committed the mutation.
+    #[test]
+    fn only_a_connection_that_was_never_established_is_a_known_failure() {
+        for (kind, class) in [
+            (
+                TransportKind::Connect,
+                ReviewMutationErrorClass::Deterministic,
+            ),
+            (TransportKind::Timeout, ReviewMutationErrorClass::Ambiguous),
+            (TransportKind::Exchange, ReviewMutationErrorClass::Ambiguous),
+            (
+                TransportKind::ResponseTooLarge,
+                ReviewMutationErrorClass::Ambiguous,
+            ),
+        ] {
+            assert_eq!(
+                ReviewClientError::Transport { kind }.mutation_class(),
+                class,
+                "{kind:?}"
+            );
+        }
+    }
 
     /// The client reads the validation reason header in the spelling the
     /// review provider writes; the previous spelling is an unknown word.

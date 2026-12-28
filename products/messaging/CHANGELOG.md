@@ -6,6 +6,17 @@
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
   fail. The service still refuses an unknown member of a request.
+- Fixed: `messaging_http_requests_total` counts only successful answers as `2xx`.
+  Before, it also counted a `1xx` or `3xx` answer there. Messaging has no route
+  that sends one, so existing counts do not change.
+- Fixed: when another process holds the audit file, or the file cannot be opened, the
+  refusal says what to do and no longer prints the configured path.
+- Refusals of the `audit` block of the runtime file use the same text as the other products:
+  the rule, and what to write instead.
+  A missing `path` or `retentionDays` is reported at `/audit`, with its line. The
+  codes stay the same.
+- Fixed: `messaging` logs when a development posture loads a secret file that production
+  refuses. Before, the log filter hid this warning.
 - BREAKING: `messagingctl apply` with the package that is already active no longer
   reports `restartRequired: false`. The command cannot know which package the
   running service loaded, so that value could leave the earlier one serving.
@@ -63,6 +74,19 @@
   as they are. Before the first start that count must be 0.
 - `messagingctl messages list` says when there are more messages than it shows:
   in a last line, and as `more` in the JSON report.
+- BREAKING: `messagingctl check` compares the SMS segments of each rendered
+  `sample.json` with `maximumSegments`. It refuses with
+  `messaging.template.sample-too-many-segments`, at the text file, when an access
+  profile lists the template and none of its SMS sender profiles allows that many.
+  The service would refuse the same message with `content.too-many-segments`.
+  Before, `check` printed the count and passed. To clear the refusal, shorten the
+  text or raise `maximumSegments`. The service still loads such a package, and
+  `package` and `preview` do not compare.
+- Usage errors of `messagingctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
 
 ## 0.61.0
 

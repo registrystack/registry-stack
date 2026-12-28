@@ -1338,6 +1338,22 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
             {
                 push(at.clone().key("grantCeiling"),"grant-ceiling-bounds","keep each complete ceiling within the retained authority, actor, value-origin and audience bounds");
             }
+            // The runtime applies the same ceiling to the compiled definition.
+            let permitted = |representation: &Representation| {
+                let batch = matches!(representation, Representation::SdJwtVcBatch);
+                let sd_jwt_vc = matches!(representation, Representation::SdJwtVc);
+                match definition.subject_binding {
+                    BindingMode::HolderBound => sd_jwt_vc || batch,
+                    BindingMode::AudienceScoped => !batch,
+                }
+            };
+            if !definition.representations.iter().all(permitted) {
+                push(
+                    at.clone().key("representations"),
+                    "representation-binding",
+                    "subjectBinding does not permit every listed representation: holder-bound offers sd-jwt-vc and sd-jwt-vc-batch, and audience-scoped offers signed-jws, unsigned-json and sd-jwt-vc",
+                );
+            }
             if definition.credential_status.is_some()
                 && !definition.representations.iter().all(|representation| {
                     matches!(

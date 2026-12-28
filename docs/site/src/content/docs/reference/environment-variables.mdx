@@ -88,7 +88,8 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 `bregctl`, `caseworkctl`, and `documentsctl` read no fixed path or logging variables (commands accepting `--runtime-config` expand `${NAME}` expressions in that file from the CLI process environment).
 
 {/* Evidence: crates/registry-evidence/src/cli.rs, environment;
-    crates/registry-session/src/main.rs, LOG_VARIABLE, operational_log_level;
+    crates/registry-session/src/main.rs, LOG_VARIABLE;
+    crates/registry-platform-config/src/logging.rs, environment_log_level;
     crates/registry-rstack-dev/src/lib.rs, RSTACK_DEV_DATABASE_URL;
     crates/registry-breg/src/main.rs;
     crates/registry-casework/src/main.rs; crates/registry-casework/src/runtime.rs, operational_log_level();

@@ -503,7 +503,9 @@ A distribution must declare at least one of `accessService`, `accessUrl`, or
 | `forms[].sections[].fields[].fulfillment` | Manual input, file upload, registry lookup, evidence exchange, self-declaration, or already-known mode metadata. |
 
 Every `dataServices[]` entry requires a non-empty `servesDatasets` list of
-existing dataset ids. Filtered metadata removes hidden dataset memberships,
+distinct, existing dataset ids. The published metadata schema requires the
+list, so an editor marks a missing, empty or repeated link; run
+`registry-manifest validate` to find an id that no `datasets[]` entry has. Filtered metadata removes hidden dataset memberships,
 hidden-only data services, and public-service relationships to either.
 
 ### Evidence offering access keys

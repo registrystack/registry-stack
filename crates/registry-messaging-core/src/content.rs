@@ -123,6 +123,54 @@ impl Package {
         self.templates.values()
     }
 
+    /// The sample texts an access profile lists the template of and can never
+    /// send, because they need more segments than each of its SMS sender
+    /// profiles allows. One such text is one finding, whose file is relative
+    /// to the package root.
+    #[must_use]
+    pub fn oversized_samples(&self) -> Vec<MessagingFinding> {
+        let mut findings = Vec::new();
+        for template in self.templates() {
+            // The most segments each access profile can send, and the least
+            // of these: a sample beyond it fails for some access profile.
+            let limit = self
+                .access_profiles()
+                .iter()
+                .filter(|profile| profile.templates.iter().any(|id| id == template.id()))
+                .filter_map(|profile| {
+                    profile
+                        .sender_profiles
+                        .iter()
+                        .filter_map(|id| self.sender_profile(id))
+                        .filter(|sender| sender.channel == Channel::Sms)
+                        .map(segment_limit)
+                        .max()
+                })
+                .min();
+            let (Some(limit), Some(sample)) = (limit, template.sample()) else {
+                continue;
+            };
+            for locale in template.locales() {
+                let segments = render(template, locale, sample)
+                    .ok()
+                    .and_then(|parts| template.segments(&parts));
+                if segments.is_some_and(|count| count.segments > limit) {
+                    findings.push(MessagingFinding::in_file(
+                        FindingReason::SampleTooManySegments,
+                        format!(
+                            "templates/{}/{}/{locale}/{}",
+                            template.id(),
+                            template.version(),
+                            PartKind::Text.file_name()
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+        findings
+    }
+
     /// Render one template version for an author, with no caller: the
     /// operator CLI's preview. The runtime route authorizes first and then
     /// calls this, so both answer the same bytes.
@@ -258,7 +306,7 @@ impl Package {
             Channel::Email => None,
             Channel::Sms => {
                 let count = count_segments(&parts.text);
-                let maximum = usize::from(sender.maximum_segments.unwrap_or(1));
+                let maximum = segment_limit(sender);
                 if count.segments > maximum {
                     return Err(ContentRefusal::TooManySegments {
                         segments: count.segments,
@@ -277,6 +325,11 @@ impl Package {
             sms,
         })
     }
+}
+
+/// The most segments one message of an SMS sender profile may use.
+fn segment_limit(sender: &SenderProfile) -> usize {
+    usize::from(sender.maximum_segments.unwrap_or(1))
 }
 
 fn render(
@@ -487,7 +540,7 @@ pub(crate) mod tests {
 
     /// A manifest shipping `appointment-reminder` 1 and 2 (email) and
     /// `appointment-sms` 1, with one sender allowed both and direct content.
-    pub(crate) fn manifest() -> MessagingProject {
+    fn manifest_value() -> Value {
         let mut value = valid();
         value["templates"] = json!([
             {"id": "appointment-reminder", "version": "1"},
@@ -507,7 +560,11 @@ pub(crate) mod tests {
             "requestsPerMinute": 60,
             "burst": 10
         });
-        project(value)
+        value
+    }
+
+    pub(crate) fn manifest() -> MessagingProject {
+        project(manifest_value())
     }
 
     pub(crate) fn compiled(sources: Vec<TemplateSource>) -> Vec<CompiledTemplate> {
@@ -705,6 +762,57 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert_eq!(direct.problem(), ProblemCode::ContentTooManySegments);
+    }
+
+    #[test]
+    fn a_sample_is_oversized_when_an_access_profile_that_lists_it_cannot_send_it() {
+        // `case-notices` may use the SMS sender profiles of `maximums`. With
+        // `second`, `other-notices` may use all of them but the first.
+        let oversized_for = |maximums: &[u64], text: &str, second: bool| {
+            let mut value = manifest_value();
+            let sms = value["senderProfiles"]["notices-sms"].clone();
+            let mut ids = vec!["transactional".to_owned()];
+            for maximum in maximums {
+                let id = format!("sms-{maximum}");
+                value["senderProfiles"][&id] = sms.clone();
+                value["senderProfiles"][&id]["maximumSegments"] = json!(maximum);
+                ids.push(id);
+            }
+            if second {
+                let mut other = value["accessProfiles"]["case-notices"].clone();
+                other["requesterClients"] = json!(["other-system"]);
+                other["senderProfiles"] = json!(ids[2..]);
+                value["accessProfiles"]["other-notices"] = other;
+            }
+            value["accessProfiles"]["case-notices"]["senderProfiles"] = json!(ids);
+            let mut source = sms_source("1", text);
+            source.sample = Some(json!({"name": "Ada", "day": "2026-10-01"}));
+            Package::assemble(
+                &project(value),
+                compiled(vec![email_source("1"), email_source("2"), source]),
+                DIGEST_V1.to_owned(),
+            )
+            .unwrap()
+            .oversized_samples()
+        };
+        let oversized = |maximums: &[u64], text: &str| oversized_for(maximums, text, false);
+        let two_segments = "a".repeat(200);
+        let found = oversized(&[1], &two_segments);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].reason, FindingReason::SampleTooManySegments);
+        assert_eq!(
+            found[0].file.as_deref(),
+            Some("templates/appointment-sms/1/en/text.j2")
+        );
+        // One SMS sender profile that can send it is enough, and an access
+        // profile with none never sends it as an SMS.
+        assert_eq!(oversized(&[1, 2], &two_segments), []);
+        assert_eq!(oversized(&[], &two_segments), []);
+        assert_eq!(oversized(&[1], &"a".repeat(160)), []);
+        // Each access profile counts by itself: the first can send the text
+        // here, and the second cannot.
+        assert_eq!(oversized_for(&[2, 1], &two_segments, true).len(), 1);
+        assert_eq!(oversized_for(&[1, 2], &two_segments, true), []);
     }
 
     #[test]

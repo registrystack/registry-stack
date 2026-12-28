@@ -378,7 +378,8 @@ rstack evidence doctor --runtime-config "$PWD/candidate/runtime.yaml"
 Dependency preflight passed for <runtime-file>
 ```
 
-An unreachable dependency refuses with `evidence.deployment.dependency-unavailable`. `doctor`
+An unavailable dependency refuses with `evidence.deployment.dependency-unavailable`. The message
+names it, for example the token issuer's key set or the source whose credential is not usable. `doctor`
 opens no listener, sends no evidence request, appends no application audit event, and does not call the
 source.
 

@@ -77,7 +77,6 @@ Each case declares a unique `id`, optional `observedAt` / `purpose`, and exactly
 | `acquisition` | Pack route | Replays recorded Adapter pack `intercepts` and ordered `exchanges` through the real pack route (retired `source` responses are refused). |
 | `selectors` | SQLite | Overrides `common.selectors` to query another record in `common.extract`. |
 | `sourceFailure` | Per transport | Injects one closed transport failure (proves public problem mapping only, never replaces real acquisition coverage). |
-| `declaredUnresolved: true` | HTTP with `unresolvedProblem` | Exercises the configured data-free unresolved outcome (`publicProblem: evidence.unavailable`, `derivationRuns: false`, `signed: false`, `sourceRequestCount: 1`, no `lookup`). Covers both no-match and ambiguous categories. |
 | `bundleMutation` | Any | Mutates a disposable copy before startup (closed value: `duplicate-disclosure-family`). |
 | `statementMutation` | SQLite | Mutates a disposable SQL statement at compile time (closed value: `attach-external-database`). |
 | `requestMutation` | Any | Mutates request inputs (`swap-subject-roles`, `supply-grant-derived-candidate`). |
@@ -86,6 +85,10 @@ Each case declares a unique `id`, optional `observedAt` / `purpose`, and exactly
 | `selectorOverrides` | Any | Replaces selector inputs to test preparation rejection or exact transport materialisation (only form accepting `expected.expectedTransport`). |
 
 Mutation cases never modify files on disk.
+
+A source that answers 404 for an unknown record is an `acquisition` case: record the 404 and expect
+`lookup: no_match`. The pack route has to
+[declare what the 404 means](../../configure/adapter-routes/#answer-no-match-for-a-404).
 
 ### Source failure names
 
@@ -103,7 +106,7 @@ Every closed `sourceFailure` maps to `source.unavailable` (startup/metadata/auth
     reference_source_failure_error, validate_reference_source_failure. */}
 {/* TODO[evidence]: evaluate_reference_fixture selects among acquisition, sourceFailure, statementMutation,
     bundleMutation, requestMutation, derivationMutation and derivationParameterMutation; the ReferenceCase
-    schema also lists selectors, selectorOverrides, declaredUnresolved, response and responses, whose
+    schema also lists selectors, selectorOverrides, response and responses, whose
     runtime handling was not traced. */}
 
 ## Expected vocabulary
@@ -112,7 +115,7 @@ Every case requires `expected`. Unknown or irrelevant keys fail, and omission is
 
 | Key | Type / constraint | Meaning |
 |---|---|---|
-| `lookup` | `match`, `no_match`, `ambiguous` | Exact extraction outcome (omitted on `declaredUnresolved`). |
+| `lookup` | `match`, `no_match`, `ambiguous` | Exact lookup outcome of the pack route. |
 | `facts` | Exact JSON object | Complete post-schema FactSet (never partial). Coequal form names this `expectedFacts`. |
 | `value` / `values` | Scalar / exact concept map | Mutually exclusive exact disclosed value(s) for all declared concepts. |
 | `entityReferenceCount` | Integer 0 to 64 | Exact count of projected entity references. |
@@ -147,7 +150,7 @@ evidencectl fixtures record-facts PROJECT \
 
 | Outcome / internal class | Public problem | HTTP | Meaning |
 |---|---|---|---|
-| `no_match`, `ambiguous`, configured `unresolvedProblem`, host-private `required_fact_missing`, `derivation_input_error` | `evidence.unavailable` | 422 | Unresolved lookup, missing required fact, or inconsistent matched facts/subject binding (such as returned-child mismatch). All collapse to one 422 shape to prevent existence oracles. Never emit a signed `false`. |
+| `no_match`, `ambiguous`, an `unresolved` pack lookup, host-private `required_fact_missing`, `derivation_input_error` | `evidence.unavailable` | 422 | Unresolved lookup, missing required fact, or inconsistent matched facts/subject binding (such as returned-child mismatch). All collapse to one 422 shape to prevent existence oracles. Never emit a signed `false`. |
 | `source_protocol_error`, source transport failure (credential, timeout, size, status, bad JSON, extract age/budget/authoriser) | `source.unavailable` | 503 | Upstream transport failure or response violating protocol/type/count/completeness contract. Scripts must not map missing optional facts to `source_protocol_error` or malformed data to `no_match`. |
 | `adapter_input_error`, audit/signing/output-gate/script faults | `service.unavailable` | 503 | Trusted preparation error (must stop before credentials/source) or Evidence release failure. |
 
@@ -174,6 +177,9 @@ evidence evaluate --runtime-config "<deployment-target>/runtime.yaml" \
   | jq -r '.cases[] | "\(.id)\t\(.failure // "passed")"'
 ```
 
+- A run without `--explain` already prints, under each failing case, why its acquisition stopped: the
+  header that differs from the recorded request, the pack script that failed, or the schema and member
+  the data does not satisfy. It names no value.
 - Read the final line of a failing case first (for unresolved lookups, it lists response member names, and for output-gate rejections, it lists declared concepts and forms).
 - `--explain-format json` emits pure JSON to stdout (`passed`, `evaluatedCases`, per-case closed result class, bounded value classification, `reasonCode`, `findingCodes`, and zero-based ordinal `categoryClasses` for validated codelist concepts).
 - `evidencectl test <project> --target <target> --explain` runs the same JSON trace across every referenced fixture (attached at `trace` under `--format json`).

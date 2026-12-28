@@ -49,9 +49,9 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   Reads and unkeyed operations are never resent, and
   neither are Casework's review request create and cancel, which go through
   the review client's single exchange. Those six clients treat a connection
-  that was never established, a connect timeout included, as a known failure,
-  and the Casework client's `mutation_class` is `Ambiguous` exactly when
-  `is_outcome_unknown` holds.
+  that was never established, a connect timeout included, as a known failure.
+  The review client's `mutation_class` does too. The Casework client's
+  `mutation_class` is `Ambiguous` exactly when `is_outcome_unknown` holds.
   The one named exception to "no resource following" is the Evidence client's
   status list fetch (`verify_with_status_check`, which `request_and_verify`
   runs). It fetches the list a verified credential's `status` names only when

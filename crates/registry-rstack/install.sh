@@ -265,10 +265,6 @@ trap cleanup EXIT
 fetch_asset() {
 	local name="$1"
 	if [[ -n "${asset_dir}" ]]; then
-		if [[ ! -f "${asset_dir}/${name}" ]]; then
-			printf 'Verified asset directory lacks %s.\n' "${name}" >&2
-			exit 3
-		fi
 		cp "${asset_dir}/${name}" "${scratch}/${name}"
 	else
 		if ! command -v curl >/dev/null 2>&1; then
@@ -303,6 +299,17 @@ expected_hash() {
 	' "${scratch}/SHA256SUMS"
 }
 
+if [[ -n "${asset_dir}" ]]; then
+	missing=""
+	for name in SHA256SUMS "${manifest_name}" "${launcher_name}"; do
+		[[ -f "${asset_dir}/${name}" ]] || missing+=" ${name}"
+	done
+	if [[ -n "${missing}" ]]; then
+		printf 'Verified asset directory lacks:%s.\n' "${missing}" >&2
+		printf 'It also needs the files of each component you install.\n' >&2
+		exit 3
+	fi
+fi
 fetch_asset SHA256SUMS
 for name in "${manifest_name}" "${launcher_name}"; do
 	fetch_asset "${name}"

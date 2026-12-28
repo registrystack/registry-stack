@@ -94,6 +94,22 @@ impl StatusError {
     pub(crate) fn database(error: &tokio_postgres::Error) -> Self {
         Self::Database(SqlState(error.code().map(|code| code.code().to_owned())))
     }
+
+    /// The closed text of a status database failure that lies with the
+    /// dependency.
+    #[must_use]
+    pub fn unavailable_cause(&self) -> &'static str {
+        match self {
+            Self::Database(state)
+                if state.code() == Some(tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE.code()) =>
+            {
+                "another database session holds a lock on a status ledger table; end it and start again"
+            }
+            Self::Database(_) => "PostgreSQL refused or failed a statement",
+            Self::DeadlineExceeded => "the database did not answer in time",
+            _ => "no connection could be opened",
+        }
+    }
 }
 
 /// The SQLSTATE of a failed statement, the only part of a PostgreSQL error

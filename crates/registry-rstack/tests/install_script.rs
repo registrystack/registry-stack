@@ -120,6 +120,27 @@ fn a_bundle_in_the_asset_directory_is_forwarded() {
 }
 
 #[test]
+fn an_asset_directory_names_every_file_it_lacks_at_once() {
+    let fixture = InstallerFixture::new();
+    let mut present: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&fixture.assets).unwrap() {
+        let path = entry.unwrap().path();
+        present.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(present.len(), 3, "{present:?}");
+
+    let output = fixture.command().output().unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for name in present {
+        assert!(stderr.contains(&format!(" {name}")), "{name}: {stderr}");
+    }
+    assert!(!fixture.arguments.exists());
+}
+
+#[test]
 fn a_bundle_that_is_not_a_file_stops_the_installer() {
     let fixture = InstallerFixture::new();
     symlink("absent", fixture.assets.join(BUNDLE)).unwrap();

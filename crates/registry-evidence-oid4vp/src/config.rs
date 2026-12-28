@@ -1528,47 +1528,11 @@ impl VerifierDocument {
 
     fn audit_findings(&self, findings: &mut Vec<Finding>) {
         if let Err(error) = self.audit.destination() {
-            if let Some((message, action)) = error.basename_diagnostic() {
-                findings.push(Finding::error(
-                    "evidence.oid4vp.invalid-audit",
-                    "/audit/path",
-                    message,
-                    action,
-                ));
-                return;
-            }
-            if matches!(error, AuditDestinationError::MissingRetainDays) {
-                findings.push(Finding::error(
-                    "evidence.oid4vp.invalid-audit",
-                    "/audit/retentionDays",
-                    "audit.retentionDays is required when audit.destination is file",
-                    "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout.",
-                ));
-                return;
-            }
-            let pointer = match error {
-                AuditDestinationError::MissingPath
-                | AuditDestinationError::RelativePath
-                | AuditDestinationError::InvalidPathComponent
-                | AuditDestinationError::NoFileName
-                | AuditDestinationError::FileNameTooLong { .. }
-                | AuditDestinationError::PathNamesReservedCompanion { .. }
-                | AuditDestinationError::FileOnlyField { field: "path" } => "/audit/path",
-                AuditDestinationError::FileOnlyField {
-                    field: "rotateBytes",
-                }
-                | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-                AuditDestinationError::FileOnlyField {
-                    field: "retainDays",
-                }
-                | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
-                _ => "/audit",
-            };
             findings.push(Finding::error(
                 "evidence.oid4vp.invalid-audit",
-                pointer,
-                "the audit destination settings are invalid",
-                "Use stdout without file settings, or an absolute file path with supported rotation and retention values.",
+                error.pointer(),
+                error.to_string(),
+                error.suggested_action(),
             ));
         }
     }

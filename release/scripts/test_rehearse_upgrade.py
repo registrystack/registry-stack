@@ -350,148 +350,23 @@ class TriggerTest(unittest.TestCase):
 
 
 class ProductSelectionTest(unittest.TestCase):
-    # The tests patch a fixed first release over
-    # release_roster.MESSAGING_FIRST_RELEASE, so the Messaging leg is covered
-    # without depending on the release that actually first shipped it.
-    HYPOTHETICAL_MESSAGING_FIRST_RELEASE = (0, 36, 0)
+    def test_every_product_joins_the_default_run_on_the_platform_that_publishes_it(self) -> None:
+        self.assertEqual(MODULE.select_products(None, "linux-amd64", True), (list(MODULE.PRODUCTS), {}))
+        products, omitted = MODULE.select_products(None, "macos-arm64", True)
+        self.assertEqual(products, ["evidence", "breg", "casework", "scheduling"])
+        self.assertEqual(omitted, {"messaging": "messaging publishes no macos-arm64 asset to download"})
 
-    def setUp(self) -> None:
-        roster_patch = unittest.mock.patch.object(
-            MODULE.release_roster,
-            "MESSAGING_FIRST_RELEASE",
-            self.HYPOTHETICAL_MESSAGING_FIRST_RELEASE,
-        )
-        roster_patch.start()
-        self.addCleanup(roster_patch.stop)
-
-    def test_no_starting_release_holds_messaging_until_the_roster_names_one(self) -> None:
-        with unittest.mock.patch.object(
-            MODULE.release_roster, "MESSAGING_FIRST_RELEASE", None
-        ):
-            for tag, current_predecessor in (("v0.35.0", False), ("v0.36.0", False), ("v1.0.0", True)):
-                with self.subTest(tag=tag):
-                    products, omitted = MODULE.select_products(
-                        None, tag, "linux-amd64", True
-                    )
-                    expected_products = ["evidence"]
-                    expected_omissions = {"messaging"}
-                    if current_predecessor:
-                        expected_products.extend(["breg", "casework", "scheduling"])
-                    else:
-                        expected_omissions.update(["breg", "casework", "scheduling"])
-                        self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
-                    self.assertEqual(products, expected_products)
-                    self.assertEqual(set(omitted), expected_omissions)
-                    self.assertIn("messaging has not joined a release yet",
-                                  omitted["messaging"])
-                    for downloading in (True, False):
-                        with self.assertRaisesRegex(
-                            Error, "messaging has not joined a release yet"
-                        ):
-                            MODULE.select_products(
-                                ["messaging"], tag, "linux-amd64", downloading
-                            )
-
-    def test_a_default_run_omits_a_product_the_starting_release_did_not_ship(self) -> None:
-        products, omitted = MODULE.select_products(None, "v0.35.0", "linux-amd64", True)
-        self.assertEqual(products, ["evidence"])
-        self.assertEqual(set(omitted), {"breg", "casework", "scheduling", "messaging"})
-        self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
-        self.assertIn("first shipped in v0.36.0", omitted["messaging"])
-
-    def test_messaging_joins_the_default_run_from_its_first_release(self) -> None:
-        for tag, current_predecessor in (("v0.36.0", False), ("v0.36.2", False), ("v1.0.0", True)):
-            with self.subTest(tag=tag):
-                products, omitted = MODULE.select_products(None, tag, "linux-amd64", True)
-                expected_products = ["evidence", "messaging"]
-                expected_omissions = {}
-                if current_predecessor:
-                    expected_products.extend(["breg", "casework", "scheduling"])
-                else:
-                    expected_omissions["scheduling"] = MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE
-                    expected_omissions["breg"] = MODULE.BREG_NO_IN_PLACE_UPGRADE
-                    expected_omissions["casework"] = MODULE.CASEWORK_NO_IN_PLACE_UPGRADE
-                self.assertEqual(products, expected_products)
-                self.assertEqual(omitted, expected_omissions)
-
-    def test_breg_joins_at_v0_54_0_on_both_asset_platforms(self) -> None:
-        for platform in MODULE.PLATFORMS:
-            with self.subTest(platform=platform):
-                products, omitted = MODULE.select_products(None, "v0.54.0", platform, True)
-                self.assertIn("breg", products)
-                self.assertNotIn("breg", omitted)
-                self.assertEqual(
-                    MODULE.select_products(["breg"], "v0.54.0", platform, True),
-                    (["breg"], {}),
-                )
-                with self.assertRaisesRegex(Error, "v0.54.0"):
-                    MODULE.select_products(["breg"], "v0.53.0", platform, True)
-
-    def test_casework_joins_the_supported_predecessor_on_both_platforms(self) -> None:
-        for platform in MODULE.PLATFORMS:
-            with self.subTest(platform=platform):
-                products, omitted = MODULE.select_products(None, "v0.54.0", platform, True)
-                self.assertIn("casework", products)
-                self.assertNotIn("casework", omitted)
-                self.assertEqual(MODULE.product_binaries(["casework"]), ("casework", "caseworkctl"))
-
-    def test_casework_and_scheduling_name_the_fresh_baselines_of_0_44_0(self) -> None:
-        for product, reason in (("casework", MODULE.CASEWORK_NO_IN_PLACE_UPGRADE),
-                                ("scheduling", MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE)):
-            with self.subTest(product=product):
-                self.assertIn("0.44.0", reason)
-                self.assertIn("version 200", reason)
-                self.assertIn("fresh database", reason)
-                with self.assertRaisesRegex(Error, "version 200"):
-                    MODULE.select_products([product], "v0.43.0", "linux-amd64", True)
-        self.assertIn("0.43.0", MODULE.BREG_NO_IN_PLACE_UPGRADE)
-        self.assertIn("attachment verification", MODULE.BREG_NO_IN_PLACE_UPGRADE)
-
-    def test_scheduling_joins_the_released_predecessor_on_both_platforms(self) -> None:
-        for platform in MODULE.PLATFORMS:
-            with self.subTest(platform=platform):
-                products, omitted = MODULE.select_products(None, "v0.60.0", platform, True)
-                self.assertIn("scheduling", products)
-                self.assertNotIn("scheduling", omitted)
-                self.assertEqual(MODULE.product_binaries(["scheduling"]),
-                                 ("scheduling", "schedulingctl"))
-                with self.assertRaisesRegex(Error, "Scheduling release rehearsal starts with v0.60.0"):
-                    MODULE.select_products(["scheduling"], "v0.59.0", platform, True)
+    def test_a_named_product_runs_alone_with_its_two_programs(self) -> None:
+        for product in ("breg", "casework", "scheduling"):
+            for platform in MODULE.PLATFORMS:
+                with self.subTest(product=product, platform=platform):
+                    self.assertEqual(MODULE.select_products([product], platform, True), ([product], {}))
+                    self.assertEqual(MODULE.product_binaries([product]), (product, f"{product}ctl"))
 
     def test_a_named_unavailable_product_is_refused(self) -> None:
-        with self.assertRaisesRegex(Error, "messaging was first shipped in v0.36.0"):
-            MODULE.select_products(["messaging"], "v0.35.0", "linux-amd64", True)
-        with self.assertRaisesRegex(Error, "fresh database"):
-            MODULE.select_products(["casework"], "v0.35.0", "linux-amd64", True)
-
-    def test_messaging_downloads_only_the_platforms_it_publishes(self) -> None:
-        products, omitted = MODULE.select_products(None, "v0.36.0", "macos-arm64", True)
-        self.assertNotIn("messaging", products)
-        self.assertIn("no macos-arm64 asset", omitted["messaging"])
         with self.assertRaisesRegex(Error, "no macos-arm64 asset"):
-            MODULE.select_products(["messaging"], "v0.36.0", "macos-arm64", True)
-        self.assertEqual(
-            MODULE.select_products(["messaging"], "v0.36.0", "macos-arm64", False),
-            (["messaging"], {}),
-        )
-
-    def test_main_refuses_an_unshipped_product_before_any_download_or_container(self) -> None:
-        stderr = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stderr(stderr), \
-                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.41.0"), \
-                unittest.mock.patch.object(MODULE, "FORWARD_PATH_FLOOR", (0, 40, 0)), \
-                unittest.mock.patch.object(MODULE.release_roster, "MESSAGING_FIRST_RELEASE",
-                                           (0, 41, 0)):
-            work = Path(temporary) / "work"
-            status = MODULE.main([
-                "--from-tag", "v0.40.0", "--platform", "linux-amd64",
-                "--product", "messaging",
-                "--to-bin-dir", temporary, "--work-dir", str(work),
-            ])
-            self.assertFalse(work.exists())
-        self.assertEqual(status, 1)
-        self.assertIn("messaging was first shipped in v0.41.0, so v0.40.0 holds no",
-                      stderr.getvalue())
+            MODULE.select_products(["messaging"], "macos-arm64", True)
+        self.assertEqual(MODULE.select_products(["messaging"], "macos-arm64", False), (["messaging"], {}))
 
 
 class ForwardPathFloorTest(unittest.TestCase):
@@ -1033,32 +908,29 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
     def mocked_breg_rehearsal(
         self,
         *,
-        workspace_version: str = "0.60.0",
-        candidate_version: str = "0.60.0-dev",
-        from_version: str = "0.59.0",
+        workspace_version: str = "0.63.0",
+        candidate_version: str = "0.63.0-dev",
+        from_version: str = "0.62.0",
         extra_args: tuple[str, ...] = (),
         sql_side_effect: Any = None,
         sql_return_value: str | None = None,
         rows_after: dict[str, int] | None = None,
         audit_after: int = 60,
         final_draft_revision: str | None = None,
-        apply_refusal: tuple[int, dict[str, str], dict[str, Any]] | None = None,
         answers: Exception | None = None,
-        rebased_first_submission: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
         carried_digest = "sha256:" + "c" * 64
         blocked_digest = "sha256:" + "d" * 64
         contact_table = "breg_e_contact_67133dce65a54144"
-        requires_role_scoped = MODULE.breg_requires_role_scoped_policies(f"bregctl {candidate_version}")
         models: dict[str, Any] = {}
         records: dict[str, dict[str, Any]] = {}
         allocations: list[tuple[str, str, str | None]] = []
         counters: dict[str, int] = {}
         lookups: list[str] = []
         events: list[tuple[Any, ...]] = []
-        released_list = ["0.58.0", from_version]
+        released_list = ["0.61.0", from_version]
         to_package_count = {"n": 0}
         next_proposal = {"n": 0}
         auto_polls = {"count": 0}
@@ -1091,11 +963,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 to_package_count["n"] += 1
                 if to_package_count["n"] == 1:
                     models["to"] = model
-                    # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
-                    changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
-                               if MODULE.parse_version(from_version) < (0, 61, 0)
-                               <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
-                    write_pkg(output, predecessor_digest, changes)
+                    write_pkg(output, predecessor_digest, [])
                     return {"packageDigest": successor_digest}
                 if to_package_count["n"] == 2:
                     write_pkg(output, successor_digest,
@@ -1117,9 +985,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 if target_digest != carried_digest:
                     plan["applyCommand"] = "bregctl apply --package '/a b' --accept-blocked 2"
                 return plan
-            if command == "provision":
-                self.assertIn("--print-sql", args)
-                return self.PRINTED_PROVISION
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
@@ -1138,8 +1003,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     for proposal in proposals.values():
                         if proposal.get("state") == "submitted":
                             proposal["blockedReason"] = "package-changed"
-            if command == "plan":
-                return self.missing_roles_refusal()
             stderr_text = ""
             if side.label == "to" and command == "test" and "--baseline-package" in args:
                 stderr_text = "advisory: migration.rehearsal.baseline-fingerprint-drift\n"
@@ -1154,9 +1017,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         opened = self.open_proposal_documents()
         proposals = {}
         proposal_calls = []
-        # BReg from v0.61.0 blocks a submission an earlier release froze.
-        retired = (MODULE.parse_version(from_version) < (0, 61, 0)
-                   <= MODULE.parse_version(candidate_version.removesuffix("-dev")))
 
         def http(method, url, *, headers, body=None):
             if url.endswith(f"/v1/actions/{MODULE.BREG_AUTO_PROPOSAL_ACTION}/proposals"):
@@ -1182,7 +1042,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     proposals.update({label: dict(document) for label, document in opened.items()})
                     if changed:
                         proposals["draft"]["actionRevision"] = self.CHANGED_REVISION
-                    if changed or retired:
+                    if changed:
                         proposals["submitted"].update(blockedReason="package-changed",
                                                       firstSubmittedAt=self.FIRST_SUBMITTED)
                 path = url.split("/v1/proposals/")[1]
@@ -1203,14 +1063,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 if operation == "edit":
                     self.assertNotEqual(body["input"], current["input"])
                     current["input"] = body["input"]
-                elif operation == "rebase":
-                    self.assertEqual(body, {"input": current["input"]})
-                    del current["blockedReason"]
-                    current.update(state="draft", submissionVersion=2)
-                    if rebased_first_submission is not None:
-                        current["firstSubmittedAt"] = rebased_first_submission
-                elif operation == "apply" and retired and identifier == "submitted" and "blockedReason" in current:
-                    return apply_refusal or (410, {}, {"code": "proposal.evaluation-contract-retired"})
                 elif operation == "apply":
                     if "blockedReason" in current:
                         return 412, {}, {"code": "precondition.failed"}
@@ -1260,7 +1112,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
         def sql(database, statements):
             events.append(("postgres.sql", database))
-            if requires_role_scoped and "SET LOCAL ROLE breg_runtime" in statements:
+            if "SET LOCAL ROLE breg_runtime" in statements:
                 return "0\n"
             if isinstance(sql_side_effect, Exception):
                 raise sql_side_effect
@@ -1326,35 +1178,13 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 "predecessor_digest": predecessor_digest, "successor_digest": successor_digest,
             }
 
-    def test_release_only_upgrade_requires_zero_sql_only_for_the_verified_pair(self) -> None:
-        check = MODULE.check_breg_release_only_plan
-        check("bregctl 0.54.0", "bregctl 0.55.0-dev", [], 0)
-        with self.assertRaisesRegex(Error, "v0.54.0 to v0.55.0.*migration statements"):
-            check("bregctl 0.54.0", "bregctl 0.55.0-dev", [], 1)
-        check("bregctl 0.54.0", "bregctl 0.55.1-dev", [], 1)
-        check("bregctl 0.55.1", "bregctl 0.56.0-dev", [], 1)
-        with self.assertRaisesRegex(Error, "changed the registry model"):
-            check("bregctl 0.55.1", "bregctl 0.56.0-dev", [breg_change("field-added-optional", "field", "contact", "notes")], 0)
-
-    def test_release_only_upgrade_to_0_61_adds_only_the_row_boundary_indexes(self) -> None:
-        check = MODULE.check_breg_release_only_plan
-        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
-        check("bregctl 0.60.0", "bregctl 0.61.0-dev", [row_boundary], 3)
-        check("bregctl 0.59.0", "bregctl 0.61.0", [row_boundary], 3)
-        refusals = {
-            "authored index": [row_boundary, breg_change("index-added", "index", "contact", "email-index")],
-            "other change": [row_boundary, breg_change("field-added-optional", "field", "contact", "notes")],
-            "other index change": [breg_change("index-changed", "index", "contact", "row-boundary:jurisdiction")],
-        }
-        for name, changes in refusals.items():
-            with self.subTest(refused=name), self.assertRaisesRegex(Error, "changed the registry model.*contact"):
-                check("bregctl 0.60.0", "bregctl 0.61.0-dev", changes, 3)
-        with self.assertRaisesRegex(Error, "missing.*contact row-boundary:jurisdiction"):
-            check("bregctl 0.60.0", "bregctl 0.61.0-dev", [], 0)
-        for previous, candidate in (("bregctl 0.61.0", "bregctl 0.61.1-dev"),
-                                    ("bregctl 0.61.0", "bregctl 0.62.0-dev")):
-            with self.subTest(previous=previous), self.assertRaisesRegex(Error, "changed the registry model"):
-                check(previous, candidate, [row_boundary], 3)
+    def test_release_only_upgrade_refuses_a_model_change(self) -> None:
+        MODULE.check_breg_release_only_plan([])
+        for change in (breg_change("field-added-optional", "field", "contact", "notes"),
+                       breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")):
+            with self.subTest(change=change["code"]), \
+                    self.assertRaisesRegex(Error, "changed the registry model.*contact"):
+                MODULE.check_breg_release_only_plan([change])
 
     def test_v055_bridge_copies_and_converts_only_candidate_authored_source(self) -> None:
         script = ROOT / "products/breg/scripts/test-released-predecessors.py"
@@ -1397,20 +1227,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual([field["id"] for field in fields], ["notes"])
             self.assertEqual(fields[0].get("allowedWhen"),
                              {"field": "number", "equals": "SEQ-0001"})
-
-    def test_hook_retention_privilege_check_applies_from_v060_including_dev(self) -> None:
-        requires = MODULE.breg_requires_hook_retention_privileges
-        for candidate in ("bregctl 0.60.0", "bregctl 0.60.0-dev", "bregctl 0.60.1", "bregctl 0.60.1-dev",
-                          "bregctl 0.61.0", "bregctl 0.61.0-dev", "bregctl 1.0.0", "bregctl 1.0.0-dev"):
-            with self.subTest(expected=True, candidate=candidate):
-                self.assertTrue(requires(candidate))
-        for candidate in ("bregctl 0.55.1", "bregctl 0.56.0-dev", "bregctl 0.59.0",
-                          "bregctl 0.59.1-dev", "bregctl 0.59.9"):
-            with self.subTest(expected=False, candidate=candidate):
-                self.assertFalse(requires(candidate))
-        for candidate in ("", "   ", "bregctl", "bregctl unparsable", "bregctl 0.60.0-rc.1"):
-            with self.subTest(invalid=candidate), self.assertRaises(Error):
-                requires(candidate)
 
     def test_hook_privilege_query_covers_all_three_tables_and_prune_function(self) -> None:
         self.assertEqual(MODULE.BREG_RUNTIME_ROLE, "breg_runtime")
@@ -1486,73 +1302,45 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     check(payload)  # type: ignore[arg-type]
                 self.assertNotIn(marker, str(context.exception))
 
-    def test_v060_rehearsal_verifies_hook_privileges_after_apply_and_before_start(self) -> None:
-        expected_events = [
-            ("cli", "from", "provision"), ("cli", "from", "test"), ("cli_json", "from", "package"),
-            ("cli", "from", "provision"), ("cli", "from", "apply"),
-            ("service_start", "from", "breg", True), ("http", "POST", "zone-a", "SEQ-0001"),
-            ("http", "GET", "contact-1"), ("proposals", "open"), ("service_stop", "from", "breg"),
-            ("postgres.row_counts", "breg_rehearsal"), ("audit", "breg_rehearsal-audit.jsonl"),
-            ("cli", "to", "provision"), ("cli", "to", "test"), ("cli_json", "to", "package"),
-            ("cli", "to", "verify"), ("cli_json", "to", "plan"), ("cli", "to", "apply"),
-            ("postgres.row_counts", "breg_rehearsal"), ("postgres.sql", "breg_rehearsal"),
-            ("service_start", "to", "breg", True), ("cli_json", "to", "status"),
-            ("http", "GET", "contact-1"), ("http", "POST", "zone-b", "SEQ-0001"),
-            ("http", "POST", "zone-a", "SEQ-0002"), ("http", "POST", "zone-b", "SEQ-0002"),
-            ("proposals", "finish", False), ("service_stop", "to", "breg"),
-            ("audit", "breg_rehearsal-audit.jsonl"),
-        ]
-        for workspace_version, candidate_version in (
-            ("0.60.0", "0.60.0-dev"), ("0.60.0", "0.60.0"), ("0.60.1", "0.60.1-dev"),
-        ):
-            with self.subTest(workspace_version=workspace_version, candidate_version=candidate_version), \
-                    self.mocked_breg_rehearsal(
-                        workspace_version=workspace_version, candidate_version=candidate_version,
-                    ) as run:
-                self.assertEqual(run["status"], 0, run["stderr"])
-                run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
-                self.assertEqual(run["events"], expected_events)
-                breg = run["document"]["breg"]
-                self.assertTrue(breg["hookRetentionPrivilegesVerified"])
-                self.assertTrue(breg["successorVerified"])
-                self.assertTrue(breg["releaseOnly"])
-                self.assertEqual(breg["recordsRetained"], 1)
-                self.assertEqual(breg["scopedSequenceAllocations"], 3)
-                self.assertEqual(breg["openProposalsRetained"], 1 if workspace_version == "0.61.0" else 2)
-                if workspace_version == "0.61.0":
-                    self.assertEqual(breg["openProposalsBlocked"], 1)
-                    self.assertEqual(len(run["proposal_calls"]), 20)
-                    self.assertEqual(breg["retiredProposalsRefused"], 1)
-                    self.assertEqual(breg["retiredProposalsRebased"], 1)
-                else:
-                    self.assertEqual(len(run["proposal_calls"]), 12)
-                    self.assertNotIn("retiredProposalsRefused", breg)
-                self.assertIn(("GET", "applied-contact"), run["proposal_calls"])
-                self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
-                self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
-                self.assertIs(breg["proposalActionRevisionChanged"], False)
-                self.assertEqual(breg["modelChanges"], 1 if workspace_version == "0.61.0" else 0)
-
-    def test_rehearsal_requires_the_refusal_of_a_retired_submission(self) -> None:
-        for label, refusal, pattern in (
-            ("applied", (200, {}, {"state": "applied"}), "BReg retired Proposal apply returned 200, expected"),
-            ("other problem", (410, {}, {"code": "proposal.gone"}),
-             "refused the retired submission with 'proposal.gone'"),
-        ):
-            with self.subTest(label), self.mocked_breg_rehearsal(
-                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
-                    apply_refusal=refusal) as run:
-                self.assertEqual(run["status"], 1)
-                self.assertIn(pattern, run["stderr"])
-                self.assertNotIn(("POST", "submitted/rebase"), run["proposal_calls"])
-                self.assertNotIn("breg", run["document"])
-
-    def test_rehearsal_requires_a_rebased_submission_to_keep_its_first_submission_time(self) -> None:
-        with self.mocked_breg_rehearsal(workspace_version="0.61.0", candidate_version="0.61.0-dev",
-                                        rebased_first_submission=self.LATER_SUBMITTED) as run:
-            self.assertEqual(run["status"], 1)
-            self.assertIn("lost the first submission time", run["stderr"])
-            self.assertNotIn("breg", run["document"])
+    def test_rehearsal_checks_the_activation_before_the_candidate_serves_and_covers_every_proposal_mode(self) -> None:
+        with self.mocked_breg_rehearsal() as run:
+            self.assertEqual(run["status"], 0, run["stderr"])
+            events = run["events"]
+            expected_events = [
+                ("cli", "from", "provision"), ("cli", "from", "test"), ("cli_json", "from", "package"),
+                ("cli", "from", "provision"), ("cli", "from", "apply"),
+                ("service_start", "from", "breg", True), ("http", "POST", "zone-a", "SEQ-0001"),
+                ("http", "GET", "contact-1"), ("proposals", "open"), ("service_stop", "from", "breg"),
+                ("postgres.row_counts", "breg_rehearsal"), ("audit", "breg_rehearsal-audit.jsonl"),
+                ("cli", "to", "provision"), ("cli", "to", "test"), ("cli_json", "to", "package"),
+                ("cli", "to", "verify"), ("cli", "to", "provision"), ("cli_json", "to", "plan"),
+                ("cli", "to", "apply"), ("postgres.row_counts", "breg_rehearsal"),
+                ("postgres.sql", "breg_rehearsal"), ("postgres.sql", "breg_rehearsal"),
+                ("service_start", "to", "breg", True), ("cli_json", "to", "status"),
+                ("http", "GET", "contact-1"), ("http", "POST", "zone-b", "SEQ-0001"),
+                ("http", "POST", "zone-a", "SEQ-0002"), ("http", "POST", "zone-b", "SEQ-0002"),
+                ("proposals", "finish", False), ("service_stop", "to", "breg"),
+            ]
+            self.assertEqual(events[:len(expected_events)], expected_events)
+            self.assertEqual(events[-1], ("audit", "breg_rehearsal-audit.jsonl"))
+            privileges, isolation = (call.args for call in run["postgres"].sql.call_args_list)
+            self.assertEqual(privileges, ("breg_rehearsal", MODULE.breg_hook_privilege_query()))
+            self.assertIn("SET LOCAL ROLE breg_runtime", isolation[1])
+            breg = run["document"]["breg"]
+            for verified in ("hookRetentionPrivilegesVerified", "roleScopedPoliciesVerified",
+                             "roleIsolationVerified", "automaticProposalApplied", "carriedProposalApplied",
+                             "blockedProposalApplyRefused", "successorVerified", "releaseOnly"):
+                self.assertIs(breg[verified], True, verified)
+            self.assertEqual(run["models"]["from"], run["models"]["to"])
+            self.assertEqual(breg["modelChanges"], 0)
+            self.assertEqual(breg["recordsRetained"], 1)
+            self.assertEqual(breg["scopedSequenceAllocations"], 3)
+            self.assertEqual(breg["openProposalsRetained"], 2)
+            self.assertEqual(len(run["proposal_calls"]), 12)
+            self.assertIn(("GET", "applied-contact"), run["proposal_calls"])
+            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+            self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
+            self.assertIs(breg["proposalActionRevisionChanged"], False)
 
     def test_rehearsal_refuses_an_activation_that_drops_rows_before_the_candidate_serves(self) -> None:
         with self.mocked_breg_rehearsal(rows_after={"public.contact": 2}) as run:
@@ -1619,19 +1407,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             with self.subTest(label), unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
                     unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
                 with self.assertRaisesRegex(Error, pattern):
-                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True,
-                                                 submission_retired=False)
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
                 transition.assert_not_called()
-
-    def test_a_retired_submission_the_upgrade_left_unblocked_stops_the_rehearsal(self) -> None:
-        opened = self.open_proposal_documents()
-        reads = [(opened["draft"], "etag"), (opened["submitted"], "etag")]
-        with unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
-                unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
-            with self.assertRaisesRegex(Error, "submitted Proposal is not blocked by the package change"):
-                MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=False,
-                                             submission_retired=True)
-            transition.assert_not_called()
 
     def test_invalid_action_revisions_stop_recovery_before_any_write(self) -> None:
         for location, invalid in (
@@ -1655,36 +1432,15 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
                     unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
                 with self.assertRaisesRegex(Error, "actionRevision"):
-                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True,
-                                                 submission_retired=False)
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
                 transition.assert_not_called()
 
     def test_same_compiler_rejects_a_draft_submitted_under_the_predecessor_revision(self) -> None:
-        with self.mocked_breg_rehearsal(workspace_version="0.61.0", from_version="0.61.0",
-                                        candidate_version="0.61.0-dev",
+        with self.mocked_breg_rehearsal(from_version="0.63.0",
                                         final_draft_revision=self.ORIGINAL_REVISION) as run:
             self.assertEqual(run["status"], 1)
             self.assertIn("retained actionRevision", run["stderr"])
             self.assertNotIn("breg", run["document"])
-
-    def test_v060_to_v061_rebases_the_blocked_submission_and_edits_the_draft(self) -> None:
-        with self.mocked_breg_rehearsal(workspace_version="0.61.0", from_version="0.60.0",
-                                        candidate_version="0.61.0-dev", audit_after=53) as run:
-            self.assertEqual(run["status"], 0, run["stderr"])
-            breg = run["document"]["breg"]
-            self.assertTrue(breg["releaseOnly"])
-            self.assertEqual(run["models"]["from"], run["models"]["to"])
-            self.assertEqual(breg["modelChanges"], 1)
-            self.assertEqual(breg["openProposalsRetained"], 1)
-            self.assertEqual(breg["openProposalsBlocked"], 1)
-            self.assertEqual(breg["retiredProposalsRefused"], 1)
-            self.assertEqual(breg["retiredProposalsRebased"], 1)
-            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
-            self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
-            self.assertEqual(len(run["proposal_calls"]), 20)
-            self.assertEqual([path for method, path in run["proposal_calls"] if method == "POST"],
-                             ["submitted/apply", "submitted/rebase", "submitted/submit", "submitted/apply",
-                              "draft/edit", "draft/submit"])
 
     def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
         versions = {"from_version": "0.63.0", "candidate_version": "0.63.0-dev", "workspace_version": "0.63.0"}
@@ -1740,7 +1496,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(Error, pattern):
                 check(before, after)
 
-    def test_v060_rehearsal_fails_visibly_before_start_when_hook_privilege_check_fails(self) -> None:
+    def test_rehearsal_fails_visibly_before_start_when_hook_privilege_check_fails(self) -> None:
         marker = "UNEXPECTED_VALUE"
         fn = MODULE.BREG_HOOK_RETENTION_FUNCTION
         cases = [
@@ -1770,57 +1526,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertNotIn(("service_start", "to", "breg", True), run["events"])
                 run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
                 run["postgres"].remove.assert_called_once()
-
-    PRINTED_PROVISION = {"statements": [
-        {"step": "role.runtime", "sql": "CREATE ROLE login"},
-        {"step": "role.policy", "sql": "CREATE ROLE a"},
-        {"step": "role.policy-grant", "sql": "GRANT a"},
-        {"step": "schema.owned", "sql": "CREATE SCHEMA s"},
-    ]}
-
-    @staticmethod
-    def missing_roles_refusal(code="apply.database.prerequisite-missing",
-                              message="a required policy role is missing (role `r`)", returncode=2):
-        return MODULE.subprocess.CompletedProcess(
-            ["bregctl", "plan"], returncode, stderr="",
-            stdout=json.dumps({"diagnostics": [{"code": code, "message": message}]}))
-
-    def test_missing_policy_roles_must_be_refused_by_name(self) -> None:
-        new = unittest.mock.Mock()
-        new.run.return_value = self.missing_roles_refusal()
-        MODULE.check_breg_missing_roles_refused(new, ["--package", "p"])
-        new.run.assert_called_once_with("bregctl", "plan", "--package", "p", "--format", "json", check=False)
-        for other in (self.missing_roles_refusal(returncode=0),
-                      self.missing_roles_refusal(code="apply.migration.failed"),
-                      self.missing_roles_refusal(message="administrator-installed PostGIS is required")):
-            new.run.return_value = other
-            with self.assertRaisesRegex(MODULE.RehearsalError, "without its policy roles"):
-                MODULE.check_breg_missing_roles_refused(new, [])
-
-    def test_administrator_runs_only_the_printed_policy_role_statements(self) -> None:
-        self.assertEqual(MODULE.breg_policy_role_statements(self.PRINTED_PROVISION),
-                         "CREATE ROLE a;\nGRANT a;")
-        with self.assertRaisesRegex(MODULE.RehearsalError, "no policy role statements"):
-            MODULE.breg_policy_role_statements({"statements": self.PRINTED_PROVISION["statements"][:1]})
-
-    def test_role_scoped_first_release_and_release_only_plan_checks(self) -> None:
-        self.assertEqual(MODULE.BREG_ROLE_SCOPED_FIRST_RELEASE, (0, 61, 0))
-        self.assertFalse(MODULE.breg_requires_role_scoped_policies("bregctl 0.60.0-dev"))
-        self.assertTrue(MODULE.breg_requires_role_scoped_policies("bregctl 0.61.0-dev"))
-        self.assertTrue(MODULE.breg_requires_role_scoped_policies("bregctl 0.61.0"))
-        self.assertTrue(MODULE.breg_crosses_to_role_scoped("bregctl 0.60.0", "bregctl 0.61.0-dev"))
-        self.assertFalse(MODULE.breg_crosses_to_role_scoped("bregctl 0.61.0", "bregctl 0.61.1-dev"))
-        self.assertFalse(MODULE.breg_crosses_to_role_scoped("bregctl 0.59.0", "bregctl 0.60.0-dev"))
-        check = MODULE.check_breg_release_only_plan
-        # Within role-scoped releases, a release-only successor permits DDL statements
-        # while still refusing any unexpected model change.
-        check("bregctl 0.61.0", "bregctl 0.62.0-dev", [], 12)
-        with self.assertRaisesRegex(Error, "changed the registry model"):
-            check("bregctl 0.61.0", "bregctl 0.62.0-dev",
-                  [breg_change("field-added-optional", "field", "contact", "notes")], 12)
-        # Crossing from v0.60.0 into role-scoped v0.61.0+ requires the exact row-boundary index.
-        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
-        check("bregctl 0.60.0", "bregctl 0.61.0-dev", [row_boundary], 15)
 
     def test_role_isolation_query_and_check_refuse_visible_rows_and_bad_identifiers(self) -> None:
         query = MODULE.breg_role_isolation_query("breg_e_contact_67133dce65a54144")
@@ -1866,7 +1571,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                              model["recordTypes"]["contact"]["fields"])
 
             # Between identical releases the successor already carries the added field.
-            self.assertFalse(MODULE.prepare_breg_successor(carried, "bregctl 0.61.0", "bregctl 0.61.0-dev"))
+            self.assertFalse(MODULE.prepare_breg_successor(carried, "bregctl 0.63.0", "bregctl 0.63.0-dev"))
             carried_model = MODULE.load_yaml(carried / "registry.yaml")
             blocked = root / "blocked"
             MODULE.prepare_breg_blocked_action_project(carried, blocked)
@@ -1877,23 +1582,20 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(added[0].get("allowedWhen"),
                              {"field": "number", "equals": "SEQ-0001"})
 
-    def test_predecessor_policy_roles_follow_the_predecessor_release(self) -> None:
-        for from_version, role_scoped in (("0.60.0", False), ("0.61.0", True)):
-            with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
-                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
-                    from_version=from_version) as run:
-                work = run["work"] / "breg"
-                provisions = [call.args[3:] for call in run["cli"].call_args_list
-                              if call.args[0].label == "from" and call.args[2] == "provision"]
-                self.assertEqual(len(provisions), 2, run["stderr"])
-                schema_test, live = provisions
-                self.assertEqual(str(work / "predecessor-project") in schema_test, role_scoped)
-                self.assertEqual(live[-2:] == ("--package", str(work / "baseline" / "package")), role_scoped)
+    def test_the_predecessor_creates_the_policy_roles_of_the_package_it_tests_and_activates(self) -> None:
+        with self.mocked_breg_rehearsal() as run:
+            work = run["work"] / "breg"
+            provisions = [call.args[3:] for call in run["cli"].call_args_list
+                          if call.args[0].label == "from" and call.args[2] == "provision"]
+            self.assertEqual(len(provisions), 2, run["stderr"])
+            schema_test, live = provisions
+            self.assertIn(str(work / "predecessor-project"), schema_test)
+            self.assertEqual(live[-2:], ("--package", str(work / "baseline" / "package")))
 
     def test_candidate_serves_the_untouched_predecessor_package_before_a_successor_exists(self) -> None:
         self.assertEqual(MODULE.BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR, (0, 63, 0))
         for from_version, candidate, serves in (
-                ("0.60.0", "0.61.0", False), ("0.62.0", "0.63.0", False), ("0.63.0", "0.64.0", True)):
+                ("0.62.0", "0.63.0", False), ("0.63.0", "0.64.0", True)):
             with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
                     workspace_version=candidate, candidate_version=f"{candidate}-dev",
                     from_version=from_version) as run:
@@ -1939,244 +1641,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 answers=Error("other answers")) as run:
             self.assertEqual(run["status"], 1)
             self.assertEqual(run["document"]["legs"], {"breg": "passed", "breg-answers": "failed"})
-
-    def test_v061_role_scoped_rehearsal_provisions_before_apply_and_covers_all_proposal_modes(self) -> None:
-        contact_table = "breg_e_contact_67133dce65a54144"
-        predecessor_digest = "sha256:" + "a" * 64
-        successor_digest = "sha256:" + "b" * 64
-        carried_digest = "sha256:" + "c" * 64
-        blocked_digest = "sha256:" + "d" * 64
-        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
-        events: list[tuple[Any, ...]] = []
-        cli_calls: list[tuple[str, str, tuple[str, ...]]] = []
-        proposals: dict[str, dict[str, Any]] = {}
-        auto_polls = {"count": 0}
-        models: dict[str, Any] = {}
-        records: dict[str, dict[str, Any]] = {}
-        counters: dict[str, int] = {}
-        next_proposal = {"n": 0}
-
-        def binaries(side, expected_version, names):
-            version = "0.60.0" if side.label == "from" else "0.61.0-dev"
-            return {name: f"{name} {version}" for name in names}
-
-        def write_pkg(output: Path, from_digest: str, digest: str, changes: list[dict[str, Any]]):
-            output.mkdir(parents=True, exist_ok=True)
-            dump_json(output / "package.json", {"manifest": {"migrationPlan": {
-                "fromPackageDigest": from_digest, "changes": changes,
-                "statements": [{}] * max(1, len(changes)),
-            }}})
-            inv = output / "inventories"
-            inv.mkdir(parents=True, exist_ok=True)
-            dump_json(inv / "physical-names.json", {"entities": {"contact": {"table": contact_table}}})
-            return {"packageDigest": digest}
-
-        package_seq = {"n": 0}
-
-        def bregctl_json(side, binary, command, *args):
-            events.append(("cli_json", side.label, command))
-            if command == "package":
-                package_seq["n"] += 1
-                output = Path(args[args.index("--output") + 1]) / "package"
-                model = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
-                if package_seq["n"] == 1:
-                    models["from"] = model
-                    return write_pkg(output, predecessor_digest, predecessor_digest, [])
-                if package_seq["n"] == 2:
-                    models["to"] = model
-                    return write_pkg(output, predecessor_digest, successor_digest, [row_boundary])
-                if package_seq["n"] == 3:
-                    return write_pkg(output, successor_digest, carried_digest,
-                                     [breg_change("action-changed", "action", "register-contact", "register-contact")])
-                return write_pkg(output, carried_digest, blocked_digest,
-                                 [breg_change("field-added-optional", "field", "contact", "notes")])
-            if command == "plan":
-                target_digest = args[args.index("--expected-digest") + 1]
-                active = {
-                    successor_digest: predecessor_digest,
-                    carried_digest: successor_digest,
-                    blocked_digest: carried_digest,
-                }[target_digest]
-                return {"activePackageDigest": active, "packageDigest": target_digest,
-                        "activation": "successor", "pending": True}
-            if command == "provision":
-                self.assertIn("--print-sql", args)
-                return self.PRINTED_PROVISION
-            # status
-            return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
-
-        def bregctl(side, binary, command, *args, **kwargs):
-            cli_calls.append((side.label, command, args))
-            events.append(("cli", side.label, command, "--package" in args))
-            if command == "plan":
-                return self.missing_roles_refusal()
-            return MODULE.subprocess.CompletedProcess([binary, command], 0, stdout="", stderr="")
-
-        def serve(side, name, _args, _log, ready_url):
-            events.append(("service_start", side.label, name))
-            handle = unittest.mock.Mock()
-            handle.stop.side_effect = lambda: events.append(("service_stop", side.label, name))
-            return handle
-
-        def http(method, url, *, headers, body=None):
-            if url.endswith(f"/v1/actions/{MODULE.BREG_AUTO_PROPOSAL_ACTION}/proposals"):
-                pid = "auto-1"
-                proposals[pid] = {
-                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
-                    "submissionVersion": 0, "input": body["input"],
-                }
-                return 201, {}, dict(proposals[pid])
-            if url.endswith(f"/v1/actions/{MODULE.BREG_PROPOSAL_ACTION}/proposals"):
-                next_proposal["n"] += 1
-                pid = f"prop-{next_proposal['n']}"
-                proposals[pid] = {
-                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
-                    "submissionVersion": 0, "input": body["input"],
-                }
-                return 201, {}, dict(proposals[pid])
-            if "/v1/proposals/" in url:
-                path = url.split("/v1/proposals/")[1]
-                pid, _, op = path.partition("/")
-                current = proposals[pid]
-                if method == "GET":
-                    if pid == "auto-1" and current["state"] == "submitted":
-                        auto_polls["count"] += 1
-                        current.update(state="applied", application={
-                            "submissionVersion": 1, "effectDigest": current["effectDigest"],
-                            "resultLinks": [{"recordType": "contact", "recordId": "auto-contact-1"}],
-                        })
-                    return 200, {"etag": "current"}, dict(current)
-                if op == "edit":
-                    current["input"] = body["input"]
-                elif op == "rebase":
-                    del current["blockedReason"]
-                    current.update(state="draft", input=body["input"])
-                elif op == "submit":
-                    current.update(state="submitted", submissionVersion=current["submissionVersion"] + 1,
-                                   effectDigest="sha256:" + "c" * 64,
-                                   submittedActionRevision=current["actionRevision"])
-                elif op == "apply" and pid == "submitted" and "blockedReason" in current:
-                    # Only the predecessor froze this one.
-                    return 410, {}, {"code": "proposal.evaluation-contract-retired"}
-                elif op == "apply":
-                    if "blockedReason" in current:
-                        return 412, {}, {"code": "precondition.failed"}
-                    current.update(state="applied", application={
-                        **body, "resultLinks": [{"recordType": "contact", "recordId": f"applied-{pid}"}],
-                    })
-                elif op == "cancel":
-                    current["state"] = "cancelled"
-                return 200, {}, dict(current)
-            if "/v1/records/contacts/applied-" in url or url.endswith("/v1/records/contacts/auto-contact-1"):
-                return 200, {}, {"data": {"domainData": {
-                    "name": "Proposal submitted", "email": "proposal-submitted@example.test",
-                    "jurisdiction": MODULE.BREG_PROPOSAL_JURISDICTION,
-                }}}
-            if method == "GET":
-                rid = urlsplit(url).path.rsplit("/", 1)[-1]
-                return 200, {}, {"data": records[rid]}
-            domain = {**body["data"], "code": "REF-FIXTURE1"}
-            j = domain["jurisdiction"]
-            counters[j] = counters.get(j, 0) + 1
-            domain["number"] = f"SEQ-{counters[j]:04d}"
-            rid = f"contact-{len(records) + 1}"
-            rec = {"recordId": rid, "revisionId": "rev-1", "domainData": domain}
-            records[rid] = rec
-            return 201, {}, {"data": rec}
-
-        def sql(database, statements):
-            if statements == "CREATE ROLE a;\nGRANT a;":
-                events.append(("administrator creates the policy roles", database))
-                return ""
-            events.append(("postgres.sql", database, "SET LOCAL ROLE" in statements))
-            if "SET LOCAL ROLE breg_runtime" in statements:
-                return "0\n"
-            return self.HOOK_PRIVILEGES_OK
-
-        opened = self.open_proposal_documents()
-        proposals.update({k: dict(v) for k, v in opened.items()})
-        # The activation blocks the submission the predecessor froze.
-        proposals["submitted"].update(submittedActionRevision=self.ORIGINAL_REVISION,
-                                      blockedReason="package-changed",
-                                      firstSubmittedAt=self.FIRST_SUBMITTED)
-
-        # Intercept activation of carried/blocked successors to update proposal states as BReg would.
-        orig_bregctl = bregctl
-
-        def bregctl_with_transitions(side, binary, command, *args, **kwargs):
-            result = orig_bregctl(side, binary, command, *args, **kwargs)
-            if side.label == "to" and command == "apply":
-                digest = args[args.index("--expected-digest") + 1]
-                if digest == carried_digest:
-                    for p in proposals.values():
-                        if p.get("state") == "submitted":
-                            p["actionRevision"] = self.CHANGED_REVISION
-                elif digest == blocked_digest:
-                    for p in proposals.values():
-                        if p.get("state") == "submitted":
-                            p["blockedReason"] = "package-changed"
-            return result
-
-        row_snapshots = iter(({"public.contact": 3}, {"public.contact": 3}))
-        audit_counts = iter((5, 200))
-        patch = unittest.mock.patch.object
-        stderr = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
-                patch(MODULE, "workspace_version", return_value="0.61.0"), \
-                patch(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_version("0.60.0")), \
-                patch(MODULE, "released_versions", return_value=["0.60.0"]), \
-                patch(MODULE, "published_tags", return_value=["v0.60.0"]), \
-                patch(MODULE, "fetch_release"), patch(MODULE, "check_binaries", side_effect=binaries), \
-                patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
-                patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
-                patch(MODULE, "open_breg_proposals", return_value=opened), \
-                patch(MODULE, "audit_record_count", side_effect=lambda *_: next(audit_counts)), \
-                patch(MODULE.Side, "run", autospec=True, side_effect=bregctl_with_transitions), \
-                patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
-            root = Path(temporary).resolve()
-            report = root / "report.json"
-            keys.return_value.ed25519_jwk.return_value = {}
-            keys.return_value.mint.side_effect = lambda _alg, _kid, claims, **_: claims["jurisdiction"]
-            postgres.return_value.ca_file.read_bytes.return_value = b"fixture CA"
-            postgres.return_value.admin_url.return_value = "synthetic admin URL"
-            postgres.return_value.url.return_value = "synthetic database URL"
-            postgres.return_value.sql.side_effect = sql
-            postgres.return_value.row_counts.side_effect = lambda _: next(row_snapshots)
-            status = MODULE.main([
-                "--product", "breg", "--platform", "linux-amd64",
-                "--to-bin-dir", str(root / "bin"), "--work-dir", str(root / "work"), "--report", str(report),
-            ])
-            self.assertEqual(status, 0, stderr.getvalue())
-            # 1. plan refuses the database without its roles, then the administrator runs the
-            # printed statements before the predecessor check and the successor apply.
-            refused_plan = events.index(("cli", "to", "plan", True))
-            printed = events.index(("cli_json", "to", "provision"), refused_plan)
-            created_roles = events.index(
-                ("administrator creates the policy roles", "breg_rehearsal"), printed)
-            successor_apply = events.index(("cli", "to", "apply", True))
-            self.assertLess(created_roles, successor_apply)
-            # 2. old breg still serves the legacy activation after candidate provision and before apply.
-            predecessor_after_provision = events.index(("service_start", "from", "breg"), created_roles)
-            self.assertLess(predecessor_after_provision, successor_apply)
-            # 3. Both hook privilege and role isolation SQL checks ran after apply.
-            self.assertTrue(any(e[0] == "postgres.sql" and e[2] is False for e in events), events)
-            self.assertTrue(any(e[0] == "postgres.sql" and e[2] is True for e in events), events)
-            # 4. Report captures all role-scoped checks.
-            breg = MODULE.load_yaml(report)["breg"]
-            self.assertTrue(breg["roleScopedPoliciesVerified"])
-            self.assertTrue(breg["roleIsolationVerified"])
-            self.assertTrue(breg["predecessorServedAfterProvision"])
-            self.assertTrue(breg["automaticProposalApplied"])
-            self.assertTrue(breg["carriedProposalApplied"])
-            self.assertTrue(breg["blockedProposalApplyRefused"])
-            # The later successors take the other documented path, `provision` as administrator.
-            self.assertIn(("cli", "to", "provision", True), events[successor_apply:])
-            # 5. The submission v0.60.0 froze is blocked, and Rebase brings it to Apply.
-            self.assertEqual(breg["retiredProposalsRefused"], 1)
-            self.assertEqual(breg["retiredProposalsRebased"], 1)
-            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
-
 
 
 class BregAnswersTest(unittest.TestCase):
@@ -3243,13 +2707,12 @@ class MessagingUpgradeTest(unittest.TestCase):
         return {"packageDigest": package, "activeDigest": active, "change": change,
                 "pendingSchemaVersions": pending}
 
-    def upgrade(self, activated: str | None, *plans: dict[str, Any],
-                rebuilt: str | None = None) -> tuple[list[str], Any, list[str]]:
+    def upgrade(self, activated: str | None, *plans: dict[str, Any]) -> tuple[list[str], Any, list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             messaging = self.messaging(Path(directory))
             side = unittest.mock.Mock()
             side.run_json.side_effect = list(plans)
-            result = messaging.upgrade(side, activated, rebuilt)
+            result = messaging.upgrade(side, activated)
             runtime = ["--runtime-config", str(messaging.runtime)]
         plan = unittest.mock.call("messagingctl", "--format", "json", "plan", *runtime)
         self.assertEqual(side.run_json.call_args_list, [plan] * len(plans))
@@ -3295,268 +2758,36 @@ class MessagingUpgradeTest(unittest.TestCase):
             self.ACTIVATED, self.plan("none", [3]), self.plan("activate", []))[0]
         self.assertEqual(differences, ["the package ledger still names a change to apply"])
 
-    REBUILT = "sha256:" + "d" * 64
-
-    def test_a_rebuilt_package_is_applied_over_the_previous_activation(self) -> None:
-        for pending in ([], [3]):
-            with self.subTest(pending=pending):
-                result, side, runtime = self.upgrade(
-                    self.ACTIVATED,
-                    self.plan("activate", pending, package=self.REBUILT),
-                    self.plan("none", [], self.REBUILT, self.REBUILT),
-                    rebuilt=self.REBUILT)
-                self.assertEqual(result, [])
-                self.assertEqual(side.run.call_args_list, [
-                    unittest.mock.call("messagingctl", "check", *runtime),
-                    unittest.mock.call("messagingctl", "apply", *runtime)])
-
-    def test_a_rebuilt_package_is_never_applied_over_a_lost_activation(self) -> None:
-        cases = (
-            (self.ACTIVATED, self.plan("activate", [3], self.OTHER, self.REBUILT)),
-            (self.ACTIVATED, self.plan("activate", [3], None, self.REBUILT)),
-            # The runtime file still names the package the previous release built.
-            (self.ACTIVATED, self.plan("none", [3])),
-            (None, self.plan("activate", [3], None, self.REBUILT)),
-        )
-        for activated, planned in cases:
-            with self.subTest(activated=activated, planned=planned):
-                differences, side, runtime = self.upgrade(activated, planned,
-                                                          rebuilt=self.REBUILT)
-                self.assertTrue(differences)
-                side.run.assert_called_once_with("messagingctl", "check", *runtime)
-
-    def test_the_settled_plan_must_name_the_rebuilt_package_as_active(self) -> None:
-        differences = self.upgrade(
-            self.ACTIVATED, self.plan("activate", [], package=self.REBUILT),
-            self.plan("activate", [], package=self.REBUILT), rebuilt=self.REBUILT)[0]
-        self.assertEqual(differences, [
-            "the ledger activeDigest is not the package rebuilt for this release",
-            "the package ledger still names a change to apply"])
-
-    # The keyed collections of the v0.46.0 starter project, as that release
-    # wrote them.
-    LIST_FORM = {
-        "project": {"id": "starter", "version": "1"},
-        "providers": [{"id": "mail-relay", "type": "smtp"},
-                      {"id": "sms-gateway", "type": "http", "idempotentSubmit": True}],
-        "senderProfiles": [{"id": "transactional", "channel": "email",
-                            "provider": "mail-relay", "sender": "notices@example.org"}],
-        "templates": [{"id": "appointment-reminder", "version": "1"}],
-        "accessProfiles": [{"id": "operations", "actsAs": "operator",
-                            "requesterClients": ["operations-console"]}],
-    }
-    MAP_FORM = {
-        "project": {"id": "starter", "version": "1"},
-        "providers": {"mail-relay": {"type": "smtp"},
-                      "sms-gateway": {"type": "http", "idempotentSubmit": True}},
-        "senderProfiles": {"transactional": {"channel": "email", "provider": "mail-relay",
-                                             "sender": "notices@example.org"}},
-        "templates": [{"id": "appointment-reminder", "version": "1"}],
-        "accessProfiles": {"operations": {"actsAs": "operator",
-                                          "requesterClients": ["operations-console"]}},
-    }
-
-    def test_the_rewrite_keys_each_collection_by_id_and_keeps_templates_a_list(self) -> None:
-        project = json.loads(json.dumps(self.LIST_FORM))
-        self.assertTrue(MODULE.messaging_collections_as_maps(project))
-        self.assertEqual(project, self.MAP_FORM)
-
-    def test_a_project_in_map_form_is_left_as_written(self) -> None:
-        project = json.loads(json.dumps(self.MAP_FORM))
-        self.assertFalse(MODULE.messaging_collections_as_maps(project))
-        self.assertEqual(project, self.MAP_FORM)
-
-    def test_the_rewrite_refuses_an_entry_it_cannot_key(self) -> None:
-        for entries, named in (
-                ([{"type": "smtp"}], r"providers\[0\] has no id"),
-                ([{"id": 7, "type": "smtp"}], r"providers\[0\] has no id"),
-                (["mail-relay"], r"providers\[0\] has no id"),
-                ([{"id": "mail-relay"}, {"id": "mail-relay"}], "writes 'mail-relay' twice")):
-            with self.subTest(entries=entries):
-                with self.assertRaisesRegex(Error, named):
-                    MODULE.messaging_collections_as_maps({"providers": entries})
-
-    def rewrite(self, project: dict[str, Any], built: dict[str, Any],
-                release: tuple[int, int, int] | None = None
-                ) -> tuple[str | None, Any, Any, dict[str, Any], dict[str, Any]]:
-        """Run rewrite_in_map_form over `project` with a faked side whose
-        package report is `built`. Returns its result, the side, the
-        Messaging object, and the project and runtime documents it left."""
-        with tempfile.TemporaryDirectory() as directory, \
-                unittest.mock.patch.object(MODULE, "dump_yaml", dump_json), \
-                unittest.mock.patch.object(MODULE, "load_yaml", load_json):
-            root = Path(directory)
-            messaging = self.messaging(root)
-            messaging.work, messaging.project = root, root / "project"
-            messaging.package = root / "package"
-            messaging.project.mkdir()
-            dump_json(messaging.project / "messaging.yaml", project)
-            dump_json(messaging.runtime, {"package": {"root": str(messaging.package)},
-                                          "identity": {"databaseId": "rehearsal"}})
-            side = unittest.mock.Mock(release=release)
-            side.run_json.return_value = built
-            self.printed = io.StringIO()
-            try:
-                with contextlib.redirect_stdout(self.printed):
-                    result = messaging.rewrite_in_map_form(side)
-            finally:
-                self.root = root
-                self.left = (load_json(messaging.project / "messaging.yaml"),
-                             load_json(messaging.runtime))
-        return result, side, messaging, *self.left
-
-    def test_the_rewrite_rebuilds_the_package_and_points_the_runtime_at_it(self) -> None:
-        result, side, messaging, project, runtime = self.rewrite(
-            self.LIST_FORM, {"ok": True, "projectDigest": self.REBUILT})
-        rebuilt = self.root / "package-map-form"
-        self.assertEqual(result, self.REBUILT)
-        self.assertEqual(project, self.MAP_FORM)
-        self.assertEqual(runtime, {"package": {"root": str(rebuilt)},
-                                   "identity": {"databaseId": "rehearsal"}})
-        self.assertEqual(messaging.package, rebuilt)
-        self.assertEqual(side.run.call_args_list, [
-            unittest.mock.call("messagingctl", "check", str(self.root / "project")),
-            unittest.mock.call("messagingctl", "check", "--package", str(rebuilt))])
-        side.run_json.assert_called_once_with(
-            "messagingctl", "--format", "json", "package", str(self.root / "project"),
-            "--output", str(rebuilt))
-        self.assertEqual(self.printed.getvalue(),
-                         "messaging: rewrote providers, senderProfiles, accessProfiles "
-                         "in map form and rebuilt the package\n")
-
-    def test_a_project_in_map_form_keeps_the_package_the_previous_release_built(self) -> None:
-        result, side, messaging, project, runtime = self.rewrite(self.MAP_FORM, {})
-        self.assertIsNone(result)
-        self.assertEqual(project, self.MAP_FORM)
-        self.assertEqual(runtime["package"], {"root": str(self.root / "package")})
-        self.assertEqual(messaging.package, self.root / "package")
-        side.run.assert_not_called()
-        side.run_json.assert_not_called()
-        self.assertEqual(self.printed.getvalue(), "")
-
-    def test_a_package_report_without_a_digest_is_refused(self) -> None:
-        for built in ({"ok": True}, {"ok": True, "projectDigest": None}):
-            with self.subTest(built=built):
-                with self.assertRaisesRegex(Error, "projectDigest"):
-                    self.rewrite(self.LIST_FORM, built)
-
     def test_the_runtime_reads_scopes_from_the_claim_the_sender_token_carries(self) -> None:
-        # One runtime file serves both sides, so it names the scope claim
-        # rather than relying on a default that differs between releases.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             messaging = self.messaging(root)
             messaging.project, messaging.package = root / "project", root / "package"
             messaging.secrets, messaging.audit, messaging.port = root, root, 1
             with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
-                messaging.author(unittest.mock.Mock(release=None))
+                messaging.author(unittest.mock.Mock())
         document = dump.call_args.args[1]
         claim = document["authentication"]["oidc"]["issuers"]["main"]["scopeClaim"]
         self.assertEqual(MODULE.MESSAGING_SENDER[claim], "messaging:send")
 
-    def test_each_side_reads_the_issuer_in_the_shape_its_release_defines(self) -> None:
-        # Fixed releases, so a threshold set to the wrong release fails here.
-        for release, as_set in (
-            ((0, 48, 0), False),
-            ((0, 49, 0), True),
-            (None, True),
-        ):
-            with self.subTest(release=release):
-                self.assertEqual(MODULE.messaging_uses_issuer_set(release), as_set)
-
-    def test_the_upgrade_moves_the_issuer_into_the_set_the_old_side_wrote_flat(self) -> None:
-        earlier = (0, 48, 0)
+    def test_author_checks_the_project_and_the_package_it_builds(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             messaging = self.messaging(root)
             messaging.project, messaging.package = root / "project", root / "package"
             messaging.secrets, messaging.audit, messaging.port = root, root, 1
-            with unittest.mock.patch.object(MODULE, "dump_yaml", dump_json), \
-                    unittest.mock.patch.object(MODULE, "load_yaml", load_json):
-                messaging.author(unittest.mock.Mock(release=earlier))
-                written = dict(load_json(messaging.runtime)["authentication"]["oidc"])
-                messaging.move_issuer_into_set(unittest.mock.Mock(release=None))
-                upgraded = dict(load_json(messaging.runtime)["authentication"]["oidc"])
-                # The move is idempotent: a file already in the set stays.
-                messaging.move_issuer_into_set(unittest.mock.Mock(release=None))
-                again = dict(load_json(messaging.runtime)["authentication"]["oidc"])
-        self.assertNotIn("issuers", written)
-        self.assertEqual(upgraded, {"issuers": {"main": written}})
-        self.assertEqual(again, upgraded)
-
-    def test_each_side_reads_the_database_ca_bundle_under_its_own_key(self) -> None:
-        # Fixed releases, so a threshold set to the wrong release fails here.
-        for release, key in (
-            ((0, 46, 1), "trustedRootCertificateRef"),
-            ((0, 47, 0), "caBundleRef"),
-            ((0, 48, 0), "caBundleRef"),
-            (None, "caBundleRef"),
-        ):
-            with self.subTest(release=release):
-                self.assertEqual(MODULE.database_ca_bundle_key(release), key)
-
-    def test_the_upgrade_renames_the_database_ca_bundle_key_the_old_side_wrote(self) -> None:
-        earlier = (0, 46, 1)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            messaging = self.messaging(root)
-            messaging.project, messaging.package = root / "project", root / "package"
-            messaging.secrets, messaging.audit, messaging.port = root, root, 1
-            with unittest.mock.patch.object(MODULE, "dump_yaml", dump_json), \
-                    unittest.mock.patch.object(MODULE, "load_yaml", load_json):
-                messaging.author(unittest.mock.Mock(release=earlier))
-                written = dict(load_json(messaging.runtime)["database"])
-                messaging.rename_database_ca_bundle(unittest.mock.Mock(release=None))
-                upgraded = dict(load_json(messaging.runtime)["database"])
-        reference = "secret:file/postgres-ca.pem"
-        self.assertEqual(written.pop("trustedRootCertificateRef"), reference)
-        self.assertEqual(upgraded.pop("caBundleRef"), reference)
-        self.assertEqual(written, upgraded)
-
-    def test_each_side_checks_an_editable_messaging_project_with_its_release_grammar(self) -> None:
-        project = Path("/tmp/messaging-project")
-        for release, expected in (
-            ((0, 59, 0), ("--project", str(project))),
-            ((0, 60, 0), (str(project),)),
-            (None, (str(project),)),
-        ):
-            with self.subTest(release=release):
-                self.assertEqual(
-                    MODULE.messaging_check_project_args(release, project),
-                    expected,
-                )
-
-    def test_author_preserves_project_flag_on_previous_release_and_uses_positional_on_current(self) -> None:
-        cases = (
-            ((0, 59, 0), ("--project",)),
-            ((0, 60, 0), ()),
-            (None, ()),
-        )
-        for release, project_prefix in cases:
-            with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                messaging = self.messaging(root)
-                messaging.project, messaging.package = root / "project", root / "package"
-                messaging.secrets, messaging.audit, messaging.port = root, root, 1
-                side = unittest.mock.Mock(release=release)
-                with unittest.mock.patch.object(MODULE, "dump_yaml"):
-                    messaging.author(side)
-                self.assertEqual(side.run.call_args_list, [
-                    unittest.mock.call("messagingctl", "init", str(messaging.project)),
-                    unittest.mock.call("messagingctl", "check", *project_prefix, str(messaging.project)),
-                    unittest.mock.call("messagingctl", "package", str(messaging.project),
-                                       "--output", str(messaging.package)),
-                    unittest.mock.call("messagingctl", "check", "--package", str(messaging.package)),
-                ])
-
-    def test_rewrite_preserves_project_flag_when_run_with_previous_release_side(self) -> None:
-        _result, side, _messaging, _project, _runtime = self.rewrite(
-            self.LIST_FORM, {"ok": True, "projectDigest": self.REBUILT}, release=(0, 59, 0))
-        rebuilt = self.root / "package-map-form"
+            side = unittest.mock.Mock()
+            with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
+                messaging.author(side)
         self.assertEqual(side.run.call_args_list, [
-            unittest.mock.call("messagingctl", "check", "--project", str(self.root / "project")),
-            unittest.mock.call("messagingctl", "check", "--package", str(rebuilt)),
+            unittest.mock.call("messagingctl", "init", str(messaging.project)),
+            unittest.mock.call("messagingctl", "check", str(messaging.project)),
+            unittest.mock.call("messagingctl", "package", str(messaging.project),
+                               "--output", str(messaging.package)),
+            unittest.mock.call("messagingctl", "check", "--package", str(messaging.package)),
         ])
+        document = dump.call_args.args[1]
+        self.assertEqual(document["database"]["caBundleRef"], "secret:file/postgres-ca.pem")
 
 
 # JSON is YAML, so the runtime document round-trips without PyYAML.
@@ -3640,7 +2871,7 @@ class EvidencePackageTest(unittest.TestCase):
             dump_json(evidence.target / "authority.yaml", {"accessProfiles": {}})
             evidence.deployment_target = lambda document: document
             evidence.package = unittest.mock.Mock()
-            side = unittest.mock.Mock(release=None)
+            side = unittest.mock.Mock()
             with unittest.mock.patch.object(MODULE, "evidence_production_target",
                                             return_value={"authority": "authority.yaml"}):
                 evidence.author(side)
@@ -3655,10 +2886,6 @@ class EvidencePackageTest(unittest.TestCase):
     PACKAGE = "sha256:" + "c" * 64
     RUNTIME_ALPHA = "id.registrystack.org/formats/evidence/runtime/v1alpha1"
     RUNTIME_STABLE = "id.registrystack.org/formats/evidence/runtime/v1"
-    CURRENT_PROJECT = {"kind": "EvidenceProject", "project": {"id": "local-evidence",
-                       "version": "1"},
-                       "functions": {"derive-record-status": {"source": "functions/derive.rhai"}},
-                       "sources": {"record-status": {"connection": "starter-source"}}}
 
     def deployment(self) -> Any:
         directory = tempfile.TemporaryDirectory()
@@ -3764,239 +2991,18 @@ class EvidencePackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(Error, "history"):
                     MODULE.evidence_history(side, evidence.runtime, evidence.activation)
 
-    def test_the_upgrade_moves_a_previous_release_project_to_the_current_shape(self) -> None:
-        earlier = {"kind": "EvidenceProject", "id": "local-evidence",
-                   "functions": [{"id": "derive-record-status",
-                                  "source": "functions/derive.rhai"}],
-                   "sources": {"record-status": {"connection": "starter-source"}}}
-        evidence = self.deployment()
-        dump_json(evidence.project / "evidence.yaml", earlier)
-        evidence.move_project_to_current_shape()
-        self.assertEqual(MODULE.load_yaml(evidence.project / "evidence.yaml"),
-                         self.CURRENT_PROJECT)
-
-    def test_the_upgrade_leaves_a_current_project_as_written(self) -> None:
-        evidence = self.deployment()
-        path = evidence.project / "evidence.yaml"
-        dump_json(path, self.CURRENT_PROJECT)
-        before = path.read_bytes()
-        evidence.move_project_to_current_shape()
-        self.assertEqual(path.read_bytes(), before)
-
-    def test_a_previous_release_function_list_entry_without_an_id_is_refused(self) -> None:
-        evidence = self.deployment()
-        earlier = {"kind": "EvidenceProject", "id": "local-evidence",
-                   "functions": [{"source": "functions/derive.rhai"}]}
-        dump_json(evidence.project / "evidence.yaml", earlier)
-        with self.assertRaisesRegex(Error, "Function entry 1 .* has no `id`"):
-            evidence.move_project_to_current_shape()
-
-    def authored(self, evidence: Any, legacy: bool) -> tuple[dict, dict, dict]:
-        issuer = {"issuer": "https://127.0.0.1:9443", "audience": "urn:fixture:audience",
-                  "algorithms": ["RS256"], "jwksSource": {"type": "uri"},
-                  "maximumTokenLifetimeSeconds": 300, "tlsTrustProfile": "rehearsal"}
-        oidc = {"requiredScopes": ["evidence:request"], "principalClaim": "sub"}
-        if legacy:
-            oidc.update(issuer, tokenTypes=["at+jwt"])
-        else:
-            oidc["issuers"] = {"primary": {**issuer, "actorKind": "service",
-                                          "accessTokenType": "at+jwt"}}
-        target = {"authentication": {"oidc": oidc}, "listener": {"bind": "127.0.0.1:1"},
-                  "package": {"root": str(evidence.installed / "bundle")},
-                  "audit": {"path": str(evidence.audit / "evidence.jsonl"), "retentionDays": 90},
-                  "authority": "authority.yaml", "connections": {"source": {}},
-                  "secretProviders": {"file": {"root": str(evidence.project / ".generated/secrets")}}}
-        profile = "selectorProfile" if legacy else "lookup"
-        authority = {"accessProfiles": {"service": {"grants": [
-            {"subjects": [{"role": "subject", profile: "record-reference"}]}]}}}
-        project = {**self.CURRENT_PROJECT, ("selectorProfiles" if legacy else "lookups"): {
-            "record-reference": {}}}
-        if not legacy:
-            project["derivations"] = project.pop("functions")
-        reference = "function" if legacy else "derivation"
-        project["assertionDefinitions"] = {"record-status": {"derive": {
-            reference: "derive-record-status", "parameters": {"mode": "read"}}}}
-        dump_json(evidence.target / "target.yaml", target)
-        dump_json(evidence.target / "authority.yaml", authority)
-        dump_json(evidence.project / "evidence.yaml", project)
-        for path in (evidence.project, evidence.target):
-            (path / ".generated").mkdir()
-            (path / ".generated/excluded").touch()
-        return project, target, authority
-
-    def test_stage_copies_authoring_migrates_legacy_and_leaves_current_shape_alone(self) -> None:
-        for legacy in (True, False):
-            with self.subTest(legacy=legacy):
-                evidence = self.deployment()
-                project, target, authority = self.authored(evidence, legacy)
-                current = evidence.stage_upgrade()
-                migrated_project = MODULE.load_yaml(current.project / "evidence.yaml")
-                self.assertEqual(migrated_project["lookups"], {"record-reference": {}})
-                self.assertNotIn("selectorProfiles", migrated_project)
-                self.assertEqual(migrated_project["derivations"], {
-                    "derive-record-status": {"source": "functions/derive.rhai"}})
-                self.assertNotIn("functions", migrated_project)
-                self.assertEqual(migrated_project["assertionDefinitions"], {
-                    "record-status": {"derive": {"derivation": "derive-record-status",
-                                                "parameters": {"mode": "read"}}}})
-                migrated_target = MODULE.load_yaml(current.target / "target.yaml")
-                oidc = migrated_target["authentication"]["oidc"]
-                self.assertEqual(oidc["requiredScopes"], ["evidence:request"])
-                self.assertEqual(oidc["principalClaim"], "sub")
-                self.assertNotIn("issuer", oidc)
-                issuer = oidc["issuers"]["primary"]
-                self.assertEqual(issuer["actorKind"], "service")
-                self.assertEqual(issuer["accessTokenType"], "at+jwt")
-                self.assertEqual(issuer["tlsTrustProfile"], "rehearsal")
-                self.assertEqual(migrated_target["secretProviders"], target["secretProviders"])
-                self.assertEqual(migrated_target["connections"], target["connections"])
-                self.assertNotEqual(migrated_target["audit"], target["audit"])
-                self.assertNotEqual(migrated_target["package"], target["package"])
-                self.assertFalse((current.project / ".generated").exists())
-                self.assertFalse((current.target / ".generated").exists())
-                grant, = current.authority["accessProfiles"]["service"]["grants"]
-                self.assertEqual(grant["subjects"], [{"role": "subject", "lookup": "record-reference"}])
-                self.assertEqual(load_json(evidence.project / "evidence.yaml"), project)
-                self.assertEqual(load_json(evidence.target / "target.yaml"), target)
-                self.assertEqual(load_json(evidence.target / "authority.yaml"), authority)
-                if not legacy:
-                    self.assertEqual((current.project / "evidence.yaml").read_bytes(),
-                                     (evidence.project / "evidence.yaml").read_bytes())
-                    self.assertEqual((current.target / "authority.yaml").read_bytes(),
-                                     (evidence.target / "authority.yaml").read_bytes())
-
-    def test_dual_migration_keys_are_refused(self) -> None:
-        for section in ("project", "derivation-map", "derivation-reference", "target", "authority"):
-            with self.subTest(section=section):
-                evidence = self.deployment()
-                project, target, authority = self.authored(evidence, True)
-                if section == "project":
-                    project["lookups"] = {}
-                    dump_json(evidence.project / "evidence.yaml", project)
-                if section == "derivation-map":
-                    project["derivations"] = {}
-                    dump_json(evidence.project / "evidence.yaml", project)
-                if section == "derivation-reference":
-                    derive = project["assertionDefinitions"]["record-status"]["derive"]
-                    derive["derivation"] = "ambiguous"
-                    dump_json(evidence.project / "evidence.yaml", project)
-                if section == "target":
-                    target["authentication"]["oidc"]["issuers"] = {}
-                    dump_json(evidence.target / "target.yaml", target)
-                if section == "authority":
-                    subject = authority["accessProfiles"]["service"]["grants"][0]["subjects"][0]
-                    subject["lookup"] = "ambiguous"
-                    dump_json(evidence.target / "authority.yaml", authority)
-                with self.assertRaisesRegex(Error, "both|mixes"):
-                    evidence.stage_upgrade()
-
-
-    def test_the_leg_separates_preservation_and_fresh_use_in_both_provenance_modes(self) -> None:
-        for release in ((0, 48, 0), None):
-            with self.subTest(release=release):
-                evidence = self.deployment()
-                self.authored(evidence, legacy=release is not None)
-                events = []
-                evidence.transit = unittest.mock.Mock()
-                evidence.transit.historical_key_version_requests.return_value = contextlib.nullcontext()
-                evidence.stop = unittest.mock.Mock()
-                old = self.packaged_side(evidence)
-                old.release = release
-                new = unittest.mock.Mock(release=None)
-                report = {"fromProvenance": "cosign and SHA256SUMS verified" if release
-                          else "this source's build, no published predecessor"}
-
-                deployments = {}
-
-                def write_pair(path: Path, label: str, activation: bool) -> None:
-                    entries = EvidenceUseTest.audit_entries(label)
-                    pair = entries[:2] if activation else entries[2:]
-                    if release and label == "old":
-                        for entry in pair:
-                            entry.pop("posture")
-                        if not activation:
-                            for entry in pair:
-                                entry["record"]["subjects"] = [
-                                    {"role": "subject", "selectorProfile": "record-reference"}]
-                    if label == "old":
-                        sealed = path.with_name(path.name + ".00000002")
-                        sealed.write_text(json.dumps(pair.pop(0)) + "\n")
-                    path.write_text("".join(json.dumps(entry) + "\n" for entry in pair))
-
-                def seed_old(side: Any) -> None:
-                    evidence.package(side, evidence.candidate)
-                    authority, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
-                    authority.mkdir(parents=True)
-                    (authority / "authority-state.json").write_bytes(b"retained")
-                    write_pair(audit.with_name("evidence.activation.jsonl"), "old", True)
-                    deployments["old"] = evidence
-                    events.append("author old")
-
-                install = MODULE.Evidence.package
-
-                def package_current(deployment: Any, side: Any, candidate: Path) -> None:
-                    self.assertNotEqual(deployment.runtime, evidence.runtime)
-                    self.assertNotEqual(deployment.installed, evidence.installed)
-                    self.assertNotEqual(deployment.audit, evidence.audit)
-                    side.run.side_effect = self.packaged_side(deployment).run.side_effect
-                    install(deployment, side, candidate)
-                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(deployment.runtime))
-                    write_pair(audit.with_name("evidence.activation.jsonl"), "current", True)
-                    self.assertTrue(audit.is_relative_to(evidence.work / "current"))
-                    deployments["current"] = deployment
-                    events.append("activate current")
-
-                def signed_use(side: Any, nonce: str, *, runtime: Path,
-                               current: bool) -> tuple[str, str]:
-                    self.assertEqual(current, side is new or release is None)
-                    label = "current" if side is new else "old"
-                    events.append(f"use {label}")
-                    deployment = deployments[label]
-                    self.assertEqual(runtime, deployment.runtime)
-                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(runtime))
-                    write_pair(audit, label, False)
-                    return label, "verified-key"
-
-                stage_upgrade = evidence.stage_upgrade
-
-                def stage() -> Any:
-                    deployment = stage_upgrade()
-                    deployment.package = lambda *args: package_current(deployment, *args)
-                    return deployment
-
-                evidence.author = seed_old
-                evidence.signed_use = signed_use
-                evidence.stage_upgrade = stage
-                with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence):
-                    MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
-                self.assertEqual(events, ["author old", "use old", "activate current", "use current"])
-                self.assertEqual(report["evidence"]["retainedPredecessor"]["auditFileCounts"],
-                                 {"service": 2, "activation": 2})
-                self.assertEqual(report["evidence"]["freshCurrent"]["auditFileCounts"],
-                                 {"service": 1, "activation": 1})
-                self.assertEqual(report["evidence"]["scope"],
-                                 "v0.48.0 transition" if release else "current-source only")
-                self.assertTrue(report["evidence"]["retainedPredecessor"]["authorityAndAuditBytesEqual"])
-                self.assertTrue(report["evidence"]["freshCurrent"]["signedAssertionVerified"])
-                self.assertEqual(evidence.transit.historical_key_version_requests.call_count,
-                                 int(release is not None))
-
     def test_the_successor_uses_a_stable_config_for_the_retained_deployment(self) -> None:
         invalid_version = "registry.registrystack.org/evidence-runtime/v1alpha1"
-        for release, api_version, replace_audit, expected_error in (
-            ((0, 49, 0), self.RUNTIME_ALPHA, False, None),
-            ((0, 52, 0), self.RUNTIME_ALPHA, False, None),
-            ((0, 52, 0), self.RUNTIME_ALPHA, True, "retained Evidence state or audit changed"),
-            ((0, 52, 0), invalid_version, False, "unexpected apiVersion"),
-            ((0, 53, 0), self.RUNTIME_STABLE, False, None),
+        for api_version, replace_audit, expected_error in (
+            (self.RUNTIME_ALPHA, False, None),
+            (self.RUNTIME_ALPHA, True, "retained Evidence state or audit changed"),
+            (invalid_version, False, "unexpected apiVersion"),
+            (self.RUNTIME_STABLE, False, None),
         ):
-            with self.subTest(release=release, api_version=api_version, replace_audit=replace_audit):
+            with self.subTest(api_version=api_version, replace_audit=replace_audit):
                 evidence = self.deployment()
-                evidence.transit = unittest.mock.Mock()
-                evidence.stage_upgrade = unittest.mock.Mock()
                 evidence.stop = unittest.mock.Mock()
                 old = self.packaged_side(evidence, api_version=api_version)
-                old.release = release
                 new = self.packaged_side(evidence)
                 report = {}
                 predecessor_runtime = b""
@@ -4016,10 +3022,8 @@ class EvidencePackageTest(unittest.TestCase):
 
                 nonces = []
 
-                def signed_use(side: Any, nonce: str, *, runtime: Path,
-                               current: bool) -> tuple[str, str]:
+                def signed_use(side: Any, nonce: str, *, runtime: Path) -> tuple[str, str]:
                     nonlocal successor_runtime
-                    self.assertTrue(current)
                     nonces.append(nonce)
                     document = MODULE.load_yaml(runtime)
                     self.assertEqual(document["apiVersion"],
@@ -4062,8 +3066,6 @@ class EvidencePackageTest(unittest.TestCase):
                 self.assertEqual(evidence.runtime.read_bytes(), predecessor_runtime)
                 old.run.assert_called_with("evidence", "authority", "history",
                                            "--runtime-config", str(evidence.runtime))
-                evidence.stage_upgrade.assert_not_called()
-                evidence.transit.historical_key_version_requests.assert_not_called()
                 if expected_error:
                     new.run.assert_not_called()
                     self.assertNotIn("evidence", report)
@@ -4114,7 +3116,7 @@ class EvidenceUseTest(unittest.TestCase):
 
             entries = self.audit_entries()
             publish(entries)
-            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
             for index, field, value in ((0, "authorityDigest", "wrong"),
                                         (0, "packageDigest", "wrong"),
                                         (1, "activationId", "wrong"),
@@ -4136,7 +3138,7 @@ class EvidenceUseTest(unittest.TestCase):
                         entries[index]["record"][field] = value
                     publish(entries)
                     with self.assertRaisesRegex(Error, "correlated"):
-                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
             for field, value in (("schema", "registry.evidence.audit/v2"),
                                  ("posture", "development"), ("eventId", "2"),
                                  ("correlation", "wrong")):
@@ -4145,28 +3147,24 @@ class EvidenceUseTest(unittest.TestCase):
                     entries[3][field] = value
                     publish(entries)
                     with self.assertRaises(Error):
-                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
             entries = self.audit_entries()
-            for entry in entries:
-                entry.pop("posture")
             for entry in entries[2:]:
                 entry["record"]["subjects"] = [{"role": "subject", "selectorProfile": "record-reference"}]
             publish(entries)
-            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=False)
             with self.assertRaises(Error):
-                MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+                MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
             original = self.audit_entries()
             for missing in (activation, audit):
                 publish(original)
                 missing.unlink()
                 with self.subTest(missing=missing.name), self.assertRaises(Error):
-                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key",
-                                                 current=True)
+                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
             for entries in (original[:-1], original[1:], original[2:] + original[:2],
                             original[:2][::-1] + original[2:], original[:2] + original[2:][::-1]):
                 publish(entries)
                 with self.assertRaises(Error):
-                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key")
 
     def test_known_public_jwks_requires_http_success_and_exact_key(self) -> None:
         expected = {"kid": "expected"}
@@ -4217,7 +3215,7 @@ class EvidenceUseTest(unittest.TestCase):
         order = unittest.mock.Mock()
         with unittest.mock.patch.object(MODULE, "Service", order.service):
             with self.assertRaisesRegex(Error, "HTTP 403"):
-                evidence.signed_use(order.side, "fresh", runtime=successor_runtime, current=True)
+                evidence.signed_use(order.side, "fresh", runtime=successor_runtime)
         self.assertEqual(order.mock_calls, [
             unittest.mock.call.side.run("evidence", "check", "--runtime-config", str(successor_runtime),
                                         "--require-runtime-dependencies"),
@@ -4256,41 +3254,16 @@ class EvidenceGrammarTest(unittest.TestCase):
             "evidencectl", "init", "--transport", "sqlite-extract", "--profile", "local",
             "/srv/project")
 
-    def test_target_authoring_matches_the_side_release_grammar(self) -> None:
-        historical = (
-            "evidencectl", "target", "new", "--local", "--project",
-            "/srv/project", "/srv/target",
-        )
-        current = (
-            "evidencectl", "target", "new", "/srv/target", "/srv/project",
-            "--local",
-        )
-        cases = (
-            ((0, 48, 0), historical),
-            ((0, 59, 0), historical),
-            ((0, 60, 0), current),
-            (None, current),
-        )
-        for release, expected_target_new in cases:
-            with self.subTest(release=release):
-                evidence = MODULE.Evidence.__new__(MODULE.Evidence)
-                evidence.project = Path("/srv/project")
-                evidence.target = Path("/srv/target")
-                side = MODULE.Side("from", Path("/srv/bin"), Path("/srv/ca.pem"), release)
-                with unittest.mock.patch.object(
-                    side,
-                    "run",
-                    side_effect=[None, Error("stop after target creation")],
-                ) as run:
-                    with self.assertRaisesRegex(Error, "stop after target creation"):
-                        evidence.author(side)
-                self.assertEqual(run.call_args_list, [
-                    unittest.mock.call(
-                        "evidencectl", "init", "--transport", "sqlite-extract", "--profile",
-                        "local", "/srv/project",
-                    ),
-                    unittest.mock.call(*expected_target_new),
-                ])
+    def test_target_authoring_uses_the_current_command(self) -> None:
+        evidence = MODULE.Evidence.__new__(MODULE.Evidence)
+        evidence.project = Path("/srv/project")
+        evidence.target = Path("/srv/target")
+        side = unittest.mock.Mock()
+        side.run.side_effect = [None, Error("stop after target creation")]
+        with self.assertRaisesRegex(Error, "stop after target creation"):
+            evidence.author(side)
+        self.assertEqual(side.run.call_args, unittest.mock.call(
+            "evidencectl", "target", "new", "/srv/target", "/srv/project", "--local"))
 
     def test_the_runtime_file_is_named_the_way_each_binary_reads_it(self) -> None:
         runtime = Path("/srv/runtime.yaml")
@@ -4428,34 +3401,20 @@ class TransitStubTest(unittest.TestCase):
             MODULE.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
                         "-in", str(message), "-sigfile", str(signature)])
 
-    def test_numeric_key_version_is_limited_to_the_historical_from_phase(self) -> None:
+    def test_the_stub_refuses_a_key_version_that_is_not_the_string_one(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "transit.pem"
             MODULE.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
                         "-out", str(key)])
             transit = MODULE.TransitServer(key)
             digest = base64.b64encode(hashlib.sha256(b"rehearsal").digest()).decode()
-
-            def sign(key_version: Any) -> Any:
-                return transit_call(
-                    transit.socket_path,
-                    "POST",
-                    "/v1/transit/sign/evidence-signing/sha2-256",
-                    {"input": digest, "key_version": key_version, "prehashed": True,
-                     "marshaling_algorithm": "jws"},
-                )
-
             try:
-                self.assertIn("errors", sign(1))
-                self.assertIn("signature", sign("1")["data"])
-                with transit.historical_key_version_requests():
-                    self.assertIn("signature", sign(1)["data"])
-                    self.assertIn("signature", sign("1")["data"])
-                    for invalid in (True, 1.0, 2, "2", None, ["1"]):
-                        with self.subTest(invalid=invalid):
-                            self.assertIn("errors", sign(invalid))
-                self.assertIn("errors", sign(1))
-                self.assertIn("signature", sign("1")["data"])
+                for invalid in (1, True, 1.0, 2, "2", None, ["1"]):
+                    with self.subTest(invalid=invalid):
+                        self.assertIn("errors", transit_call(
+                            transit.socket_path, "POST", "/v1/transit/sign/evidence-signing/sha2-256",
+                            {"input": digest, "key_version": invalid, "prehashed": True,
+                             "marshaling_algorithm": "jws"}))
             finally:
                 transit.stop()
 
@@ -4614,24 +3573,9 @@ class MessagingAssertionsTest(unittest.TestCase):
 
     def test_a_ledger_that_named_no_package_before_the_upgrade_is_a_difference(self) -> None:
         for activated in (None, ""):
-            for rebuilt in (None, self.OTHER):
-                with self.subTest(activated=activated, rebuilt=rebuilt):
-                    (difference,) = MODULE.ledger_digest_differences(
-                        activated, self.plan(), rebuilt)
-                    self.assertIn("previous release", difference)
-
-    def test_a_rebuilt_package_must_be_the_one_the_plan_names(self) -> None:
-        rebuilt = self.plan(activeDigest=self.OTHER, packageDigest=self.OTHER)
-        self.assertEqual(MODULE.ledger_digest_differences(self.ACTIVE, rebuilt, self.OTHER), [])
-        for planned, named in ((self.plan(), ("activeDigest", "packageDigest")),
-                               (self.plan(packageDigest=self.OTHER), ("activeDigest",)),
-                               (self.plan(activeDigest=self.OTHER), ("packageDigest",))):
-            with self.subTest(planned=planned):
-                differences = MODULE.ledger_digest_differences(
-                    self.ACTIVE, planned, self.OTHER)
-                self.assertEqual(differences, [
-                    f"the ledger {member} is not the package rebuilt for this release"
-                    for member in named])
+            with self.subTest(activated=activated):
+                (difference,) = MODULE.ledger_digest_differences(activated, self.plan())
+                self.assertIn("previous release", difference)
 
     def test_counts_one_event_across_every_segment_of_the_stream(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -4665,16 +3609,12 @@ class MessagingAssertionsTest(unittest.TestCase):
     def rehearse(self, *, erase_events: int = 1,
                  ledger_differences: tuple[str, ...] = (),
                  changed_view: bool = False,
-                 dispatch_shape: str | None = None,
-                 rebuilt: str | None = None) -> tuple[dict, Any, Any]:
+                 dispatch_shape: str | None = None) -> tuple[dict, Any, Any]:
         """Run rehearse_messaging with every process and database faked. The
-        erase command writes `erase_events` requested and erased records, and
-        the map form rewrite rebuilds the package as `rebuilt`, or leaves it
-        when that is None."""
+        erase command writes `erase_events` requested and erased records."""
         old, new = unittest.mock.Mock(), unittest.mock.Mock()
         old.run_json.return_value = {"active": {"packageDigest": self.ACTIVE}}
         messaging = unittest.mock.Mock()
-        messaging.rewrite_in_map_form.return_value = rebuilt
         messaging.submit.return_value = {"id": "m"}
         messaging.views.return_value = {}
         if changed_view:
@@ -4740,17 +3680,8 @@ class MessagingAssertionsTest(unittest.TestCase):
             self.rehearse(erase_events=0)
 
     def test_the_leg_upgrades_from_the_digest_the_old_release_activated(self) -> None:
-        report, new, messaging = self.rehearse()
-        messaging.upgrade.assert_called_once_with(new, self.ACTIVE, None)
-        self.assertIs(report["messaging"]["packageRebuilt"], False)
-
-    def test_the_leg_rewrites_the_project_in_map_form_before_the_upgrade(self) -> None:
-        report, new, messaging = self.rehearse(rebuilt=self.OTHER)
-        messaging.rewrite_in_map_form.assert_called_once_with(new)
-        messaging.upgrade.assert_called_once_with(new, self.ACTIVE, self.OTHER)
-        steps = [name for name, _args, _kwargs in messaging.mock_calls]
-        self.assertLess(steps.index("rewrite_in_map_form"), steps.index("upgrade"))
-        self.assertIs(report["messaging"]["packageRebuilt"], True)
+        _report, new, messaging = self.rehearse()
+        messaging.upgrade.assert_called_once_with(new, self.ACTIVE)
 
     def test_the_leg_fails_on_a_ledger_difference_the_upgrade_names(self) -> None:
         with self.assertRaisesRegex(MODULE.RehearsalError, "names another predecessor"):

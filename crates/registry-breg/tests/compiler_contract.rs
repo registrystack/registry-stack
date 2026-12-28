@@ -7289,6 +7289,15 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
     for (path, entry) in value["paths"].as_object().unwrap() {
         for (method, operation) in entry.as_object().unwrap() {
             if operation["x-registry-operation"] == "get_many" {
+                let description = operation["description"].as_str().unwrap();
+                for limit in [
+                    "up to 100 distinct Records",
+                    "lowercase UUID with hyphens",
+                    "at most 8 MiB",
+                    "refused as a whole with source.unavailable",
+                ] {
+                    assert!(description.contains(limit), "{path}: {description}");
+                }
                 generated_batch_reads.insert(
                     (path.clone(), method.clone()),
                     json!([

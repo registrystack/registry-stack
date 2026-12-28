@@ -489,15 +489,105 @@ class GeneratorTest(unittest.TestCase):
         cases = {
             "no origin": second.replace("    origin: https://127.0.0.1:8443\n", ""),
             "no redirects": second.replace("    redirectUris: [https://127.0.0.1:8443/session/callback]\n", ""),
-            "empty block redirects": second.replace(
-                "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
-                "    postLogoutRedirectUris:\n"),
             "a scalar app": "  - second-app\n",
         }
         for case, app in cases.items():
             with self.subTest(case=case):
                 self.refused("--identity-deployment", identity.replace("users:\n", app + "users:\n"),
                              "line 16", "entry there must hold sessionApps.")
+        empty = second.replace(" [https://127.0.0.1:8443/session/signed-out]\n", "\n")
+        self.refused("--identity-deployment", identity.replace("users:\n", empty + "users:\n"),
+                     "line 20, sessionApps.postLogoutRedirectUris has no value.")
+
+    def test_an_empty_member_or_entry_is_refused_by_its_line(self):
+        public = "https://127.0.0.1:8443"
+        issuer = "https://identity.reference.test:9443"
+        origin = f"    origin: {public}\n"
+        redirects = f"    redirectUris: [{public}/session/callback]\n"
+        issuer_path = "authentication.oidc.issuers.thunderid.issuer"
+        one = "Write it as one value, not a list."
+        uris = "Write it as a flat list of at least one URI."
+        # Each case: flag, the line to replace, what replaces it, the offending line, the refusal.
+        cases = {
+            "comment-only origin": ("--identity-deployment", origin, "    origin: # later\n", "    origin: # later",
+                                    f"sessionApps.origin has no value. {one}"),
+            "empty origin": ("--identity-deployment", origin, "    origin:\n", "    origin:",
+                             f"sessionApps.origin has no value. {one}"),
+            "comment-only issuer": ("--breg-runtime", f"        issuer: {issuer}\n", "        issuer: # later\n",
+                                    "        issuer: # later", f"{issuer_path} has no value. {one}"),
+            "issuer with an empty dash": ("--breg-runtime", f"        issuer: {issuer}\n",
+                                          "        issuer:\n          - \n", "          - ",
+                                          f"write {issuer_path} as one value, not a list."),
+            "issuer with a comment-only dash": ("--breg-runtime", f"        issuer: {issuer}\n",
+                                                "        issuer:\n          - # later\n", "          - # later",
+                                                f"write {issuer_path} as one value, not a list."),
+            "empty redirect": ("--identity-deployment", redirects, "    redirectUris:\n", "    redirectUris:",
+                               f"sessionApps.redirectUris has no value. {uris}"),
+            "comment-only redirect": ("--identity-deployment", redirects, "    redirectUris: # later\n",
+                                      "    redirectUris: # later", f"sessionApps.redirectUris has no value. {uris}"),
+            **{f"blank entry {entries}": (
+                "--identity-deployment", redirects, f"    redirectUris: [{entries}]\n", f"    redirectUris: [{entries}]",
+                "remove the empty entry from sessionApps.redirectUris.")
+               for entries in (f"{public}/a, ,{public}/b", f"{public}/a, , ", f", {public}/a")},
+        }
+        for case, (flag, line, written, marker, refusal) in cases.items():
+            with self.subTest(case=case):
+                source = COMPOSE_BREG if flag == "--breg-runtime" else COMPOSE_IDENTITY
+                text = source.read_text().replace(line, written)
+                number = 1 + text.split("\n").index(marker)
+                self.refused(flag, text, f"companion.yaml: line {number}, {refusal}\n")
+
+    def test_a_value_from_another_deployment_is_refused_by_its_line(self):
+        text = COMPOSE_IDENTITY.read_text().replace(
+            "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.2:8443\n")
+        number = 1 + text.split("\n").index("    origin: https://127.0.0.2:8443")
+        self.refused("--identity-deployment", text,
+                     f"line {number}, sessionApps.origin is https://127.0.0.2:8443, not https://127.0.0.1:8443, ")
+
+    def test_trailing_spaces_comments_and_a_last_comma_are_accepted(self):
+        breg, identity = COMPOSE_BREG.read_text(), COMPOSE_IDENTITY.read_text()
+        public = "https://127.0.0.1:8443"
+        breg_issuer = "        issuer: https://identity.reference.test:9443"
+        clients = "        allowedClients: [business-registrar]"
+        # Each case: flag, the line to replace, what replaces it, and what the chart's copy then holds.
+        cases = {
+            "spaces after the public origin": (
+                "--breg-runtime", f"  publicOrigin: {public}/registry/businesses",
+                f"  publicOrigin: {public}/registry/businesses  ",
+                "  publicOrigin: https://apply.example.org/registry/businesses  "),
+            "tab after the issuer": (
+                "--breg-runtime", breg_issuer, breg_issuer + "\t", "        issuer: https://id.example.org\t"),
+            "spaces after a quoted origin": (
+                "--identity-deployment", f"    origin: {public}", f'    origin: "{public}" ',
+                '    origin: "https://apply.example.org" '),
+            "last comma": (
+                "--identity-deployment", f"    redirectUris: [{public}/session/callback]",
+                f"    redirectUris: [{public}/session/callback, ]",
+                "    redirectUris: [https://apply.example.org/session/callback]"),
+            "comment before a redirect list": (
+                "--identity-deployment", f"    redirectUris: [{public}/session/callback]",
+                f"    redirectUris: # one for each app\n    - {public}/session/callback",
+                "    redirectUris: # one for each app\n    - https://apply.example.org/session/callback"),
+            "comment after a flow list": ("--breg-runtime", clients, clients + " # one", clients + " # one"),
+            "comment after a quoted scalar": (
+                "--breg-runtime", clients, clients + "\n        note: \"a: b\" # quoted",
+                clients + "\n        note: \"a: b\" # quoted"),
+            "comment before a list without indent": (
+                "--breg-runtime", clients, "        allowedClients: # one\n        - business-registrar",
+                "        allowedClients: # one\n        - business-registrar"),
+        }
+        for number, (case, (flag, line, written, expected)) in enumerate(cases.items()):
+            with self.subTest(case=case):
+                source, name = ((breg, "breg-runtime.yaml") if flag == "--breg-runtime"
+                                else (identity, "identity-deployment.yaml"))
+                self.assertIn(line + "\n", source)
+                companion = self.scratch / "companion.yaml"
+                companion.write_text(source.replace(line + "\n", written + "\n"))
+                target = self.scratch / f"accepted{number}"
+                result = self.generate(flag, str(companion), "--public-origin", "https://apply.example.org",
+                                       "--issuer-origin", "https://id.example.org", target=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("\n" + expected + "\n", (target / name).read_text())
 
     def test_an_empty_item_under_a_second_apps_member_is_refused(self):
         identity = COMPOSE_IDENTITY.read_text()
@@ -699,10 +789,13 @@ class GeneratorTest(unittest.TestCase):
 
     def test_an_empty_chart_path_takes_a_spaced_value(self):
         breg = self.scratch / "breg.yaml"
-        breg.write_text(COMPOSE_BREG.read_text().replace("    root: /run/breg/secrets\n", "    root:\n"))
-        result = self.generate("--breg-runtime", str(breg))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("    root: /etc/breg-secrets\n", (self.scratch / "out" / "breg-runtime.yaml").read_text())
+        for empty in ("    root:\n", "    root: # set for the chart\n"):
+            with self.subTest(empty=empty):
+                breg.write_text(COMPOSE_BREG.read_text().replace("    root: /run/breg/secrets\n", empty))
+                target = self.scratch / f"out{len(empty)}"
+                result = self.generate("--breg-runtime", str(breg), target=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("    root: /etc/breg-secrets\n", (target / "breg-runtime.yaml").read_text())
 
     def test_a_chart_path_member_with_children_is_refused(self):
         breg = self.scratch / "breg.yaml"
@@ -785,6 +878,19 @@ class OverrideTest(unittest.TestCase):
                     override_origins(self.SOURCE, origin, None)
                 with self.assertRaises(ConfigError):
                     override_origins(self.SOURCE, None, origin)
+
+    def test_origins_with_a_default_or_leading_zero_port_are_refused_by_flag(self):
+        for port, refusal in (("0443", "Write its port without a leading zero."),
+                              ("08443", "Write its port without a leading zero."),
+                              ("443", "Remove :443, because https uses it by default.")):
+            origin = f"https://apply.example.org:{port}"
+            for flag, origins in (("--public-origin", (origin, None)), ("--issuer-origin", (None, origin))):
+                with self.subTest(flag=flag, port=port):
+                    with self.assertRaises(ConfigError) as refused:
+                        override_origins(self.SOURCE, *origins)
+                    self.assertEqual(str(refused.exception), f"{flag} is {origin}. {refusal}")
+        with self.assertRaisesRegex(ConfigError, "--public-origin must be a lower-case https origin"):
+            override_origins(self.SOURCE, "http://apply.example.org:80", None)
 
     def test_source_needs_one_public_origin_and_issuer_block(self):
         with self.assertRaises(ConfigError):

@@ -3,7 +3,7 @@
 //! The `documents` binary entry point.
 
 use registry_documents::runtime::{command, operational_log_level, run};
-use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
+use registry_platform_config::logging::operational_targets;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::prelude::*;
 
@@ -45,18 +45,12 @@ async fn main() {
     }
 }
 
-/// JSON lines on standard error for Document Store operations and platform
-/// startup and audit writer notices.
-fn operational_targets(level: LevelFilter) -> Targets {
-    Targets::new()
-        .with_target("registry_documents", level)
-        .with_target("registry_documents_core", level)
-        .with_target("registry_platform_config::posture", level)
-        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
-}
-
+/// JSON lines on standard error.
 fn initialize_logging(level: LevelFilter) {
-    let filter = operational_targets(level);
+    let filter = Targets::from_iter(operational_targets(
+        &["registry_documents", "registry_documents_core"],
+        level,
+    ));
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -68,13 +62,4 @@ fn initialize_logging(level: LevelFilter) {
                 .with_writer(std::io::stderr),
         )
         .init();
-}
-
-#[cfg(test)]
-mod audit_logging_tests {
-    #[test]
-    fn the_default_filter_reports_audit_warnings() {
-        let filter = super::operational_targets(tracing_subscriber::filter::LevelFilter::INFO);
-        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
-    }
 }

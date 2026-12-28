@@ -889,8 +889,9 @@ pub fn load_runtime_config(path: &Path, declared: DeclaredPosture) -> Result<Run
 /// exist on disk yet.
 ///
 /// Used by `bregctl provision`, which provisions the database before a package
-/// has been built into `package.root`. Syntax, posture, and file secret
-/// provider root checks still run unchanged.
+/// has been built into `package.root`, and by `bregctl status`, which reads
+/// only the database. Syntax, posture, and file secret provider root checks
+/// still run unchanged.
 pub fn load_runtime_config_without_package_root(
     path: &Path,
     declared: DeclaredPosture,

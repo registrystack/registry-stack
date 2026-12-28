@@ -321,6 +321,9 @@ impl std::error::Error for ReplayFailure {}
 struct ReplayState {
     cursor: usize,
     first_failure: Option<ReplayFailure>,
+    /// The names, never the values, of the headers behind a
+    /// [`ReplayFailure::Header`] first failure.
+    differing_headers: Vec<String>,
 }
 
 enum ReplayRequestHeaders<'a> {
@@ -376,6 +379,7 @@ impl ReplayTranscript {
             state: Mutex::new(ReplayState {
                 cursor: 0,
                 first_failure: None,
+                differing_headers: Vec::new(),
             }),
         }
     }
@@ -547,11 +551,18 @@ impl ReplayTranscript {
             }
         };
         if let (Some(actual), Some(expected)) = (headers, recorded_headers) {
-            let matched = match actual {
-                ReplayRequestHeaders::Ordered(headers) => match_headers(expected, headers),
-                ReplayRequestHeaders::ByName(headers) => match_protocol_headers(expected, headers),
+            let (sent, matched) = match actual {
+                ReplayRequestHeaders::Ordered(headers) => {
+                    (headers, match_headers(expected, headers))
+                }
+                ReplayRequestHeaders::ByName(headers) => {
+                    (headers, match_protocol_headers(expected, headers))
+                }
             };
             if let Err(failure) = matched {
+                if failure == ReplayFailure::Header {
+                    state.differing_headers = differing_headers(expected, sent);
+                }
                 state.first_failure = Some(failure);
                 return Err(failure);
             }
@@ -563,6 +574,15 @@ impl ReplayTranscript {
         let mut state = self.state.lock().expect("replay state mutex poisoned");
         state.first_failure.get_or_insert(failure);
         failure
+    }
+
+    /// The lowercase names of the headers that differ from the next recorded
+    /// send, when that is the first failure. Values are never reported: a
+    /// header can carry a selector.
+    #[must_use]
+    pub fn differing_headers(&self) -> Vec<String> {
+        let state = self.state.lock().expect("replay state mutex poisoned");
+        state.differing_headers.clone()
     }
 
     /// Require the route to have consumed the complete transcript.
@@ -581,6 +601,32 @@ impl ReplayTranscript {
         }
         Ok(())
     }
+}
+
+/// The sorted lowercase names of the headers only one side carries, or that
+/// both sides carry with different values.
+fn differing_headers(expected: &RecordedHeaders, actual: &[(&str, &str)]) -> Vec<String> {
+    let mut recorded = std::collections::BTreeMap::<String, Vec<&str>>::new();
+    for (name, value) in expected {
+        recorded
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .push(value);
+    }
+    let mut sent = std::collections::BTreeMap::<String, Vec<&str>>::new();
+    for (name, value) in actual {
+        sent.entry(name.to_ascii_lowercase())
+            .or_default()
+            .push(value);
+    }
+    recorded
+        .keys()
+        .chain(sent.keys())
+        .filter(|name| recorded.get(*name) != sent.get(*name))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// A sealed protocol owns its header set, while recordings are name maps.

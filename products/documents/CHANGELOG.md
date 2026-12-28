@@ -16,6 +16,15 @@
   file whose `storage.maximumDocumentBytes` is below the maximum of a document
   policy, with `documents.package.policy-above-ceiling`. Before, only `plan`,
   `apply` and startup refused it.
+- Fixed: when another process holds the audit file, or the file cannot be opened, the
+  refusal says what to do and no longer prints the configured path.
+- Fixed: a refused audit file name is reported at `/audit/path` with a fix that
+  fits. Before, the fix asked for an absolute path, whatever the fault was. A missing
+  `path` or `retentionDays` is reported at `/audit`, with its line. The codes stay
+  the same.
+- Fixed: `documents` logs at every level when an event hook delivery is blocked or its
+  payload is about to expire, and when a development posture loads a secret file that
+  production refuses. Before, the log filter hid these warnings.
 - BREAKING: `documentsctl plan` and `documentsctl apply` refuse a changed
   package that drops or renames a document policy while documents are still
   held under it (#3420). Before, `apply` accepted such a package, and custodians
@@ -63,6 +72,11 @@
   Rust callers use `StartupInputs::without_sending`. The new gauge
   `documents_sending_held` is `1` for a process started this way, and a warning
   at the start names the work that waits. The audit journal does not record it.
+- Usage errors of `documentsctl` are consistent with those of the other
+  operator CLIs. They name the declared argument that is wrong with its value
+  name, list the accepted values or the range where these are declared, show
+  the usage except when only a value was refused, and point to `--help`. They
+  do not repeat what was typed as a value.
 
 ## 0.61.0
 

@@ -43,6 +43,7 @@ mod retained_proof;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
+pub mod selected_binary;
 mod service_provision;
 mod session_run;
 mod shared_sign_in;
@@ -1733,7 +1734,7 @@ fn start(
     if !strict && plan::application_ui(&project, &plan, &loaded.authored_digests)?.is_some() {
         preview::helper(&project)?;
     }
-    let schema_people = products::schema_people(&project, &plan, true)?;
+    let schema_people = products::schema_people(&project, &plan)?;
     let inspection = products::inspect(
         &project,
         &plan,

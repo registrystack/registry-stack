@@ -1,32 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The runtime binary a product CLI starts when the rstack launcher started
+//! that CLI. The launcher names the selected release and its binaries in the
+//! environment, and a CLI must not start a binary of another release.
 
+use anyhow::{bail, Context, Result};
 use std::fs;
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
-type Result<T> = std::result::Result<T, String>;
-
+/// One binary a product CLI starts.
 #[derive(Clone, Copy)]
-pub(crate) struct HelperSpec {
-    pub(crate) binary: &'static str,
-    pub(crate) component: &'static str,
-    pub(crate) explicit_source: &'static str,
-    pub(crate) managed_env: &'static str,
+pub struct HelperSpec {
+    /// The CLI that starts the binary, as its refusals name it.
+    pub cli: &'static str,
+    pub binary: &'static str,
+    /// The rstack component that installs the binary.
+    pub component: &'static str,
+    /// The option, and variable if any, that selects another binary.
+    pub explicit_source: &'static str,
+    /// The variable in which the launcher names the binary.
+    pub managed_env: &'static str,
 }
 
-pub(crate) const MESSAGING: HelperSpec = HelperSpec {
-    binary: "messaging",
-    component: "messaging",
-    explicit_source: "--messaging-bin or MESSAGING_BIN",
-    managed_env: "RSTACK_MESSAGING_BIN",
-};
-
-pub(crate) fn resolve_managed(
-    spec: HelperSpec,
-    explicit: Option<&Path>,
-) -> Result<Option<PathBuf>> {
+/// The selected release's binary, or `None` when the launcher did not start
+/// this CLI.
+///
+/// # Errors
+/// The selected release does not hold the binary, or `explicit` is another one.
+pub fn resolve_managed(spec: HelperSpec, explicit: Option<&Path>) -> Result<Option<PathBuf>> {
     resolve_managed_with_environment(
         spec,
         explicit,
@@ -49,7 +52,7 @@ fn resolve_managed_with_environment(
     let release = release_tag
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "selected release".to_owned());
-    let generation = fs::canonicalize(Path::new(generation_dir)).map_err(|_| {
+    let generation = fs::canonicalize(Path::new(generation_dir)).with_context(|| {
         format!(
             "rstack {release} selected generation {} cannot be resolved",
             Path::new(generation_dir).display()
@@ -67,28 +70,28 @@ fn resolve_managed_with_environment(
         canonical_helper(Path::new(managed_path)).or_else(|_| missing_component(spec, &release))?;
     let layout = canonical_helper(&layout_path).or_else(|_| missing_component(spec, &release))?;
     if selected != layout {
-        return Err(format!(
+        bail!(
             "rstack {release} provided {} outside the selected generation helper path at {}; run `rstack install {}` to repair the selected generation",
             spec.managed_env,
             layout_path.display(),
             spec.component
-        ));
+        );
     }
     if let Some(override_path) = explicit {
-        let override_identity = canonical_helper(override_path).map_err(|_| {
+        let override_identity = canonical_helper(override_path).with_context(|| {
             format!(
                 "cannot resolve {} from {}",
                 spec.binary, spec.explicit_source
             )
         })?;
         if override_identity != selected {
-            return Err(format!(
+            bail!(
                 "{} points to {} but rstack {release} requires the {} helper from its selected generation at {}; a matching version string does not establish selected generation identity",
                 spec.explicit_source,
                 override_path.display(),
                 spec.binary,
                 selected.display()
-            ));
+            );
         }
     }
     Ok(Some(selected))
@@ -96,40 +99,51 @@ fn resolve_managed_with_environment(
 
 fn canonical_helper(path: &Path) -> Result<PathBuf> {
     if !path.is_file() {
-        return Err(format!(
-            "helper is not an installed file at {}",
-            path.display()
-        ));
+        bail!("helper is not an installed file at {}", path.display());
     }
-    fs::canonicalize(path).map_err(|error| error.to_string())
+    Ok(fs::canonicalize(path)?)
 }
 
 fn missing_component<T>(spec: HelperSpec, release: &str) -> Result<T> {
-    Err(format!(
-        "rstack {release} selected generation has no usable {} helper; run `rstack install {}` and retry, messagingctl will not install components automatically",
+    bail!(
+        "rstack {release} selected generation has no usable {} helper; run `rstack install {}` and retry, {} will not install components automatically",
         spec.binary,
-        spec.component
-    ))
+        spec.component,
+        spec.cli
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
-    fn fixture(root: &Path) -> (PathBuf, PathBuf) {
+    const BREGCTL: HelperSpec = HelperSpec {
+        cli: "caseworkctl",
+        binary: "bregctl",
+        component: "breg",
+        explicit_source: "--bregctl-bin",
+        managed_env: "RSTACK_BREGCTL_BIN",
+    };
+
+    fn fixture(root: &Path, spec: HelperSpec) -> (PathBuf, PathBuf) {
         let generation = root.join("generation");
-        let selected = generation.join("components/messaging/messaging/messaging");
+        let selected = generation
+            .join("components")
+            .join(spec.component)
+            .join(spec.binary)
+            .join(spec.binary);
         fs::create_dir_all(selected.parent().unwrap()).unwrap();
         fs::write(&selected, b"same version\n").unwrap();
         (generation, selected)
     }
 
     #[test]
-    fn managed_resolution_uses_the_selected_generation_runtime() {
+    fn managed_resolution_uses_the_selected_generation_helper() {
         let root = tempfile::tempdir().unwrap();
-        let (generation, selected) = fixture(root.path());
+        let (generation, selected) = fixture(root.path(), BREGCTL);
         let resolved = resolve_managed_with_environment(
-            MESSAGING,
+            BREGCTL,
             None,
             Some(generation.as_os_str()),
             Some(selected.as_os_str()),
@@ -140,41 +154,58 @@ mod tests {
     }
 
     #[test]
-    fn managed_resolution_refuses_a_same_version_runtime_with_wrong_identity() {
+    fn managed_resolution_accepts_an_alias_of_the_selected_helper() {
         let root = tempfile::tempdir().unwrap();
-        let (generation, selected) = fixture(root.path());
-        let override_path = root.path().join("other-messaging");
+        let (generation, selected) = fixture(root.path(), BREGCTL);
+        let alias = root.path().join("bregctl-alias");
+        symlink(&selected, &alias).unwrap();
+        let resolved = resolve_managed_with_environment(
+            BREGCTL,
+            Some(&alias),
+            Some(generation.as_os_str()),
+            Some(selected.as_os_str()),
+            Some(OsStr::new("v-test")),
+        )
+        .unwrap();
+        assert_eq!(resolved, Some(fs::canonicalize(selected).unwrap()));
+    }
+
+    #[test]
+    fn managed_resolution_refuses_a_same_version_helper_with_wrong_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let (generation, selected) = fixture(root.path(), BREGCTL);
+        let override_path = root.path().join("other-bregctl");
         fs::write(&override_path, b"same version\n").unwrap();
         let error = resolve_managed_with_environment(
-            MESSAGING,
+            BREGCTL,
             Some(&override_path),
             Some(generation.as_os_str()),
             Some(selected.as_os_str()),
             Some(OsStr::new("v-test")),
         )
         .unwrap_err();
-        let diagnostic = error;
-        assert!(diagnostic.contains("MESSAGING_BIN"), "{diagnostic}");
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("--bregctl-bin"), "{diagnostic}");
         assert!(diagnostic.contains("selected generation"), "{diagnostic}");
         assert!(diagnostic.contains("v-test"), "{diagnostic}");
     }
 
     #[test]
-    fn managed_resolution_refuses_a_runtime_environment_outside_the_generation() {
+    fn managed_resolution_refuses_a_helper_environment_outside_the_generation() {
         let root = tempfile::tempdir().unwrap();
-        let (generation, _) = fixture(root.path());
-        let outside = root.path().join("outside-messaging");
+        let (generation, _selected) = fixture(root.path(), BREGCTL);
+        let outside = root.path().join("outside-bregctl");
         fs::write(&outside, b"same version\n").unwrap();
         let error = resolve_managed_with_environment(
-            MESSAGING,
+            BREGCTL,
             None,
             Some(generation.as_os_str()),
             Some(outside.as_os_str()),
             Some(OsStr::new("v-test")),
         )
         .unwrap_err();
-        let diagnostic = error;
-        assert!(diagnostic.contains("RSTACK_MESSAGING_BIN"), "{diagnostic}");
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("RSTACK_BREGCTL_BIN"), "{diagnostic}");
         assert!(diagnostic.contains("selected generation"), "{diagnostic}");
     }
 
@@ -184,25 +215,25 @@ mod tests {
         let generation = root.path().join("generation");
         fs::create_dir(&generation).unwrap();
         let error = resolve_managed_with_environment(
-            MESSAGING,
+            BREGCTL,
             None,
             Some(generation.as_os_str()),
             None,
             Some(OsStr::new("v-test")),
         )
         .unwrap_err();
-        let diagnostic = error;
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("rstack install breg"), "{diagnostic}");
         assert!(
-            diagnostic.contains("rstack install messaging"),
+            diagnostic.contains("caseworkctl will not install"),
             "{diagnostic}"
         );
-        assert!(diagnostic.contains("will not install"), "{diagnostic}");
     }
 
     #[test]
     fn unmanaged_resolution_preserves_existing_lookup() {
         assert_eq!(
-            resolve_managed_with_environment(MESSAGING, None, None, None, None).unwrap(),
+            resolve_managed_with_environment(BREGCTL, None, None, None, None).unwrap(),
             None
         );
     }

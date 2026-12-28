@@ -551,12 +551,14 @@ print(proposal.identifier, proposal.document["state"])
 submit = client.prepare_proposal(proposal, "submit", {}, "submit-grace-hopper")
 proposal = client.execute_proposal(submit)
 for _ in range(30):
-    if proposal.document["state"] != "submitted":
+    status = proposal.document.get("applicationStatus", {})
+    if proposal.document["state"] != "submitted" or status.get("state") == "blocked":
         break
     time.sleep(1)
     proposal = client.read_proposal(proposal)
 if proposal.document["state"] != "applied":
-    raise SystemExit(f"Proposal {proposal.identifier} is {proposal.document['state']}")
+    state, status = proposal.document["state"], proposal.document.get("applicationStatus")
+    raise SystemExit(f"Proposal {proposal.identifier} is {state}. Application: {status}")
 
 print(proposal.document["state"], proposal.document["application"]["resultLinks"][0])
 print(proposal.document["links"]["cancel"]["availability"])
@@ -596,12 +598,14 @@ const submit = client.prepareProposal(proposal, 'submit', {}, 'submit-grace-hopp
 proposal = await client.executeProposal(submit);
 document = JSON.parse(proposal.documentJson);
 for (let i = 0; i < 30 && document.state === 'submitted'; i++) {
+  if (document.applicationStatus?.state === 'blocked') break;
   await setTimeout(1000);
   proposal = await client.readProposal(proposal);
   document = JSON.parse(proposal.documentJson);
 }
 if (document.state !== 'applied') {
-  throw new Error(`Proposal ${proposal.identifier} is ${document.state}`);
+  const status = JSON.stringify(document.applicationStatus);
+  throw new Error(`Proposal ${proposal.identifier} is ${document.state}. Application: ${status}`);
 }
 
 console.log(document.state, document.application.resultLinks[0]);
@@ -648,7 +652,11 @@ Look for the Proposal ID, `draft`, then `applied` with Grace's record ID.
 </Tabs>
 
 Look for `already-applied` in the result. You can still inspect the outcome (`receipt-only`), but you can no longer cancel the Proposal.
-If the Proposal is still `submitted` after 30 checks, keep its ID and [check the worker](../../operate/breg-monitor/#watch-the-background-workers).
+If the Proposal is not applied, the program stops with its ID. Keep it.
+The Python and Node.js programs also print the application status:
+
+- `blocked` means that BReg does not try again by itself. `reason` says why and `recovery` names the next step. [Blocked Proposals](../../configure/breg-proposals/#blocked-proposals) says who takes it.
+- `pending` or `applying` after 30 checks means that the change is still waiting. [Check the worker](../../operate/breg-monitor/#watch-the-background-workers).
 
 Read the directory again.
 
@@ -681,6 +689,7 @@ Look for five contacts, including **Ada Lovelace** with `ada@lovelace.example.te
 {/* Evidence: `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`;
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;
     crates/registry-breg-client/src/proposal.rs; products/breg/examples/minimal/registry.yaml;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_application_status;
     crates/registry-rstack-dev/src/lib.rs;
     crates/registry-platform-httputil/src/client/retry.rs, retry_keyed_mutation. */}
 

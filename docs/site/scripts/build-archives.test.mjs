@@ -229,7 +229,6 @@ test('archive byte producers pin collation independently of the host locale', as
   for (const path of [
     'scripts/archive-bundle.mjs',
     'scripts/generate-sidebar.mjs',
-    'src/components/SpecRegister.astro',
   ]) {
     const source = await readFile(resolve(docsRoot, path), 'utf8');
     const comparisons = [...source.matchAll(/localeCompare\(/g)];

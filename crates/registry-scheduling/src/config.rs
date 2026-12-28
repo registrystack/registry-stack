@@ -2169,7 +2169,7 @@ pub enum RuntimeConfigError {
         "database.runtimeUrlRef and database.migrationUrlRef must be non-empty secret references"
     )]
     InvalidDatabaseReference,
-    #[error("{}", audit_message(.0))]
+    #[error("{0}")]
     InvalidAuditDestination(#[source] AuditDestinationError),
     #[error(
         "{path} must be a fixed destination URL with a nonzero port, a safe written path, and no user information, query, or fragment"
@@ -2261,7 +2261,7 @@ impl RuntimeConfigError {
             }
             Self::InvalidDatabaseReference => "database",
             Self::DatabaseTransport(error) => error.database_field(),
-            Self::InvalidAuditDestination(error) => audit_field(error),
+            Self::InvalidAuditDestination(error) => error.member(),
             Self::HookDestinationInventoryMismatch => "destinations.hooks",
             Self::Policy(_) | Self::PolicyUnreadable | Self::PolicyChanged => {
                 "package.root/scheduling.yaml"
@@ -2419,7 +2419,7 @@ impl RuntimeConfigError {
             Self::InvalidDatabaseReference => {
                 "Write database.runtimeUrlRef and database.migrationUrlRef as secret references."
             }
-            Self::InvalidAuditDestination(error) => audit_action(error),
+            Self::InvalidAuditDestination(error) => error.suggested_action(),
             Self::InvalidDestinationUrl { .. } => {
                 "Use an absolute URL with a fixed slash-separated path and omit user information, query, and fragment."
             }
@@ -2499,75 +2499,6 @@ fn extra_files(extra: &[String]) -> String {
         String::new()
     } else {
         format!(", not {}", extra.join(", "))
-    }
-}
-
-/// The member of the audit block an audit destination refusal concerns.
-/// Scheduling names the retention member `retentionDays` (CFG-NAME-5), so
-/// this and [`audit_message`] say so rather than repeat the shared text.
-fn audit_field(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::FileOnlyField {
-            field: "rotateBytes",
-        }
-        | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::MissingRetainDays
-        | AuditDestinationError::FileOnlyField {
-            field: "retainDays",
-        }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
-        AuditDestinationError::InvalidProcessRole
-        | AuditDestinationError::ProcessRoleOverlapsStream => "audit",
-        _ => "audit.path",
-    }
-}
-
-/// An audit destination refusal in Scheduling's own member names, without
-/// the configured path.
-fn audit_message(error: &AuditDestinationError) -> String {
-    match error {
-        AuditDestinationError::FileOnlyField { .. } => format!(
-            "{} applies only when audit.destination is file",
-            audit_field(error)
-        ),
-        AuditDestinationError::RetainDaysOutOfRange { maximum } => {
-            format!("audit.retentionDays must be between 1 and {maximum}")
-        }
-        AuditDestinationError::PathNamesReservedCompanion {
-            suffix, companion, ..
-        } => format!(
-            "audit.path names the {companion} of another audit stream: a file name ending in `{suffix}` is reserved for it"
-        ),
-        error => error.to_string(),
-    }
-}
-
-fn audit_action(error: &AuditDestinationError) -> &'static str {
-    match error {
-        AuditDestinationError::MissingPath => {
-            "Add audit.path, the absolute path of the active audit file, or set audit.destination: stdout."
-        }
-        AuditDestinationError::RelativePath | AuditDestinationError::InvalidPathComponent => {
-            "Write audit.path as an absolute path without `.` or `..` segments."
-        }
-        AuditDestinationError::NoFileName
-        | AuditDestinationError::FileNameTooLong { .. }
-        | AuditDestinationError::PathNamesReservedCompanion { .. } => {
-            "End audit.path in a file name within the bound, without a suffix the audit writer reserves."
-        }
-        AuditDestinationError::FileOnlyField { .. } => {
-            "Remove the member, or set audit.destination: file."
-        }
-        AuditDestinationError::MissingRetainDays => {
-            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
-        }
-        AuditDestinationError::RotateBytesOutOfRange { .. } => {
-            "Write a value within the range the message names, or remove the member to use its default."
-        }
-        AuditDestinationError::RetainDaysOutOfRange { .. } => {
-            "Write a value within the range the message names."
-        }
-        _ => "Correct the audit block as the message describes.",
     }
 }
 
@@ -3929,12 +3860,12 @@ holdPolicy:
             (
                 serde_json::json!({"destination": "file"}),
                 "scheduling.runtime.invalid-audit",
-                "/audit/path",
+                "/audit",
             ),
             (
                 serde_json::json!({"path": audit_file}),
                 "scheduling.runtime.invalid-audit",
-                "/audit/retentionDays",
+                "/audit",
             ),
             (
                 serde_json::json!({"path": "audit.ndjson", "retentionDays": 90}),
@@ -6886,21 +6817,5 @@ holdPolicy:
         let source = diagnostic.source.as_ref().expect("the file is named");
         assert!(source.line.is_some(), "{source:?}");
         assert!(!diagnostic.suggested_action.is_empty());
-    }
-
-    #[test]
-    fn an_audit_path_refusal_never_repeats_the_configured_path() {
-        let error = RuntimeConfigError::InvalidAuditDestination(
-            AuditDestinationError::PathNamesReservedCompanion {
-                stream: "registry-scheduling".to_owned(),
-                suffix: ".state",
-                companion: "state file",
-            },
-        );
-        assert_eq!(error.pointer(), "/audit/path");
-        assert!(
-            !error.to_string().contains("registry-scheduling"),
-            "{error}"
-        );
     }
 }

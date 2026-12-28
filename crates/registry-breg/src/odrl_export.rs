@@ -32,6 +32,7 @@ const PROFILE_BYTES: &[u8] = include_bytes!("../../../products/breg/contracts/od
 const EXCLUDED_SURFACES: &[&str] = &[
     "actions",
     "proposals",
+    "mandate-checks",
     "statistics",
     "lookups",
     "read-paths",

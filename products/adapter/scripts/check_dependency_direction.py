@@ -474,7 +474,6 @@ def job_feature_violations(metadata: dict) -> list[str]:
         "dep:registry-platform-httputil",
         "dep:time",
         "dep:tokio",
-        "dep:zeroize",
     }
     if coordinator_event != expected_coordinator_event:
         failures.append(

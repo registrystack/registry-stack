@@ -444,14 +444,38 @@ pub(super) fn preflight_application(root: &Path, plan: &ApplicationPlan) -> Resu
 }
 
 fn application_node() -> Result<PathBuf> {
-    std::env::var_os("PATH")
+    let found = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .map(|directory| directory.join("node"))
         .find(|path| path.is_file())
-        .context("Node 24 or newer is required to start the declared application")?
-        .canonicalize()
-        .map_err(Into::into)
+        .context("Node 24 or newer is required to start the declared application")?;
+    node_executable(&found)
+}
+
+/// The executable of the Node.js that `found` runs. A version manager puts a
+/// shim named `node` on `PATH`, often a link to its own program, so the
+/// target of the link is not Node. Node names its own executable.
+fn node_executable(found: &Path) -> Result<PathBuf> {
+    let mut command = Command::new(found);
+    command.args(["-p", "process.execPath"]);
+    bounded_line(command, 4096)
+        .and_then(|line| {
+            let path = PathBuf::from(line);
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "it did not name its own executable"
+            );
+            Ok(path.canonicalize()?)
+        })
+        .with_context(|| {
+            format!(
+                "{} is the first node on PATH and did not run as Node.js; put Node \
+                 {NODE_MAJOR_FLOOR} or newer first on PATH, or select a version in the version \
+                 manager that provides it",
+                found.display()
+            )
+        })
 }
 
 pub(super) fn preflight_preview() -> Result<PathBuf> {
@@ -556,7 +580,7 @@ fn preflight_application_with_node(
     plan: &ApplicationPlan,
     node: &Path,
 ) -> Result<ApplicationPreflight> {
-    preflight_application_with(root, plan, || Ok(node.canonicalize()?))
+    preflight_application_with(root, plan, || node_executable(node))
 }
 
 fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
@@ -564,8 +588,14 @@ fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
     if let Some(script) = script {
         command.arg(script);
     }
+    command.arg("--version");
+    bounded_line(command, 256)
+}
+
+/// Run a toolchain command for at most five seconds and return the one line it
+/// prints, of at most `limit` bytes.
+fn bounded_line(mut command: Command, limit: u64) -> Result<String> {
     command
-        .arg("--version")
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
         .stdin(Stdio::null())
@@ -577,28 +607,25 @@ fn bounded_version(node: &Path, script: Option<&Path>) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "application toolchain version command failed"
-            );
+            ensure!(status.success(), "application toolchain command failed");
             let mut output = Vec::new();
             child
                 .stdout
                 .take()
                 .context("missing version output")?
-                .take(256)
+                .take(limit)
                 .read_to_end(&mut output)?;
             let line = std::str::from_utf8(&output)?.trim_end_matches('\n');
             ensure!(
                 !line.contains('\n') && !line.contains('\r'),
-                "application version output must be one line"
+                "application toolchain output must be one line"
             );
             return Ok(line.to_owned());
         }
         if Instant::now() >= deadline {
             child.kill()?;
             child.wait()?;
-            bail!("application toolchain version command timed out");
+            bail!("application toolchain command timed out");
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -5455,6 +5482,9 @@ fn explain_kept_hooks<T>(result: Result<T>) -> Result<T> {
     })
 }
 
+/// Ends in a space, because more advice follows it.
+const KEEP_DATA_HINT: &str = "The data is unchanged. Undo these changes and start again to keep using it. A development run cannot apply the reviewed migration that they need. To keep data across such a change, use a registry that you operate; the development data does not move there. Start with rstack breg migration draft: https://docs.registrystack.org/operate/breg-changes/. ";
+
 fn retained_breg_refusal(
     error: anyhow::Error,
     has_baseline: bool,
@@ -5478,9 +5508,17 @@ fn retained_breg_refusal(
                 )
             })
         });
+    let needs_reviewed_migration = error
+        .downcast_ref::<LoggedToolFailure>()
+        .is_some_and(|failure| failure.codes.contains("migration.review.required"));
     if has_baseline && retention_refusal {
+        let keep = if needs_reviewed_migration {
+            KEEP_DATA_HINT
+        } else {
+            ""
+        };
         error.context(format!(
-            "BReg refused changes to the retained package ({}). {CLEAN_START_HINT}",
+            "BReg refused changes to the retained package ({}). {keep}{CLEAN_START_HINT}",
             changes.join(", ")
         ))
     } else {
@@ -7776,10 +7814,16 @@ fn report_codes(output: impl Read) -> Result<String> {
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(String::new());
     };
-    let codes: BTreeSet<_> = value["diagnostics"]
+    let diagnostics: Vec<&Value> = value["diagnostics"]
         .as_array()
         .into_iter()
         .flatten()
+        .collect();
+    // The errors are why the command failed. Warnings stand beside them.
+    let has_errors = diagnostics.iter().any(|item| item["severity"] == "error");
+    let codes: BTreeSet<_> = diagnostics
+        .into_iter()
+        .filter(|item| !has_errors || item["severity"] == "error")
         .filter_map(|item| {
             let code = item["code"].as_str().filter(|code| {
                 code.len() <= 128
@@ -8081,11 +8125,7 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
     Ok(steps)
 }
 
-pub(super) fn schema_people(
-    root: &Path,
-    plan: &Plan,
-    required: bool,
-) -> plan::SemanticResult<Vec<SchemaPerson>> {
+pub(super) fn schema_people(root: &Path, plan: &Plan) -> plan::SemanticResult<Vec<SchemaPerson>> {
     let Some((product_index, entry)) = breg_entry(plan) else {
         if !plan.schema_test_people.is_empty() {
             return plan::refuse(
@@ -8097,7 +8137,7 @@ pub(super) fn schema_people(
         return Ok(Vec::new());
     };
     if !plan.has_named_projects() {
-        return schema_people_for(root, plan, required, product_index, entry);
+        return schema_people_for(root, plan, product_index, entry);
     }
     let mut bindings = Vec::new();
     for (index, entry) in plan
@@ -8106,7 +8146,7 @@ pub(super) fn schema_people(
         .enumerate()
         .filter(|(_, entry)| entry.product == Product::Breg)
     {
-        bindings.extend(schema_people_for(root, plan, required, index, entry)?);
+        bindings.extend(schema_people_for(root, plan, index, entry)?);
     }
     Ok(bindings)
 }
@@ -8114,7 +8154,6 @@ pub(super) fn schema_people(
 fn schema_people_for(
     root: &Path,
     plan: &Plan,
-    required: bool,
     product_index: usize,
     entry: &plan::ProductPlan,
 ) -> plan::SemanticResult<Vec<SchemaPerson>> {
@@ -8124,17 +8163,6 @@ fn schema_people_for(
         Ok(_) | Err(_) => return fixture_file_refusal(plan, &field),
     };
     let path = product_root.join("tests/journeys.yaml");
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && !required
-                && plan.schema_test_people.is_empty() =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(_) => return fixture_file_refusal(plan, &field),
-    }
     let canonical = match path.canonicalize() {
         Ok(path) if path.starts_with(&product_root) && path.is_file() => path,
         Ok(_) | Err(_) => return fixture_file_refusal(plan, &field),
@@ -8936,7 +8964,7 @@ mod tests {
             .unwrap();
         let mut plan = facility_schema_plan(&root);
 
-        let bindings = schema_people(&root, &plan, true).unwrap();
+        let bindings = schema_people(&root, &plan).unwrap();
         assert_eq!(
             bindings
                 .iter()
@@ -8965,7 +8993,7 @@ mod tests {
         }
 
         let assert_refused = |root: &Path, plan: &Plan, step, why: &str| {
-            let Err(refusal) = schema_people(root, plan, true) else {
+            let Err(refusal) = schema_people(root, plan) else {
                 panic!("expected the facility schema assignment to fail for {step}");
             };
             assert_eq!(
@@ -9115,7 +9143,7 @@ mod tests {
                 serde_json::to_vec(&free_text).unwrap(),
             )
             .unwrap();
-            let Err(refusal) = schema_people(&unassigned, &plan, true) else {
+            let Err(refusal) = schema_people(&unassigned, &plan) else {
                 panic!("expected {member} to be refused");
             };
             let refusal = refusal.to_string();
@@ -9128,7 +9156,7 @@ mod tests {
             JOURNEY.to_owned(),
             BTreeMap::from([(CONCEALED.to_owned(), SOUTH.to_owned())]),
         );
-        let bindings = schema_people(&unassigned, &plan, true).unwrap();
+        let bindings = schema_people(&unassigned, &plan).unwrap();
         let binding = bindings
             .iter()
             .find(|binding| binding.step == CONCEALED)
@@ -11362,7 +11390,7 @@ printf '%s\n' "$@" > "$0.args"
         let node = root.join("node");
         crate::write_executable_fixture(
             &node,
-            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
+            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelif [[ $1 == -p ]]; then\n  printf '%s\\n' \"$0\"\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
         )
         .unwrap();
         let plan: ApplicationPlan = serde_json::from_value(json!({
@@ -11392,6 +11420,54 @@ printf '%s\n' "$@" > "$0.args"
             "{:?}",
             preflight.warnings
         );
+    }
+
+    #[test]
+    fn a_version_manager_shim_resolves_to_the_node_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let (node, plan) = fixture_node(root.path(), "v24.11.0");
+        // Like mise: `node` is a link to the manager, which runs the selected
+        // Node only when it is called by the name `node`.
+        let manager = root.path().join("manager");
+        crate::write_executable_fixture(
+            &manager,
+            &format!(
+                "#!/usr/bin/env bash\nif [[ ${{0##*/}} == node ]]; then\n  exec {} \"$@\"\nfi\nprintf 'manager 1.0\\n'\n",
+                node.display()
+            ),
+        )
+        .unwrap();
+        let shims = root.path().join("shims");
+        fs::create_dir(&shims).unwrap();
+        let shim = shims.join("node");
+        std::os::unix::fs::symlink(&manager, &shim).unwrap();
+        let preflight = preflight_application_with_node(root.path(), &plan, &shim).unwrap();
+        assert_eq!(preflight.node, node.canonicalize().unwrap());
+        assert!(preflight.warnings.is_empty(), "{:?}", preflight.warnings);
+    }
+
+    #[test]
+    fn a_node_command_that_is_not_node_is_refused_by_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, plan) = fixture_node(root.path(), "v24.11.0");
+        let other = root.path().join("shim");
+        for script in [
+            "printf 'manager 1.0\\n'",
+            "printf '/\\n'",
+            "printf '%s/missing\\n' \"$PWD\"",
+            "exit 1",
+        ] {
+            crate::write_executable_fixture(&other, &format!("#!/usr/bin/env bash\n{script}\n"))
+                .unwrap();
+            let error = preflight_application_with_node(root.path(), &plan, &other)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains(other.to_str().unwrap()) && error.contains("did not run as Node.js"),
+                "{script}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -15615,6 +15691,23 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
     }
 
     #[test]
+    fn a_refused_tool_names_its_errors_and_not_its_warnings() {
+        let warnings = (0..7)
+            .map(|index| json!({"code": format!("breg.a-warning-{index}"), "severity": "warning"}));
+        let error = json!({"code": "breg.journeys.claims-principal", "severity": "error"});
+        let report = json!({"diagnostics": warnings.clone().chain([error]).collect::<Vec<_>>()});
+        assert_eq!(
+            report_codes(report.to_string().as_bytes()).unwrap(),
+            " (breg.journeys.claims-principal)"
+        );
+        let report = json!({"diagnostics": warnings.take(1).collect::<Vec<_>>()});
+        assert_eq!(
+            report_codes(report.to_string().as_bytes()).unwrap(),
+            " (breg.a-warning-0)"
+        );
+    }
+
+    #[test]
     fn a_migration_refusal_keeps_the_tool_source_and_exit_class() {
         use std::os::unix::process::ExitStatusExt as _;
 
@@ -15642,6 +15735,10 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             let refusal = retained_breg_refusal(source, true, &["seven more".into()]);
             assert_eq!(refusal.to_string().contains("--clean"), expected);
             assert_eq!(refusal.to_string().contains(CLEAN_START_HINT), expected);
+            assert_eq!(
+                refusal.to_string().contains(KEEP_DATA_HINT),
+                code == "migration.review.required"
+            );
             assert!(format!("{refusal:#}").contains(code));
             assert!(crate::is_operational(&refusal));
             assert_eq!(
