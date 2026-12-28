@@ -634,7 +634,7 @@ def exercise(args, case):
         source = root / "source"
         project(source, case, control=args.owner_control)
         flow = args.flow_bin_dir / "flow"
-        checked = subprocess.run([flow, "check", source, "--format", "json"], capture_output=True, timeout=60)
+        checked = subprocess.run([flow, "check", source, "--format", "json"], capture_output=True, timeout=60, check=False)
         report = json.loads(checked.stdout)
         if checked.returncode or not report["ok"]:
             raise RuntimeError([(d["code"], d["field"]) for d in report["diagnostics"]])

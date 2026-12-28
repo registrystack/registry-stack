@@ -140,7 +140,7 @@ class Partner(BaseHTTPRequestHandler):
         receipt = store(dict(proof, id=f"visit-{counts['bookings']}"), miss=ref == "lost")
         if ref == "lost":
             self.close_connection = True
-            return
+            return None
         return self.reply(201, receipt)
 
 

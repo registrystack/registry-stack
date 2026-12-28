@@ -104,6 +104,7 @@ def terminal(site, admission, outcome, *, state="completed"):
             return None
         if status["state"] in ("completed", "failed", "blocked", "cancelled"):
             return status
+        return None
 
     end = wait_for(poll, 100)
     assert end["state"] == state and end["outcome"] == outcome

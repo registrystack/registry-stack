@@ -129,7 +129,7 @@ def author(project, profiles):
 
 def build(flow, root):
     project = root / "flow"
-    result = subprocess.run([flow, "check", project, "--format", "json"], capture_output=True, timeout=60)
+    result = subprocess.run([flow, "check", project, "--format", "json"], capture_output=True, timeout=60, check=False)
     if result.returncode:
         codes = sorted(set(re.findall(rb'"code"\s*:\s*"([a-z0-9.-]+)"', result.stdout + result.stderr)))
         raise RuntimeError("flow check refused the Evidence project " +

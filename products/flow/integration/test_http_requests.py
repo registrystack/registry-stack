@@ -202,7 +202,7 @@ class NativeRequests(unittest.TestCase):
                     env = {k: os.environ[k] for k in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR") if k in os.environ}
                     command = [binary, "--posture", "development", "--installation", root / "installation.yaml",
                                "catalogue", "--service", root / "service.yaml"]
-                    result = subprocess.run(command, capture_output=True, env=dict(env, HTTP_EXPORT=export), timeout=30)
+                    result = subprocess.run(command, capture_output=True, env=dict(env, HTTP_EXPORT=export), timeout=30, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     web = json.loads(result.stdout)["providers"]["web"]
                     variant, = web["operations"]["request"]["variants"]
@@ -215,7 +215,7 @@ class NativeRequests(unittest.TestCase):
         for name, count in (("submit", 1), ("search", 2)):
             with self.subTest(name=name):
                 result = subprocess.run([flow, "test", SOURCE / name, "--format", "json"],
-                                        capture_output=True, timeout=30)
+                                        capture_output=True, timeout=30, check=False)
                 report = json.loads(result.stdout)
                 self.assertEqual(result.returncode, 0, report["diagnostics"])
                 self.assertEqual(report["simulation"]["passed"], count)
@@ -233,7 +233,7 @@ class NativeRequests(unittest.TestCase):
                     provider["operations"]["request"][0]["outputs"]["note"]["basis"] = "confirmed"
                     write(path, provider)
                     refused = subprocess.run([flow, "check", altered, "--format", "json"],
-                                             capture_output=True, timeout=30)
+                                             capture_output=True, timeout=30, check=False)
                     self.assertEqual(refused.returncode, 1)
                     codes = {d["code"] for d in json.loads(refused.stdout)["diagnostics"]}
                     self.assertIn("flow.external.authority", codes)

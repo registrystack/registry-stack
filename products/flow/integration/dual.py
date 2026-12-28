@@ -84,7 +84,7 @@ def unreachable_status(host, config, root, project, binaries):
         [binaries / "flow-host", "--posture", "development", "--installation", site,
          "catalogue", "--service", root / "service.yaml", "--for-check", snapshot],
         env={key: value for key, value in candidate.env.items() if key.endswith("_EXPORT")},
-        capture_output=True, timeout=60)
+        capture_output=True, timeout=60, check=False)
     assert result.returncode == 1 and not snapshot.exists()
     problem = json.loads(result.stderr)
     assert problem["code"] == "flow.target.unsupported", problem["code"]

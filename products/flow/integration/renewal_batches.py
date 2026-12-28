@@ -480,7 +480,7 @@ def exercise(args):
             sends.check({})
             no_work(owners, filing, channel)
             print("BReg refused duplicate link with 409 mutation.conflict. Zero events, runs or sends.", flush=True)
-            return
+            return None
         _, reference, revision = hosted.committed_record(owners, host.hook["eventType"], 0)
         assert revision == 2
         admission = host.admitted(reference)
@@ -569,6 +569,7 @@ def exercise(args):
         assert survey == dict(count=len(members), results=[{"outcome": "clear"} for _ in members])
         verify()
         print("All", len(members), "sites accounted for in original order.", flush=True)
+    return None
 
 
 if __name__ == "__main__":

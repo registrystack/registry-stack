@@ -17,7 +17,7 @@ SOURCE = Path(__file__).resolve().with_name("service_effect")
 class Excursion(unittest.TestCase):
     def report(self, path, expected=0):
         flow = Path(os.environ["FLOW_BIN_DIR"]) / "flow"
-        run = subprocess.run([flow, "test", path, "--format", "json"], env={}, timeout=30, capture_output=True)
+        run = subprocess.run([flow, "test", path, "--format", "json"], env={}, timeout=30, capture_output=True, check=False)
         self.assertEqual(run.stderr, b"")
         report = json.loads(run.stdout)
         self.assertEqual(run.returncode, expected, report["diagnostics"])

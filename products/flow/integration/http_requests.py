@@ -199,7 +199,7 @@ def install(args, root, stack, name, origin):
 
     source = project(root, name, origin)
     flow = args.flow_bin_dir / "flow"
-    result = subprocess.run([flow, "test", source, "--format", "json"], capture_output=True, timeout=60)
+    result = subprocess.run([flow, "test", source, "--format", "json"], capture_output=True, timeout=60, check=False)
     report = json.loads(result.stdout)
     assert result.returncode == 0 and report["ok"], report["diagnostics"]
     assert report["simulation"]["passed"] == (2 if name == "search" else 1)
@@ -236,7 +236,7 @@ def install(args, root, stack, name, origin):
         hosted.run(host.command[:-1] + [current, "plan"], host.env)
         carry = host.command[:-1] + [current, "--prior-installation", host.command[-1],
                                      "plan", "--prior", root / "runtime.yaml"]
-        result = subprocess.run(carry, capture_output=True, timeout=60, env=host.env)
+        result = subprocess.run(carry, capture_output=True, timeout=60, env=host.env, check=False)
         assert result.returncode == 1 and json.loads(result.stderr) == {"code": "flow.access.denied"}, (
             "prior HTTP methods", result.returncode, result.stderr)
         print("Prior HTTP grant refused after method change", flush=True)

@@ -33,7 +33,7 @@ class FunctionProject(unittest.TestCase):
     def test_checked_examples_and_closed_contract(self):
         def simulate(accepted):
             command = [Path(os.environ["FLOW_BIN_DIR"]) / "flow", "test", self.source, "--format", "json"]
-            result = subprocess.run(command, timeout=30, capture_output=True)
+            result = subprocess.run(command, timeout=30, capture_output=True, check=False)
             report = json.loads(result.stdout)
             self.assertEqual((result.returncode, report["ok"]), (int(not accepted), accepted),
                              report.get("diagnostics"))

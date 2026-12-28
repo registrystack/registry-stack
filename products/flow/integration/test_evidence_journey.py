@@ -131,7 +131,7 @@ class Installed(unittest.TestCase):
                    "--postgres-bin-dir", os.environ["FLOW_PG_BIN"]]
         if controls:
             command.append("--owners-only")
-        result = subprocess.run(command, timeout=300, capture_output=True)
+        result = subprocess.run(command, timeout=300, capture_output=True, check=False)
         if result.returncode:
             self.fail(result.stderr.decode().splitlines()[-1] if result.stderr else "driver failed")
         if controls:

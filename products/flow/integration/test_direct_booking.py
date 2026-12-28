@@ -101,7 +101,7 @@ class Booking(unittest.TestCase):
     @unittest.skipUnless(os.getenv("FLOW_BIN_DIR"), "Set FLOW_BIN_DIR for the integrated native CLI")
     def test_installed_checker(self):
         flow = Path(os.environ["FLOW_BIN_DIR"]) / "flow"
-        result = subprocess.run([flow, "test", booking.SOURCE, "--format", "json"], timeout=30, capture_output=True)
+        result = subprocess.run([flow, "test", booking.SOURCE, "--format", "json"], timeout=30, capture_output=True, check=False)
         report = json.loads(result.stdout)
         self.assertEqual(result.returncode, 0, report["diagnostics"])
         self.assertEqual(report["simulation"]["passed"], 2)

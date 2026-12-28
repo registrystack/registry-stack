@@ -93,7 +93,7 @@ def handoff(old, new, first):
 
     def rejected(candidate, label):
         response = subprocess.run(candidate.command + ["plan", *options], env=candidate.env,
-                                  capture_output=True, timeout=30)
+                                  capture_output=True, timeout=30, check=False)
         assert response.returncode == 1 and not response.stdout, (label, response.returncode)
         code = json.loads(response.stderr)["code"]
         print("Rejected", label, code, flush=True)
@@ -136,6 +136,7 @@ def waiting(host, filing):
     if status["state"] == "waiting" and status["waitingFor"] == "office":
         check_single_run(filing.admission, status, host.lookup(filing.reference))
         return status
+    return None
 
 
 def file(owners, site, index):

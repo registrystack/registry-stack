@@ -185,7 +185,7 @@ def listener(ip, tls, token, office):
                 if not office.release.wait(15):
                     office.rejected += 1
                 self.close_connection = True
-                return
+                return None
             status, result = reply
             body = json.dumps(result, separators=(",", ":")).encode()
             self.send_response(status)
@@ -193,6 +193,7 @@ def listener(ip, tls, token, office):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return None
 
         do_GET = do_POST
 

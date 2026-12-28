@@ -117,7 +117,7 @@ class Matrix:
 
     def cli(self, command, env, expected=0, *, text=False):
         result = subprocess.run(command, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=90)
+                                capture_output=True, timeout=90, check=False)
         output = result.stdout + result.stderr
         if command[:len(self.host) + 1] == self.host + ["check"]:
             # Only this operator-facing diagnostic names the source file.

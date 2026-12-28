@@ -69,6 +69,7 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
                 effect = site.effects(live, admission, filing)[step]
                 if effect.phase == "accepted":
                     return effect
+            return None
 
         effect = wait_for(pending, 45)
         owner = wallet.request(kind, effect.key)
