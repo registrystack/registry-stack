@@ -52,9 +52,9 @@ def main() -> None:
         return
     # Leave the caller's session and its output, which it reads to the end.
     os.setsid()
-    quiet = os.open(os.devnull, os.O_RDWR)
-    for descriptor in (0, 1, 2):
-        os.dup2(quiet, descriptor)
+    with open(os.devnull, "r+b", buffering=0) as quiet:
+        for descriptor in (0, 1, 2):
+            os.dup2(quiet.fileno(), descriptor)
     select.select([process], [], [])
 
 
