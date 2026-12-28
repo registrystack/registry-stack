@@ -2044,6 +2044,223 @@ async fn original_receipt_reads_neither_spend_nor_require_submission_budget() {
     );
 }
 
+async fn settle_message(
+    app: axum::Router,
+    bearer: &str,
+    key: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    support::send_app(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri("/v1/messages/settle")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn message_settlement_prevents_only_the_original_senders_key_across_restart() {
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let key = "permanent-prevention-canary";
+    let body = email_submission();
+    let mut changed = body.clone();
+    changed["data"]["name"] = json!("settlement-sensitive-canary");
+    let prevented = settle_message(h.app.clone(), &sender, key, &body).await;
+    assert_eq!(prevented.0, StatusCode::OK, "{}", prevented.1);
+    assert_eq!(prevented.1["outcome"], "prevented");
+    assert_eq!(prevented.1["binding"].as_str().unwrap().len(), 71);
+    assert!(prevented.1.get("receipt").is_none());
+    let app = h.restarted_app().await;
+    assert_eq!(
+        settle_message(app.clone(), &sender, key, &body).await,
+        prevented
+    );
+    assert_problem(
+        &settle_message(app.clone(), &sender, key, &changed).await,
+        StatusCode::CONFLICT,
+        "receipt.unresolved",
+    );
+    for late in [&body, &changed] {
+        let (status, _, refusal) = submit_to(app.clone(), &sender, key, late).await;
+        assert_problem(&(status, refusal), StatusCode::GONE, "idempotency.expired");
+    }
+    assert_eq!(h.count("SELECT count(*) FROM messaging_messages").await, 0);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM messaging_idempotency WHERE erased_at IS NOT NULL \
+             AND message_id IS NULL AND submitter_issuer IS NULL AND submitter_subject IS NULL \
+             AND idempotency_key IS NULL AND request_hash IS NULL AND receipt IS NULL"
+        )
+        .await,
+        1
+    );
+    let audit = serde_json::to_string(&h.audit_responses().await).unwrap();
+    for private in [
+        key,
+        "settlement-sensitive-canary",
+        NAME,
+        RECIPIENT,
+        prevented.1["binding"].as_str().unwrap(),
+    ] {
+        assert!(!audit.contains(private));
+    }
+    let other = sender_token_for(OTHER_SENDER_PRINCIPAL);
+    let (status, _, _) = submit_to(app, &other, key, &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn message_settlement_returns_the_committed_receipt_and_never_promotes_expiry_to_prevention()
+{
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let key = "accepted-key";
+    let body = email_submission();
+    let (status, receipt) = h.submit(&sender, key, &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let id = Uuid::parse_str(receipt["id"].as_str().unwrap()).unwrap();
+    let app = h.restarted_app().await;
+    let answer = settle_message(app.clone(), &sender, key, &body).await;
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    assert_eq!(answer.1["outcome"], "accepted");
+    assert_eq!(answer.1["receipt"], receipt);
+    assert_eq!(
+        settle_message(app.clone(), &sender, key, &body).await,
+        answer
+    );
+    let mut changed = body.clone();
+    changed["correlationId"] = json!("case-43");
+    assert_problem(
+        &settle_message(app.clone(), &sender, key, &changed).await,
+        StatusCode::CONFLICT,
+        "receipt.unresolved",
+    );
+    h.execute(
+        "UPDATE messaging_idempotency SET expires_at=now()-interval '1 second' WHERE message_id=$1",
+        &[&id],
+    )
+    .await;
+    assert_problem(
+        &settle_message(app, &sender, key, &body).await,
+        StatusCode::CONFLICT,
+        "receipt.unresolved",
+    );
+    assert_eq!(h.state(id).await, "pending");
+    assert_eq!(h.count("SELECT count(*) FROM messaging_messages").await, 1);
+    // Missing key evidence with a surviving message is never proof of prevention.
+    h.execute(
+        "DELETE FROM messaging_idempotency WHERE message_id=$1",
+        &[&id],
+    )
+    .await;
+    assert_problem(
+        &settle_message(h.app.clone(), &sender, key, &body).await,
+        StatusCode::CONFLICT,
+        "receipt.unresolved",
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM messaging_idempotency").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn message_settlement_requires_authorized_sender_and_valid_submission_before_spending_a_key()
+{
+    let h = Harness::start().await;
+    let key = "authorized-submission";
+    let body = email_submission();
+    assert_problem(
+        &settle_message(h.app.clone(), &operator_token(), key, &body).await,
+        StatusCode::FORBIDDEN,
+        "operation.not-authorized",
+    );
+    let mut invalid = body.clone();
+    invalid["template"]["id"] = json!("unknown-template");
+    let refused = settle_message(h.app.clone(), &sender_token(), key, &invalid).await;
+    assert!(refused.0.is_client_error(), "{}", refused.1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM messaging_idempotency").await,
+        0
+    );
+    assert_eq!(
+        h.submit(&sender_token(), key, &body).await.0,
+        StatusCode::ACCEPTED
+    );
+}
+
+#[tokio::test]
+async fn message_settlement_audits_before_prevention_and_replays_after_a_lost_reply() {
+    let h = Harness::start().await;
+    let body = email_submission();
+    let sender = sender_token();
+    let key = "audit-gated-prevention";
+    for accepted_writes in [0, 1] {
+        let audit = test_audit(AuditWriter::from_line_sink(
+            Box::new(RefusingAuditSink::after(accepted_writes)),
+            registry_platform_config::Posture::Production,
+        ));
+        let app = h.app_with_audit(audit).await;
+        assert_problem(
+            &settle_message(app, &sender, key, &body).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service.unavailable",
+        );
+        assert_eq!(
+            h.count("SELECT count(*) FROM messaging_idempotency").await,
+            accepted_writes as i64
+        );
+    }
+    let replay = settle_message(h.restarted_app().await, &sender, key, &body).await;
+    assert_eq!(replay.0, StatusCode::OK);
+    assert_eq!(replay.1["outcome"], "prevented");
+    assert_problem(
+        &h.submit(&sender, key, &body).await,
+        StatusCode::GONE,
+        "idempotency.expired",
+    );
+}
+
+#[tokio::test]
+async fn message_settlement_racing_submission_has_one_durable_outcome() {
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let key = "racing-message";
+    let body = email_submission();
+    let (submit, settle) = tokio::join!(
+        h.submit(&sender, key, &body),
+        settle_message(h.app.clone(), &sender, key, &body)
+    );
+    assert_eq!(settle.0, StatusCode::OK, "{}", settle.1);
+    let count = h.count("SELECT count(*) FROM messaging_messages").await;
+    match settle.1["outcome"].as_str() {
+        Some("accepted") => {
+            assert_eq!(submit, (StatusCode::ACCEPTED, settle.1["receipt"].clone()));
+            assert_eq!(count, 1);
+        }
+        Some("prevented") => {
+            assert_problem(&submit, StatusCode::GONE, "idempotency.expired");
+            assert_eq!(count, 0);
+        }
+        _ => panic!("missing settlement outcome"),
+    }
+    assert_eq!(
+        h.count("SELECT count(*) FROM messaging_idempotency").await,
+        1
+    );
+    assert_eq!(
+        settle_message(h.restarted_app().await, &sender, key, &body).await,
+        settle
+    );
+}
+
 #[tokio::test]
 async fn original_receipt_disclosure_requires_both_audit_entries() {
     let harness = Harness::start().await;
