@@ -20,12 +20,13 @@ class SameBuild(unittest.TestCase):
                       "issuance-missing-time", "issuance-wrong-policy", "register-modes",
                       "directory-check", "approval-conditions", "inspection", "inspection-report",
                       "render-reuse", "certificate-loss", "public-reasons", "collection-owner", "currency",
-                      "collection-host", "creation", "file-currency", "notices", "local-origins", "letter-record"):
+                      "collection-host", "creation", "file-currency", "notices", "local-origins", "letter-record",
+                      "dispatch-recovery", "notification-recovery", "grant-restart"):
             with self.subTest(label=label):
                 self.assertIn(label, commands)
                 run = commands[label]
                 self.assertEqual(run[run.index("--bin-dir") + 1], args.bin_dir)
-                if label.startswith("issuance"):
+                if label.startswith("issuance") or label in ("notification-recovery", "grant-restart"):
                     self.assertEqual(run[run.index("--flow-bin-dir") + 1], args.bin_dir)
         controls = commands["local-controls"]
         self.assertEqual(controls[controls.index("--flow-bin-dir") + 1], args.bin_dir)

@@ -83,15 +83,15 @@ def configuration(service, project, env, scenario):
         kind = contract["activity"]
         if kind == "render-document":
             data = {field: field for field in contract["inputs"] if field != "issuedAt"}
-            return dict(kind="render", packageDigest="sha256:" + bundle, data=data)
+            return dict(type="render", packageDigest="sha256:" + bundle, data=data)
         if kind == "store-document":
-            return dict(kind="store", policy=policies[settings["policy"]], custodian="office",
+            return dict(type="store", policy=policies[settings["policy"]], custodian="office",
                         contentRole="rendered")
         if kind == "grant-document-access":
-            return dict(kind="grant", policy=policies[settings["policy"]], custodian="office",
+            return dict(type="grant", policy=policies[settings["policy"]], custodian="office",
                         directory=pins[settings["selector"]], documentRole="archived")
         assert kind == "send-message"
-        return dict(kind="message", data=dict(document="document"), directory=pins["sms"],
+        return dict(type="message", data=dict(document="document"), directory=pins["sms"],
                     transport="sms-reports", access=dict(grantRole="permission", documentRole="archived",
                                                         policy=policies[LICENCE], custodian="office",
                                                         expiryHours=48))

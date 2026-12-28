@@ -10,14 +10,42 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(!remote))]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub(crate) struct Variant {
+    #[serde(deserialize_with = "settings")]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub settings: Settings,
     pub register: Option<crate::register::Config>,
     pub human: Option<crate::human::Config>,
     pub delivery: Option<crate::delivery::Config>,
     pub notification: Option<Notification>,
+}
+
+impl<'de> Deserialize<'de> for Variant {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        let variant = Self::deserialize(input)?;
+        if !variant.has_one_component() {
+            return Err(serde::de::Error::custom(
+                registry_platform_yaml::Invalid::expected(
+                    "exactly one component for this variant",
+                    "Choose one of register, human, delivery or notification.",
+                ),
+            ));
+        }
+        Ok(variant)
+    }
+}
+
+// Keep the provider's setting names (such as expiryHours) exactly as issued.
+fn settings<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Settings, D::Error> {
+    use registry_platform_yaml::ExternalId;
+    use std::collections::BTreeMap;
+
+    Ok(BTreeMap::<ExternalId, String>::deserialize(input)?
+        .into_iter()
+        .map(|(key, value)| (key.into_string(), value))
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -90,20 +118,17 @@ impl Variant {
         false
     }
 
+    fn has_one_component(&self) -> bool {
+        usize::from(self.register.is_some())
+            + usize::from(self.human.is_some())
+            + usize::from(self.delivery.is_some())
+            + usize::from(self.notification.is_some())
+            == 1
+    }
+
     fn accepts(&self, op: &Operation) -> bool {
         use Activity::*;
-        if [
-            self.register.is_some(),
-            self.human.is_some(),
-            self.delivery.is_some(),
-            self.notification.is_some(),
-        ]
-        .into_iter()
-        .filter(|v| *v)
-        .count()
-            != 1
-            || !self.matches_export(op)
-        {
+        if !self.has_one_component() || !self.matches_export(op) {
             return false;
         }
         match op.activity {

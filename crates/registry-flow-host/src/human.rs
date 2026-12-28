@@ -43,23 +43,29 @@ pub struct Config {
     /// Optional static text for the assigned human.
     pub label: Option<DisplayText>,
     /// Casework display property to checked Flow input.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub display: BTreeMap<ExternalId, ExternalId>,
     /// Office outcome to settlement class and Flow status code.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::local_keys))]
     pub outcomes: BTreeMap<LocalId, HumanOutcome>,
     /// Casework result property to checked Flow output. Omission releases none.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub results: BTreeMap<ExternalId, ExternalId>,
     /// Explicit opt-in for signed forms at this exact policy digest.
     #[serde(default)]
     pub approval_form: bool,
     /// Reference outputs selected from exact settled file slots.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub file_versions: BTreeMap<ExternalId, FileVersion>,
     /// Display only files selected by an answer role and version input.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub shown_files: BTreeMap<ExternalId, ShownFile>,
     /// Required answer role to protected Flow evidence group. Omission supplies none.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::local_keys))]
     pub answers: BTreeMap<LocalId, LocalId>,
     /// Optional Flow output for the original office outcome.
     pub outcome: Option<ExternalId>,

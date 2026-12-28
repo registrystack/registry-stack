@@ -163,7 +163,7 @@ impl AnswerPin {
 
 impl PermitOwner {
     pub(super) fn correlation(&self, r: &Invocation) -> Result<Option<String>> {
-        if r.operation == ASK && self.with_attendance() {
+        if r.operation == ASK {
             return Ok(Some(
                 r.call["values"]["subject"]
                     .as_str()

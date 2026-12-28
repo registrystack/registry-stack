@@ -87,6 +87,16 @@ The adapter returns `Observation::DeliveredAccessInactive` only after checking t
 
 ## Upgrading an installation
 
+First check the [source preview changes](../../products/flow/CHANGELOG.md#unreleased).
+In a separate directory, check the candidate installation and verify every
+package the new host will need, including each prior package, with its approved
+digest. A prior package with the old collection map layout fails verification.
+Changing its digest would break the link to the original approval.
+If any prior package or binding is incompatible, pause admissions and let
+the current workers finish the affected runs and reconcile unresolved
+deliveries. Complete that work on the original version before shutdown.
+Rebuild and approve the replacement package for new work separately.
+
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
 below. Keep the prior packages, installations, credentials, policy revisions,

@@ -422,9 +422,9 @@ def configuration(service, root, env, journey, existing):
         if kind == "render-document":
             result = service.request("render", "/v1/document-types", "render-reader")[1]
             data = {k: k for k in contract["inputs"] if k != "issuedAt"}
-            return dict(kind="render", packageDigest="sha256:" + result["bundleHash"], data=data)
+            return dict(type="render", packageDigest="sha256:" + result["bundleHash"], data=data)
         if kind == "store-document":
-            return dict(kind="store", policy=policy_binding(service), custodian="office",
+            return dict(type="store", policy=policy_binding(service), custodian="office",
                         contentRole="rendered")
         selector = settings["selector"]
         target = REPRESENTATIVE if selector == "representative" else READER
@@ -437,14 +437,14 @@ def configuration(service, root, env, journey, existing):
             else:
                 options.update(documentRole="archived")
             directory = prepare_directory(env, "ENTITLEMENT_" + selector.upper(), [entry])
-            return dict(kind="grant", policy=policy_binding(service), custodian="office",
+            return dict(type="grant", policy=policy_binding(service), custodian="office",
                         directory=directory, **options)
         assert kind == "send-message"
         email = settings == EMAIL_SETTINGS
         entry["address"] = dict(email=EMAIL) if email else dict(phone=PHONE)
         directory = prepare_directory(env, "CONTACTS", [entry])
         data = {k: k for k in contract["inputs"] if k != "application"}
-        result = dict(kind="message", data=data, directory=directory,
+        result = dict(type="message", data=data, directory=directory,
                       transport="email" if email else "sms-reports")
         if settings == READY:
             result["access"] = dict(grantRole="permission", documentRole="archived",

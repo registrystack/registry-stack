@@ -189,8 +189,33 @@ fn later_store(ctx: &Context<'_>, render: &str, outcome: &str) -> bool {
 
 fn hours(s: &str) -> Result<u32> {
     let n = s.parse::<u32>().map_err(|_| Error::Invalid)?;
-    require((1..=87600).contains(&n) && n.to_string() == s)?;
+    // Document Store caps every policy at one year. Preflight checks the
+    // selected policy's own maximum with the installed credential.
+    require((1..=8_760).contains(&n) && n.to_string() == s)?;
     Ok(n)
+}
+
+#[test]
+fn grant_hours_use_the_document_store_year_and_canonical_decimal() {
+    for accepted in [1, 720, 721, 8760] {
+        assert_eq!(hours(&accepted.to_string()).unwrap(), accepted);
+    }
+    for refused in ["0", "01", "+1", "8761", "87600"] {
+        assert!(matches!(hours(refused), Err(Error::Invalid)), "{refused}");
+    }
+}
+
+#[test]
+fn document_notice_expiry_must_fit_the_longest_messaging_payload_retention() {
+    let access = |hours| {
+        serde_json::from_value::<Access>(json!({
+            "grantRole":"access","documentRole":"stored","custodian":"institution",
+            "policy":{"id":"reports","version":"4","digest":format!("sha256:{}", "a".repeat(64))},
+            "expiryHours":hours
+        }))
+    };
+    assert!(access(720).is_ok());
+    assert!(access(721).is_err());
 }
 
 impl Policy {
@@ -384,6 +409,7 @@ impl Config {
                     store,
                     directory: directory.clone(),
                     source,
+                    check_grant_terms: ctx.proposed,
                 })
             }
             Self::Message {
@@ -525,7 +551,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         ctx.binding,
         &ctx.profile,
         ctx.endpoint.as_str(),
-        config,
+        config.pin_value()?,
     ))?;
     Ok(Arc::new(Delivery {
         process: ctx.process.id.clone(),

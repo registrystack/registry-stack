@@ -398,7 +398,7 @@ impl Delivery {
     ) -> Result<Observation> {
         let bearer = token(&self.message_token).await?;
         let access = reader.map(|token| (&self.store, token));
-        if mode == Exchange::First {
+        let saved = if mode == Exchange::First {
             journal
                 .attach(&trace.key, &[&trace.key, notice.key()])
                 .await
@@ -411,23 +411,38 @@ impl Delivery {
                 .attempt(notice.key(), notice.digest(), mode, self.budget)
                 .await
                 .map_err(failure)?;
-        }
-        let queued = self
-            .sender
-            .exchange(notice, &bearer, mode, access)
-            .await
-            .map_err(failure)?;
-        journal
-            .record(notice.key(), notice.digest(), &queued)
-            .await
-            .map_err(failure)?;
+            None
+        } else {
+            // The submission receipt may expire before the message.
+            // Recover its ID even if the first status read was lost.
+            journal
+                .receipt(notice.key(), notice.digest())
+                .await
+                .map_err(failure)?
+        };
+        let queued = if let Some(queued) = saved {
+            queued
+        } else {
+            let queued = self
+                .sender
+                .exchange(notice, &bearer, mode, access)
+                .await
+                .map_err(failure)?;
+            journal
+                .record(notice.key(), notice.digest(), &queued)
+                .await
+                .map_err(failure)?;
+            queued
+        };
+        let binding = json!({"trace":trace,"receipt":queued});
+        require(accepted.is_none_or(|prior| prior.binding == binding))?;
         let observed = self
             .sender
             .observe(notice, &queued, &bearer, access)
             .await
             .map_err(failure)?;
         let acknowledgement = Acceptance {
-            binding: json!({"trace":trace,"receipt":queued}),
+            binding,
             created_at: observed.accepted_at,
             due_at: None,
             available_until: observed.expires_at,

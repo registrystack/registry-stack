@@ -822,9 +822,19 @@ async fn the_answer_never_becomes_approval_or_an_unrequested_projection() {
     else {
         panic!()
     };
+    let subject = &req.call["values"]["subject"];
+    let project = registry_flow_core::load("../../products/flow/examples/office").unwrap();
+    let replay = |answer: &Value| {
+        project.plan.advance(
+            "inspection",
+            &req.call["values"],
+            &std::collections::BTreeMap::from([("fire".into(), answer.clone())]),
+        )
+    };
+    assert_eq!(replay(&output).unwrap().end.as_deref(), Some("clear"));
     assert_eq!(
         output,
-        json!({"status":"answered","access":"clear","capacity":240,"conditions":"Keep the east exit open"})
+        json!({"status":"answered","subject":subject,"access":"clear","capacity":240,"conditions":"Keep the east exit open"})
     );
     let mut unable = result.clone();
     unable.outcome = Some("unable".into());
@@ -853,7 +863,10 @@ async fn the_answer_never_becomes_approval_or_an_unrequested_projection() {
     else {
         panic!()
     };
-    assert_eq!(output, json!({"status":"unable"}));
+    assert_eq!(output, json!({"status":"unable","subject":subject}));
+    assert_eq!(replay(&output).unwrap().end.as_deref(), Some("unavailable"));
+    assert!(replay(&json!({"status":"unable","subject":"another"})).is_err());
+    assert!(replay(&json!({"status":"unable"})).is_err());
     result.subject.id = Uuid::new_v4().to_string();
     assert!(round.terminal_for(result, None, Some(pin)).is_err());
 }

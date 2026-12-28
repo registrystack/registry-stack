@@ -10,12 +10,12 @@ fn independent_activities_take_only_their_own_authority() {
     let policy = json!({"id":"reports","version":"4","digest":pin()});
     let directory = json!({"entriesRef":"secret:file/readers","entriesDigest":pin()});
     let variants = [
-        json!({"kind":"render","packageDigest":pin(),"data":{"name":"holder","items":"members"}}),
-        json!({"kind":"store","policy":policy,"custodian":"institution","contentRole":"letter"}),
-        json!({"kind":"store","policy":policy,"custodian":"institution","contentRole":"evidence","fileField":"proof"}),
-        json!({"kind":"grant","policy":policy,"custodian":"institution","directory":directory}),
-        json!({"kind":"message","transport":"smtp","directory":directory,"data":{"due":"deadline"}}),
-        json!({"kind":"message","transport":"sms-reports","directory":directory,"data":{"document":"document"},
+        json!({"type":"render","packageDigest":pin(),"data":{"name":"holder","items":"members"}}),
+        json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"letter"}),
+        json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"evidence","fileField":"proof"}),
+        json!({"type":"grant","policy":policy,"custodian":"institution","directory":directory}),
+        json!({"type":"message","transport":"smtp","directory":directory,"data":{"due":"deadline"}}),
+        json!({"type":"message","transport":"sms-reports","directory":directory,"data":{"document":"document"},
             "access":{"grantRole":"access","documentRole":"stored","policy":policy,"custodian":"institution","expiryHours":48}}),
     ];
     for mut config in variants {
@@ -23,6 +23,21 @@ fn independent_activities_take_only_their_own_authority() {
         config["destination"] = json!("caller-supplied");
         assert!(serde_json::from_value::<Config>(config).is_err());
     }
+}
+
+#[test]
+fn delivery_pin_keeps_the_reviewed_kind_and_optional_fields() {
+    let config: Config = serde_json::from_value(json!({
+        "type":"store","policy":{"id":"reports","version":"4","digest":pin()},
+        "custodian":"institution","contentRole":"letter"
+    }))
+    .unwrap();
+    let bytes =
+        registry_platform_canonical_json::canonicalize_json(&config.pin_value().unwrap()).unwrap();
+    assert_eq!(
+        bytes,
+        format!(r#"{{"contentRole":"letter","custodian":"institution","fileField":null,"kind":"store","policy":{{"digest":"{}","id":"reports","version":"4"}}}}"#, pin()).as_bytes()
+    );
 }
 
 #[test]

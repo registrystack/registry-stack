@@ -129,16 +129,20 @@ fn exact_policy_submission_timer_and_result_correlation() {
             available_until: receipt.recovery_deadline,
         };
         check_result(&receipt, &result).unwrap();
-        let output = config.project(&result).unwrap();
+        let output = config.project(&result, &operation().outputs).unwrap();
         assert_eq!(
             output,
             json!({"status":"ready","response":"sampled","answeredAt":"2026-03-15T10:00:45Z","finding":"safe","collected":"2026-03-15"})
         );
         result.outcome = Some("unmapped".into());
-        assert!(config.project(&result).is_err());
+        assert!(config.project(&result, &operation().outputs).is_err());
         result.outcome = Some("unreachable".into());
         result.result = None;
-        assert!(config.project(&result).unwrap().get("finding").is_none());
+        assert!(config
+            .project(&result, &operation().outputs)
+            .unwrap()
+            .get("finding")
+            .is_none());
         let mut different = result.clone();
         different.subject.version = "10".into();
         assert!(check_result(&receipt, &different).is_err());
@@ -151,6 +155,75 @@ fn exact_policy_submission_timer_and_result_correlation() {
             result.outcome = None;
             check_result(&receipt, &result).unwrap();
         }
+    }
+}
+
+fn settlement(status: ReviewResultStatus) -> ReviewResult {
+    let receipt = acceptance(&configuration(), &body("question", None));
+    let result = ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status,
+        subject: receipt.accepted.subject.clone(),
+        policy: receipt.accepted.policy.clone(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        outcome: (status == ReviewResultStatus::Answered).then(|| "sampled".into()),
+        public_reason: None,
+        result: None,
+        completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+        available_until: receipt.recovery_deadline,
+    };
+    check_result(&receipt, &result).unwrap();
+    result
+}
+
+#[test]
+fn owner_cancellation_and_supersession_include_only_the_selected_settlement_time() {
+    for (status, code) in [
+        (ReviewResultStatus::Cancelled, "cancelled"),
+        (ReviewResultStatus::Superseded, "superseded"),
+    ] {
+        let result = settlement(status);
+        let mut config = configuration();
+        assert_eq!(
+            config.project(&result, &operation().outputs).unwrap(),
+            json!({"status":code,"answeredAt":result.completed_at})
+        );
+        config.completed_at = None;
+        assert_eq!(
+            config.project(&result, &operation().outputs).unwrap(),
+            json!({"status":code})
+        );
+    }
+}
+
+#[test]
+fn office_result_instants_preserve_text_and_native_evidence() {
+    let config = configuration();
+    let mut op = operation();
+    op.outputs.get_mut("collected").unwrap().kind = Type::Instant;
+    op.outputs.insert(
+        "finding".into(),
+        serde_json::from_value(json!({
+            "type":"string","basis":"confirmed","maximumLength":80,"on":["ready"]
+        }))
+        .unwrap(),
+    );
+    config.check_operation(&op).unwrap();
+    let mut result = settlement(ReviewResultStatus::Answered);
+    let stamp = "2030-01-05T00:01:02.012345+01:30";
+    result.result = Some(json!({"sampleDate":stamp,"quality":stamp}));
+    let output = config.project(&result, &op.outputs).unwrap();
+    assert_eq!(output["collected"], "2030-01-04T22:31:02.012345Z");
+    assert_eq!(output["finding"], stamp);
+    assert_eq!(result.result.as_ref().unwrap()["sampleDate"], stamp);
+    for invalid in [
+        json!("2030-01-05T00:01:02.0000000001Z"),
+        json!("2030-01-05T00:01:02"),
+        json!(42),
+    ] {
+        result.result.as_mut().unwrap()["sampleDate"] = invalid;
+        assert!(config.project(&result, &op.outputs).is_err());
     }
 }
 
@@ -221,13 +294,17 @@ fn projects_only_the_named_file_version_and_requires_a_complete_file_reference()
         available_until: receipt.recovery_deadline,
         result: Some(json!({"attachments":[page(Uuid::new_v4()),page(id)]})),
     };
-    let projection = config.project(&result).unwrap();
+    let projection = config.project(&result, &operation().outputs).unwrap();
     assert_eq!(projection["page"], json!(id));
     assert!(projection.get("attachments").is_none());
     result.result.as_mut().unwrap()["attachments"][1] = json!({"versionId":id});
-    assert!(config.project(&result).is_err());
+    assert!(config.project(&result, &operation().outputs).is_err());
     result.result = Some(json!({"attachments":[page(Uuid::new_v4())]}));
-    assert!(config.project(&result).unwrap().get("page").is_none());
+    assert!(config
+        .project(&result, &operation().outputs)
+        .unwrap()
+        .get("page")
+        .is_none());
 }
 
 #[test]

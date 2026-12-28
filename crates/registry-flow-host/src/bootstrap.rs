@@ -245,14 +245,19 @@ impl Site {
         Ok(url)
     }
 
-    fn bind(&self, runtime: &Runtime, database: Option<&Database>) -> Result<BoundOwner> {
+    fn bind(
+        &self,
+        runtime: &Runtime,
+        database: Option<&Database>,
+        proposed: bool,
+    ) -> Result<BoundOwner> {
         let package = runtime.plan.package();
         let checked = runtime.plan.checked();
         self.config
             .validate_plan(checked, runtime.service_roles())?;
         let mut owner = ProductOwner::new(package, &package.binding_revision()?)?;
         if checked.capability_version.is_some() {
-            self.install_components(runtime, database, &mut owner)?;
+            self.install_components(runtime, database, &mut owner, proposed)?;
         }
         for (operation, binding) in &package.bindings {
             let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
@@ -366,6 +371,7 @@ impl Site {
         runtime: &Runtime,
         database: Option<&Database>,
         owner: &mut ProductOwner,
+        proposed: bool,
     ) -> Result<()> {
         use crate::binding::{Connection, Context};
         let plan = runtime.plan.checked();
@@ -411,6 +417,7 @@ impl Site {
                     token: conn.token.clone(),
                     peer: PeerPolicy::from_posture(self.posture.posture),
                     database,
+                    proposed,
                     resolver: self.resolver.clone(),
                     connections: &connections,
                 };
@@ -626,9 +633,13 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
         )
     };
     let mut owners = BTreeMap::new();
+    let proposed = matches!(
+        cli.command,
+        Operation::Plan { .. } | Operation::Apply { .. }
+    );
     owners.insert(
         runtime.plan.package().binding_revision()?,
-        dispatch.site.bind(&runtime, database.as_ref())?,
+        dispatch.site.bind(&runtime, database.as_ref(), proposed)?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
     for path in cli.command.take_prior() {
@@ -640,18 +651,13 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
             .config
             .validate_plan(prior.plan.checked(), runtime.service_roles())?;
         let revision = prior.plan.package().binding_revision()?;
-        if owners
-            .insert(revision, dispatch.site.bind(&prior, database.as_ref())?)
-            .is_some()
-        {
+        let bound = dispatch.site.bind(&prior, database.as_ref(), false)?;
+        if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
         }
         previous.push(prior.plan);
     }
-    if matches!(
-        cli.command,
-        Operation::Plan { .. } | Operation::Apply { .. } | Operation::Serve { .. }
-    ) {
+    if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             bound.owner.preflight().await?;
         }

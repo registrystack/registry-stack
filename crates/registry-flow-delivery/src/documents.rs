@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest,
+    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -566,11 +566,11 @@ impl Store {
 
     pub async fn check_policy(&self, token: &BearerToken) -> Result<(), Failure> {
         let policies = self.client.policies(token).await.map_err(failure)?.value;
-        if !policies
-            .items
-            .iter()
-            .any(|p| p.id == self.policy.id && p.version == self.policy.version)
-        {
+        if !policies.items.iter().any(|p| {
+            p.id == self.policy.id
+                && p.version == self.policy.version
+                && self.expiry_hours <= p.maximum_grant_expiry_hours
+        }) {
             return Err(Failure::Denied);
         }
         Ok(())
@@ -1008,7 +1008,8 @@ impl Store {
     }
 
     /// Check the current document and grant. An old issuance receipt does
-    /// not establish continuing access. Bound the number of pages inspected.
+    /// not establish continuing access. Only the exact grant can prove
+    /// revocation, including when erasure has suspended release.
     pub async fn check_access(&self, grant: &Grant, token: &BearerToken) -> Result<(), Failure> {
         if grant.ready.store != self.binding()? {
             return Err(Failure::Binding);
@@ -1019,11 +1020,11 @@ impl Store {
             .await
             .map_err(failure)?
             .value;
+        let issued_at = instant(&grant.receipt.issued_at)?;
         if doc.id != grant.document()
             || doc.version.id != grant.version()
             || doc.label != grant.ready.label
-            || instant(&grant.receipt.expires_at)? - instant(&grant.receipt.issued_at)?
-                != TimeDelta::hours(i64::from(self.expiry_hours))
+            || grant.expires_at()? - issued_at != TimeDelta::hours(i64::from(self.expiry_hours))
             || !self.matches(
                 &doc,
                 &grant.ready.digest,
@@ -1033,14 +1034,12 @@ impl Store {
         {
             return Err(Failure::InvalidEvidence);
         }
-        if doc.version.status != DocumentStatus::Ready || doc.version.finalized_at.is_none() {
-            return Err(Failure::Unknown);
-        }
         let mut page = PageRequest {
-            limit: Some(100),
+            limit: Some(MAXIMUM_PAGE_SIZE),
             cursor: None,
         };
-        for _ in 0..10 {
+        let mut cursors = BTreeSet::new();
+        loop {
             let grants = self
                 .client
                 .document_grants(token, grant.document(), &page)
@@ -1048,12 +1047,24 @@ impl Store {
                 .map_err(failure)?
                 .value;
             if let Some(view) = grants.items.iter().find(|g| g.id == grant.receipt.id) {
-                return grant.check_view(view);
+                grant.check_view(view)?;
+                return if doc.version.status == DocumentStatus::Ready
+                    && doc.version.finalized_at.is_some()
+                {
+                    Ok(())
+                } else {
+                    Err(Failure::Unknown)
+                };
             }
-            page.cursor = grants.next_cursor;
-            if page.cursor.is_none() {
+            // The owner's list is oldest first. Stop past this issuance,
+            // but follow ties across pages and never chase a cursor cycle.
+            let (Some(last), Some(next)) = (grants.items.last(), grants.next_cursor) else {
+                break;
+            };
+            if instant(&last.issued_at)? > issued_at || !cursors.insert(next.clone()) {
                 break;
             }
+            page.cursor = Some(next);
         }
         Err(Failure::Unknown)
     }

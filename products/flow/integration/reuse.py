@@ -71,6 +71,9 @@ def cases(args):
     yield "authoring", [*python, "-m", "unittest", "discover", "-s", HERE]
     yield "publication", [*python, HERE / "publication.py", "--bin-dir", args.bin_dir]
     yield "catalogue", [*python, HERE / "catalogue.py", "--flow-bin-dir", args.bin_dir]
+    yield "dispatch-recovery", [*python, HERE / "dispatch_recovery.py", *common]
+    yield "notification-recovery", [*python, HERE / "notification_recovery.py", *both]
+    yield "grant-restart", [*python, HERE / "grant_restart.py", *both]
     for name in ("move", "submission", "move-pair", "permits", "documents", "offices", "inventory",
                  "stocktaking", "proposal-enquiry", "renewal", "renewal-class", "enquiry", "renewal-findings",
                  "renewal-business", "decision", "renewal-visits", "renewal-files"):

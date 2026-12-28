@@ -370,6 +370,7 @@ impl Delivery {
                 store,
                 directory,
                 source,
+                ..
             } => {
                 let row = directory.resolve(self, r)?;
                 let doc = text(values, "document")?;
@@ -455,14 +456,38 @@ impl Delivery {
                         .await
                         .map_err(failure)?;
                 }
-                let receipt = sender
-                    .exchange(&notice, &bearer, exchange, check)
-                    .await
-                    .map_err(failure)?;
-                journal
-                    .record(notice.key(), notice.digest(), &receipt)
-                    .await
-                    .map_err(failure)?;
+                // A submission receipt can expire while the message is
+                // still readable. Its ID is durable even if the first
+                // status read failed before the worker saved acceptance.
+                let saved = if !first {
+                    journal
+                        .receipt(notice.key(), notice.digest())
+                        .await
+                        .map_err(failure)?
+                } else {
+                    None
+                };
+                let receipt = if let Some(receipt) = saved {
+                    if *evidence == Evidence::Accepted {
+                        // Recheck current visibility before confirming a
+                        // saved acceptance. No delivery report is required.
+                        sender
+                            .observe(&notice, &receipt, &bearer, check)
+                            .await
+                            .map_err(failure)?;
+                    }
+                    receipt
+                } else {
+                    let receipt = sender
+                        .exchange(&notice, &bearer, exchange, check)
+                        .await
+                        .map_err(failure)?;
+                    journal
+                        .record(notice.key(), notice.digest(), &receipt)
+                        .await
+                        .map_err(failure)?;
+                    receipt
+                };
                 if *evidence == Evidence::Accepted {
                     let output = json!({"status":"accepted","message":receipt.id()});
                     journal
@@ -471,14 +496,18 @@ impl Delivery {
                         .map_err(failure)?;
                     return trace.confirm(receipt, output);
                 }
+                let binding = json!({"trace":trace,"receipt":receipt});
+                require(accepted.is_none_or(|a| a.binding == binding))?;
                 let view = sender
                     .observe(&notice, &receipt, &bearer, check)
                     .await
                     .map_err(failure)?;
                 let ack = Acceptance {
-                    binding: json!({"trace":trace,"receipt":receipt}),
+                    binding,
                     created_at: view.accepted_at,
                     due_at: None,
+                    // Pin the original send deadline for replay. Only the
+                    // owner can say whether the message is still available.
                     available_until: view.expires_at,
                 };
                 require(accepted.is_none_or(|a| *a == ack))?;
@@ -545,12 +574,25 @@ impl Owner for Delivery {
         let bearer = token(&self.token).await?;
         match &self.task {
             Task::Store { store, .. } => store.check_policy(&bearer).await.map_err(failure)?,
-            Task::Grant { directory, .. } => directory.check(
-                &self.resolver,
-                &self.process,
-                &self.settings["selector"],
-                None,
-            )?,
+            Task::Grant {
+                store,
+                directory,
+                check_grant_terms,
+                ..
+            } => {
+                directory.check(
+                    &self.resolver,
+                    &self.process,
+                    &self.settings["selector"],
+                    None,
+                )?;
+                // A lower limit for new grants must not prevent a restart
+                // from reading an existing grant. Documents still checks
+                // the current policy on every issuance.
+                if *check_grant_terms {
+                    store.check_policy(&bearer).await.map_err(failure)?;
+                }
+            }
             Task::Message {
                 template,
                 directory,

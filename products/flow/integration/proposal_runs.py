@@ -236,10 +236,10 @@ def variants(meta):
     filing = dict(**target, reference="licenceId", submissionVersion="expected", targetId="target",
                   targetRevision="targetRevision", identity=identity)
     return dict(
-        current=case("current", dict(kind="current", proposalId="proposalId", revision="observed",
+        current=case("current", dict(type="current", proposalId="proposalId", revision="observed",
                                      version="proposalRevision", state="state", filing=filing,
                                      fields=dict(newExpiry="newExpiry", requestedLicence="licenceId"))),
-        retained=case("retained", dict(kind="retained", proposalId="proposalId", submissionVersion="expected",
+        retained=case("retained", dict(type="retained", proposalId="proposalId", submissionVersion="expected",
                                        current="latest", effect="frozen")),
         licence=pin("licence", read=dict(**target, status="loaded", recordId="recordId", revision="observed",
                                          identity="licence", version="revision", fields=dict(
@@ -252,7 +252,7 @@ def variants(meta):
             recordType="inspection", route="inspections", dataset="licensing", output="inspections",
             identity="inspection", version="revision", fields=dict(date="date", note="note"),
             status="loaded", maximumItems=3, maximumBytes=32768, maximumPages=2, pageSize=2,
-            request=dict(kind="relationship", sourceRecordType="licence", sourceRoute="licences",
+            request=dict(type="relationship", sourceRecordType="licence", sourceRoute="licences",
                          path="history", route="inspections", **{"from": "licence"}))))
 
 
