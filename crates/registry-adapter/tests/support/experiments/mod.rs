@@ -303,6 +303,7 @@ id: experiment-{slug}
 endpoints:
 {endpoint_yaml}listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/EXPERIMENT_DB_URL
   migrationUrlRef: secret:env/EXPERIMENT_DB_URL

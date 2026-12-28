@@ -43,6 +43,7 @@ endpoints:
       passwordRef: secret:env/ADAPTER_EXAMPLE_PASSWORD
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/ADAPTER_EXAMPLE_DATABASE
   migrationUrlRef: secret:env/ADAPTER_EXAMPLE_DATABASE

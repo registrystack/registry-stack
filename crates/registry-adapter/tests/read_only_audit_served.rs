@@ -275,7 +275,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
                     "assumedLifetimeSeconds": 600,
                 },
             }],
-            "listener": {"bind": address.to_string()},
+            "listener": {"bind": address.to_string(), "tlsTermination": "loopback-plaintext"},
             "oidc": {"issuers": {"primary": {
                 "issuer": served_harness::ISSUER,
                 "audience": served_harness::AUDIENCE,

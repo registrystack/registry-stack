@@ -587,7 +587,7 @@ impl Breg {
             json!({
                 "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
                 "kind": "BRegRuntimeConfig",
-                "listener": {"bind": address.to_string()},
+                "listener": {"bind": address.to_string(), "tlsTermination": "loopback-plaintext"},
                 "identity": {
                     "environment": "test",
                     "instanceId": "adapter-connector-proof",

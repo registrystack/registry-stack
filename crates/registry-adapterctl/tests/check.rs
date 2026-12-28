@@ -1431,6 +1431,7 @@ endpoints:
       maximumCacheSeconds: 3600
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/CASE_DB_RUNTIME
   migrationUrlRef: secret:env/CASE_DB_MIGRATION
@@ -1715,6 +1716,111 @@ fn a_deferred_audit_path_is_checked_only_with_the_environment() {
         [("adapter.runtime.invalid-audit", "/audit/path")],
         "{report}"
     );
+}
+
+/// Check the minimal project against a runtime file whose `listener` block is
+/// `listener`, one member per line.
+fn check_listener(listener: &str) -> (ExitCode, Value) {
+    let (root, project) = mutated_project(|root| {
+        write_runtime(root, "90");
+    });
+    let runtime = root.path().join("minimal/runtime.yaml");
+    let block = "  bind: 127.0.0.1:8080\n  tlsTermination: loopback-plaintext\n";
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(text.contains(block), "{text}");
+    std::fs::write(&runtime, text.replace(block, listener)).unwrap();
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
+    (exit, report)
+}
+
+#[test]
+fn a_listener_without_tls_termination_is_refused_at_the_listener() {
+    let (exit, report) = check_listener("  bind: 127.0.0.1:8080\n");
+    assert_refused(exit, &report, "config.missing-key");
+    let finding = &report["diagnostics"][0];
+    assert_eq!(finding["path"], "/listener", "{report}");
+    assert_eq!(finding["suggestedAction"], "Add `tlsTermination`.");
+    assert_eq!(finding["source"]["line"], 14, "{report}");
+}
+
+#[test]
+fn a_listener_address_its_placement_does_not_allow_is_refused() {
+    for (bind, termination) in [
+        ("203.0.113.10:8080", "operator-controlled-upstream"),
+        ("0.0.0.0:8080", "operator-controlled-upstream"),
+        ("10.0.0.10:8080", "loopback-plaintext"),
+        ("10.0.0.10:8080", "development-loopback"),
+    ] {
+        let (exit, report) = check_listener(&format!(
+            "  bind: {bind}\n  tlsTermination: {termination}\n"
+        ));
+        assert_refused(exit, &report, "adapter.runtime.public-bind");
+        let [finding] = report["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("{bind} {termination}: {report}");
+        };
+        assert_eq!(finding["path"], "/listener/bind", "{report}");
+        assert_eq!(finding["source"]["line"], 15, "{report}");
+        assert!(
+            !finding["message"].as_str().unwrap().contains(bind),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn a_listener_address_its_placement_allows_is_accepted() {
+    for (bind, placement) in [
+        ("127.0.0.1:8080", "loopback-plaintext"),
+        ("127.0.0.1:8080", "development-loopback"),
+        ("10.0.0.10:8080", "operator-controlled-upstream"),
+        (
+            "0.0.0.0:8080",
+            "operator-controlled-upstream\n  networkExposure: container-private",
+        ),
+    ] {
+        let (exit, report) =
+            check_listener(&format!("  bind: {bind}\n  tlsTermination: {placement}\n"));
+        assert_eq!(exit, ExitCode::SUCCESS, "{bind} {placement}: {report}");
+        assert_eq!(report["diagnostics"], json!([]), "{report}");
+    }
+}
+
+/// An unfilled expression in any member the address rule reads stops the
+/// offline check at that member with a warning, as in `metricsListener`. The
+/// public address beside it is not reported.
+#[test]
+fn an_unfilled_listener_expression_defers_the_address_rule() {
+    for (listener, path) in [
+        (
+            "  bind: ${LISTENER_BIND}\n  tlsTermination: loopback-plaintext\n",
+            "/listener/bind",
+        ),
+        (
+            "  bind: 203.0.113.10:8080\n  tlsTermination: ${LISTENER_TLS}\n",
+            "/listener/tlsTermination",
+        ),
+        (
+            "  bind: 0.0.0.0:8080\n  tlsTermination: operator-controlled-upstream\n  networkExposure: ${LISTENER_EXPOSURE}\n",
+            "/listener/networkExposure",
+        ),
+    ] {
+        let (exit, report) = check_listener(listener);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        let [finding] = report["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("{listener}: {report}");
+        };
+        assert_eq!(
+            finding["code"],
+            "platform.runtime-config.check-incomplete",
+            "{report}"
+        );
+        assert_eq!(finding["path"], path, "{report}");
+    }
 }
 
 /// A v0.60.0 runtime file kept its audit block as `retentionDays` alone.

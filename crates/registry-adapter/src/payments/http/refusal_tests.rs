@@ -54,7 +54,7 @@ fn runtime() -> AdapterRuntimeConfig {
     crate::serve::test_runtime(json!({
         "id": "payment-refusals",
         "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
-        "listener": {"bind": "127.0.0.1:8080"},
+        "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
         "database": {
             "runtimeUrlRef": "secret:file/database-runtime",
             "migrationUrlRef": "secret:file/database-migration"

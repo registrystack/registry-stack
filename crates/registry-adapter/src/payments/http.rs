@@ -1668,7 +1668,7 @@ mod tests {
                 "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"}
             }},
             "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
-            "listener": {"bind": "127.0.0.1:8080"},
+            "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
             "database": {
                 "runtimeUrlRef": "secret:file/database-runtime",
                 "migrationUrlRef": "secret:file/database-migration"

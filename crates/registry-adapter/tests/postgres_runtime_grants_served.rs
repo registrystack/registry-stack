@@ -173,6 +173,7 @@ kind: AdapterRuntimeConfig
 id: govstack-split-roles
 {endpoints}listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/TEST_DB_RUNTIME_URL
   migrationUrlRef: secret:env/TEST_DB_MIGRATION_URL

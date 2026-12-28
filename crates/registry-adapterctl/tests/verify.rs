@@ -135,7 +135,8 @@ fn workspace(base_url: &str, user_var: &str, pass_var: &str) -> (tempfile::TempD
          allowedPrivateCidrs:\n  \
            - 10.0.0.0/8\n\
          listener:\n  \
-           bind: 127.0.0.1:8080\n\
+           bind: 127.0.0.1:8080\n  \
+           tlsTermination: loopback-plaintext\n\
          database:\n  \
            runtimeUrlRef: secret:env/VERIFY_LIVE_DB_RUNTIME\n  \
            migrationUrlRef: secret:env/VERIFY_LIVE_DB_MIGRATION\n\

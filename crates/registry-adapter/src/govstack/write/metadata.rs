@@ -391,6 +391,7 @@ endpoints:
       tokenRef: secret:file/breg-access-token
 listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/CLOSURE_TEST_DB_URL
   migrationUrlRef: secret:env/CLOSURE_TEST_DB_URL

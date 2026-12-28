@@ -73,7 +73,7 @@ digest pins and the GraphQL query-file checks). Route findings report
 once at the authored position: `/routeTemplates/N` when the defect sits
 in a template body,
 `/routes/{id}` otherwise, so every member refuses with exactly one
-finding per code. The corpus holds 195 members.
+finding per code. The corpus holds 196 members.
 
 `base-job/` is the clean governed-ingestion control:
 a pack whose source route polls a bounded `file` endpoint through
@@ -144,6 +144,7 @@ and deployment custody aligned. Each refuses with its directory's exact code.
 | `adapter.runtime.async-wait-exceeds-retention` | The bounded wait equals, rather than stays below, custody retention | checks with runtime |
 | `adapter.runtime.database-required` | The project serves a write and the runtime declares no `database` block, so `adapter serve` would refuse to start | checks with runtime |
 | `adapter.runtime.invalid-audit` | The `audit` block writes to a file and names no `path`, so `adapter serve` would refuse to start | checks with runtime |
+| `adapter.runtime.public-bind` | The `listener` binds a wildcard address and does not declare `networkExposure: container-private`, so `adapter serve` would refuse to start | checks with runtime |
 
 ### Profile members
 
