@@ -195,6 +195,27 @@ fn one_approval_cannot_authorize_sibling_actions() {
             "",
         )
         .into_bytes();
+    refused(files.clone());
+
+    // A non-disclosed approval prerequisite is also a one-time authority.
+    for op in book["operations"]["action"].as_array_mut().unwrap() {
+        op["inputs"].as_object_mut().unwrap().remove("approval");
+        let proof = op["origins"]
+            .as_object_mut()
+            .unwrap()
+            .remove("approval")
+            .unwrap();
+        op["requires"].as_array_mut().unwrap().push(proof);
+    }
+    files.insert(
+        "contracts/providers/breg.licensing.json".into(),
+        serde_json::to_vec_pretty(&book).unwrap(),
+    );
+    let xml = files.get_mut("processes/service.bpmn").unwrap();
+    *xml = std::str::from_utf8(xml)
+        .unwrap()
+        .replace(r#"<flow:input name="approval" from="decide.receipt"/>"#, "")
+        .into_bytes();
     refused(files);
 }
 
