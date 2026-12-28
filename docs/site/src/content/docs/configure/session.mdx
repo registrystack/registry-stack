@@ -382,11 +382,23 @@ filters reaching private Session clusters, `%CEL(...)%`/`%TYPED_CEL(...)%`/`%COA
 `%SECRET(...)%`/`%FILE_CONTENT(...)%` log formatters, and (when a functions or review door is
 enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file. That last rule
 exempts the filters Session generates, kept exactly as generated, and a per-route configuration that
-holds only its type and `disabled: true`. A type name written as data in `metadata.filter_metadata`
-or in the `json_format` of an access log or a reply body is not an extension.
+holds only its type and `disabled: true`.
+
+The verifier reads the members in this list as data, so their keys may have capital letters and a
+type name in them is not an extension:
+
+- `filter_metadata` directly in `metadata`, in `metadata_match`, or in a filter's `typed_config`
+- `metadata` of the top-level `node`, and each `static_layer` in `layered_runtime.layers`
+- `json_format` directly in `log_format`, `body_format`, `body_format_override`, or `format_string`
+- `json_format` and `typed_json_format` of a file access log
+
+Everything else is configuration, also when a filter or a map entry has one of these names. Write its
+fields in snake_case and its typed configuration without a `TypedStruct`. This includes the messages
+in `typed_filter_metadata`. The filter names in `typed_filter_metadata`, `typed_per_filter_config`,
+and `typed_extension_protocol_options` may have capital letters.
 
 {/* Evidence: crates/registry-session/src/gateway.rs;
-    crates/registry-session/src/gateway/verify.rs, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
+    crates/registry-session/src/gateway/verify.rs, PLAIN_DATA, holds_data, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
 
 ## 4. Runtime calls, errors, and sign-out
 
