@@ -218,6 +218,19 @@ fn ordered_examples_accept_checked_occurrence_paths_and_require_payload_objects(
 }
 
 #[test]
+fn new_report_accepts_composition_without_scripts_or_schedules() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema: Value = serde_json::from_slice(&docs["report.v1alpha2.schema.json"]).unwrap();
+    let empty = serde_json::to_value(registry_flow_core::Composition::default()).unwrap();
+    for field in schema["$defs"]["Composition"]["required"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(empty.get(field.as_str().unwrap()).is_some(), "{field}");
+    }
+}
+
+#[test]
 fn report_describes_authoring_and_synthetic_results_only_in_the_new_profile() {
     let docs = registry_flow_core::schema::documents().unwrap();
     let schema = |name: &str| serde_json::from_slice::<Value>(&docs[name]).unwrap();
