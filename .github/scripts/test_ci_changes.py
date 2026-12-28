@@ -9173,7 +9173,7 @@ class AptInstallTest(unittest.TestCase):
             )
             completed = subprocess.run(
                 ["bash", "-c", stub + script, "install-apt-packages.sh", *arguments],
-                cwd=work, capture_output=True, text=True,
+                cwd=work, capture_output=True, text=True, check=False,
             )
             calls = Path(work, "calls")
             return completed, calls.read_text().splitlines() if calls.exists() else []
