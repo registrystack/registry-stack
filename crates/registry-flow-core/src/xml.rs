@@ -581,6 +581,17 @@ fn call_controls(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
 
 fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> {
     let ext = one(n, "extensionElements")?;
+    if profile == Profile::Entry
+        && step.kind == Kind::Request
+        && children(ext).any(|c| c.has_tag_name((EXT, "scheduled")))
+    {
+        shape(ext, &[], &["scheduled"])?;
+        shape(one(ext, "scheduled")?, &[], &[])?;
+        // A request reference must be qualified. This marker cannot be
+        // spelled as a request, event or provider operation.
+        step.reference = "scheduled".into();
+        return Ok(());
+    }
     if step.kind == Kind::Local {
         return crate::local::parse(ext, step);
     }

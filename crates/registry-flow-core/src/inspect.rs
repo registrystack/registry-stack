@@ -131,6 +131,11 @@ impl Project {
                 "authority":p.definition,"start":p.start,"examples":examples,"capabilities":["check","test","review"],
                 "dependencies":p.steps.keys().map(|s|ident(s)).collect::<Vec<_>>()
             }));
+            if let Some(schedule) = self.plan.schedule(id) {
+                let entry = objects.get_mut(&format!("process/{id}")).unwrap();
+                entry["schedule"] = json!(schedule);
+                entry["scheduleRulesRevision"] = json!(crate::schedule::RULES_REVISION);
+            }
             for step in p.steps.values() {
                 let mut dependencies = p.producers(step).map(ident).collect::<BTreeSet<_>>();
                 let mut item = json!({"type":step.kind,"label":step.label,"file":p.definition.file,

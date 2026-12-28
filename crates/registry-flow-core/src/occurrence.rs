@@ -955,8 +955,14 @@ impl FlowExample {
         trace: &mut Vec<String>,
     ) -> Checked<Progress> {
         trace.push("Synthetic example. No requests are sent.".into());
+        // Only a new example resolves a local date. An admitted run keeps
+        // the original fields and never recomputes them during replay.
+        let mut now = match plan.schedule(&self.process) {
+            Some(schedule) => schedule.example_start(&self.input, timeline.start)?,
+            None => timeline.start.unwrap_or_default(),
+        };
         let mut state = plan
-            .begin("example", &self.process, &self.input, timeline.start)
+            .begin("example", &self.process, &self.input, now)
             .map_err(|mut d| {
                 d.finding.path = match d.field.split_once('.') {
                     Some((_, name)) => format!("/input/{name}"),
@@ -965,7 +971,6 @@ impl FlowExample {
                 d
             })?;
         let mut due;
-        let mut now = timeline.start;
         let mut stimulus = Stimulus::Wake;
         let mut events = timeline.events.iter().enumerate();
         let mut through = None;

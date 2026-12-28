@@ -35,63 +35,141 @@ fn the_clock_supplies_only_two_derived_fields_and_grants_no_machine_access() {
     let schedule = plan.schedule(WEEKLY).unwrap();
     assert_eq!(schedule.id.as_str(), "due_licences");
     assert!(plan.schedule("manual").is_none() && plan.schedule("check").is_none());
-    let slot = schedule.resolve("2027-01-04".parse().unwrap()).unwrap().unwrap();
+    let slot = schedule
+        .resolve("2027-01-04".parse().unwrap())
+        .unwrap()
+        .unwrap();
     let values = json!({"scheduledAt":"2027-01-04T00:00:00Z","localDate":"2027-01-04"});
     assert_eq!(slot.input(), values);
     for role in ["clerk", "licence-reader", "due_licences"] {
         assert!(!plan.admits_machine_role(WEEKLY, role));
         assert!(plan.validate_admission(WEEKLY, role, &values).is_err());
     }
-    assert!(plan.validate_admission("manual", "clerk", &json!({"licence":"A"})).is_ok());
+    assert!(plan
+        .validate_admission("manual", "clerk", &json!({"licence":"A"}))
+        .is_ok());
     let report = p.test();
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     assert_eq!(report.examples.len(), 2);
     let batch = &report.examples[EXAMPLE].calls;
     assert_eq!(batch.len(), 3);
     assert_eq!(batch[0].values["asOf"], values["scheduledAt"]);
-    assert_eq!(batch[1].values, report.examples["examples/manual.json"].calls[0].values);
+    assert_eq!(
+        batch[1].values,
+        report.examples["examples/manual.json"].calls[0].values
+    );
     assert!(batch.iter().all(|c| c.initiator.is_none()));
     for invalid in [
         json!({"localDate":"2027-01-04"}),
         json!({"scheduledAt":"2027-01-04T00:00:00Z","localDate":"2027-01-04","initiator":"person"}),
         json!({"scheduledAt":"08:00","localDate":"2027-01-04"}),
     ] {
-        assert!(plan.begin("run", WEEKLY, &invalid, slot.instant.timestamp_millis()).is_err());
+        assert!(plan
+            .begin("run", WEEKLY, &invalid, slot.instant.timestamp_millis())
+            .is_err());
     }
 }
 
 #[test]
 fn calendar_pair_is_closed_versioned_and_exclusive() {
     let p = load(PROJECT).unwrap();
-    let schedule = std::str::from_utf8(&p.sources()[ROOT]).unwrap().lines()
-        .find(|l| l.contains("schedule:")).unwrap();
+    let schedule = std::str::from_utf8(&p.sources()[ROOT])
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("schedule:"))
+        .unwrap();
     for (name, old, new) in [
         (ROOT, schedule, ""),
         (ROOT, schedule, "    callers: {machine: {roles: [clerk]}}"),
         (ROOT, "project/v1alpha2", "project/v1alpha1"),
-        (ROOT, "    asService: {role: licence-reader, products: [register]}", ""),
-        (ROOT, "    schedule:", "    callers: {machine: {roles: [clerk]}}\n    schedule:"),
-        (ROOT, "    schedule:", "    callable: {inputs: {}, returns: {done: {}}}\n    schedule:"),
-        (ROOT, "lateStartMinutes: 60", "lateStartMinutes: 60, cron: weekly"),
-        (ROOT, "lateStartMinutes: 60", "lateStartMinutes: 60, rulesRevision: mine"),
-        (BPMN, "<flow:scheduled/>", "<flow:request ref=\"register.select\"/>"),
-        (BPMN, "<flow:scheduled/>", "<flow:scheduled/><flow:scheduled/>"),
+        (
+            ROOT,
+            "    asService: {role: licence-reader, products: [register]}",
+            "",
+        ),
+        (
+            ROOT,
+            "    schedule:",
+            "    callers: {machine: {roles: [clerk]}}\n    schedule:",
+        ),
+        (
+            ROOT,
+            "    schedule:",
+            "    callable: {inputs: {}, returns: {done: {}}}\n    schedule:",
+        ),
+        (
+            ROOT,
+            "lateStartMinutes: 60",
+            "lateStartMinutes: 60, cron: weekly",
+        ),
+        (
+            ROOT,
+            "lateStartMinutes: 60",
+            "lateStartMinutes: 60, rulesRevision: mine",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:request ref=\"register.select\"/>",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:scheduled/><flow:scheduled/>",
+        ),
         (BPMN, "<flow:scheduled/>", "<flow:scheduled id=\"other\"/>"),
-        (BPMN, "<flow:scheduled/>", "<flow:scheduled>extra</flow:scheduled>"),
-        (BPMN, "<flow:scheduled/>", "<flow:scheduled><flow:input name=\"user\"/></flow:scheduled>"),
-        (BPMN, "<flow:scheduled/>", "<flow:scheduled/><flow:request ref=\"register.select\"/>"),
-        (BPMN, "<flow:scheduled/>", "<scheduled xmlns=\"urn:elsewhere\"/>"),
-        (BPMN, "<flow:scheduled/>", "<flow:request ref=\"scheduled\"/>"),
-        (BPMN, "<outgoing>", "<messageEventDefinition messageRef=\"other\"/><outgoing>"),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:scheduled>extra</flow:scheduled>",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:scheduled><flow:input name=\"user\"/></flow:scheduled>",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:scheduled/><flow:request ref=\"register.select\"/>",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<scheduled xmlns=\"urn:elsewhere\"/>",
+        ),
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:request ref=\"scheduled\"/>",
+        ),
+        (
+            BPMN,
+            "<outgoing>",
+            "<messageEventDefinition messageRef=\"other\"/><outgoing>",
+        ),
         (BPMN, "start.scheduledAt", "start.applicant"),
         (BPMN, "start.localDate", "start.scheduledAt"),
-        ("processes/manual.bpmn", "calledElement=\"check\"", "calledElement=\"weekly_check\""),
-        ("contracts/providers/breg.licences.json", "\"basis\": \"derived\"", "\"basis\": \"confirmed\""),
+        (
+            "processes/manual.bpmn",
+            "calledElement=\"check\"",
+            "calledElement=\"weekly_check\"",
+        ),
+        (
+            "contracts/providers/breg.licences.json",
+            "\"basis\": \"derived\"",
+            "\"basis\": \"confirmed\"",
+        ),
     ] {
-        assert!(load_sources(change(&p, name, old, new)).is_err(), "{name} {new}");
+        assert!(
+            load_sources(change(&p, name, old, new)).is_err(),
+            "{name} {new}"
+        );
     }
     let mut files = change(&p, BPMN, "id=\"start\"", "id=\"weekly\"");
-    let xml = std::str::from_utf8(&files[BPMN]).unwrap().replace("start.", "weekly.")
+    let xml = std::str::from_utf8(&files[BPMN])
+        .unwrap()
+        .replace("start.", "weekly.")
         .replace("sourceRef=\"start\"", "sourceRef=\"weekly\"");
     files.insert(BPMN.into(), xml.into_bytes());
     assert!(load_sources(files).unwrap().test().diagnostics.is_empty());
@@ -116,7 +194,13 @@ fn ids_and_calendar_settings_are_checked_at_the_authored_location() {
         let other = format!(
             "schedule: {{id: {id}, weekdays: [tuesday], at: '09:00', timezone: UTC, lateStartMinutes: 0}}"
         );
-        let errors = load_sources(change(&p, ROOT, "callers: {machine: {roles: [clerk]}}", &other)).unwrap_err();
+        let errors = load_sources(change(
+            &p,
+            ROOT,
+            "callers: {machine: {roles: [clerk]}}",
+            &other,
+        ))
+        .unwrap_err();
         assert!(errors[0].path.ends_with("/schedule/id"));
         assert_eq!(errors[0].related.len(), 1);
     }
@@ -136,7 +220,12 @@ fn offline_examples_use_the_original_local_slot_even_when_started_late() {
         assert_eq!(report.diagnostics.len(), 1, "{from} {to}");
         assert_eq!(report.diagnostics[0].file, EXAMPLE);
         assert!(report.diagnostics[0].code.starts_with("flow.schedule."));
-        assert!(report.diagnostics[0].source.as_ref().unwrap().line.is_some());
+        assert!(report.diagnostics[0]
+            .source
+            .as_ref()
+            .unwrap()
+            .line
+            .is_some());
     }
 }
 
@@ -152,11 +241,18 @@ fn the_verified_package_pins_rules_and_preview_uses_the_same_calendar() {
     assert_eq!(model["scheduleRulesRevision"], RULES_REVISION);
     assert_eq!(model["schedules"][WEEKLY]["id"], "due_licences");
     let changed = load_sources(change(&p, ROOT, "Asia/Manila", "America/New_York")).unwrap();
-    let preview = changed.plan.schedule(WEEKLY).unwrap()
-        .preview("2027-01-01T00:00:00Z".parse().unwrap()).unwrap();
+    let preview = changed
+        .plan
+        .schedule(WEEKLY)
+        .unwrap()
+        .preview("2027-01-01T00:00:00Z".parse().unwrap())
+        .unwrap();
     assert_eq!(preview.slots.len(), 10);
     assert_eq!(preview.transitions.len(), 2);
-    assert!(preview.slots.iter().all(|s| s.rules_revision == RULES_REVISION));
+    assert!(preview
+        .slots
+        .iter()
+        .all(|s| s.rules_revision == RULES_REVISION));
     let other = load("../../products/flow/examples/waiting-room").unwrap();
     let plain = json!(other.plan.composition);
     assert!(plain.get("schedules").is_none() && plain.get("scheduleRulesRevision").is_none());
@@ -170,7 +266,16 @@ fn schedule_is_visible_in_owner_review_and_schedule_only_changes() {
     let review = owner_review::proposal(&p, None).unwrap();
     let owner = review.summary.services[WEEKLY].statements.join(" ");
     for text in [lines, owner] {
-        for expected in ["due_licences", "Monday", "08:00", "Asia/Manila", "60", "skip", "scheduledAt", "localDate"] {
+        for expected in [
+            "due_licences",
+            "Monday",
+            "08:00",
+            "Asia/Manila",
+            "60",
+            "skip",
+            "scheduledAt",
+            "localDate",
+        ] {
             assert!(text.contains(expected), "{text}");
         }
         assert!(!text.contains("roles can start"));
@@ -179,7 +284,10 @@ fn schedule_is_visible_in_owner_review_and_schedule_only_changes() {
     let comparison = owner_review::proposal(&changed, Some(&p)).unwrap();
     assert!(comparison.text().contains("60") && comparison.text().contains("90"));
     let changes = changed.review(&p);
-    assert_eq!(changes.changes["process/weekly_check"]["after"]["schedule"]["lateStartMinutes"],90);
+    assert_eq!(
+        changes.changes["process/weekly_check"]["after"]["schedule"]["lateStartMinutes"],
+        90
+    );
 }
 
 #[test]
@@ -192,5 +300,8 @@ fn importing_a_checked_child_never_brings_its_suppliers_schedule() {
     assert!(Project::import_callable(root, &package, WEEKLY, "privileged").is_err());
     let imported = Project::import_callable(root, &package, "check", "reused").unwrap();
     assert!(imported.plan.schedule("reused").is_none());
-    assert_eq!(imported.plan.composition.as_ref().unwrap().schedules.len(), 1);
+    assert_eq!(
+        imported.plan.composition.as_ref().unwrap().schedules.len(),
+        1
+    );
 }

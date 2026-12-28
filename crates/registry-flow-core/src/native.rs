@@ -505,7 +505,40 @@ pub(crate) fn manifest(
         }
         Some(name) if name == versions[1].name => {
             let value = document.decode::<crate::ProjectV2>().map_err(report)?;
-            let (value, c) = value.split().map_err(|d| vec![d.at(ROOT)])?;
+            let (value, c) = value.split().map_err(|d| {
+                let mut d = d.at(ROOT);
+                if let Some(span) = document.span_of(&d.path) {
+                    if let Some(source) = &mut d.finding.source {
+                        source.line = Some(span.start.line);
+                        source.column = Some(span.start.column);
+                    }
+                }
+                vec![d]
+            })?;
+            let mut ids = Index::new();
+            for (key, schedule) in &c.schedules {
+                let path = format!("/processes/{key}/schedule/id");
+                if let Some(previous) = ids.insert(schedule.id.to_string(), path.clone()) {
+                    let mut d = document.diagnostic_at_value(
+                        registry_platform_yaml::Severity::Error,
+                        "flow.schedule.duplicate-id",
+                        &path,
+                        "Two schedules have the same identifier.",
+                        "Give each schedule its own identifier in this project.",
+                    );
+                    document.add_related_value(&mut d, &previous, "The other schedule is here.");
+                    return Err(vec![d.into()]);
+                }
+            }
+            let entries: Vec<_> = ids
+                .iter()
+                .map(|(id, path)| AuthoredId::at_value(id, path))
+                .collect();
+            let collisions =
+                local_id_collision_diagnostics(&document, "flow.schedule.collision", &entries);
+            if !collisions.is_empty() {
+                return Err(collisions.into_iter().map(Diagnostic::from).collect());
+            }
             (value, Some(c))
         }
         _ => return Err(fail()),

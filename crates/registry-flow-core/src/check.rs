@@ -443,6 +443,18 @@ impl Plan {
 
     fn trigger(&self, p: &Process) -> Checked<Fields> {
         let start = &p.steps[&p.start];
+        let scheduled = start.kind == Kind::Request && start.reference == "scheduled";
+        if scheduled != self.schedule(&p.id).is_some() {
+            return Err(problem(
+                "schedule.pair",
+                &p.start,
+                "The schedule declaration and the BPMN start do not match.",
+                "Pair the service's schedule in flow.yaml with a single empty flow:scheduled extension on its start event.",
+            ));
+        }
+        if scheduled {
+            return Ok(crate::schedule::input_fields());
+        }
         let (alias, key) = start
             .reference
             .split_once('.')

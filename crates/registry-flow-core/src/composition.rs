@@ -2,9 +2,9 @@
 //! Versioned project declarations. Service grants belong to roots, never to
 //! an imported definition. A projection and a private receipt are independent.
 use crate::{
-    check::available, fields::field_name, problem, Basis, Callers, Checked, CopyOrigin, Diagnostic,
-    Expectation, Field, Fields, FlowExample, FlowProject, Index, Kind, Mapping, Plan, Process,
-    ProcessFile, Service, Step, Type, Wait,
+    check::available, fields::field_name, problem, schedule::Schedule, Basis, Callers, Checked,
+    CopyOrigin, Diagnostic, Expectation, Field, Fields, FlowExample, FlowProject, Index, Kind,
+    Mapping, Plan, Process, ProcessFile, Service, Step, Type, Wait,
 };
 use registry_platform_yaml::{BoundedU32, Digest, LocalId, ProjectIdentity, UniqueList};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub struct ProcessV2 {
     pub as_service: Option<Service>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callable: Option<Callable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_deadline_days: Option<BoundedU32<1, 3650>>,
 }
@@ -132,7 +134,7 @@ pub struct ExampleEvent {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Timeline {
-    pub start: i64,
+    pub start: Option<i64>,
     pub events: Vec<ExampleEvent>,
 }
 
@@ -152,8 +154,8 @@ impl ExampleV2 {
             "Set startAt with an explicit UTC offset. Supply one step and response or one positive advanceSeconds per event.")
         };
         let start = match self.start_at {
-            None => 0,
-            Some(t) => instant(&t).ok_or_else(invalid)?,
+            None => None,
+            Some(t) => Some(instant(&t).ok_or_else(invalid)?),
         };
         if self.events.len() > 10000
             || self.events.iter().any(|e| {
@@ -189,6 +191,11 @@ pub struct Composition {
     pub interfaces: Index<Callable>,
     pub imports: Index<Import>,
     pub deadlines_days: Index<u32>,
+    /// Only root services can own a schedule. Keys are process IDs.
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    pub schedules: Index<Schedule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule_rules_revision: Option<&'static str>,
     pub definitions: Index<String>,
     pub products: Index<BTreeSet<String>>,
     pub returns: Index<Fields>,
@@ -209,6 +216,24 @@ impl ProjectV2 {
         let mut c = Composition::default();
         let mut processes = BTreeMap::new();
         for (key, p) in self.processes {
+            if let Some(schedule) = p.schedule {
+                if p.as_service.is_none() || p.callers.is_some() || p.callable.is_some() {
+                    return Err(problem(
+                        "schedule.entry",
+                        &format!("processes.{key}.schedule"),
+                        "A scheduled start needs its own service role and cannot be called directly.",
+                        "Declare asService and remove callers and callable. Use a separate process to share a procedure.",
+                    ));
+                }
+                schedule.validate().map_err(|mut d| {
+                    d.object_id = key.to_string();
+                    d.field = format!("processes.{key}.schedule.{}", d.field);
+                    d.finding.path = format!("/processes/{key}/schedule{}", d.path);
+                    d
+                })?;
+                c.schedules.insert(key.to_string(), schedule);
+                c.schedule_rules_revision = Some(crate::schedule::RULES_REVISION);
+            }
             if let Some(interface) = p.callable {
                 if p.callers.is_some()
                     || p.as_service.is_some()
@@ -261,6 +286,10 @@ impl ProjectV2 {
 }
 
 impl Plan {
+    pub fn schedule(&self, process: &str) -> Option<&Schedule> {
+        self.composition.as_ref()?.schedules.get(process)
+    }
+
     pub fn callable(&self, id: &str) -> Option<&Callable> {
         self.composition.as_ref()?.interfaces.get(id)
     }

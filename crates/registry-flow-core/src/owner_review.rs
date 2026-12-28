@@ -403,7 +403,11 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
     out.push(recovery(op));
 }
 
-fn trigger(plan: &Plan, s: &Step) -> String {
+fn trigger(plan: &Plan, p: &Process) -> String {
+    if let Some(schedule) = plan.schedule(&p.id) {
+        return schedule.description();
+    }
+    let s = &p.steps[&p.start];
     s.reference
         .split_once('.')
         .and_then(|(alias, name)| {
@@ -420,7 +424,7 @@ fn trigger(plan: &Plan, s: &Step) -> String {
 
 fn start(plan: &Plan, p: &Process, section: &ProcessSummary) -> String {
     let s = &p.steps[&p.start];
-    let source = trigger(plan, s);
+    let source = trigger(plan, p);
     let how = match s.kind {
         Kind::Callable => {
             "Only another process can call this procedure. The caller supplies its authority".into()
@@ -428,6 +432,7 @@ fn start(plan: &Plan, p: &Process, section: &ProcessSummary) -> String {
         Kind::Event => format!(
             "A signed event from {source} starts the service. Any human filing happens upstream"
         ),
+        _ if plan.schedule(&p.id).is_some() => source,
         _ => format!(
             "An authenticated machine with one of these roles can start {source} — {}. A person needs an authorized service to submit a request",
             list(&section.roles)
@@ -1106,16 +1111,16 @@ impl Changes {
                 );
             }
             if a.kind != b.kind
-                || trigger(old, a) != trigger(new, b)
+                || trigger(old, p) != trigger(new, q)
                 || json!(p.input) != json!(q.input)
             {
                 self.note(
                     true,
                     format!(
                         "{id} changes the start or accepted fields from {} ({}) to {} ({}).",
-                        trigger(old, a),
+                        trigger(old, p),
                         fields(&p.input),
-                        trigger(new, b),
+                        trigger(new, q),
                         fields(&q.input)
                     ),
                 );

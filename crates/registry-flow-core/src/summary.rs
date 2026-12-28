@@ -27,6 +27,21 @@ pub struct ProcessSummary {
     pub statements: Vec<String>,
 }
 
+impl crate::schedule::Schedule {
+    pub(crate) fn description(&self) -> String {
+        let days = self
+            .weekdays
+            .iter()
+            .map(|day| format!("{day:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "Schedule {} can start this service on {days} at {} in {}. The last allowed minute is {} after the scheduled time, before the next slot. Flow skips a start if the previous run is still open. A missing local time moves to the first valid instant and a repeated time runs once at the earlier instant. Timezone rules {}",
+            self.id, self.at, self.timezone, self.late_start_minutes.get(), crate::schedule::RULES_REVISION
+        )
+    }
+}
+
 // Each recipient can see a different worst case. Count successive invocations
 // independently but take maxima over alternative routes, including expiry.
 #[derive(Clone, Default)]
@@ -191,7 +206,13 @@ impl Plan {
             .collect();
         let start = &p.steps[&p.start];
         let mut lines = Vec::new();
-        if start.kind == Kind::Callable {
+        if let Some(schedule) = self.schedule(&p.id) {
+            lines.push(format!(
+                "{}. The clock supplies {}.",
+                schedule.description(),
+                fields(&p.input)
+            ));
+        } else if start.kind == Kind::Callable {
             lines.push(format!("Only another process can call this procedure. It supplies {} and provides the authority for the work.", fields(&p.input)));
         } else {
             let origin = start
@@ -393,6 +414,7 @@ impl Plan {
                     c.definitions.get(id),
                     c.imports.get(id),
                     c.interfaces.get(id),
+                    c.schedules.get(id),
                     c.deadlines_days.get(id)
                 ])
             })

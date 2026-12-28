@@ -2,12 +2,13 @@
 //! Weekly local dates for Flow v2. The caller pins the timezone rules at
 //! installation and owns the cursor, start grant and transactional admission.
 //! Every calculation here takes its time from the caller.
-use crate::{problem, Checked, Diagnostic};
+use crate::{problem, Basis, Checked, Diagnostic, Field, Fields, Type};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Offset, Timelike, Utc};
 use chrono_tz::Tz;
 use registry_platform_calendar::resolve_local_instant;
 use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 /// Compare the installed pin to this revision before calculating new slots.
 /// A recorded occurrence keeps its original instant and offset on replay.
@@ -83,7 +84,25 @@ pub enum Due {
     Overlap,
 }
 
+pub(crate) fn input_fields() -> Fields {
+    let derived = |kind| Field {
+        kind,
+        basis: Basis::Derived,
+        ..Field::default()
+    };
+    Fields::from([
+        ("scheduledAt".into(), derived(Type::Instant)),
+        ("localDate".into(), derived(Type::Date)),
+    ])
+}
+
 impl Slot {
+    /// Only these fields enter a service. The owner of admission retains the
+    /// schedule, offset and rules revision and checks the start grant.
+    pub fn input(&self) -> Value {
+        json!({"scheduledAt": self.instant, "localDate": self.local_date})
+    }
+
     /// A blocked or stopping run is still open. Only an eligible slot can
     /// be considered for admission, subject to the host's current grants.
     pub fn classify(&self, now: DateTime<Utc>, paused: bool, predecessor_open: bool) -> Due {
@@ -119,6 +138,48 @@ pub struct Transition {
 }
 
 impl Schedule {
+    /// Offline input must describe a real slot. The example clock can be
+    /// later than the slot without altering the projection used by the run.
+    pub(crate) fn example_start(&self, input: &Value, at: Option<i64>) -> Checked<i64> {
+        let invalid = || {
+            problem(
+                "schedule.example",
+                "input.localDate",
+                "The example does not identify a selected local date.",
+                "Use a date from the schedule preview and its resolved scheduledAt instant.",
+            )
+        };
+        let day = input["localDate"]
+            .as_str()
+            .and_then(|d| d.parse().ok())
+            .ok_or_else(invalid)?;
+        let slot = self.resolve(day)?.ok_or_else(invalid)?;
+        if input["scheduledAt"]
+            .as_str()
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok())
+            != Some(slot.instant)
+        {
+            return Err(problem(
+                "schedule.example",
+                "input.scheduledAt",
+                "The example's scheduled instant differs from the slot on that local date.",
+                "Use the resolved instant from the preview. Set startAt separately to simulate a late start.",
+            ));
+        }
+        let now = at.unwrap_or_else(|| slot.instant.timestamp_millis());
+        if DateTime::from_timestamp_millis(now)
+            .is_none_or(|t| slot.classify(t, false, false) != Due::Eligible)
+        {
+            return Err(problem(
+                "schedule.example",
+                "startAt",
+                "The simulated start falls outside this slot's late start window.",
+                "Choose a time at or after the scheduled instant and before the cutoff, or omit startAt to start on time.",
+            ));
+        }
+        Ok(now)
+    }
+
     /// Semantic findings are relative to the schedule in the source.
     pub fn validate(&self) -> Checked<()> {
         self.settings().map(|_| ())
