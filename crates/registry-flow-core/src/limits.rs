@@ -99,35 +99,21 @@ impl Bounds {
 
     fn call(mut self, step: &Step) -> Option<(Self, u64)> {
         self.depth = self.depth.checked_add(1)?;
+        let count = step.call_count()?;
         match &step.control {
             None => Some((self, 1)),
-            Some(Control::Items {
-                output,
-                concurrency,
-                ..
-            }) => {
-                // Use the checker's effective collection cap, including any
-                // stricter limit on this call. Store the collected return once.
-                let field = step.local_outputs.get(output)?;
-                if field.kind != Type::Collection || field.maximum_bytes.is_none() {
-                    return None;
-                }
-                let count = u64::from(field.maximum_items?.get());
+            Some(Control::Items { concurrency, .. }) => {
                 self.items = self.items.checked_add(1)?;
                 let slots = u64::from(*concurrency).min(count);
                 let mut cost = self.occurrences(count, slots)?;
+                // Store the collected return once.
                 cost.bytes = cost.bytes.checked_add(object_bound(&step.local_outputs))?;
                 Some((cost, slots))
             }
-            Some(Control::Repeat {
-                maximum,
-                delay_days,
-                ..
-            }) => {
-                let passes = u64::from(*maximum);
-                let mut cost = self.occurrences(passes, 1)?;
-                if *delay_days > 0 && passes > 1 {
-                    let delays = passes - 1;
+            Some(Control::Repeat { delay_days, .. }) => {
+                let mut cost = self.occurrences(count, 1)?;
+                if *delay_days > 0 && count > 1 {
+                    let delays = count - 1;
                     let elapsed = delays
                         .checked_mul(u64::from(*delay_days))?
                         .checked_mul(86400)?;
@@ -136,6 +122,33 @@ impl Bounds {
                     cost.waits = cost.waits.max(1);
                 }
                 Some((cost, 1))
+            }
+        }
+    }
+
+    fn include(&mut self, other: &Self, path: PathMerge) -> Option<()> {
+        *self = match path {
+            PathMerge::Sequence => self.sequence(*other)?,
+            PathMerge::Parallel => self.parallel(*other)?,
+            PathMerge::Alternative => self.maximum(*other),
+        };
+        Some(())
+    }
+}
+
+impl Step {
+    /// Logical child invocations per call site. The checked output includes
+    /// any stricter collection cap on this call, independent of concurrency.
+    pub(crate) fn call_count(&self) -> Option<u64> {
+        match &self.control {
+            None => Some(1),
+            Some(Control::Repeat { maximum, .. }) => Some(u64::from(*maximum)),
+            Some(Control::Items { output, .. }) => {
+                let field = self.local_outputs.get(output)?;
+                if field.kind != Type::Collection || field.maximum_bytes.is_none() {
+                    return None;
+                }
+                Some(u64::from(field.maximum_items?.get()))
             }
         }
     }
@@ -159,26 +172,11 @@ impl Plan {
 
     pub(crate) fn bounds_for(&self, p: &Process) -> Checked<(Bounds, Index<u64>)> {
         let c = self.composition.as_ref().unwrap();
-        let mut todo = VecDeque::from([p.start.as_str()]);
-        let mut seen: Index<usize> = Index::new();
         // Sequential steps and exclusive alternatives share a maximum in
         // their enclosing arm. Carry its edge ID instead of copying a map
         // along each path. None denotes the enclosing process.
         let mut arms = BTreeMap::<Option<&str>, Index<u64>>::new();
-        let mut costs: Index<(Bounds, Option<&str>)> = Index::new();
-        let mut prefixes: Index<(Bounds, Option<&str>)> = Index::new();
-        let mut peak = Bounds::default();
-        while let Some(id) = todo.pop_front() {
-            let fail = || {
-                problem(
-                    "call.limit",
-                    id,
-                    "The expanded procedure exceeds an execution limit.",
-                    "Reduce call depth, mapped sizes, elapsed duration or repeated operations.",
-                )
-            };
-            let step = &p.steps[id];
-            let (before, mut arm) = costs.remove(id).unwrap_or_default();
+        let visit = |step: &Step, arm, cost: &mut Bounds| {
             let mut add = Bounds {
                 steps: 1,
                 depth: 1,
@@ -186,34 +184,31 @@ impl Plan {
             };
             match step.kind {
                 Kind::Call => {
-                    let (body, slots) = c.bounds[&step.reference].call(step).ok_or_else(fail)?;
-                    add = add.sequence(body).ok_or_else(fail)?;
-                    let child = self.operation_peaks(&step.reference).ok_or_else(fail)?;
-                    include(arms.entry(arm).or_default(), child, slots).ok_or_else(fail)?;
+                    let (body, slots) = c.bounds[&step.reference].call(step)?;
+                    add = add.sequence(body)?;
+                    let child = self.operation_peaks(&step.reference)?;
+                    include(arms.entry(arm).or_default(), child, slots)?;
                 }
                 Kind::Join => {
-                    let (prefix, parent) = prefixes.remove(&step.reference).ok_or_else(fail)?;
-                    add = prefix.sequence(add).ok_or_else(fail)?;
-                    arm = parent;
                     let mut simultaneous = Index::<u64>::new();
                     for edge in &p.steps[&step.reference].outgoing {
                         for (name, count) in arms.remove(&Some(edge.as_str())).unwrap_or_default() {
                             let total = simultaneous.entry(name).or_default();
-                            *total = total.checked_add(count).ok_or_else(fail)?;
+                            *total = total.checked_add(count)?;
                         }
                     }
-                    include(arms.entry(arm).or_default(), &simultaneous, 1).ok_or_else(fail)?;
+                    include(arms.entry(arm).or_default(), &simultaneous, 1)?;
                 }
                 Kind::Wait => {
                     add.waits = 1;
                     add.duration_seconds = match &step.wait {
                         Some(Wait::Delay(s)) => *s,
                         Some(Wait::Field(_) | Wait::Instant(_)) => Bounds::LIMITS.duration_seconds,
-                        None => return Err(fail()),
+                        None => return None,
                     };
                 }
                 Kind::Service | Kind::User => {
-                    let op = self.operation(step).ok_or_else(fail)?;
+                    let op = self.operation(step)?;
                     arms.entry(arm)
                         .or_default()
                         .entry(step.reference.clone())
@@ -223,28 +218,59 @@ impl Plan {
                     add.recovery_seconds = op.recovery.window_seconds.get().into();
                     add.duration_seconds = add
                         .recovery_seconds
-                        .checked_add(p.timers.get(id).map_or(0, |t| t.seconds))
-                        .ok_or_else(fail)?;
+                        .checked_add(p.timers.get(&step.id).map_or(0, |t| t.seconds))?;
                     add.waits = 1;
-                    add.bytes = object_bound(&op.inputs)
-                        .checked_add(object_bound(&op.outputs))
-                        .ok_or_else(fail)?;
+                    add.bytes = object_bound(&op.inputs).checked_add(object_bound(&op.outputs))?;
                     add.proof_bytes = object_bound(&op.outputs);
                 }
                 Kind::Callable | Kind::Event | Kind::Request => add.bytes = object_bound(&p.input),
                 Kind::End | Kind::Local => add.bytes = object_bound(&step.local_outputs),
                 Kind::Fork | Kind::Decide | Kind::Merge | Kind::Split | Kind::Timer => {}
             }
-            let mut cost = before.sequence(add).ok_or_else(fail)?;
-            if !cost.within(Bounds::LIMITS) {
-                return Err(fail());
+            *cost = cost.sequence(add)?;
+            cost.within(Bounds::LIMITS).then_some(())
+        };
+        let peak = p.path_bound(visit, Bounds::include)?;
+        Ok((peak, arms.remove(&None).unwrap_or_default()))
+    }
+}
+
+impl Process {
+    /// The same checked routes, timer alternatives, and balanced fork regions
+    /// govern scalar execution limits and per-recipient request bounds.
+    pub(crate) fn path_bound<'a, T: Default>(
+        &'a self,
+        mut visit: impl FnMut(&Step, Option<&'a str>, &mut T) -> Option<()>,
+        include: impl Fn(&mut T, &T, PathMerge) -> Option<()>,
+    ) -> Checked<T> {
+        let mut todo = VecDeque::from([self.start.as_str()]);
+        let mut seen: Index<usize> = Index::new();
+        let mut costs: Index<(T, Option<&str>)> = Index::new();
+        let mut prefixes: Index<(T, Option<&str>)> = Index::new();
+        let mut peak = T::default();
+        while let Some(id) = todo.pop_front() {
+            let fail = || {
+                problem(
+                    "call.limit",
+                    id,
+                    "The expanded procedure exceeds an execution limit.",
+                    "Reduce call depth, mapped sizes, elapsed duration or repeated operations.",
+                )
+            };
+            let step = &self.steps[id];
+            let (mut cost, mut arm) = costs.remove(id).unwrap_or_default();
+            if step.kind == Kind::Join {
+                let (prefix, parent) = prefixes.remove(&step.reference).ok_or_else(fail)?;
+                include(&mut cost, &prefix, PathMerge::Sequence).ok_or_else(fail)?;
+                arm = parent;
             }
-            peak = peak.maximum(cost);
+            visit(step, arm, &mut cost).ok_or_else(fail)?;
+            include(&mut peak, &cost, PathMerge::Alternative).ok_or_else(fail)?;
             // Measure each arm from zero. The matching join restores the
             // common prefix exactly once, including for nested regions.
             if step.kind == Kind::Fork {
                 prefixes.insert(id.to_owned(), (cost, arm));
-                cost = Bounds::default();
+                cost = T::default();
             }
             for (dest, scope) in step
                 .outgoing
@@ -255,26 +281,33 @@ impl Plan {
                     } else {
                         arm
                     };
-                    (&p.routes[edge].target, scope)
+                    (&self.routes[edge].target, scope)
                 })
-                .chain(p.timers.get(id).map(|t| (&t.id, arm)))
+                .chain(self.timers.get(id).map(|t| (&t.id, arm)))
             {
                 let (v, next) = costs.entry(dest.clone()).or_default();
                 *next = scope;
-                *v = if p.steps[dest].kind == Kind::Join {
-                    v.parallel(cost).ok_or_else(fail)?
+                let path = if self.steps[dest].kind == Kind::Join {
+                    PathMerge::Parallel
                 } else {
-                    v.maximum(cost)
+                    PathMerge::Alternative
                 };
+                include(v, &cost, path).ok_or_else(fail)?;
                 let n = seen.entry(dest.clone()).or_default();
                 *n += 1;
-                if *n == p.steps[dest].incoming.len().max(1) {
+                if *n == self.steps[dest].incoming.len().max(1) {
                     todo.push_back(dest)
                 }
             }
         }
-        Ok((peak, arms.remove(&None).unwrap_or_default()))
+        Ok(peak)
     }
+}
+
+pub(crate) enum PathMerge {
+    Sequence,
+    Parallel,
+    Alternative,
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Owner review of a checked model. Only declared names and limits enter this
 //! view. Input values, examples, result values and proof handles stay out.
+use crate::limits::PathMerge;
 use crate::{Activity, Index, Kind, Plan, Process, Step, Wait};
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -23,6 +24,9 @@ pub struct ProcessSummary {
     pub roles: Vec<String>,
     pub maximum_requests: u64,
     pub maximum_attempts: u64,
+    // Conservative bounds on logical requests per run. Each recipient can
+    // have a different worst route. These maxima need not be attainable
+    // together or add up to maximum_requests.
     pub recipients: Index<u64>,
     pub statements: Vec<String>,
 }
@@ -46,19 +50,24 @@ impl crate::schedule::Schedule {
 // independently but take maxima over alternative routes, including expiry.
 #[derive(Clone, Default)]
 struct Exposure {
-    requests: u64,
-    attempts: u64,
+    legacy_requests: u64,
+    legacy_attempts: u64,
     recipients: Index<u64>,
 }
 
 impl Exposure {
-    fn include(&mut self, other: &Self, combine: fn(u64, u64) -> u64) {
-        self.requests = combine(self.requests, other.requests);
-        self.attempts = combine(self.attempts, other.attempts);
+    fn include(&mut self, other: &Self, path: PathMerge) -> Option<()> {
+        let combine = |a: u64, b: u64| match path {
+            PathMerge::Alternative => Some(a.max(b)),
+            PathMerge::Sequence | PathMerge::Parallel => a.checked_add(b),
+        };
+        self.legacy_requests = combine(self.legacy_requests, other.legacy_requests)?;
+        self.legacy_attempts = combine(self.legacy_attempts, other.legacy_attempts)?;
         for (recipient, count) in &other.recipients {
             let at = self.recipients.entry(recipient.clone()).or_default();
-            *at = combine(*at, *count);
+            *at = combine(*at, *count)?;
         }
+        Some(())
     }
 }
 
@@ -66,43 +75,32 @@ fn exposure(plan: &Plan, p: &Process, cache: &mut Index<Exposure>) -> Exposure {
     if let Some(known) = cache.get(&p.id) {
         return known.clone();
     }
-    let mut peak = Exposure::default();
-    let mut todo = VecDeque::from([p.start.as_str()]);
-    let mut arrived = Index::<usize>::new();
-    let mut costs = Index::<Exposure>::new();
-    while let Some(id) = todo.pop_front() {
-        let s = &p.steps[id];
-        let mut current = costs.remove(id).unwrap_or_default();
+    let visit = |s: &Step, _, current: &mut Exposure| {
         if s.kind == Kind::Call {
-            let child = exposure(plan, &plan.processes[&s.reference], cache);
-            current.include(&child, u64::saturating_add);
+            let mut child = exposure(plan, &plan.processes[&s.reference], cache);
+            let count = s.call_count()?;
+            for requests in child.recipients.values_mut() {
+                *requests = requests.checked_mul(count)?;
+            }
+            current.include(&child, PathMerge::Sequence)?;
         } else if matches!(s.kind, Kind::User | Kind::Service) {
-            let op = plan.operation(s).expect("checked operation");
-            current.requests += 1;
-            current.attempts += u64::from(op.recovery.maximum_attempts.get());
+            let op = plan.operation(s)?;
+            // Only legacy plans lack scalar bounds. They contain no
+            // call activities, so only these direct operations count.
+            if plan.composition.is_none() {
+                current.legacy_requests += 1;
+                current.legacy_attempts += u64::from(op.recovery.maximum_attempts.get());
+            }
             *current
                 .recipients
                 .entry(op.recipient.to_string())
                 .or_default() += 1;
         }
-        peak.include(&current, u64::max);
-        for target in s
-            .outgoing
-            .iter()
-            .map(|edge| &p.routes[edge].target)
-            .chain(p.timers.get(id).map(|t| &t.id))
-        {
-            costs
-                .entry(target.clone())
-                .or_default()
-                .include(&current, u64::max);
-            let count = arrived.entry(target.clone()).or_default();
-            *count += 1;
-            if *count == p.steps[target].incoming.len().max(1) {
-                todo.push_back(target);
-            }
-        }
-    }
+        Some(())
+    };
+    let peak = p
+        .path_bound(visit, Exposure::include)
+        .expect("checked request bounds");
     cache.insert(p.id.clone(), peak.clone());
     peak
 }
@@ -335,7 +333,7 @@ impl Plan {
             .as_ref()
             .and_then(|c| c.bounds.get(&p.id))
             .map(|b| (b.requests, b.attempts))
-            .unwrap_or((exposures.requests, exposures.attempts));
+            .unwrap_or((exposures.legacy_requests, exposures.legacy_attempts));
         if maximum_requests > 0 {
             lines.push(format!("A run can make up to {maximum_requests} external {} and up to {maximum_attempts} delivery {}.",
                 if maximum_requests==1 {"request"} else {"requests"},
