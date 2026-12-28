@@ -380,8 +380,10 @@ fn document<T: JsonSchema>(
         http["headers"]["propertyNames"] = json!({"$ref":"#/$defs/ExternalId","enum":["Accept"]});
         let operation = &mut v["$defs"]["Operation"];
         operation["if"] = json!({"properties":{"activity":{"const":"call-external"}}});
-        operation["then"] = json!({"required":["http","settings"], "properties":{"settings":{"required":["version"]}}});
-        operation["else"] = json!({"not":{"required":["http"]}});
+        let bindings = json!([{"required":["http"]},{"required":["function"]}]);
+        operation["then"] = json!({"required":["settings"], "properties":{"settings":{"required":["version"]}},
+            "oneOf":bindings});
+        operation["else"] = json!({"not":{"anyOf":bindings}});
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
         recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
         recovery["reconciliationIntervalSeconds"] =

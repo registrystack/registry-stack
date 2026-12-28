@@ -442,8 +442,17 @@
       "additionalProperties": false,
       "else": {
         "not": {
-          "required": [
-            "http"
+          "anyOf": [
+            {
+              "required": [
+                "http"
+              ]
+            },
+            {
+              "required": [
+                "function"
+              ]
+            }
           ]
         }
       },
@@ -570,6 +579,18 @@
         "recovery"
       ],
       "then": {
+        "oneOf": [
+          {
+            "required": [
+              "http"
+            ]
+          },
+          {
+            "required": [
+              "function"
+            ]
+          }
+        ],
         "properties": {
           "settings": {
             "required": [
@@ -578,7 +599,6 @@
           }
         },
         "required": [
-          "http",
           "settings"
         ]
       },

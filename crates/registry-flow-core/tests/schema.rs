@@ -258,7 +258,23 @@ fn report_and_mapping_use_the_same_external_operation_as_the_checked_export() {
     for name in ["mapping", "report", "provider"] {
         let v2 = schema(&format!("{name}.v1alpha2.schema.json"));
         let current = &v2["$defs"];
-        for key in ["Activity", "Operation", "HttpRead", "Recovery"] {
+        let operation = &current["Operation"];
+        assert_eq!(
+            operation["then"]["required"],
+            serde_json::json!(["settings"])
+        );
+        for binding in ["http", "function"] {
+            let rule = serde_json::json!({"required":[binding]});
+            assert!(operation["then"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .contains(&rule));
+            assert!(operation["else"]["not"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(&rule));
+        }
+        for key in ["Activity", "Operation", "HttpRead", "Function", "Recovery"] {
             assert_eq!(current[key], provider["$defs"][key], "{name}.{key}");
         }
         let v1 = schema(&format!("{name}.schema.json"));
