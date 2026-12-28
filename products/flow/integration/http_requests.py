@@ -226,6 +226,19 @@ def install(args, root, stack, name, origin):
         missing = installation(name, args.ip, True)
         del missing["providers"]["web"]["operations"]["request"]["reconciliationRole"]
         refused(host, missing, "flow.deployment.incompatible", "manual write without a reconciliation role")
+        # The original installation still describes the old request, but it
+        # cannot grant PATCH after an operator narrows the current policy.
+        narrowed = installation(name, args.ip, True)
+        narrowed["providers"]["web"]["operations"]["request"]["variants"][0]["directHttp"]["methods"] = ["SUBMIT"]
+        current = root / "narrowed.yaml"
+        write(current, narrowed)
+        hosted.run(host.command[:-1] + [current, "plan"], host.env)
+        carry = host.command[:-1] + [current, "--prior-installation", host.command[-1],
+                                     "plan", "--prior", root / "runtime.yaml"]
+        result = subprocess.run(carry, capture_output=True, timeout=60, env=host.env)
+        assert result.returncode == 1 and json.loads(result.stderr) == {"code": "flow.access.denied"}, (
+            "prior HTTP methods", result.returncode, result.stderr)
+        print("Prior HTTP grant refused after method change", flush=True)
     plan = host.cli("plan")
     assert plan["packageDigest"] == package and plan["operations"] == ["web.request"]
     installed = plan["processes"][name]["steps"]["send"]
