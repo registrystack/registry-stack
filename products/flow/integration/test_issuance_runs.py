@@ -16,6 +16,29 @@ PROJECT = PRODUCTS / "flow/examples/issuance"
 
 
 class IssuanceTests(unittest.TestCase):
+    def test_linux_host_keeps_its_port_while_the_owners_start(self):
+        import errno
+        import socket
+        from contextlib import ExitStack, nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import issuance_runs
+
+        with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+            root = Path(work)
+            ca = root / "ca"
+            ca.write_text("test")
+            db = {"RSTACK_DEV_DATABASE_URL": "unused", "RSTACK_DEV_DATABASE_CA": str(ca)}
+            args = SimpleNamespace(postgres_bin_dir=root)
+            with patch("sys.platform", "linux"), patch.object(issuance_runs, "database", return_value=nullcontext(db)):
+                address, origin, _ = issuance_runs.host_environment(args, root, stack)
+            self.assertEqual(origin, "http://" + address)
+            ip, port = address.split(":")
+            with socket.socket() as other:
+                with self.assertRaises(OSError) as caught:
+                    other.bind((ip, int(port)))
+                self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+
     def test_issuance_observer_preserves_delivery_checks(self):
         from unittest.mock import MagicMock, patch
         from issuance_evidence import Observations
