@@ -704,10 +704,12 @@ class CandidateHostSmokeTest(TestCase):
         wait = driver.index("wait_for_serving || refuse")
         self.assertLess(driver.index('cmp "$REFERENCE_CONFIG/gateway/envoy.json"'), wait)
         self.assertLess(wait, driver.index('bash "$recipe/tests/smoke.sh"'))
-        self.assertIn("SECONDS + 45", driver)
+        # The limits only end a failed wait: a ready host passes at once.
+        self.assertIn("local deadline=$((SECONDS + 180))", driver)
         self.assertIn("SECONDS < deadline", driver)
-        self.assertIn("--max-time 2", driver)
-        self.assertIn("timeout --kill-after=1s 4s", driver)
+        self.assertIn("--max-time 10 ", driver)
+        self.assertIn('timeout --kill-after=1s 30s "${compose[@]}" exec -T application', driver)
+        self.assertIn('timeout --kill-after=1s 60s "${run[@]}" --no-deps issuer-ready', driver)
         for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "/run/registry/functions/host.sock", "/api/functions/register-business",
                          "8130/registry-call-pass", "8500/ready"):
             self.assertIn(endpoint, driver)
