@@ -227,15 +227,13 @@ fn command_inputs(command: &Command, inputs: &Fields) -> bool {
     }
     match verb {
         Verb::Start | Verb::Edit | Verb::Revise | Verb::Rebase => {
-            if !command.inputs.iter().all(|(api, value)| {
+            return command.inputs.iter().all(|(api, value)| {
                 let key = value.as_str();
                 fields::field_name(api.as_str())
                     && !HANDLE.contains(&key)
                     && used.insert(key)
                     && inputs.contains_key(key)
-            }) {
-                return false;
-            }
+            }) && used.len() == inputs.len();
         }
         _ if !command.inputs.is_empty() => return false,
         Verb::Answer | Verb::Message | Verb::Add => {
