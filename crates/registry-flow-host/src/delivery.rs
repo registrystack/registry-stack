@@ -154,7 +154,7 @@ pub enum Channel {
 #[cfg_attr(feature = "schema", schemars(rename = "DeliveryDirectory"))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Directory {
-    entries_ref: SecretReference,
+    pub(crate) entries_ref: SecretReference,
     entries_digest: Digest,
 }
 

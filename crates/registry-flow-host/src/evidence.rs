@@ -32,6 +32,8 @@ use source::{Identity, Source};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::installation_fixture;
 
 /// Independent operator approval. Neither service discovery nor the process
 /// can replace the key set, selector mapping or question revision.
@@ -58,7 +60,7 @@ pub struct Config {
     assurance_profile: AssuranceProfile,
     maximum_lifetime_seconds: BoundedU32<1, 315360000>,
     freshness_seconds: BoundedU32<1, 31536000>,
-    jwks_ref: SecretReference,
+    pub(crate) jwks_ref: SecretReference,
     jwks_digest: Digest,
     revoked_key_ids: UniqueList<ExternalId>,
     #[serde(

@@ -160,6 +160,7 @@ fn refused(text: &str, path: &str, code: &str) {
         assert!(line.contains(path.rsplit('/').next().unwrap()));
         assert!(source.column.is_some());
         assert!(!problem.message.is_empty() && !problem.suggested_action.is_empty());
+        assert!(!format!("{:?}", report.diagnostics()).contains("private-value"));
         assert!(!report.render_human().contains("private-value"));
         assert!(!report.render_human().contains("CANARY.invalid"));
     }
@@ -258,6 +259,100 @@ fn references_require_a_declared_provider_without_opening_it() {
             &format!("/{section}/contactsRef"),
             "config.invalid-value",
         );
+    }
+}
+
+fn single_variant(envelope: cfg::RuntimeEnvelope, mut variant: Value) -> String {
+    let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+    variant["settings"] = json!({});
+    doc["providers"]["test"]["operations"]["work"]["variants"] = json!([variant]);
+    serde_json::to_string_pretty(&doc).unwrap()
+}
+
+fn nested_reference(envelope: cfg::RuntimeEnvelope, mut variant: Value, pointer: &str) {
+    *variant.pointer_mut(pointer).unwrap() = json!("secret:env/DECLARED");
+    let text = single_variant(envelope, variant);
+    for environment in [false, true] {
+        check(&text, environment).unwrap();
+    }
+    refused(
+        &text.replace("secret:env/DECLARED", "secret:file/private-value"),
+        &format!("/providers/test/operations/work/variants/0{pointer}"),
+        "config.invalid-value",
+    );
+}
+
+#[test]
+fn delivery_directories_require_a_declared_provider() {
+    let digest = cfg::sha256_uri(b"directory");
+    let directory = json!({"entriesRef":"", "entriesDigest":digest});
+    for delivery in [
+        json!({"type":"message","transport":"smtp","directory":directory,"data":{}}),
+        json!({"type":"grant","custodian":"office","directory":directory,
+            "policy":{"id":"report","version":"1","digest":digest}}),
+    ] {
+        for envelope in [ENVELOPE, ENVELOPE_V2] {
+            nested_reference(
+                envelope,
+                json!({"delivery":delivery}),
+                "/delivery/directory/entriesRef",
+            );
+        }
+    }
+}
+
+#[test]
+fn evidence_key_sets_require_a_declared_provider() {
+    nested_reference(
+        ENVELOPE_V2,
+        json!({"evidence":crate::evidence::installation_fixture()}),
+        "/evidence/jwksRef",
+    );
+}
+
+fn direct_http(ranges: Value) -> Value {
+    json!({"directHttp":{"enabled":true,"purpose":"verify","recipient":"office","effect":"read",
+        "methods":["GET"],"destination":"fixed","path":"/status","authentication":"bearer",
+        "transport":"verified-tls","network":"private","allowedPrivateCidrs":ranges,
+        "caBundleRef":"secret:env/DECLARED","connectTimeoutMilliseconds":500,
+        "attemptTimeoutMilliseconds":1000,"maximumRequestBytes":1024,
+        "maximumResponseBytes":1024,"maximumRequestsPerMinute":60}})
+}
+
+#[test]
+fn direct_http_trust_bundles_require_a_declared_provider() {
+    nested_reference(
+        ENVELOPE_V2,
+        direct_http(json!(["10.20.30.0/24"])),
+        "/directHttp/caBundleRef",
+    );
+}
+
+#[test]
+fn direct_http_checks_each_literal_range_and_defers_only_substitutions() {
+    let deferred = "${FLOW_FIXTURE_RANGE}";
+    let text = |ranges| single_variant(ENVELOPE_V2, direct_http(ranges));
+    check(&text(json!([deferred])), false).unwrap();
+    for (first, environment) in [(deferred, false), ("10.20.30.0/24", true)] {
+        let input = text(json!([first, "private-value"]));
+        let report = check(&input, environment).unwrap_err();
+        assert_eq!(report.diagnostics().len(), 1);
+        let problem = &report.diagnostics()[0];
+        assert_eq!(problem.code, "platform.destination.range-malformed");
+        assert_eq!(
+            problem.path,
+            "/providers/test/operations/work/variants/0/directHttp/allowedPrivateCidrs/1"
+        );
+        let source = problem.source.as_ref().unwrap();
+        assert_eq!(source.file, "installation.yaml");
+        assert!(input
+            .lines()
+            .nth(source.line.unwrap() - 1)
+            .unwrap()
+            .contains("private-value"));
+        assert!(source.column.is_some() && !problem.suggested_action.is_empty());
+        assert!(!format!("{:?}", report.diagnostics()).contains("private-value"));
+        assert!(!report.render_human().contains("private-value"));
     }
 }
 

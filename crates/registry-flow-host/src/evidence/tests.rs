@@ -133,6 +133,10 @@ fn config(f: &Value) -> Value {
         "jwksRef":"secret:file/jwks","jwksDigest":f["jwksDigest"],"revokedKeyIds":[]})
 }
 
+pub(crate) fn installation_fixture() -> Value {
+    config(&fixture())
+}
+
 fn plan(site: &Value) -> Plan {
     checked_plan(site, None)
 }

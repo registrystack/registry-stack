@@ -2,6 +2,7 @@
 //! Structural installation checks. Only startup may resolve credentials or
 //! open providers. The version and the typed read share one admitted file.
 use super::{selectors, Installation, ENVELOPE, ENVELOPE_V2, MAXIMUM_EXTERNAL_TIMEOUT_MS};
+use crate::delivery::Config as Delivery;
 use registry_flow::Error;
 use registry_flow_core::target::{MAXIMUM_HOOKS, MAXIMUM_VARIANTS};
 use registry_platform_config as cfg;
@@ -309,8 +310,36 @@ fn connections(
         let path = format!("/providers/{alias}");
         reference(&path, "contractRef", &provider.contract_ref);
         for (name, grant) in &provider.operations {
+            let operation = format!("{path}/operations/{name}");
             if let Some(token) = &grant.token_ref {
-                reference(&format!("{path}/operations/{name}"), "tokenRef", token);
+                reference(&operation, "tokenRef", token);
+            }
+            for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                let selection = format!("{operation}/variants/{index}");
+                if let Some(
+                    Delivery::Grant { directory, .. } | Delivery::Message { directory, .. },
+                ) = &variant.delivery
+                {
+                    reference(
+                        &format!("{selection}/delivery/directory"),
+                        "entriesRef",
+                        &directory.entries_ref,
+                    );
+                }
+                if let Some(evidence) = &variant.evidence {
+                    reference(
+                        &format!("{selection}/evidence"),
+                        "jwksRef",
+                        &evidence.jwks_ref,
+                    );
+                }
+                if let Some(bundle) = variant
+                    .direct_http
+                    .as_ref()
+                    .and_then(|http| http.ca_bundle_ref.as_ref())
+                {
+                    reference(&format!("{selection}/directHttp"), "caBundleRef", bundle);
+                }
             }
         }
     }
@@ -331,22 +360,25 @@ fn connections(
         let path = format!("/providers/{alias}");
         for (name, grant) in &provider.operations {
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
-                let Some(config) = &variant.external else {
-                    continue;
+                let cidrs = match (&variant.external, &variant.direct_http) {
+                    (Some(external), _) => &external.allowed_private_cidrs,
+                    (_, Some(http)) => &http.allowed_private_cidrs,
+                    _ => continue,
                 };
                 let ranges = format!(
-                    "{path}/operations/{name}/variants/{index}/external/allowedPrivateCidrs"
+                    "{path}/operations/{name}/variants/{index}/{}/allowedPrivateCidrs",
+                    variant.kind()
                 );
-                let problems =
-                    config
-                        .allowed_private_cidrs
-                        .check_file(&ranges, check, ENVELOPE.kind);
+                let problems = cidrs.check_file(&ranges, check, ENVELOPE.kind);
                 if !problems.is_empty() {
                     for problem in problems {
                         report(Error::Denied, problem);
                     }
                     continue;
                 }
+                let Some(config) = &variant.external else {
+                    continue;
+                };
                 let Some(endpoint) = &provider.endpoint else {
                     report(
                         Error::Incompatible,
