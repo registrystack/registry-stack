@@ -1327,7 +1327,7 @@ async fn lookup_review_acceptance(
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
-    let key = idempotency_key(&headers).map_err(|_| HttpError::Invalid)?;
+    let key = idempotency_key(&headers)?;
     if headers
         .get_all(REVIEW_SUBMISSION_DIGEST_HEADER)
         .iter()

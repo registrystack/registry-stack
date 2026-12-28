@@ -9,6 +9,10 @@
 - Fixed: the Node.js client refuses a revision that is not a whole number, as
   `invalid-request` before any request. Before, it truncated the fraction, so
   `2.5` was sent as revision 2 and `NaN` as revision 0.
+- `GET /v1/review-submissions/acceptance` now reports a missing or invalid
+  `Idempotency-Key` as `idempotency.key-invalid` instead of `request.invalid`.
+  The status remains HTTP 400. Recover a submission with its original key
+  and request digest.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
   its initiator and officers can sign in at another address than the producer's

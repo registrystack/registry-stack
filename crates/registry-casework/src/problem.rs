@@ -499,6 +499,12 @@ const READ: &[ProblemCode] = &[
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,
 ];
+/// Recovering a submission is a read that also requires its original key.
+const ACCEPTANCE_LOOKUP: &[ProblemCode] = &{
+    let mut problems = [ProblemCode::IdempotencyKeyInvalid; READ.len() + 1];
+    problems.split_at_mut(READ.len()).0.copy_from_slice(READ);
+    problems
+};
 /// Reads that need the review's frozen policy: one task, its context and its
 /// draft, and the history and clocks of a request. They answer
 /// `review.blocked` when this release or configuration cannot continue it.
@@ -1088,7 +1094,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: false,
         accepts_json: false,
-        problems: READ,
+        problems: ACCEPTANCE_LOOKUP,
     },
     OperationContract {
         method: "GET",
@@ -1635,6 +1641,20 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
 impl std::fmt::Display for ProblemCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.code())
+    }
+}
+
+#[test]
+fn only_the_acceptance_lookup_declares_a_key_refusal_on_read() {
+    for operation in OPERATION_CONTRACTS.iter().filter(|op| op.method == "GET") {
+        assert_eq!(
+            operation
+                .problems
+                .contains(&ProblemCode::IdempotencyKeyInvalid),
+            operation.path == "/v1/review-submissions/acceptance",
+            "{}",
+            operation.path,
+        );
     }
 }
 
