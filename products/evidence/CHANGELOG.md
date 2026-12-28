@@ -52,11 +52,10 @@
   ```
 
 - BREAKING: `allowedClients` is now required in every entry of
-  `authentication.oidc.issuers` in an `EvidenceTarget`. Before, an omitted
-  member admitted every client the issuer signs for. `evidencectl` now refuses
-  the target with `config.missing-key`. A package that is already built is not
-  affected, because its bundle states the decision. v0.62.0 also reads the
-  member, so you can add it before you upgrade.
+  `authentication.oidc.issuers` in an `EvidenceTarget`. `evidencectl` refuses a
+  target without it, with `config.missing-key`. A package that is already built
+  is not affected, because its bundle states the decision. v0.62.0 also reads
+  the member, so you can add it before you upgrade.
 
   1. In each `target.yaml` and `local-target.yaml`, list the client identifiers
      that each issuer entry admits. Include every client named in

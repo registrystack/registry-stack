@@ -381,7 +381,6 @@ The same check applies when you go back to an older package that lacks a newer p
 ## Upgrade Evidence targets to v0.63.0
 
 `evidencectl` v0.63.0 refuses an Evidence target when an entry of `authentication.oidc.issuers` has no `allowedClients`.
-Before, such an entry admitted every client of the issuer.
 A package that you already built keeps working. v0.62.0 also reads the member, so you can add it before you upgrade.
 
 1. In each target file, list the clients that each issuer entry admits:
