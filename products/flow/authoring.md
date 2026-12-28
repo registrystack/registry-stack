@@ -222,6 +222,35 @@ If you have an earlier copy called `previous`, run `flow review permits --agains
 Compare the displayed baseline digest with the independently approved one. A local copy carries no proof of approval.
 If it cannot be read, correct the path before comparing.
 
+## Check an installation from source
+
+This optional step is for the operator. From the repository root, use the
+pinned Rust toolchain and a directory you own. The `flow` installer includes
+`flow-host`. The smaller `flow-checker` installation supplies only `flow`.
+If the matching host is already on your path, run just the last two commands.
+
+```sh
+export FLOW_BIN="$HOME/.local/registry-flow/bin"
+scripts/install-local.sh --only flow --profile dev --install-dir "$FLOW_BIN"
+export PATH="$FLOW_BIN:$PATH"
+flow-host --posture development --installation "$PWD/products/flow/examples/installation/installation.yaml" check
+flow-host --posture development --installation "$PWD/products/flow/examples/installation-v2/installation.yaml" check
+```
+
+Both examples should pass without a runtime, database or credentials. Use an
+absolute path in a trusted directory with no symbolic links. The installation's
+`apiVersion` selects the format. For example, if the second file reports a
+missing `capabilityVersion`, add `capabilityVersion: 2` alongside `kind` in
+your working copy and repeat the check. A v1alpha1 installation can also declare
+capability 2 while keeping its original field names.
+
+By default the check validates substitution syntax and defers checks that
+need the substituted values. Use `check --environment` in the intended
+process environment to evaluate those values as startup would. Keep
+`apiVersion`, `kind` and secret references literal. The check verifies the
+declared secret providers without fetching secrets. Startup still verifies
+the installed exports, bindings and permissions.
+
 ## Compare one installation
 
 Ask the operator for a snapshot for this service.

@@ -71,6 +71,49 @@ fn with_return(envelope: cfg::RuntimeEnvelope) -> String {
     serde_json::to_string_pretty(&doc).unwrap()
 }
 
+fn declarations(site: &Installation) -> Value {
+    let providers = site
+        .providers
+        .iter()
+        .map(|(id, provider)| {
+            let grants = provider
+                .operations
+                .iter()
+                .map(|(name, grant)| {
+                    let choices = grant
+                        .variants
+                        .iter()
+                        .flatten()
+                        .map(|v| (&v.settings, v.kind()))
+                        .collect::<Vec<_>>();
+                    json!([
+                        name,
+                        grant.role,
+                        grant.profile,
+                        grant.attempt_timeout_milliseconds,
+                        choices
+                    ])
+                })
+                .collect::<Vec<_>>();
+            json!([id, provider.provider, provider.expected_digest, grants])
+        })
+        .collect::<Vec<_>>();
+    let hooks = site
+        .hooks
+        .iter()
+        .map(|(id, hook)| {
+            json!([
+                id,
+                hook.provider,
+                hook.event_type,
+                hook.predecessor_field,
+                hook.projection
+            ])
+        })
+        .collect::<Vec<_>>();
+    json!([site.capability_version, providers, hooks])
+}
+
 #[test]
 fn offline_and_startup_agree_on_the_selected_installation() {
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
@@ -95,7 +138,193 @@ fn offline_and_startup_agree_on_the_selected_installation() {
             startup.config.providers.len()
         );
         assert_eq!(checked.config.hooks.len(), startup.config.hooks.len());
+        assert_eq!(
+            declarations(&checked.config),
+            declarations(&expected.config)
+        );
+        assert_eq!(declarations(&checked.config), declarations(&startup.config));
     }
+}
+
+fn refused(text: &str, path: &str, code: &str) {
+    for environment in [false, true] {
+        let report = check(text, environment).unwrap_err();
+        let problem = report
+            .diagnostics()
+            .iter()
+            .find(|d| d.path == path && d.code == code)
+            .unwrap_or_else(|| panic!("expected {code} at {path}, got {:?}", report.diagnostics()));
+        let source = problem.source.as_ref().unwrap();
+        assert_eq!(source.file, "installation.yaml");
+        let line = text.lines().nth(source.line.unwrap() - 1).unwrap();
+        assert!(line.contains(path.rsplit('/').next().unwrap()));
+        assert!(source.column.is_some());
+        assert!(!problem.message.is_empty() && !problem.suggested_action.is_empty());
+        assert!(!report.render_human().contains("private-value"));
+        assert!(!report.render_human().contains("CANARY.invalid"));
+    }
+}
+
+#[test]
+fn only_external_reads_have_the_short_attempt_ceiling() {
+    for environment in [false, true] {
+        check(&CURRENT.replace("3000", "10000"), environment).unwrap();
+        check(&LEGACY.replace("4000", "60000"), environment).unwrap();
+    }
+    refused(
+        &CURRENT.replace("3000", "10001"),
+        "/providers/directory/operations/hours/attemptTimeoutMilliseconds",
+        "config.out-of-range",
+    );
+}
+
+#[test]
+fn installed_schedules_stop_at_the_published_limit() {
+    let maximum = registry_flow_core::target::MAXIMUM_HOOKS;
+    let mut text = format!("{CURRENT}schedules:\n");
+    for index in 0..maximum {
+        text.push_str(&format!("  slot_{index}: {{state: enabled}}\n"));
+    }
+    for environment in [false, true] {
+        assert_eq!(
+            check(&text, environment).unwrap().config.schedules.len(),
+            maximum
+        );
+    }
+    text.push_str("  extra: {state: paused}\n");
+    refused(&text, "/schedules", "config.out-of-range");
+}
+
+#[test]
+fn duplicate_settings_name_the_first_and_repeated_variants() {
+    for envelope in [ENVELOPE, ENVELOPE_V2] {
+        let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+        let variants = "/providers/test/operations/work/variants";
+        for index in [0, 1] {
+            doc.pointer_mut(variants).unwrap()[index]["settings"] = json!({"name":"private-value"});
+        }
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        for environment in [false, true] {
+            let report = check(&text, environment).unwrap_err();
+            let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
+            assert_eq!(problem.code, "config.duplicate-item");
+            assert_eq!(problem.path, format!("{variants}/1/settings"));
+            assert_eq!(problem.related[0].path, format!("{variants}/0/settings"));
+            assert!(
+                problem.related[0].line.unwrap() < problem.source.as_ref().unwrap().line.unwrap()
+            );
+            assert!(!report.render_human().contains("private-value"));
+        }
+        let deferred = text.replace("private-value", "${FLOW_FIXTURE_REGION}");
+        check(&deferred, false).unwrap();
+    }
+}
+
+#[test]
+fn references_require_a_declared_provider_without_opening_it() {
+    let rotated = LEGACY.replace(
+        "    projection:",
+        "    previousHmacSha256KeyRef: secret:env/PRIOR_KEY\n    projection:",
+    );
+    for environment in [false, true] {
+        check(&rotated, environment).unwrap();
+    }
+    for (field, path) in [
+        ("RESIDENTS_EXPORT", "/providers/source/contractRef"),
+        ("EVENT_KEY", "/hooks/notify/hmacSha256KeyRef"),
+        ("PRIOR_KEY", "/hooks/notify/previousHmacSha256KeyRef"),
+    ] {
+        refused(
+            &rotated.replace(&format!("secret:env/{field}"), "secret:file/private-value"),
+            path,
+            "config.invalid-value",
+        );
+    }
+    let digest = cfg::sha256_uri(b"contacts");
+    let policy = json!({"id":"delivery","version":"1","digest":digest});
+    for section in ["documents", "publication"] {
+        let mut block = json!({"renderPackageDigest":digest,"documentPolicy":policy,
+            "custodian":"counter","contactsRef":"secret:file/private-value",
+            "contactsDigest":digest,"budgetSeconds":60});
+        if section == "documents" {
+            block["producerId"] = json!("office");
+            block["source"] = json!("source");
+            block["officePolicy"] = policy.clone();
+        } else {
+            block["readers"] = json!({"office":{"recipient":"office","contact":"mail"}});
+        }
+        refused(
+            &format!("{LEGACY}{section}: {block}\n"),
+            &format!("/{section}/contactsRef"),
+            "config.invalid-value",
+        );
+    }
+}
+
+#[test]
+fn legacy_work_limits_and_hook_modes_require_the_matching_capability() {
+    let limits =
+        format!("{LEGACY}workLimits: {{rows: 1, predicates: 2, tables: 3, bytes: 1024}}\n");
+    let record = limits.replace(
+        "    projection:",
+        "    predecessorField: prior\n    projection:",
+    );
+    let versioned = format!("{record}capabilityVersion: 2\n");
+    for environment in [false, true] {
+        check(&versioned, environment).unwrap();
+    }
+    refused(&limits, "/workLimits", "config.invalid-value");
+    refused(
+        &record,
+        "/hooks/notify/predecessorField",
+        "config.invalid-value",
+    );
+    let proposal = versioned
+        .replace(
+            "objectType: resident",
+            "objectType: proposal\n    actionId: issue",
+        )
+        .replace(
+            "eventType: address_changed",
+            "eventType: proposal.address_changed",
+        );
+    refused(
+        &proposal,
+        "/hooks/notify/predecessorField",
+        "config.invalid-value",
+    );
+}
+
+#[test]
+fn predecessor_identifiers_follow_the_envelope_even_with_capability_two() {
+    let mut doc: Value = serde_json::from_str(&fixture(ENVELOPE_V2, "type")).unwrap();
+    doc["hooks"]["renewal"] = json!({"provider":"test","source":"registry","eventType":"renewal_filed",
+        "objectType":"licence","schema":"urn:example:renewal","replaySeconds":60,
+        "hmacSha256KeyRef":"secret:env/EVENT_KEY","predecessorField":"CANARY.invalid",
+        "projection":{"recordId":"data.recordId"}});
+    let current = serde_json::to_string_pretty(&doc).unwrap();
+    let legacy = current.replace(ENVELOPE_V2.api_version, ENVELOPE.api_version);
+    for environment in [false, true] {
+        let site = check(&current, environment).unwrap();
+        let prior = site
+            .config
+            .hooks
+            .values()
+            .next()
+            .unwrap()
+            .predecessor_field
+            .as_ref()
+            .unwrap();
+        assert_eq!(prior.as_str(), "CANARY.invalid");
+        check(&legacy.replace("CANARY.invalid", "prior"), environment).unwrap();
+    }
+    refused(
+        &legacy,
+        "/hooks/renewal/predecessorField",
+        "config.invalid-value",
+    );
+    read(ENVELOPE_V2, &current).unwrap();
+    assert!(read(ENVELOPE, &legacy).is_err());
 }
 
 #[test]

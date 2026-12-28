@@ -29,6 +29,8 @@ pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     kind: "FlowInstallation",
 };
 
+const MAXIMUM_EXTERNAL_TIMEOUT_MS: u32 = 10_000;
+
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -265,7 +267,8 @@ impl Provider {
         if external != grant.external()
             || !grant.valid_token()
             || external
-                && (self.endpoint.is_none() || grant.attempt_timeout_milliseconds.get() > 10_000)
+                && (self.endpoint.is_none()
+                    || grant.attempt_timeout_milliseconds.get() > MAXIMUM_EXTERNAL_TIMEOUT_MS)
         {
             return Err(Error::Incompatible);
         }
@@ -671,7 +674,7 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
         grant["then"] = json!({"not":{"required":["tokenRef"]},
             "properties":{"variants":{"items":{"required":["external"]}},
-            "attemptTimeoutMilliseconds":{"maximum":10000}}});
+            "attemptTimeoutMilliseconds":{"maximum":MAXIMUM_EXTERNAL_TIMEOUT_MS}}});
         grant["else"] = json!({
             "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
             "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},

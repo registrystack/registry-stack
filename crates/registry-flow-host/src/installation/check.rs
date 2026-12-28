@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Structural installation checks. Only startup may resolve credentials or
 //! open providers. The version and the typed read share one admitted file.
-use super::{selectors, Installation, ENVELOPE, ENVELOPE_V2};
+use super::{selectors, Installation, ENVELOPE, ENVELOPE_V2, MAXIMUM_EXTERNAL_TIMEOUT_MS};
 use registry_flow::Error;
+use registry_flow_core::target::{MAXIMUM_HOOKS, MAXIMUM_VARIANTS};
 use registry_platform_config as cfg;
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, NodeValue, Reader, Report};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 pub(crate) type Checked = Result<
     (
@@ -127,6 +128,26 @@ fn structural(
             "Add capabilityVersion: 2 at the top level.",
         ));
     }
+    if site.capability_version.is_none() && site.work_limits.is_some() {
+        errors.push(check.error_at_key(
+            ENVELOPE.kind,
+            "config.invalid-value",
+            "/workLimits",
+            "workLimits requires capabilityVersion 2.",
+            "Remove workLimits or declare capabilityVersion: 2 with compatible provider exports.",
+        ));
+    }
+    for (id, hook) in &site.hooks {
+        if hook.predecessor_field.is_some()
+            && (site.capability_version.is_none() || hook.action_id.is_some())
+        {
+            errors.push(check.error_at(
+                ENVELOPE.kind, "config.invalid-value", &format!("/hooks/{id}/predecessorField"),
+                "Only a record hook with capabilityVersion 2 can select a predecessor.",
+                "Omit predecessorField for proposal hooks and installations without capabilityVersion: 2.",
+            ));
+        }
+    }
     let unsupported = |path: &str| {
         check.error_at_key(
             ENVELOPE.kind,
@@ -142,10 +163,27 @@ fn structural(
                 errors.push(unsupported(&format!("/{key}")));
             }
         }
+    } else if site.schedules.len() > MAXIMUM_HOOKS {
+        errors.push(check.error_at_key(
+            ENVELOPE.kind,
+            "config.out-of-range",
+            "/schedules",
+            "This installation declares too many schedules.",
+            format!("Keep at most {MAXIMUM_HOOKS} schedule grants."),
+        ));
     }
     for (alias, provider) in &site.providers {
         for (name, grant) in &provider.operations {
             let path = format!("/providers/{alias}/operations/{name}");
+            if grant.external()
+                && grant.attempt_timeout_milliseconds.get() > MAXIMUM_EXTERNAL_TIMEOUT_MS
+            {
+                errors.push(check.error_at(
+                    ENVELOPE.kind, "config.out-of-range", &format!("{path}/attemptTimeoutMilliseconds"),
+                    "The external read attempt timeout is too long.",
+                    format!("Set attemptTimeoutMilliseconds to a value from 1 to {MAXIMUM_EXTERNAL_TIMEOUT_MS}."),
+                ));
+            }
             if extended && grant.variants.is_none() {
                 errors.push(check.error_at(
                     ENVELOPE.kind,
@@ -158,14 +196,14 @@ fn structural(
             if grant
                 .variants
                 .as_ref()
-                .is_some_and(|v| !(1..=128).contains(&v.len()))
+                .is_some_and(|v| !(1..=MAXIMUM_VARIANTS).contains(&v.len()))
             {
                 errors.push(check.error_at(
                     ENVELOPE.kind,
                     "config.out-of-range",
                     &format!("{path}/variants"),
                     "The operation's variant count is outside the allowed range.",
-                    "Supply between 1 and 128 installed variants.",
+                    format!("Supply between 1 and {MAXIMUM_VARIANTS} installed variants."),
                 ));
             }
             if !extended {
@@ -175,7 +213,27 @@ fn structural(
                     }
                 }
             }
+            let mut selections = BTreeMap::new();
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                let settings = format!("{path}/variants/{index}/settings");
+                if !check.defers_within(&settings) {
+                    let first = *selections.entry(&variant.settings).or_insert(index);
+                    if first != index {
+                        let mut problem = check.error_at_key(
+                            ENVELOPE.kind,
+                            "config.duplicate-item",
+                            &settings,
+                            "Two variants of this operation select the same settings.",
+                            "Keep one variant for each distinct set of approved settings.",
+                        );
+                        check.add_related_at(
+                            &mut problem,
+                            &format!("{path}/variants/{first}/settings"),
+                            "First selection of these settings.",
+                        );
+                        errors.push(problem);
+                    }
+                }
                 let kind = variant.kind();
                 if !extended && !matches!(kind, "register" | "human" | "delivery" | "notification")
                 {
@@ -235,24 +293,43 @@ fn connections(
             ),
         );
     }
+    let mut reference = |path: &str, field: &str, value: &cfg::SecretReference| {
+        if let Err(problem) = site.secret_providers.check_reference(field, value.as_str()) {
+            report(
+                Error::Invalid,
+                invalid(
+                    &format!("{path}/{field}"),
+                    &problem.to_string(),
+                    "Reference a declared secret provider.",
+                ),
+            );
+        }
+    };
+    for (alias, provider) in &site.providers {
+        let path = format!("/providers/{alias}");
+        reference(&path, "contractRef", &provider.contract_ref);
+        for (name, grant) in &provider.operations {
+            if let Some(token) = &grant.token_ref {
+                reference(&format!("{path}/operations/{name}"), "tokenRef", token);
+            }
+        }
+    }
+    for (id, hook) in &site.hooks {
+        let path = format!("/hooks/{id}");
+        reference(&path, "hmacSha256KeyRef", &hook.hmac_sha256_key_ref);
+        if let Some(previous) = &hook.previous_hmac_sha256_key_ref {
+            reference(&path, "previousHmacSha256KeyRef", previous);
+        }
+    }
+    if let Some(documents) = &site.documents {
+        reference("/documents", "contactsRef", &documents.contacts_ref);
+    }
+    if let Some(publication) = &site.publication {
+        reference("/publication", "contactsRef", &publication.contacts_ref);
+    }
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");
         for (name, grant) in &provider.operations {
-            if let Some(token) = &grant.token_ref {
-                if let Err(problem) = site
-                    .secret_providers
-                    .check_reference("tokenRef", token.as_str())
-                {
-                    report(
-                        Error::Invalid,
-                        invalid(
-                            &format!("{path}/operations/{name}/tokenRef"),
-                            &problem.to_string(),
-                            "Reference a declared secret provider.",
-                        ),
-                    );
-                }
-            }
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
                 let Some(config) = &variant.external else {
                     continue;
