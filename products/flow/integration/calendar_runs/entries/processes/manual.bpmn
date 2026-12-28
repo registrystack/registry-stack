@@ -1,0 +1,12 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inventory">
+  <process id="manual" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="local.request"/></extensionElements>
+    </startEvent>
+    <callActivity id="check" calledElement="stock_check"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="check"/>
+    <sequenceFlow id="finish" sourceRef="check" targetRef="done"/>
+  </process>
+</definitions>

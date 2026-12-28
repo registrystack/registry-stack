@@ -1,0 +1,10 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: inventory_checks, version: "1"}
+connections: {register: breg.inventory}
+processes:
+  stock_check:
+    file: processes/stock_check.bpmn
+    callable:
+      inputs: {}
+      returns: {checked: {}}
