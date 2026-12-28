@@ -477,6 +477,31 @@ impl Runtime {
     }
 
     pub async fn serve(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
+        // Duroxide installs a stdout logger if the application has none.
+        // Keep stdout exclusively for the machine-readable shutdown report.
+        use tracing_subscriber::{
+            filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt,
+        };
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::filter::Targets::new()
+                    .with_target("duroxide", LevelFilter::WARN)
+                    .with_target("registry_flow", LevelFilter::WARN)
+                    .with_target(
+                        registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
+                        LevelFilter::WARN,
+                    ),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_target(false)
+                    .with_current_span(false)
+                    .with_span_list(false)
+                    .with_writer(std::io::stderr),
+            )
+            .try_init();
+
         let c = &self.loaded.config;
         let listener = tokio::net::TcpListener::bind(c.listener.bind.socket_addr())
             .await
