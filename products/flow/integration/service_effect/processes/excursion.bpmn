@@ -1,0 +1,48 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:school"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="excursion" name="Check excursion staffing" isExecutable="true">
+    <startEvent id="intake" name="Receive the trip roster totals">
+      <extensionElements><flow:request ref="district.outing"/></extensionElements>
+    </startEvent>
+    <scriptTask id="assess" name="Allow one escort for every twelve pupils" scriptFormat="rhai">
+      <extensionElements>
+        <flow:script ref="escorts">
+          <flow:input name="pupils" from="intake.pupils"/>
+          <flow:input name="escorts" from="intake.escorts"/>
+        </flow:script>
+      </extensionElements>
+    </scriptTask>
+    <exclusiveGateway id="coverage" name="Does the trip have enough escorts?"/>
+    <endEvent id="staffed" name="No district check needed"/>
+    <serviceTask id="consult" name="Arrange a district visit to review staffing">
+      <extensionElements>
+        <flow:call ref="district.arrange" version="1">
+          <flow:input name="trip" from="intake.tripRef"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="answer" name="Did the district schedule a visit?"/>
+    <endEvent id="visit_arranged" name="District visit scheduled">
+      <extensionElements><flow:output name="appointment" from="consult.visit"/></extensionElements>
+    </endEvent>
+    <endEvent id="refer" name="Contact the district about another date"/>
+    <sequenceFlow id="count" sourceRef="intake" targetRef="assess"/>
+    <sequenceFlow id="compare" sourceRef="assess" targetRef="coverage"/>
+    <sequenceFlow id="enough" sourceRef="coverage" targetRef="staffed">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.cover = "adequate"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="shortfall" sourceRef="coverage" targetRef="consult">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.cover = "short"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="reply" sourceRef="consult" targetRef="answer"/>
+    <sequenceFlow id="scheduled" sourceRef="answer" targetRef="visit_arranged">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">consult.status = "scheduled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="full" sourceRef="answer" targetRef="refer">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">consult.status = "full"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

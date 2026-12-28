@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: school_excursions, version: "1"}
+connections: {district: partner.inspection}
+processes:
+  excursion:
+    file: processes/excursion.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService: {role: booking-worker, products: [district]}
+scripts:
+  escorts:
+    runtime: rhai
+    file: scripts/escorts.rhai
+    inputs:
+      pupils: {type: integer, minimum: 1, maximum: 120, basis: confirmed}
+      escorts: {type: integer, minimum: 0, maximum: 12, basis: confirmed}
+    outputs:
+      required: {type: integer, minimum: 1, maximum: 10}
+      cover: {type: code, codes: [adequate, short]}
