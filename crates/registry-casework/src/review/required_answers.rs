@@ -23,7 +23,7 @@ pub(super) struct Evidence<'a> {
     pub producer: &'a ReviewProducerPolicy,
     pub subject: &'a SubjectBinding,
     pub initiator: &'a IssuerPrincipal,
-    pub first_submitted_at: Option<DateTime<Utc>>,
+    pub filing_time: FilingTime,
     pub display: &'a Value,
     pub answers: &'a References,
 }
@@ -32,9 +32,7 @@ impl Evidence<'_> {
     /// Return the earliest end of retention. The caller compares it to the
     /// owner's clock at the same point it starts or settles the review timer.
     pub async fn verify(&self, tx: &Transaction<'_>) -> Result<DateTime<Utc>, ReviewRuntimeError> {
-        if self.first_submitted_at.is_none()
-            || !self.policy.required_answers.keys().eq(self.answers.keys())
-        {
+        if !self.policy.required_answers.keys().eq(self.answers.keys()) {
             return Err(ReviewRuntimeError::Invalid);
         }
         let mut requests = BTreeSet::new();
@@ -131,8 +129,7 @@ impl Evidence<'_> {
                 || policy.identity.digest != requirement.digest
                 || &answer.subject != self.subject
                 || answer.initiator.as_ref() != Some(self.initiator)
-                || answer.first_submitted_at.map(|at| at.timestamp_micros())
-                    != self.first_submitted_at.map(|at| at.timestamp_micros())
+                || !answer.filing_time(tx).await?.matches(self.filing_time)
                 || answer.submission_digest != proof.submission_digest
                 || !interval_matches
                 || !self.includes(question, source.map(|s| &s.question))
@@ -202,7 +199,7 @@ pub(super) async fn before_approval(
             .initiator
             .as_ref()
             .ok_or(ReviewRuntimeError::Corrupt)?,
-        first_submitted_at: record.first_submitted_at,
+        filing_time: record.filing_time(tx).await?,
         display,
         answers: &record.answer_references,
     }

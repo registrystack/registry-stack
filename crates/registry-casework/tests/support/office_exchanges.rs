@@ -50,7 +50,7 @@ async fn task_for(f: &Fixture, request: Uuid) -> Uuid {
     .unwrap()
     .get(0)
 }
-async fn create(f: &Fixture) -> (Uuid, Uuid) {
+async fn submit_timed(f: &Fixture) -> Uuid {
     let accepted = f
         .send(
             "requester",
@@ -61,7 +61,10 @@ async fn create(f: &Fixture) -> (Uuid, Uuid) {
         .await
         .ok()
         .json();
-    let id: Uuid = serde_json::from_value(accepted["accepted"]["requestId"].clone()).unwrap();
+    serde_json::from_value(accepted["accepted"]["requestId"].clone()).unwrap()
+}
+async fn create(f: &Fixture) -> (Uuid, Uuid) {
+    let id = submit_timed(f).await;
     let task = task_for(f, id).await;
     f.claim("officer", task).await;
     (id, task)
@@ -214,20 +217,145 @@ async fn additional_questions_keep_one_assignment_and_one_timer_under_direct_hum
         .await
         .status
         .is_client_error());
-    let result = f
-        .get("requester", &format!("/v1/review-requests/{id}/result"))
-        .await
-        .ok()
-        .json();
+    let result_path = format!("/v1/review-requests/{id}/result");
+    let result = f.get("requester", &result_path).await.ok().json();
     assert_eq!(result["status"], "approved");
     assert!(!result.to_string().contains("Local office"));
     f.expire(id).await;
+    let expired = f.get("requester", &result_path).await;
+    assert_eq!(expired.status, StatusCode::GONE);
+    assert!(expired.body.is_empty());
     f.service.erase_expired_reviews().await.unwrap();
     let remaining: i64=f.db.query_one(
        "SELECT (SELECT COUNT(*) FROM casework_review_followups WHERE request_id=$1) +
                (SELECT COUNT(*) FROM casework_idempotency WHERE review_request_id=$1 AND response IS NOT NULL)",
        &[&id]).await.unwrap().get(0);
     assert_eq!(remaining, 0);
+}
+
+async fn advisory(reviewers: u16) -> Fixture {
+    let mut f = setup().await;
+    let policy = f
+        .project
+        .review_policies
+        .iter_mut()
+        .find(|p| p.id == "certify-seed-lots")
+        .unwrap();
+    let mut final_stage = policy.stages[0].clone();
+    final_stage.id = "final".into();
+    policy.stages.push(final_stage);
+    policy.stages[0].negative_decisions =
+        registry_casework_core::ReviewNegativeDecisionMode::Advise;
+    policy.stages[0].required_approvals = reviewers;
+    f.restart().await;
+    f
+}
+
+async fn ask(f: &Fixture, task: Uuid, question: &str) -> Uuid {
+    let prompt = f
+        .send(
+            "officer",
+            &format!("/v1/review-tasks/{task}/follow-ups"),
+            Some(f.revision(task).await),
+            json!({"question":question}),
+        )
+        .await
+        .ok()
+        .json();
+    serde_json::from_value(prompt["followupId"].clone()).unwrap()
+}
+
+async fn reject(f: &Fixture, actor: &str, task: Uuid) -> Answer {
+    f.send(
+        actor,
+        &format!("/v1/review-tasks/{task}/decisions"),
+        Some(f.revision(task).await),
+        json!({"decision":{"type":"reject","outcome":"refused",
+            "reason":"Check the signature","publicReason":"Signature unclear"}}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn advisory_rejection_keeps_the_required_reply_open_until_the_applicant_answers() {
+    let f = advisory(1).await;
+    let (id, task) = create(&f).await;
+    let prompt = ask(&f, task, "place").await;
+    ask(&f, task, "comment").await;
+    let revision = f.revision(task).await;
+    reject(&f, "officer", task)
+        .await
+        .refused(409, "review.ask-answer-required");
+    assert_eq!(f.revision(task).await, revision);
+    assert_eq!(task_for(&f, id).await, task);
+    f.send(
+        "applicant",
+        &format!("/v1/review-requests/{id}/follow-ups/{prompt}/reply"),
+        None,
+        json!({"type":"text","text":"Local office"}),
+    )
+    .await
+    .ok();
+    // The optional comment can remain unanswered.
+    reject(&f, "officer", task).await.ok();
+    let next: Uuid =
+        f.db.query_one(
+            "SELECT task_id FROM casework_review_tasks WHERE request_id=$1 AND stage_index=1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    f.claim("second-officer", next).await;
+    f.send(
+        "second-officer",
+        &format!("/v1/review-tasks/{next}/decisions"),
+        Some(f.revision(next).await),
+        approval(),
+    )
+    .await
+    .ok();
+    let result = f
+        .get("requester", &format!("/v1/review-requests/{id}/result"))
+        .await
+        .ok()
+        .json();
+    assert_eq!(result["status"], "approved");
+}
+
+#[tokio::test]
+async fn terminal_rejection_can_close_a_review_with_a_required_reply_pending() {
+    let f = setup().await;
+    let (id, task) = create(&f).await;
+    ask(&f, task, "place").await;
+    reject(&f, "officer", task).await.ok();
+    let result = f
+        .get("requester", &format!("/v1/review-requests/{id}/result"))
+        .await
+        .ok()
+        .json();
+    assert_eq!(result["status"], "rejected");
+}
+
+#[tokio::test]
+async fn advisory_decision_must_keep_its_own_task_available_for_a_required_reply() {
+    let f = advisory(2).await;
+    let id = submit_timed(&f).await;
+    let tasks =
+        f.db.query(
+            "SELECT task_id FROM casework_review_tasks WHERE request_id=$1 ORDER BY slot",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let (first, second) = (tasks[0].get(0), tasks[1].get(0));
+    f.claim("officer", first).await;
+    f.claim("second-officer", second).await;
+    ask(&f, first, "place").await;
+    reject(&f, "officer", first)
+        .await
+        .refused(409, "review.ask-answer-required");
+    reject(&f, "second-officer", second).await.ok();
 }
 
 #[tokio::test]

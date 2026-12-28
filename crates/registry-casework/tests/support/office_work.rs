@@ -868,6 +868,15 @@ async fn structured_approval_requires_two_signatures_on_one_exact_result() {
 
 #[tokio::test]
 async fn role_proofs_require_each_exact_step_and_only_selected_facts() {
+    check_role_proofs(TimeDelta::minutes(-1)).await;
+}
+
+#[tokio::test]
+async fn required_answers_keep_the_producer_time_when_the_queue_clamps_it() {
+    check_role_proofs(TimeDelta::seconds(30)).await;
+}
+
+async fn check_role_proofs(offset: TimeDelta) {
     let fixture = fixture().await;
     let mut model = project("1");
     let mut answer = answer_project(false).review_policies.remove(0);
@@ -898,12 +907,27 @@ async fn role_proofs_require_each_exact_step_and_only_selected_facts() {
        "inspected":{"type":"string","maxLength":160}
     }});
     let service = CaseworkService::new(fixture.store.clone(), model, Vec::new()).unwrap();
-    let first = Utc::now() - chrono::TimeDelta::minutes(1);
+    let first = Utc::now() + offset;
     let mut proofs = json!({});
     for (name, step, answer) in [("first", "check", "ok"), ("second", "inspect", "clear")] {
         let mut create = event("registry-answer", "one", 1, work(("filing", step), 1));
         create.first_submitted_at = Some(first);
         let id = submit(&fixture, &service, &create).await;
+        if offset < TimeDelta::zero() && name == "first" {
+            // Mix an older retained answer (only the queue column) with a new one.
+            assert_eq!(
+                fixture
+                    .database
+                    .execute(
+                        "UPDATE casework_review_history SET detail=detail-'producerFirstSubmittedAt'
+                         WHERE request_id=$1 AND kind='review-created'",
+                        &[&id],
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
         c2_sod2_claim_and_decide(
             &service,
             &fixture.reviewer_a,
@@ -955,6 +979,14 @@ async fn role_proofs_require_each_exact_step_and_only_selected_facts() {
             .is_err());
     }
     create.context = ReviewContext::Submitted { snapshot: valid };
+    let mut wrong_time = create.clone();
+    wrong_time.first_submitted_at = Some(first + TimeDelta::nanoseconds(1));
+    assert!(matches!(
+        service
+            .create_review_request(&fixture.producer, wrong_time, "wrong-time")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
     let id = submit(&fixture, &service, &create).await;
     c2_sod2_claim_and_decide(
         &service,
@@ -1011,6 +1043,86 @@ async fn role_proofs_require_each_exact_step_and_only_selected_facts() {
             .await,
         Err(ReviewRuntimeError::Invalid)
     ));
+}
+
+#[tokio::test]
+async fn correction_keeps_the_producer_time_when_the_queue_clamps_it() {
+    let f = fixture().await;
+    let mut model = answer_project(false);
+    model.review_policies[0].display_schema["x-registry-office"] =
+        json!({"procedure":"filing","step":"inspect","corrections":true});
+    let service = CaseworkService::new(f.store.clone(), model, Vec::new()).unwrap();
+    let first = Utc::now() + TimeDelta::seconds(30);
+    let filing = |version| {
+        let mut create = event(
+            "registry-answer",
+            "one",
+            version,
+            work(("filing", "inspect"), version),
+        );
+        create.first_submitted_at = Some(first);
+        bind_request(&service, create)
+    };
+    let id = submit(&f, &service, &filing(1)).await;
+    let received: chrono::DateTime<Utc> = f.database.query_one(
+        "SELECT r.created_at FROM casework_review_requests r
+         JOIN casework_review_tasks t USING (request_id)
+         WHERE r.request_id=$1 AND r.first_submitted_at=r.created_at AND t.waiting_since=r.created_at",
+        &[&id],
+    ).await.unwrap().get(0);
+    assert!(received < first);
+    c2_sod2_claim_and_decide(
+        &service,
+        &f.reviewer_a,
+        task_id(&f, id, 0).await,
+        DecisionKind::Answer {
+            outcome: "found".into(),
+            reason: None,
+            public_reason: None,
+            result: Some(json!({"correction":"original"})),
+        },
+        "answer-original",
+    )
+    .await;
+    let ReviewResultRead::Available(result) = service.review_result(&f.producer, id).await.unwrap()
+    else {
+        panic!("missing result")
+    };
+    let correction = ReviewCorrection {
+        previous: PreviousReviewResult {
+            result_id: result.result_id,
+            submission_digest: result.submission_digest.clone(),
+        },
+        request: filing(2),
+        expires_after_seconds: None,
+    };
+    let mut wrong = correction.clone();
+    wrong.request.first_submitted_at = Some(received);
+    let receipt = service
+        .correct_review(&f.producer, id, wrong, "receipt")
+        .await;
+    assert!(matches!(
+        receipt,
+        Err(ReviewRuntimeError::SubmissionConflict)
+    ));
+    let successor = service
+        .correct_review(&f.producer, id, correction, "original")
+        .await
+        .unwrap();
+    assert_eq!(
+        lifecycles(&f, &[id, successor.accepted.accepted.request_id]).await,
+        ["answered", "reviewing"]
+    );
+    let history = service
+        .review_history(&f.reviewer_a, id, None, "", None, 100)
+        .await
+        .unwrap();
+    let created = history
+        .items
+        .iter()
+        .find(|e| e.kind == "review-created")
+        .unwrap();
+    assert_eq!(created.detail, json!({"completion":null}));
 }
 
 #[tokio::test]

@@ -2965,7 +2965,7 @@
                 "const": "review.ask-answer-required"
               },
               "detail": {
-                "const": "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes."
+                "const": "Wait for the required reply before advancing the review. You can still end the review with a rejection or a request for changes if the policy allows it."
               },
               "status": {
                 "const": 409

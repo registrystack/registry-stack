@@ -373,7 +373,7 @@ async fn deciding_with_an_unanswered_ask_returns_the_typed_problem_without_retry
             code: "review.ask-answer-required",
             status: 409,
             title: "Review ask answer required",
-            detail: "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+            detail: "Wait for the required reply before advancing the review. You can still end the review with a rejection or a request for changes if the policy allows it.",
         },
         None,
     )])

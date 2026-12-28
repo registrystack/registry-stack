@@ -127,14 +127,16 @@ pub(super) async fn ensure_answered(
     tx: &Transaction<'_>,
     policy: &ReviewPolicyClosure,
     request_id: Uuid,
+    only_task: Option<Uuid>,
 ) -> Result<()> {
     let Some(office) = policy.office_controls() else {
         return Ok(());
     };
     for row in tx
         .query(
-            "SELECT question FROM casework_review_followups WHERE request_id=$1 AND reply IS NULL",
-            &[&request_id],
+            "SELECT question FROM casework_review_followups
+             WHERE request_id=$1 AND reply IS NULL AND ($2::uuid IS NULL OR task_id=$2)",
+            &[&request_id, &only_task],
         )
         .await?
     {
