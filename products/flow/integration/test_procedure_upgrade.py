@@ -19,6 +19,15 @@ def edges(path):
 
 
 class Sources(unittest.TestCase):
+    def test_an_in_flight_recheck_is_not_a_parked_wait(self):
+        status = dict(state="waiting", waitingFor="office", dueAt="2026-01-02T09:00:00Z",
+                      checkExpectedAt=None, occurrences={"byState": {"confirmed": 1, "accepted": 1}},
+                      receipt=None)
+        host = Namespace(status=lambda _: status)
+        self.assertIsNone(journey.waiting(host, {}))
+        status["checkExpectedAt"] = status["dueAt"]
+        self.assertEqual(journey.waiting(host, {}), status)
+
     def test_only_the_child_can_request_the_timed_decision(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

@@ -364,7 +364,10 @@ def producer(owners, receipt, suffix, **options):
 def waiting(host, admission):
     status = host.status(admission)
     assert status["state"] in ("accepted", "running", "waiting"), status["reason"]
-    if status["state"] == "waiting" and status["waitingFor"] == "office" and status["dueAt"]:
+    # A worker clears the next check while it consults the owner. Wait for
+    # the newly parked checkpoint before comparing both clocks.
+    if (status["state"] == "waiting" and status["waitingFor"] == "office"
+            and status["dueAt"] and status["checkExpectedAt"]):
         assert status["occurrences"]["byState"] == {"confirmed": 1, "accepted": 1}
         assert status["receipt"] is None
         return status
