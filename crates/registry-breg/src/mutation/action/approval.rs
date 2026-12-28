@@ -261,6 +261,19 @@ impl Decision {
     }
 }
 
+fn approved_display(
+    request: &ReviewCreateRequest,
+    expected: &Value,
+    required: &std::collections::BTreeSet<String>,
+) -> bool {
+    // Compare the authenticated display to the locked row without rewriting
+    // the signed submission or discarding its predecessor from the digest.
+    if let Ok(formal) = registry_review_protocol::ReviewReturnSnapshot::read(request) {
+        return required.is_empty() && formal.display == *expected;
+    }
+    answers::matches(&request.context, expected, required)
+}
+
 impl MutationTransaction {
     /// Called only after releasing the preflight connection.
     pub(crate) async fn acquire_action_approval(
@@ -421,7 +434,7 @@ impl MutationTransaction {
             return Err(MutationError::PreconditionFailed);
         }
         let membership = if guard.answer_groups.is_empty() {
-            if !answers::matches(&request.context, &snapshot, &guard.required_answers) {
+            if !approved_display(&request, &snapshot, &guard.required_answers) {
                 return Err(MutationError::PreconditionFailed);
             }
             Vec::new()

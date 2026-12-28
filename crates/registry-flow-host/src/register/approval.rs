@@ -459,6 +459,10 @@ impl Approval {
         }
         if let Some(group) = &host.group {
             group.verify(&body, &result, &display)?;
+        } else if let Ok(formal) =
+            registry_review_protocol::ReviewReturnSnapshot::read(body.request())
+        {
+            require(self.answers.is_empty() && formal.display == display)?;
         } else {
             require(body.request().context == ReviewContext::Submitted { snapshot: display })?;
         }
