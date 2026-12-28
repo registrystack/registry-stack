@@ -108,6 +108,9 @@ pub enum Observation {
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The owner rejected a guarded write on this dispatch. This is
+    /// neither a receipt nor proof that a previous send did not commit.
+    ConditionRefused,
     /// The exact reservation exists but its separate content upload has
     /// provably never started. Lookup itself has performed no mutation.
     UploadRequired,

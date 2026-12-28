@@ -950,7 +950,17 @@ impl Flow {
                     return hold(tx, ticket, key, "attempt-budget").await;
                 }
             }
-            Observation::Unknown | Observation::NoReceipt => {
+            Observation::ConditionRefused
+                if a.first
+                    && a.mode == Mode::Dispatch
+                    && a.binding.kind == Kind::Exclusive
+                    && acceptance.is_none() =>
+            {
+                // Preserve the key for explicit reconciliation or settlement.
+                // A changed membership must never trigger automatic resubmission.
+                return hold(tx, ticket, key, "condition-refused").await;
+            }
+            Observation::Unknown | Observation::NoReceipt | Observation::ConditionRefused => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || acceptance.is_some()) {
                     return hold(tx, ticket, key, "invalid-evidence").await;

@@ -8,6 +8,12 @@ use registry_breg_client::{
     TransportKind,
 };
 
+fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bool {
+    mode == Mode::Dispatch
+        && status == Some(412)
+        && code == Some(BRegProblemCode::PreconditionFailed)
+}
+
 type Targets = BTreeMap<String, (String, u64)>;
 
 fn check_supporting(instant: bool, native: Option<&Value>, projected: &Value) -> Result<()> {
@@ -458,6 +464,9 @@ impl Action {
                     evidence,
                     completed_at: None,
                 })
+            }
+            Err(error) if refused(mode, error.status(), error.problem_code()) => {
+                Ok(Observation::ConditionRefused)
             }
             Err(error)
                 if mode == Mode::Lookup

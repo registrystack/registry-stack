@@ -88,6 +88,15 @@ impl Variant {
                         pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
                     });
             }
+            if let Some(rows) = &register.collection {
+                // A collection exports its row contract under the bounded
+                // list. Its fields are checked by register::check_contract.
+                return pin.record_type.as_ref() == Some(&rows.record_type)
+                    && pin.action_revision.is_none()
+                    && pin.inputs.is_empty()
+                    && pin.effects.is_empty()
+                    && pin.outputs.is_empty();
+            }
             if let Some(action) = &register.action {
                 return pin.action_revision.as_ref() == Some(&action.definition_revision)
                     && pin.record_type.is_none()
