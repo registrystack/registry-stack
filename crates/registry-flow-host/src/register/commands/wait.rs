@@ -69,13 +69,8 @@ pub(super) fn classify(
             (_, Some("changes-requested")) => Done("changes-requested", None),
             (_, Some("rejected")) => Done("rejected", None),
             (_, Some("expired")) => Blocked,
-            _ if submission.handoff_refusal().is_some() => HandoffRefused,
-            (Some(app), _)
-                if app.state == Application::Blocked
-                    && matches!(app.recovery, Some(Recovery::Revise | Recovery::Rebase)) =>
-            {
-                Done("needs-resubmission", None)
-            }
+            // Repair hints and failed handoffs describe an older round.
+            // Only BReg's explicit Superseded disposition can settle it.
             _ => Done("superseded", None),
         });
     }

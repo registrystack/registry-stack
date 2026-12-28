@@ -328,7 +328,7 @@ fn command(mut owner: Commands, verb: Verb) -> Commands {
             "jurisdiction":"jurisdiction"});
         owner.producer = None;
     }
-    if verb == Verb::Edit {
+    if matches!(verb, Verb::Edit | Verb::Rebase) {
         op["inputs"]["applicantName"] =
             json!({"type":"string","basis":"proposed","maximumLength":160});
         op["proposal"]["inputs"] = json!({"applicantName":"applicantName"});
@@ -440,7 +440,9 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
         .await
         .is_err());
     let rebase = owner(Verb::Rebase);
-    let rebased = transition(&rebase, invocation(&rebase, &second)).await;
+    let mut req = invocation(&rebase, &second);
+    req.call["values"]["applicantName"] = json!("Synthetic rebased draft");
+    let rebased = transition(&rebase, req).await;
     assert_eq!(rebased.state(), BRegProposalState::Draft);
     assert_eq!(rebased.revision(), second.revision() + 1);
     assert_eq!(rebased.submission_version(), second.submission_version());
