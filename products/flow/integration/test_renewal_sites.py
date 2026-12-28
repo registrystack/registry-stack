@@ -198,6 +198,25 @@ class Settlement(unittest.TestCase):
 
 
 class Revisit(unittest.TestCase):
+    def test_only_the_second_visit_loses_its_acceptance_and_requires_one_original_key_lookup(self):
+        import renewal_sites as journey
+
+        gate = journey.LostVisit()
+        receipt = dict(submissionDigest="sha256:accepted", requestId="A2")
+        self.assertFalse(gate.after("file", 201, dict(accepted={})))
+        gate.armed = True
+        gate.release.set()
+        self.assertTrue(gate.after("A2", 201, dict(accepted=receipt)))
+        with self.assertRaises(AssertionError):
+            gate.verified(receipt, [])
+        proof = ("GET", 200, "A2", receipt["submissionDigest"], False, receipt)
+        gate.verified(receipt, [proof])
+        self.assertFalse(gate.after("renew", 201, dict(accepted={})))
+        with self.assertRaises(AssertionError):
+            gate.verified(receipt, [proof, proof])
+        with self.assertRaises(AssertionError):
+            gate.verified(receipt, [("GET", 200, "A1", receipt["submissionDigest"], False, receipt)])
+
     def test_owner_recovery_and_result_windows_must_cover_the_second_visit(self):
         import renewal_sites as journey
 
