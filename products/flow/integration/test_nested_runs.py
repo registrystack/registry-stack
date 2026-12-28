@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import nested_runs as nested
+from group_runs import digest_of
 from projects import read
 
 
@@ -61,6 +62,23 @@ class Nested(unittest.TestCase):
         self.assertEqual(query["request"], dict(kind="query", snapshot=True, equals={"licenceId": "licence"}))
         self.assertEqual(query["fields"], dict(name="name", exits="exits"))
         self.assertEqual((query["pageSize"], query["maximumPages"], query["maximumItems"]), (1, 3, 3))
+
+    def test_check_persisted_slot_requires_the_same_complete_snapshot(self):
+        source = nested.rows()
+        evidence = dict(source="licensing", recordType="building", snapshot="first", pages=3,
+                        bytes=1024, projectionDigest=digest_of(source),
+                        members=[dict(recordId=b["building"], revision=1) for b in source])
+        output = dict(status="current", buildings=source)
+        nested.check_snapshot(source, output, evidence)
+        for change in (dict(snapshot=""), dict(pages=2), dict(bytes=32769),
+                       dict(projectionDigest="wrong"), dict(members=evidence["members"][1:])):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                nested.check_snapshot(source, output, dict(evidence, **change))
+        reordered = copy.deepcopy(source)
+        reordered[0]["exits"].reverse()
+        with self.assertRaises(AssertionError):
+            nested.check_snapshot(source, dict(output, buildings=reordered),
+                                  dict(evidence, projectionDigest=digest_of(reordered)))
 
 
 if __name__ == "__main__":
