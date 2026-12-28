@@ -134,6 +134,10 @@ fn config(f: &Value) -> Value {
 }
 
 fn plan(site: &Value) -> Plan {
+    checked_plan(site, None)
+}
+
+fn checked_plan(site: &Value, credential_from: Option<&str>) -> Plan {
     let project = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject
 project: {id: test, version: "1"}
@@ -181,7 +185,7 @@ processes:
                 "applicant":reference,"filing":reference,"binding":text,
                 "given":text,"family":text,"birth":{"type":"date","basis":"confirmed"}},
             "recovery":recovery}]}});
-    let verifier = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+    let mut verifier = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"evidence.authority","version":"1",
         "operations":{"check":[{"activity":"check-evidence","recipient":"authority",
             "purpose":"fixture-eligibility","settings":{"evidence":"reviewed"},"inputs":{},"origins":{},
@@ -192,6 +196,45 @@ processes:
                 "answer":{"type":"boolean","basis":"confirmed","on":["verified"]},
                 "verifiedAt":{"type":"instant","basis":"confirmed","on":["verified"]},
                 "usableUntil":{"type":"instant","basis":"confirmed","on":["verified"]}}}]}});
+    let mut process = process.to_owned();
+    if let Some(code) = credential_from {
+        let prior = &mut verifier["operations"]["check"][0];
+        let mut status = prior.clone();
+        status["activity"] = json!("check-credential-status");
+        status["evidence"]["credential"] = json!("proof");
+        status["outputs"] =
+            json!({"status":{"type":"code","basis":"confirmed","codes":["not-checked"]}});
+        status["requires"].as_array_mut().unwrap().push(json!({
+            "group":"proof","provider":"evidence.authority","operation":"check",
+            "field":"status","code":code,"settings":{"evidence":"reviewed"}}));
+        if code == "issued" {
+            prior["activity"] = json!("offer-credential");
+            prior["evidence"]["channel"] = json!("inbox");
+            prior["evidence"]["expirySeconds"] = json!(300);
+            prior["evidence"]["until"] = json!("issued");
+            prior["recovery"]["method"] = json!("lookup");
+            prior["recovery"]["protection"] = json!("business-key");
+            prior["recovery"]["settlement"] = json!("by-key");
+            prior["recovery"]["reconciliationIntervalSeconds"] = json!(5);
+            prior["outputs"] = json!({"status":{"type":"code","basis":"confirmed","codes":["issued","offer-expired"]}});
+        }
+        verifier["operations"]["status"] = json!([status]);
+        process = process
+            .replace(
+                "check.status = \"verified\"",
+                &format!("check.status = \"{code}\""),
+            )
+            .replace("targetRef=\"finish\"", "targetRef=\"inspect\"")
+            .replace(
+                "<endEvent id=\"finish\"/>",
+                r#"<serviceTask id="inspect" name="Inspect">
+            <extensionElements><flow:call ref="verifier.status" evidence="reviewed">
+              <flow:source role="record" step="load"/><flow:source role="proof" step="check"/>
+            </flow:call></extensionElements></serviceTask>
+            <sequenceFlow id="done" sourceRef="inspect" targetRef="finish"/>
+            <endEvent id="finish"/>"#,
+            );
+    }
     load_sources(BTreeMap::from([
         ("flow.yaml".into(), project.as_bytes().to_vec()),
         ("processes/service.bpmn".into(), process.as_bytes().to_vec()),
@@ -415,6 +458,31 @@ fn only_the_exact_confirmed_read_supplies_the_filing_and_applicant() {
         .unwrap()
         .basis = registry_flow_core::Basis::Proposed;
     assert!(Source::resolve(&cfg, &changed, process, step).is_err());
+}
+
+#[test]
+fn a_signed_boolean_cannot_be_substituted_for_a_credential_receipt() {
+    let site = config(&fixture());
+    for code in ["issued", "verified"] {
+        let p = checked_plan(&site, Some(code));
+        let process = &p.processes["service"];
+        let step = &process.steps["inspect"];
+        let mut cfg: Config = serde_json::from_value(site.clone()).unwrap();
+        cfg.selection = p.operation(step).unwrap().evidence.clone().unwrap();
+        assert_eq!(
+            Source::resolve(&cfg, &p, process, step).is_ok(),
+            code == "issued",
+            "{code}"
+        );
+        if code == "issued" {
+            let mut other = cfg.clone();
+            other.selection.issuer = ExternalId::new("urn:other").unwrap();
+            assert!(Source::resolve(&other, &p, process, step).is_err());
+            other.selection.issuer = cfg.selection.issuer.clone();
+            other.selection.audience = ExternalId::new("urn:other").unwrap();
+            assert!(Source::resolve(&other, &p, process, step).is_err());
+        }
+    }
 }
 
 /// The disposable test driver supplies one short-lived loopback deployment.
