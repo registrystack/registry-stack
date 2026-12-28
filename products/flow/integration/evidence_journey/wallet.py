@@ -26,6 +26,7 @@ class Participant:
         loopback(self.origin)
         self.headers = {"Authorization": "Bearer " + self.data["token"], "Accept": "application/json"}
         self.template = self.data["template"]
+        self.generation = project.fingerprint(self.data["generation"])
 
     def action(self, action, handle=None):
         self.stream.write(json.dumps(dict(action=action, handle=handle)).encode() + b"\n")
@@ -46,11 +47,13 @@ class Participant:
         return dict(self.request("status", key), credentialRef=ref)
 
     def operation(self, mode, request, *, denied=False, via=None):
-        body = dict(mode=mode, request=request, nonce=secrets.token_urlsafe(32))
+        body = dict(mode=mode, request=request, expectedGeneration=self.generation, nonce=secrets.token_urlsafe(32))
         _, reply, _ = exchange(via or self.origin, "/v1/evidence-operations", self.headers, method="POST",
                                body=body, expected=(403,) if denied else (200,))
         if not denied:
-            assert set(reply) == {"nonce", "receipt"} and reply["nonce"] == body["nonce"]
+            assert set(reply) == {"nonce", "generation", "receipt"} and reply["nonce"] == body["nonce"]
+            assert reply["generation"] == self.generation
+            assert reply["receipt"] is None or reply["receipt"]["generation"] == self.generation
             return reply["receipt"]
         return None
 
@@ -163,7 +166,7 @@ def run(args, root, stack, register, revision):
     policy = dict(providedBy=context["issuer"], audience=context["audience"],
                   requirement=context["requirement"], configurationRevision=context["revision"],
                   evidenceType=metadata["evidenceType"], expectedOutputs=[dict(concept=metadata["concept"])])
-    approved = dict(purpose=context["purpose"], generation=project.fingerprint(metadata["generation"]),
+    approved = dict(purpose=context["purpose"], generation=wallet.generation,
                     availableUntil=metadata["availableUntil"])
     profiles = {name: project.profile(register, policy, keys, name, approved)
                 for name in ("offer", "present", "status", "unchecked")}

@@ -2397,6 +2397,87 @@ mod tests {
         client_for("https://evidence.example.org/", fixture)
     }
 
+    #[tokio::test]
+    async fn private_operations_verify_generation_on_absence_and_receipts() {
+        use crate::operations::{Mode, Request, PATH};
+        use serde_json::{json, Value};
+        let fixture = signed_evidence();
+        let server = MockServer::start().await;
+        let client = client_for(&server.uri(), &fixture);
+        let request: Request = serde_json::from_str(include_str!(
+            "../../../products/evidence/fixtures/private-operations/presentation.json"
+        ))
+        .unwrap();
+        let pin = registry_platform_config::sha256_uri(br#""test-v1""#);
+        let other = registry_platform_config::sha256_uri(br#""test-v2""#);
+        let handle = crate::nonce::RequestNonce::generate().unwrap();
+        let receipt = json!({"handle":handle.as_str(),"outcome":"pending","generation":pin});
+        assert!(client
+            .operation(Mode::Observe, &request, "test-v1")
+            .await
+            .is_err());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        for (reply, accepted) in [
+            (json!({"receipt":null}), false),
+            (json!({"generation":other,"receipt":null}), false),
+            (json!({"generation":pin,"receipt":null}), true),
+            (json!({"receipt":receipt}), false),
+            (json!({"generation":other,"receipt":receipt}), false),
+            (
+                json!({"generation":pin,"receipt":{"handle":handle.as_str(),"outcome":"pending"}}),
+                false,
+            ),
+            (
+                json!({"generation":pin,"receipt":{"handle":handle.as_str(),"outcome":"pending","generation":other}}),
+                false,
+            ),
+            (json!({"generation":pin,"receipt":receipt,"added":1}), true),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(PATH))
+                .and(wiremock::matchers::body_partial_json(json!({
+                    "mode":"observe","request":request,"expectedGeneration":pin
+                })))
+                .respond_with(move |req: &wiremock::Request| {
+                    let command = req.body_json::<Value>().unwrap();
+                    let mut answer = reply.clone();
+                    answer["nonce"] = command["nonce"].clone();
+                    ResponseTemplate::new(200)
+                        .insert_header("traceparent", TRACEPARENT)
+                        .set_body_json(answer)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = client.operation(Mode::Observe, &request, &pin).await;
+            assert_eq!(result.is_ok(), accepted);
+            if let Err(error) = result {
+                let message = error.to_string();
+                assert!(message.contains("upgrade"));
+                assert!(!message.contains(&pin) && !message.contains(&other));
+            }
+            server.verify().await;
+            server.reset().await;
+        }
+        for status in [400, 404] {
+            Mock::given(method("POST"))
+                .and(path(PATH))
+                .respond_with(
+                    ResponseTemplate::new(status).insert_header("traceparent", TRACEPARENT),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = client
+                .operation(Mode::Observe, &request, &pin)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("upgrade"));
+            server.verify().await;
+            server.reset().await;
+        }
+    }
+
     fn spec(subject_expectations: SubjectExpectations) -> EvidenceRequestSpec {
         EvidenceRequestSpec {
             response_format: EvidenceResponseFormat::SignedJws,

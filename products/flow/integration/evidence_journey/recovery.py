@@ -34,6 +34,8 @@ class Replies(Evidence):
             return False
         key, mode = call["request"]["key"], call["mode"]
         receipt = response["receipt"]
+        assert call["expectedGeneration"] == response["generation"]
+        assert receipt is None or receipt["generation"] == response["generation"]
         self.seen.append((key, mode, receipt))
         if mode == "create":
             self.lookups[key] = 0
@@ -76,7 +78,15 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         receipt = wallet.operation("observe", owner)
         assert effect.attempts == 1 and effect.acceptance["binding"]["handle"] == receipt["handle"]
         assert receipt["outcome"] == expected and relay.created(effect.key) == [receipt]
-        assert not live.host.status(admission).get("receipt")
+        # The operator can identify the open operation for a generation change
+        # without obtaining the business key or the private wallet handle.
+        status = live.host.status(admission)
+        assert not status.get("receipt")
+        (reference, detail), = [(k, v) for k, v in status["occurrences"]["details"].items()
+                                if v.get("step") == step and "disposition" not in v]
+        assert reference and detail["state"] == "accepted" and detail["nextAction"] == "await-owner"
+        assert detail["cutoff"]
+        reject_leaks(status, effect.key, receipt["handle"])
         return admission, owner, receipt
 
     def confirmed(effect, kind, expected):
@@ -102,7 +112,7 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         assert held.output is None and held.proof is None and held.acceptance is None
         assert held.next_check is None and held.leased_until is None
         absent = wallet.operation("observe", wallet.request("status", held.key))
-        assert set(absent) == {"handle", "outcome"} and absent["outcome"] == "unavailable"
+        assert set(absent) == {"handle", "outcome", "generation"} and absent["outcome"] == "unavailable"
         assert relay.created(held.key) == [absent, absent]
         reject_leaks([unavailable, end], absent["handle"])
 
@@ -177,7 +187,7 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         end = site.terminal(live, admission, "done")
         skipped = site.effects(live, admission, alternate, end)["unchecked"]
         receipt = wallet.operation("observe", wallet.unchecked_request(skipped.key))
-        assert set(receipt) == {"handle", "outcome"} and receipt["outcome"] == "not-checked"
+        assert set(receipt) == {"handle", "outcome", "generation"} and receipt["outcome"] == "not-checked"
         assert skipped.attempts == 1 and skipped.phase == "confirmed" and relay.created(skipped.key) == [receipt]
         assert skipped.output == {"status": "not-checked"}
         assert skipped.proof["assertionDigest"] == project.fingerprint(receipt)

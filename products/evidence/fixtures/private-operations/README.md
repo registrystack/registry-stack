@@ -22,10 +22,11 @@ The fixture has no deployable accounts, credentials or signing keys.
   them, rebind a reference or reuse an operation key.
 * Call `DeliveryService::with_operations(store, generation, authorizer, grants)`
   before `build_app`. Pin a non-default `CatalogGeneration` for the complete
-  installation. Change it with any selector, catalog, authorization mapping,
-  private credential, question, trust policy or identity change. Drain the
-  old generation first. Never send an outstanding key to a new generation
-  as a new request.
+  installation. Change it when a selector, catalog, grant, participant,
+  private credential, question, trust policy or storage binding changes.
+  The approved fingerprint is `sha256:` followed by the lowercase SHA-256
+  digest of the canonical JSON string for that label. For example, hash the
+  nine bytes of `"test-v1"`, including both quotes and no newline.
 * Give this resource its own `MintResourceServer` with a pinned issuer, JWKS,
   exact audience, allowed clients, token type, algorithms, lifetime and a
   required operation scope. Both callers need verified client and subject.
@@ -52,8 +53,10 @@ is no production status feed or portal session provisioner in this fixture.
 
 The requester uses `registry_evidence_client::EvidenceClient::operation`.
 The base URL is the private delivery origin. It sends one authenticated JSON
-POST to `/v1/evidence-operations` with `mode`, `request` and a fresh correlation
-`nonce`. The client checks that nonce and the closed result shape. See
+POST to `/v1/evidence-operations` with `mode`, `request`, a fresh correlation
+`nonce` and the original installation fingerprint in `expectedGeneration`.
+After authentication the owner checks the fingerprint before selecting a
+live grant or looking up the key, even for an access check. See
 [presentation.json](presentation.json) for the request members. Supply the
 same opaque original operation key on every attempt. The only other request
 member is `credentialRef`, required solely for `status`. Use the exact
@@ -67,12 +70,25 @@ The operator independently pins the issuing authority and its trusted keys.
   `prevented` before any acceptance or returns an existing receipt unchanged.
   It never cancels an accepted request. The caller owns retry and recovery.
 
-The reply contains the nonce and the receipt. Only the opaque handle, typed
-outcome and optional verification interval leave the owner. Times are UTC
+The owner returns the nonce and its own `generation` even when `receipt` is
+null. Each receipt contains that same `generation`, an opaque handle, a typed
+outcome and an optional verification interval. The client checks both
+fingerprints against its original approval and verifies the nonce, handle
+format, outcome and interval. A missing or different fingerprint leaves the
+operation unresolved. Times are UTC
 epoch seconds with an exclusive `usableUntil`. Check the expected outcome
 and `Receipt::usable_at(now)` before relying on a finding. Re-reading a key
 never extends its deadline. A new status decision after a wait needs its
 own authorized observation key. Keep the prior receipt as history.
+
+Upgrade the private client and owner together before use. An older peer can
+reject the command or omit the generation. Hold the affected operation and
+confirm both versions with the owner. Keep its original key, request, grant
+scope and approved fingerprint. The existing stored scope already covers
+the catalog label, so no migration or rewriting of receipts is needed.
+Before retiring a generation, settle outstanding requests with the original
+owner while authorized. If authorization ends, request a verified disposition
+from that owner. Never restore revoked access or retry against the replacement.
 
 | Operation | Owner input and checked result |
 | --- | --- |
