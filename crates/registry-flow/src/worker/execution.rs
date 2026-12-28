@@ -5,6 +5,22 @@ use super::*;
 use registry_flow_core::{Execution, Intent, Stimulus};
 use std::collections::BTreeSet;
 
+fn prevented(evidence: &Value, operation_key: &str) -> bool {
+    evidence["prevented"] == true && evidence["key"] == operation_key
+}
+
+#[test]
+fn prevention_is_for_the_attempted_key_only() {
+    let proof = json!({"prevented":true, "key":"first"});
+    assert!(prevented(&proof, "first"));
+    assert!(!prevented(&proof, "second"));
+    assert!(!prevented(&json!({"prevented":true}), "first"));
+    assert!(!prevented(
+        &json!({"key":"first","prevented":false}),
+        "first"
+    ));
+}
+
 fn timestamp(ms: i64) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms).ok_or(Error::Invalid)
 }
@@ -523,13 +539,11 @@ impl Flow {
             return block(tx, ticket, "binding-invalid").await;
         }
         let operation = request.selected(plan).ok_or(Error::Incompatible)?;
-        let mode = if mode == Mode::Close
+        if mode == Mode::Close
             && operation.recovery.settlement != Some(registry_flow_core::Settlement::ByKey)
         {
-            Mode::Lookup
-        } else {
-            mode
-        };
+            return block(tx, ticket, "binding-invalid").await;
+        }
         let after_budget = operation
             .http
             .as_ref()
@@ -872,7 +886,7 @@ impl Flow {
                 if stopping
                     && a.mode == Mode::Close
                     && evidence.is_object()
-                    && (human || evidence["prevented"] == true) =>
+                    && (human || prevented(&evidence, &a.request.operation_key)) =>
             {
                 let disposition = if evidence["prevented"] == true {
                     "prevented"
@@ -941,6 +955,12 @@ impl Flow {
                 }
             }
             Observation::Pending if acceptance.is_some() => {}
+            // A lost settlement or lookup reply says nothing about commit.
+            // Keep the original reservation and poll only its pinned owner.
+            Observation::Pending if matches!(a.mode, Mode::Close | Mode::Lookup) => {
+                phase = "unknown";
+                reason = Some("unknown");
+            }
             Observation::Denied => return hold(tx, ticket, key, "authority-denied").await,
             _ => return hold(tx, ticket, key, "invalid-evidence").await,
         }
