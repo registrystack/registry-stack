@@ -119,14 +119,46 @@ fn return_digest(request_digest: &str, evidence: &Value) -> Result<String> {
     digest(&json!([request_digest, evidence]))
 }
 
-pub(super) async fn record(tx: &Transaction<'_>, req: &Invocation, evidence: &Value) -> Result<()> {
+// The event reference is an opaque registry correlation, never the Record ID.
+// Only the exact filing selected by the installed subject's group supplies that ID.
+fn filing_matches(protected: &Value, group: &str, subject: &Value, event: &VerifiedEvent) -> bool {
+    let Some([key]) = protected["roles"][group].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let Some(key) = key.as_str() else {
+        return false;
+    };
+    let prior = &protected["steps"][key];
+    let read = &prior["evidence"];
+    event.action_id.is_none()
+        && subject["id"].is_string()
+        && subject["type"] == event.object_type
+        && subject["version"] == event.revision.to_string()
+        && read["submission"]["subject"] == *subject
+        && read["recordId"] == subject["id"]
+        && read["source"] == subject["source"]
+        && read["recordType"] == subject["type"]
+        && read["revision"] == event.revision
+        && prior["occurrence"]["run"] == protected["occurrence"]["run"]
+}
+
+pub(super) async fn record(
+    tx: &Transaction<'_>,
+    req: &Invocation,
+    op: &Operation,
+    evidence: &Value,
+) -> Result<()> {
     let event: VerifiedEvent = serde_json::from_value(req.protected["producer"].clone())?;
     let result = &evidence["result"];
     let policy = req.call["policy"].as_str().ok_or(Error::Invalid)?;
     if result["status"] != "changes-requested"
         || result["policy"]["id"] != policy
-        || result["subject"]["id"] != event.reference
-        || result["subject"]["version"] != event.revision.to_string()
+        || !filing_matches(
+            &req.protected,
+            op.initiator.as_ref().ok_or(Error::Invalid)?.group.as_str(),
+            &result["subject"],
+            &event,
+        )
     {
         return Err(Error::Invalid);
     }
@@ -231,6 +263,30 @@ mod tests {
                 "requestId":Uuid::from_u128(2),"resultId":Uuid::from_u128(3),
                 "submissionDigest":"digest","status":"changes-requested",
                 "subject":{"version":"7","id":"one","type":"item","source":"register"}}}})
+    }
+
+    #[test]
+    fn opaque_reference_never_replaces_the_protected_filing_identity() {
+        let event: VerifiedEvent = serde_json::from_value(json!({"eventType":"record.updated",
+          "source":"origin","eventId":"event","schema":"v1","objectType":"item",
+          "reference":"opaque","revision":7,"digest":"digest"}))
+        .unwrap();
+        let subject = proof()["evidence"]["result"]["subject"].clone();
+        let run = Uuid::from_u128(42);
+        let protected = json!({"roles":{"filing":["read"]},"occurrence":{"run":run},"steps":{
+            "read":{"occurrence":{"run":run},"evidence":{"recordId":"one","recordType":"item",
+               "source":"register","revision":7,"submission":{"subject":subject}}}}});
+        assert!(filing_matches(&protected, "filing", &subject, &event));
+        for (field, value) in [
+            ("recordId", json!("opaque")),
+            ("revision", json!(8)),
+            ("source", json!("foreign")),
+            ("submission", Value::Null),
+        ] {
+            let mut bad = protected.clone();
+            bad["steps"]["read"]["evidence"][field] = value;
+            assert!(!filing_matches(&bad, "filing", &subject, &event));
+        }
     }
 
     #[test]

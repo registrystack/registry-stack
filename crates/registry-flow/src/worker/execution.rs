@@ -1198,7 +1198,14 @@ impl Flow {
             if a.request.protected.get("returnReview").is_some()
                 && output["status"] == "changes-requested"
             {
-                returns::record(&tx, &a.request, &evidence).await?;
+                if let Err(e) = returns::record(&tx, &a.request, operation, &evidence).await {
+                    return match e {
+                        Error::Invalid | Error::Conflict => {
+                            hold(tx, ticket, key, "evidence-conflict").await
+                        }
+                        other => Err(other),
+                    };
+                }
             }
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,disposition=$4,evidence=$5,output=$6,
