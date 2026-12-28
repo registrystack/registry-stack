@@ -266,6 +266,30 @@ def check_licence(before, after, committed):
                                        approvalResultId=committed["resultId"])
 
 
+def check_reads(rows, filing, identity):
+    assert len(rows) == 2 and {row[0] for row in rows} == {"read", "members"}
+    for step, attempts, inputs, output, evidence in rows:
+        assert attempts == 1
+        if step == "read":
+            assert inputs == dict(recordId=filing.record, revision=2) and output["licence"] == filing.record
+            assert evidence["submission"] == identity
+        else:
+            assert inputs == dict(licence=filing.record)
+            assert output["sites"] == [dict(site=s.key, version=s.version, name=s.name) for s in filing.sites]
+            assert evidence["members"] == [dict(recordId=s.key, revision=s.version) for s in filing.sites]
+
+
+def submission_digest(body):
+    return group_runs.digest_of(dict(producer="flow", sourceNamespace="licensing", request=body))
+
+
+def check_command(inputs, decision, before):
+    assert decision["status"] == "approved"
+    assert inputs["approvalRequestId"] == decision["requestId"] and inputs["approvalResultId"] == decision["resultId"]
+    assert inputs["licenceId"] == before["recordId"] and inputs["newExpiry"] == before["domainData"]["proposedExpiry"]
+    assert submission_digest(json.loads(inputs["approvalSubmission"])) == decision["submissionDigest"]
+
+
 def check_tasks(owners, filing, results):
     """This office is independently provisioned in the fixture's private cluster."""
     runtime = read(owners.source.parent / "casework/runtime.yaml")
@@ -305,7 +329,7 @@ def check_work(ledger, run, filing, identity, owners, results, decision, pins):
         assert original["requesterReference"] == key
         assert original["subject"] == identity["subject"] and original["initiator"] == identity["initiator"]
         assert datetime.fromisoformat(original["firstSubmittedAt"]) == datetime.fromisoformat(identity["firstSubmittedAt"])
-        assert group_runs.digest_of(dict(producer="flow", sourceNamespace="licensing", request=body)) == result["submissionDigest"]
+        assert submission_digest(body) == result["submissionDigest"]
         snapshot = original["context"]["snapshot"]
         assert snapshot["decisionPolicy"] == pins["licence_renewal"]
         if name == "decision":
@@ -350,9 +374,7 @@ def check_register(owners, ledger, run, filing, before, decision, channel, chang
     [(key, attempts, evidence)] = effects
     assert key == channel.key and attempts == 1
     command = channel.command
-    inputs = command["input"]
-    assert inputs["approvalRequestId"] == decision["requestId"] and inputs["approvalResultId"] == decision["resultId"]
-    assert inputs["licenceId"] == filing.record and inputs["newExpiry"] == before["domainData"]["proposedExpiry"]
+    check_command(command["input"], decision, before)
     path = "/v1/actions/renew_licence?accessProfile=licensing_write"
     if changed:
         [(status, problem)] = channel.replies
@@ -560,6 +582,11 @@ def exercise(args):
         held = claim(host, admission, owners, pins, identity["subject"], 3, "staff")
         questions = opening(held, number, pins)
         observed(host, admission, accepted=3, confirmed=2)
+        reads = ledger.execute(
+            "SELECT request #>> '{call,step}', attempts, request #> '{call,values}', output, evidence "
+            "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='read' AND disposition='committed'",
+            (admission["run"],)).fetchall()
+        check_reads(reads, filing, identity)
         print("Two confirmed reads, file and both site checks accepted together", flush=True)
         hosted.check_delivery(owners)
         if scenario == "initial":

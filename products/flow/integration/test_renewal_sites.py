@@ -118,6 +118,36 @@ class Settlement(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(AssertionError):
                 journey.selected(self.filing, bad)
 
+    def test_exact_filing_and_members_are_read_once_each(self):
+        import renewal_sites as journey
+
+        identity = dict(subject="one", initiator="clerk", firstSubmittedAt="2026-12-27T00:00:00Z")
+        sites = [dict(site=s.key, version=s.version, name=s.name) for s in self.filing.sites]
+        members = [dict(recordId=s.key, revision=s.version) for s in self.filing.sites]
+        read = ("read", 1, dict(recordId="record", revision=2), dict(licence="record"), dict(submission=identity))
+        page = ("members", 1, dict(licence="record"), dict(sites=sites), dict(members=members))
+        journey.check_reads([page, read], self.filing, identity)
+        for bad in ([page, read, page], [read], [("read", 2, *read[2:]), page],
+                    [read, (*page[:3], dict(sites=sites[::-1]), page[-1])],
+                    [read, (*page[:4], dict(members=members[:1]))],
+                    [read, (page[0], 1, dict(licence="other"), *page[3:])]):
+            with self.assertRaises(AssertionError):
+                journey.check_reads(bad, self.filing, identity)
+
+    def test_guarded_command_requires_the_approved_envelope_not_just_identifiers(self):
+        import renewal_sites as journey
+
+        envelope = dict(workId="one", request=dict(context=dict(snapshot={"file": "final"})))
+        digest = group_runs.digest_of(dict(producer="flow", sourceNamespace="licensing", request=envelope))
+        result = dict(status="approved", requestId="r", resultId="d", submissionDigest=digest)
+        inputs = dict(licenceId="record", newExpiry="2028-01-31", approvalRequestId="r", approvalResultId="d",
+                      approvalSubmission=json.dumps(envelope))
+        journey.check_command(inputs, result, self.before)
+        for change in (dict(approvalSubmission=json.dumps(dict(envelope, workId="two"))),
+                       dict(approvalResultId="other"), dict(licenceId="other"), dict(newExpiry="2029-01-31")):
+            with self.assertRaises(AssertionError):
+                journey.check_command(dict(inputs, **change), result, self.before)
+
     def test_review_context_requires_final_clear_facts_only(self):
         import renewal_sites as journey
 
