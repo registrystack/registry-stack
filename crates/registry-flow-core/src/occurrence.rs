@@ -767,7 +767,16 @@ impl Execution {
                 step.source_names.get(role).map_or("", String::as_str)
             };
             let Some(references) = scope.private.get(producer).and_then(|r| r.get(name)) else {
-                if producer == p.start || producer == "start" {
+                // A local decision has no receipt. The checked output keeps
+                // its underlying owner causes through Scope::assign.
+                if producer == p.start
+                    || producer == "start"
+                    || (p
+                        .steps
+                        .get(producer)
+                        .is_some_and(|s| s.kind == Kind::Decide)
+                        && scope.origins.contains_key(address))
+                {
                     continue;
                 }
                 return Err(error());
