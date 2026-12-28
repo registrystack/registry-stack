@@ -49,8 +49,8 @@
   `subjectBinding` does not offer, at its own file and line, without a target.
 - An Evidence client made from a profile refuses `prepare`, `send`,
   `request_and_verify`, `discover` and their batch and holder-bound forms with a
-  configuration error before it sends anything. It sent placeholder text as the access token, and the 401 looked like
-  a wrong key. Use `request`, or build the client with its token and trusted
+  configuration error before it sends anything. It sent placeholder text as the
+  access token, and the 401 looked like a wrong key. Use `request`, or build the client with its token and trusted
   keys.
 - The Evidence OID4VCI refusal of a zero listener port says which port to bind
   when a TLS proxy serves the published origin.
