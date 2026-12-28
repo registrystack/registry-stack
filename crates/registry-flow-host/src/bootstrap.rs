@@ -454,6 +454,7 @@ impl Site {
         }
         owner.validate()?;
         Ok(BoundOwner {
+            prior: None,
             owner,
             plan: runtime.plan.clone(),
         })
@@ -616,6 +617,7 @@ impl Site {
 }
 
 struct BoundOwner {
+    prior: Option<Box<Site>>,
     owner: ProductOwner,
     plan: Arc<registry_flow::InstalledPlan>,
 }
@@ -633,6 +635,9 @@ impl Dispatch {
             .ok_or(Error::Denied)?;
         let selected = crate::selection::select(bound.plan.checked(), request)?;
         self.site.still_installed(request)?;
+        if let Some(prior) = &bound.prior {
+            prior.still_installed(request)?;
+        }
         Ok((&bound.owner, selected))
     }
 }
@@ -697,8 +702,76 @@ impl Owner for Dispatch {
 mod catalogue;
 pub use catalogue::{catalogue, catalogue_target};
 
-pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
-    let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
+pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
+    run_with_prior(cli, installation, &[]).await
+}
+
+/// A prior deployment retains its checked exports, never an old grant.
+/// Require today's same identities, recipients, routes and operation access.
+fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) -> Result<()> {
+    old.config
+        .validate_plan(prior.plan.checked(), current.service_roles())?;
+    for (alias, provider) in &old.config.providers {
+        let installed = active.provider(alias.as_str())?;
+        if installed.provider != provider.provider
+            || installed.audience != provider.audience
+            || installed.endpoint.as_ref().map(|u| u.to_url())
+                != provider.endpoint.as_ref().map(|u| u.to_url())
+        {
+            return Err(Error::Denied);
+        }
+        for (name, grant) in &provider.operations {
+            let present = installed.operations.get(name).ok_or(Error::Denied)?;
+            if grant.role != present.role
+                || grant.profile != present.profile
+                || grant.token_ref.as_ref().map(|r| r.as_str())
+                    != present.token_ref.as_ref().map(|r| r.as_str())
+            {
+                return Err(Error::Denied);
+            }
+        }
+    }
+    for process in prior.plan.checked().processes.values() {
+        for step in process.steps.values().filter(|s| {
+            matches!(
+                s.kind,
+                registry_flow_core::Kind::Service | registry_flow_core::Kind::User
+            )
+        }) {
+            let op = prior
+                .plan
+                .checked()
+                .operation(step)
+                .ok_or(Error::Incompatible)?;
+            let (alias, name) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
+            let now = current
+                .plan
+                .checked()
+                .contracts
+                .get(alias)
+                .and_then(|p| p.operations.get(name))
+                .and_then(|ops| ops.iter().find(|item| item.settings == op.settings))
+                .ok_or(Error::Denied)?;
+            if op.activity != now.activity
+                || op.purpose != now.purpose
+                || op.recipient != now.recipient
+            {
+                return Err(Error::Denied);
+            }
+            if active.grant(&step.reference)?.variants.is_some() {
+                active.grant(&step.reference)?.selection(now)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_with_prior(
+    mut cli: Cli,
+    installation: &Path,
+    prior_installations: &[PathBuf],
+) -> Result<Value> {
+    let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
         site: Site::load(installation, posture)?,
         by_revision: OnceLock::new(),
@@ -748,16 +821,33 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
         dispatch.site.bind(&runtime, database.as_ref(), proposed)?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
-    for path in cli.command.take_prior() {
-        let prior = load(&path)?;
-        // Prior sources still need today's authority. Never route a
-        // pending invocation to a newly configured destination.
-        dispatch
-            .site
-            .config
-            .validate_plan(prior.plan.checked(), runtime.service_roles())?;
+    let paths = cli.command.take_prior();
+    if !prior_installations.is_empty() && prior_installations.len() != paths.len() {
+        return Err(Error::Invalid);
+    }
+    for (i, path) in paths.into_iter().enumerate() {
+        let mut old = prior_installations
+            .get(i)
+            .map(|p| Site::load(p, posture))
+            .transpose()?;
+        if let Some(site) = &mut old {
+            site.resolver = dispatch.site.resolver.clone();
+        }
+        let site = old.as_ref().unwrap_or(&dispatch.site);
+        let prior = Runtime::load(
+            &path,
+            cli.posture.as_deref(),
+            site.providers(dispatch.clone())?,
+        )?;
+        if old.is_some() {
+            check_prior(&dispatch.site, site, &runtime, &prior)?;
+        } else {
+            site.config
+                .validate_plan(prior.plan.checked(), runtime.service_roles())?;
+        }
         let revision = prior.plan.package().binding_revision()?;
-        let bound = dispatch.site.bind(&prior, database.as_ref(), false)?;
+        let mut bound = site.bind(&prior, database.as_ref(), false)?;
+        bound.prior = old.map(Box::new);
         if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
         }

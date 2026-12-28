@@ -42,4 +42,4 @@ pub mod installation;
 pub mod permit;
 
 mod bootstrap;
-pub use bootstrap::{catalogue, catalogue_target, run};
+pub use bootstrap::{catalogue, catalogue_target, run, run_with_prior};
