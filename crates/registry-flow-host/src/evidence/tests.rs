@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+use super::assertion::{failure, usable_until};
 use super::*;
 use chrono::TimeDelta;
 use registry_evidence_client::{EvidenceClientError, TransportKind};
@@ -69,12 +70,27 @@ fn authorization_to_act_or_continue_a_wait_ends_at_the_exclusive_bound() {
     let now = Utc::now();
     let receipt = json!({"status":"verified","answer":false,"verifiedAt":now,
         "usableUntil":now+TimeDelta::seconds(1)});
-    let proof = json!({"output":receipt,"evidence":{"resultDigest":digest(&receipt).unwrap(),
+    let key = digest(&json!("operation")).unwrap();
+    let proof = json!({"operationKey": key, "output":receipt, "evidence":{
+        "key":key, "requestDigest":digest(&json!("request")).unwrap(),
+        "resultDigest":digest(&receipt).unwrap(), "assertionDigest":digest(&json!("verified")).unwrap(),
+        "profileDigest":digest(&json!("profile")).unwrap(), "questionDigest":digest(&json!("question")).unwrap(),
         "filingDigest":digest(&json!("filing")).unwrap()}});
     let filing = proof["evidence"]["filingDigest"].as_str().unwrap();
     assert!(require_fresh(&proof, filing, now).is_ok());
     assert!(require_fresh(&proof, filing, now + TimeDelta::seconds(1)).is_err());
     assert!(require_fresh(&proof, "another", now).is_err());
+    for path in [
+        "/operationKey",
+        "/evidence/assertionDigest",
+        "/evidence/requestDigest",
+        "/evidence/questionDigest",
+        "/evidence/profileDigest",
+    ] {
+        let mut missing = proof.clone();
+        *missing.pointer_mut(path).unwrap() = Value::Null;
+        assert!(require_fresh(&missing, filing, now).is_err(), "{path}");
+    }
     let mut changed = proof.clone();
     changed["output"]["answer"] = json!(true);
     assert!(require_fresh(&changed, filing, now).is_err());
@@ -102,8 +118,10 @@ fn config(f: &Value) -> Value {
             "verifier":"approved"},
         "read":{"registry":"source","recordType":"request","applicantIssuer":"https://identity.invalid",
             "principalClaim":"sub","filingDigest":digest(&json!("approved-filing")).unwrap(),
-            "bindingField":"subjectBinding","selectors":{
-                "given_name":"given","family_name":"family","birth_date":"birth"}},
+            "bindingField":{"output":"binding","field":"subjectBinding"},"selectors":{
+                "given_name":{"output":"given","field":"given"},
+                "family_name":{"output":"family","field":"family"},
+                "birth_date":{"output":"birth","field":"birth"}}},
         "question":f["question"],"questionDigest":f["questionDigest"],"owner":f["owner"],
         "concept":f["concept"],"evidenceType":f["evidenceType"],"subjectRole":"subject",
         "selectorProfile":"person-demographics-v1","assuranceProfile":"local",
@@ -123,7 +141,8 @@ processes:
     asService: {role: worker, products: [book, verifier]}
 "#;
     let process = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
-      xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:case">
+      xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:case"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" expressionLanguage="urn:registry:flow:condition:1">
       <process id="service" isExecutable="true">
         <startEvent id="start"><extensionElements><flow:request ref="book.begin"/></extensionElements></startEvent>
         <serviceTask id="load" name="Load"><extensionElements><flow:call ref="book.read">
@@ -132,10 +151,15 @@ processes:
         <serviceTask id="check" name="Check"><extensionElements><flow:call ref="verifier.check" profile="reviewed">
           <flow:source role="record" step="load"/>
         </flow:call></extensionElements></serviceTask>
-        <endEvent id="finish"/>
+        <exclusiveGateway id="decision" default="absent"/>
+        <endEvent id="finish"/><endEvent id="unsettled"/>
         <sequenceFlow id="entry" sourceRef="start" targetRef="load"/>
         <sequenceFlow id="read" sourceRef="load" targetRef="check"/>
-        <sequenceFlow id="exit" sourceRef="check" targetRef="finish"/>
+        <sequenceFlow id="exit" sourceRef="check" targetRef="decision"/>
+        <sequenceFlow id="answer" sourceRef="decision" targetRef="finish">
+          <conditionExpression xsi:type="tFormalExpression">check.status = "verified"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="absent" sourceRef="decision" targetRef="unsettled"/>
       </process></definitions>"#;
     let recovery = json!({"method":"read","protection":"none","maximumAttempts":2,
         "retryDelaySeconds":2,"windowSeconds":600,"evidenceSeconds":900});
@@ -424,7 +448,7 @@ async fn native_evidence() {
         .as_str()
         .unwrap();
     require_fresh(
-        &json!({"output":output,"evidence":evidence}),
+        &json!({"operationKey":request.operation_key,"output":output,"evidence":evidence}),
         filing,
         Utc::now(),
     )
