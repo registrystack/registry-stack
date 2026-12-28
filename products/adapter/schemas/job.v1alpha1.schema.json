@@ -60,7 +60,7 @@
       ]
     },
     "JobDestination": {
-      "description": "The two governed-ingestion destinations. The authored job selects one;\na refusal never selects or falls back to the other.",
+      "description": "A governed-ingestion destination selected by the authored job.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -106,54 +106,6 @@
             "mode",
             "receiptRetentionDays",
             "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Sign the declared projection as an event for one Coordinator workflow\ntrigger. Coordinator owns any lookup, choice, wait, or review flow.",
-          "properties": {
-            "binding": {
-              "$ref": "#/$defs/LocalId",
-              "description": "The runtime destination binding id."
-            },
-            "dataSchema": {
-              "description": "The schema identifier for the projected event data.",
-              "type": "string"
-            },
-            "eventType": {
-              "description": "The event type identifier.",
-              "type": "string"
-            },
-            "revisedReceiver": {
-              "$ref": "#/$defs/RevisedEventReceiver",
-              "description": "Optional receiver for a changed item, inside the same workflow and\nruntime binding. Absent, revised items remain held."
-            },
-            "source": {
-              "description": "The event source identifier.",
-              "type": "string"
-            },
-            "trigger": {
-              "$ref": "#/$defs/LocalId",
-              "description": "The reviewed event trigger id inside the workflow."
-            },
-            "type": {
-              "const": "signed-coordinator-event",
-              "type": "string"
-            },
-            "workflow": {
-              "$ref": "#/$defs/LocalId",
-              "description": "The reviewed Coordinator workflow id."
-            }
-          },
-          "required": [
-            "binding",
-            "dataSchema",
-            "eventType",
-            "source",
-            "trigger",
-            "type",
-            "workflow"
           ],
           "type": "object"
         }
@@ -434,30 +386,6 @@
         "maximumRowBytes",
         "maximumFieldBytes",
         "maximumRowsPerPage"
-      ],
-      "type": "object"
-    },
-    "RevisedEventReceiver": {
-      "additionalProperties": false,
-      "description": "The explicitly reviewed event receiver for revised source items.",
-      "properties": {
-        "dataSchema": {
-          "description": "The revised event data schema identifier.",
-          "type": "string"
-        },
-        "eventType": {
-          "description": "The revised event type identifier.",
-          "type": "string"
-        },
-        "trigger": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The revised-item trigger inside the destination workflow."
-        }
-      },
-      "required": [
-        "trigger",
-        "eventType",
-        "dataSchema"
       ],
       "type": "object"
     }

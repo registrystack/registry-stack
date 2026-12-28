@@ -8,7 +8,7 @@ use std::{
 
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
-    Reader, Report, Severity,
+    Reader, RemovedKey, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,7 +24,16 @@ pub const FORMAT: FormatSpec<'static> = FormatSpec {
         api_versions: &[ApiVersion::current(API_VERSION)],
         retired_api_versions: &[],
     },
-    removed_keys: &[],
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/products/coordinator",
+            replacement: "Coordinator is retired. Remove this product from the service.",
+        },
+        RemovedKey {
+            pointer: "/functions/*/callers/coordinator",
+            replacement: "Coordinator is retired. Remove this caller. Remove the function if it has no other callers.",
+        },
+    ],
 };
 
 pub type ServiceRoles = BTreeMap<String, ServiceRole>;
@@ -246,7 +255,6 @@ fn known_role_product(product: &str) -> bool {
             | "breg"
             | "breg-mcp"
             | "casework"
-            | "coordinator"
             | "discovery"
             | "documents"
             | "evidence"

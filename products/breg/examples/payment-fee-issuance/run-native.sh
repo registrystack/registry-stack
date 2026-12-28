@@ -241,8 +241,8 @@ write_jwt billing-service synthetic-billing-service service-billing \
 	'registry:fee-bill:succeed' "$secrets/billing-service-token" institution-a
 write_jwt payment-adapter synthetic-unauthorized-adapter payment-processing \
 	'' "$secrets/payment-adapter-unauthorized-token" institution-a
-write_jwt service-coordinator synthetic-coordinator service-orchestration \
-	'registry:fee-bill:read' "$secrets/service-coordinator-token"
+write_jwt bill-reader synthetic-bill-reader service-orchestration \
+	'registry:fee-bill:read' "$secrets/bill-reader-token"
 
 # The port stays reserved for this script's servers until the script ends.
 select_free_listener() {
@@ -289,7 +289,7 @@ authentication:
         accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
-        allowedClients: [issuance-service, payment-adapter, payment-binder, payment-reporter, payment-decision-reporter, billing-service, service-coordinator]
+        allowedClients: [issuance-service, payment-adapter, payment-binder, payment-reporter, payment-decision-reporter, billing-service, bill-reader]
         actorKind: service
         maximumTokenLifetimeSeconds: 7200
         leewayMilliseconds: 60000
@@ -480,14 +480,14 @@ while time.time() < deadline:
 raise SystemExit(f"readiness did not reach 200; last status was {last}")
 PY
 
-python3 - "$base_url" "$secrets/service-coordinator-token" "$secrets/payment-binder-token" "$secrets/payment-reporter-token" "$secrets/payment-decision-reporter-token" "$secrets/billing-service-token" "$reports/authorization-probes.json" <<'PY'
+python3 - "$base_url" "$secrets/bill-reader-token" "$secrets/payment-binder-token" "$secrets/payment-reporter-token" "$secrets/payment-decision-reporter-token" "$secrets/billing-service-token" "$reports/authorization-probes.json" <<'PY'
 import json
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-base_url, coordinator_token_file, binder_token_file, reporter_token_file, decision_token_file, billing_token_file, output = sys.argv[1:]
+base_url, bill_reader_token_file, binder_token_file, reporter_token_file, decision_token_file, billing_token_file, output = sys.argv[1:]
 
 def token(path):
     return Path(path).read_text(encoding="ascii").strip()
@@ -503,7 +503,7 @@ results = []
 # these callers before any target is read, so the answer is the same whether
 # or not a bill exists.
 for actor, bearer, expected, actor_paths in [
-    ("service-coordinator", token(coordinator_token_file), 403, paths),
+    ("bill-reader", token(bill_reader_token_file), 403, paths),
     ("unauthenticated-citizen", None, 401, paths),
     ("payment-binder", token(binder_token_file), 403, [receipt_path, decision_path, successor_path]),
     ("payment-reporter", token(reporter_token_file), 403, [bind_path, decision_path, successor_path]),
@@ -582,7 +582,7 @@ document = {
         "paymentDecisionReporter": str(root / "secrets/payment-decision-reporter-token"),
         "billingService": str(root / "secrets/billing-service-token"),
         "issuanceService": str(root / "secrets/issuance-service-token"),
-        "serviceCoordinator": str(root / "secrets/service-coordinator-token"),
+        "billReader": str(root / "secrets/bill-reader-token"),
     },
     "runtimeConfig": str(root / "runtime.yaml"),
     "packageRoot": str(root / "package-build/package"),

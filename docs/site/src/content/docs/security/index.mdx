@@ -101,7 +101,7 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 The reference Helm chart uses separate product images by default.
 To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
 You can also verify a local build under your own policy.
-It contains the servers for BReg, Casework, Coordinator, Evidence and Messaging.
+It contains the servers for BReg, Casework, Evidence and Messaging.
 Each container runs one selected server in its own process.
 
 The product name selects the server, but the container can still read any credentials you mount in it.
@@ -140,7 +140,6 @@ Accept these risks before you use it:
 - **One log.** All products write to the same log stream. Their audit journals stay separate.
 
 After a restore, [`--restore-hold`](../operate/one-process/#start-after-a-restore) serves a product without letting it send, retry or erase on its own.
-Coordinator also places the hold in its database, and only a person releases it.
 It limits work the product starts itself, not what callers may do.
 
 Supporting services started with `--process` have their own memory but run under the same account.
@@ -181,7 +180,6 @@ Every product validating OIDC access tokens shares one issuer network policy (se
     crates/registry-breg/src/runtime_config.rs, insecure_http_startup_diagnostic;
     crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production,
     an_insecure_http_issuer_is_refused_in_production_and_accepted_on_loopback_in_development;
-    crates/registry-coordinator/src/runtime.rs, production_accepts_a_loopback_http_issuer_with_a_development_loopback_listener;
     crates/registry-documents/src/config.rs, allow_insecure_http;
     crates/registry-messaging/src/config.rs, default_posture_refuses_all_selected_development_settings,
     runtime_reads_the_explicit_http_issuer_opt_in;

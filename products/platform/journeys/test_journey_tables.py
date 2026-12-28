@@ -91,7 +91,7 @@ class ProductsTable(unittest.TestCase):
                 continue
             product_id = product["id"]
             special = {"render": "inapplicable-stateless", "discovery": "inapplicable-public-index"}
-            managed = "recipe" if product_id in {"breg", "coordinator", "documents", "messaging"} else "recipe-gap"
+            managed = "recipe" if product_id in {"breg", "documents", "messaging"} else "recipe-gap"
             self.assertEqual(product["t2"], {
                 "rstackDev": special.get(product_id, managed),
                 "ownProvider": special.get(product_id, "recipe-gap"),
@@ -110,10 +110,11 @@ class ProductsTable(unittest.TestCase):
             self.assertEqual(sorted(controls), expected if checks else [])
             self.assertEqual(bool(checks), product["tier"] == "primary" and product["verifiesTokens"])
 
-    def test_sixteen_unique_runtimes(self):
+    def test_fifteen_unique_runtimes(self):
         ids = [p["id"] for p in self.products]
         self.assertEqual(len(ids), len(set(ids)), "duplicate product id")
-        self.assertEqual(len(ids), 16)
+        self.assertEqual(len(ids), 15)
+        self.assertNotIn("coordinator", ids)
 
     def test_supporting_runtimes_name_a_primary_parent(self):
         primary = {p["id"] for p in self.products if p["tier"] == "primary"}
@@ -446,7 +447,7 @@ class JourneyFiles(unittest.TestCase):
         self.assertEqual(len(sections), len(by_id))
         expected = {
             "rstack-dev", "own-provider", "keycloak", "thunderid",
-            "breg-keep", "coordinator-keep", "documents-keep", "messaging-keep",
+            "breg-keep", "documents-keep", "messaging-keep",
         } | {
             row["id"] for row in load("products.yaml")["products"] if row["tier"] == "primary"
         }
@@ -554,7 +555,6 @@ class KeycloakRecipe(unittest.TestCase):
             ("messaging", "case-system", ["case-system", "operations-console"]),
             ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
-            ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),
             ("render", "portal", ["portal"]),
@@ -571,14 +571,6 @@ class KeycloakRecipe(unittest.TestCase):
                 oidc = {"issuers": {"main": entry}}
                 if product == "adapter":
                     runtime = {"oidc": oidc}
-                elif product == "coordinator":
-                    oidc["accessProfiles"] = {"journey-producer": {
-                        "actsAs": "requester",
-                        "requesterClients": [client],
-                        "subjects": ["service-account"],
-                        "requiredScopes": ["coordinator:start"],
-                    }}
-                    runtime = {"deployment": {"authentication": oidc}}
                 else:
                     runtime = {"authentication": {"oidc": oidc}}
                 runtime_file = Path(directory) / "runtime.yaml"
@@ -822,7 +814,6 @@ class ProductionOutcome(unittest.TestCase):
             ("documents", "started", 0, "", "compatible"),
             ("messaging", "started", 0, "", "compatible"),
             ("scheduling", "started", 0, "", "compatible"),
-            ("coordinator", "started", 0, "", "compatible"),
             ("render", "started", 0, "", "compatible"),
             ("adapter", "started", 0, "", "compatible"),
             ("adapter", "refused", 1, "config.refused", "remediate"),
@@ -831,7 +822,6 @@ class ProductionOutcome(unittest.TestCase):
             ("breg", "started", 0, "", "missing-refusal"),
             ("messaging", "started", 1, "", "invalid"),
             ("scheduling", "refused", 1, "", "invalid"),
-            ("coordinator", "refused", 1, "config.dev-only", "remediate"),
             ("messaging", "refused", 0, "config.dev-only", "invalid"),
             ("messaging", "started", 1, "config.dev-only", "invalid"),
         )
@@ -1258,60 +1248,6 @@ class ThunderIdExpectedFailures(unittest.TestCase):
                 self.assertTrue(str(row.get("observedOn", "")).strip(), cell(row))
 
 
-class CoordinatorJourneyDeployment(unittest.TestCase):
-    def test_prepare_replaces_the_starter_deployment(self):
-        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
-        starter = REPO / "products/coordinator/examples/delayed-follow-up"
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory)
-            runtime = project / "runtime.yaml"
-            original = (starter / "runtime.yaml").read_text(encoding="utf-8")
-            runtime.write_text(original.replace(
-                "/run/registry-coordinator/secrets", f"{project}/.coordinator/secrets"
-            ), encoding="utf-8")
-            (project / "workflow.yaml").write_bytes((starter / "workflow.yaml").read_bytes())
-            (project / "report.json").write_text('{"packageDigest":"sha256:example"}', encoding="utf-8")
-            helpers = "\n".join(
-                re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group()
-                for name in ("fill_template", "harness_edit", "step_prepare")
-            )
-            shell = helpers + """
-            reader_command() { :; }
-            field() { printf '%s\n' true; }
-            harness_places_secrets() { return 1; }
-            journey_pass() { :; }
-            journey_harness_failure() { printf '%s\n' "$*" >&2; exit 1; }
-            edit() { harness_edit "$1" "$2" "$3"; }
-            PROJECT=$1 PROJECTS_DIR=$2 CELL_OVER=0 TOOL_BIN=unused
-            SECRETS=$PROJECT/secrets WORK=$PROJECT
-            JOURNEY_STEP_STDOUT=$PROJECT/report.json PORT=48108 COORDINATOR_SUBJECT=service-account
-            step_prepare coordinator
-            """
-            subprocess.run(
-                ["bash", "-eu", "-c", shell, "bash", str(project), str(TABLES / "projects")],
-                check=True,
-            )
-            document = runtime.read_text(encoding="utf-8")
-            keys = [key.value for key, _ in yaml.compose(document).value]
-            self.assertEqual(keys.count("deployment"), 1)
-            actual = yaml.safe_load(document)
-            self.assertEqual(actual["connections"], yaml.safe_load(original)["connections"])
-            deployment = actual["deployment"]
-            self.assertNotIn("packages", deployment)
-            self.assertEqual(deployment["operatorProfiles"], ["coordinator-operator"])
-            self.assertEqual(deployment["recoveryProfiles"], ["coordinator-operator"])
-            self.assertEqual(
-                deployment["workflows"]["delayed-follow-up"]["startingProfiles"],
-                ["coordinator-producer"],
-            )
-            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["operatorProfiles"], ["coordinator-operator"])
-            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["recoveryProfiles"], ["coordinator-operator"])
-            auth = deployment["authentication"]
-            self.assertEqual(auth["issuers"]["main"]["allowedClients"], "from-access-profiles")
-            self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["actsAs"], "requester")
-            self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["subjects"], ["service-account"])
-
-
 class AdapterJourneyPrepare(unittest.TestCase):
     def test_prepare_leaves_no_environment_reference_and_a_writable_audit_path(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
@@ -1386,7 +1322,6 @@ class ThunderIdRecipe(unittest.TestCase):
             ("messaging", "case-system", ["case-system", "operations-console"]),
             ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
-            ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),
             ("render", "portal", ["portal"]),
@@ -1409,14 +1344,6 @@ class ThunderIdRecipe(unittest.TestCase):
                 oidc = {"issuers": {"main": entry}}
                 if product == "adapter":
                     runtime = {"oidc": oidc}
-                elif product == "coordinator":
-                    oidc["accessProfiles"] = {"journey-producer": {
-                        "actsAs": "requester",
-                        "requesterClients": [client],
-                        "subjects": ["service-account"],
-                        "requiredScopes": ["coordinator:start"],
-                    }}
-                    runtime = {"deployment": {"authentication": oidc}}
                 else:
                     runtime = {"authentication": {"oidc": oidc}}
                 runtime_file = Path(directory) / "runtime.yaml"

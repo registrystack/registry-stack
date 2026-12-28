@@ -39,7 +39,7 @@ MODULES = ("breg", "appKit", "casework", "evidence")
 # They stop before the products and start after them, so nothing serves in
 # front of a stopped BReg.
 FRONT = ("session", "application")
-# BReg and Coordinator record an operator reference only for package
+# BReg records an operator reference only for package
 # activations, as a keyed hash.
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
 BUNDLE_OPERATIONS = ("plan", "apply-initial", "status", "doctor")
@@ -47,8 +47,6 @@ BUNDLE_CHANGE_REFERENCE = "reviewed-change-reference"
 BUNDLE_ANNOTATION = "registrystack.org/reviewed-bundle-sha256"
 OPERATION_ID = "registrystack.org/operation-id"
 BREG_JOB_TEMPLATE = "templates/breg-operation-job.yaml"
-COORDINATOR_JOB_TEMPLATE = "templates/coordinator-operation-job.yaml"
-COORDINATOR_BUNDLE_OPERATIONS = ("plan", "apply-initial", "deployment-status")
 # The shared operator reference grammar both ctls refuse anything outside of.
 OPERATOR_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}")
 # The operator Lease expires this long after its holder last renewed it, so a
@@ -148,7 +146,22 @@ def successor_job_values(deployed, target, active_runtime=None):
     return {"breg": breg}
 
 
-def require_supported_bundle_workloads(values, declared=(), *, coordinator=False, status_only=False):
+def refuse_retired_workload(values):
+    if "coordinator" in values:
+        raise OperationError("The chart no longer accepts coordinator settings. "
+                             "Keep Coordinator cases on their original installation and use its operator.")
+
+
+def ordinary_recorded_values(values):
+    """Old Helm releases can record disabled defaults that the current chart rejects."""
+    settings = values.get("coordinator")
+    if isinstance(settings, dict) and settings.get("enabled") is False:
+        return {key: value for key, value in values.items() if key != "coordinator"}
+    refuse_retired_workload(values)
+    return values
+
+
+def require_supported_bundle_workloads(values, declared=(), *, status_only=False):
     """Keep workloads that require a separate shutdown procedure out of reviewed bundles."""
     # Status only uses the reviewed product status Jobs. Stop reapplies the bundle
     # stages, which in older bundles can include a provisioning Job or leave a
@@ -159,16 +172,13 @@ def require_supported_bundle_workloads(values, declared=(), *, coordinator=False
             "Remove functions.provided.operation. Run provisioning separately before installation. "
             "Existing bundles need a separate shutdown procedure to avoid replaying the provisioning Job."
         )
-    for product in ("coordinator", "messaging", "documents", "evidenceOid4vp"):
-        if (product == "coordinator" and coordinator) or (product == "evidenceOid4vp" and status_only):
+    if "coordinator" in declared or "coordinator" in values:
+        raise OperationError("Keep Coordinator cases on their original installation and use its operator.")
+    for product in ("messaging", "documents", "evidenceOid4vp"):
+        if product == "evidenceOid4vp" and status_only:
             continue
         settings = values.get(product)
         if product in declared or (isinstance(settings, dict) and settings.get("enabled")):
-            if product == "coordinator":
-                raise OperationError(
-                    "Reviewed Helm service bundles include coordinator only with its reviewed runtime. "
-                    "Pass --coordinator-runtime with the reviewed Coordinator runtime.yaml to helm_service_bundle.py."
-                )
             raise OperationError(
                 f"Reviewed Helm service bundles do not support {product}. "
                 "Use the ordinary chart deployment procedure for this service and review a separate shutdown plan."
@@ -180,7 +190,7 @@ def release_values(target, *, serve):
     for module in ("breg", "casework", "evidence"):
         values.setdefault(module, {}).setdefault("operation", {})["enabled"] = False
     # Their operation Jobs render whenever enabled. Leave values without them unchanged.
-    for module in ("coordinator", "messaging", "documents"):
+    for module in ("messaging", "documents"):
         if module in values:
             values[module].setdefault("operation", {})["enabled"] = False
     if not serve:
@@ -216,70 +226,6 @@ def breg_operation_values(target, kind, name, operator_reference=None, overrides
     })
 
 
-def without_coordinator(values):
-    values = copy.deepcopy(values)
-    values["coordinator"]["serve"] = False
-    return values
-
-
-def coordinator_workflow_digest(deployment):
-    workflows = deployment.get("workflows")
-    if not isinstance(workflows, dict) or not 1 <= len(workflows) <= 16:
-        raise OperationError("Pin each of the Coordinator deployment's workflow packages.")
-    digests = set()
-    for workflow in workflows.values():
-        package = workflow.get("package") if isinstance(workflow, dict) else None
-        digest = package.get("expectedDigest") if isinstance(package, dict) else None
-        if not isinstance(digest, str) or not DIGEST.fullmatch(digest) or digest in digests:
-            raise OperationError("Pin each Coordinator workflow package with its distinct SHA-256 digest.")
-        digests.add(digest)
-    encoded = json.dumps(sorted(digests), separators=(",", ":")).encode()
-    return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
-
-
-def coordinator_active_matches(active, digest, database_id):
-    return (
-        isinstance(active, dict) and active.get("databaseId") == database_id
-        and active.get("packageDigest") == digest and active.get("roleMode") == "split"
-        and active.get("posture") == "production" and bool(active.get("activationId"))
-    )
-
-
-def coordinator_needs_activation(plan, digest, database_id):
-    if (plan.get("ok") is not True or plan.get("command") != "plan"
-            or plan.get("databaseId") != database_id or plan.get("workflowsDigest") != digest
-            or "active" not in plan):
-        raise OperationError("The Coordinator plan did not verify the reviewed database and workflow set.")
-    initial = plan["active"] is None
-    workflows = plan.get("workflows")
-    if not initial and not coordinator_active_matches(plan["active"], digest, database_id):
-        raise OperationError("Coordinator already has a different active deployment. Use its explicit package procedure.")
-    if not isinstance(workflows, list) or not workflows or any(
-        not isinstance(workflow, dict) or workflow.get("change") != ("install" if initial else "unchanged")
-        or not isinstance(workflow.get("packageDigest"), str) or not DIGEST.fullmatch(workflow["packageDigest"])
-        or "activePackageDigest" not in workflow
-        or workflow["activePackageDigest"] != (None if initial else workflow["packageDigest"])
-        for workflow in workflows
-    ):
-        raise OperationError("The Coordinator plan is neither a fresh install nor an exact reopen.")
-    # Coordinator would refuse to start, so say it while the service still runs.
-    if not initial and plan.get("settingsChanged") is True:
-        raise OperationError(
-            "The connections in the Coordinator runtime.yaml are not the ones that were last applied. "
-            "A reviewed bundle reopens only the applied ones. Use the runtime file that was applied."
-        )
-    return initial
-
-
-def verify_coordinator_status(status, digest, database_id):
-    if (status.get("ok") is not True or status.get("command") != "deployment-status"
-            or status.get("status") != "complete" or status.get("outcome") != "checked"
-            or status.get("databaseId") != database_id or status.get("workflowsDigest") != digest
-            or status.get("diagnostics") != []
-            or not coordinator_active_matches(status.get("active"), digest, database_id)):
-        raise OperationError("Coordinator status did not verify the reviewed database and active workflow set.")
-
-
 def bundle_release_renders(target):
     serving = release_values(target, serve=True)
     renders = {
@@ -287,9 +233,6 @@ def bundle_release_renders(target):
         "workloads-without-front.yaml": without_front(serving),
         "workloads-stopped.yaml": release_values(target, serve=False),
     }
-    if serving.get("coordinator", {}).get("enabled"):
-        renders["workloads-without-coordinator.yaml"] = without_coordinator(renders["workloads-without-front.yaml"])
-        renders["workloads-stopped.yaml"] = without_coordinator(renders["workloads-stopped.yaml"])
     return renders
 
 
@@ -299,16 +242,6 @@ def bundle_operation_values(target, kind, database_id):
     guard = {"expectedDatabaseId": database_id} if kind in ("plan", "apply-initial") else {}
     reference = BUNDLE_CHANGE_REFERENCE if kind == "apply-initial" else None
     return breg_operation_values(target, kind, f"review-{kind}", reference, {"breg": {"operation": guard}})
-
-
-def coordinator_operation_values(target, kind):
-    if kind not in COORDINATOR_BUNDLE_OPERATIONS:
-        raise OperationError("The bundle does not review that Coordinator operation.")
-    values = without_coordinator(without_front(release_values(target, serve=True)))
-    values["coordinator"]["operation"] = {"enabled": True, "name": f"review-{kind}", "kind": kind}
-    if kind == "apply-initial":
-        values["coordinator"]["operation"]["operatorReference"] = BUNDLE_CHANGE_REFERENCE
-    return values
 
 
 def require_install_retry(target, deployed):
@@ -407,7 +340,7 @@ def claimed_since_backup(claim, receipt):
 
 
 def operator_reference(value):
-    """Accept the change reference BReg and Coordinator record as a keyed hash with an activation."""
+    """Accept the change reference BReg records as a keyed hash with an activation."""
     if not OPERATOR_REFERENCE.fullmatch(value):
         raise argparse.ArgumentTypeError(
             "use a change reference of 1 to 64 ASCII letters, digits and . _ : / # -, starting with a letter or digit"
@@ -543,7 +476,7 @@ def rendered_operation(output):
     return job, policies[0] if policies else None, digest
 
 
-def name_reviewed_operation(job, policy, kind, operation_id, reference, *, product="breg"):
+def name_reviewed_operation(job, policy, kind, operation_id, reference):
     """Fill only the documented runtime inputs of the reviewed Job and policy."""
     reviewed_id = f"review-{kind}"
     prefix, found, suffix = job["metadata"]["name"].rpartition(reviewed_id)
@@ -552,22 +485,11 @@ def name_reviewed_operation(job, policy, kind, operation_id, reference, *, produ
         if policy["metadata"]["name"] != job["metadata"]["name"]:
             raise OperationError("The reviewed NetworkPolicy must name the reviewed Job.")
         labels.extend([policy["metadata"]["labels"], policy["spec"]["podSelector"]["matchLabels"]])
-    if (product == "breg" and (not found or suffix)) or any(
+    if not found or suffix or any(
         item.get(OPERATION_ID) != reviewed_id or item.get("registry.stack/operation") != kind for item in labels
     ):
         raise OperationError("The reviewed Job and policy must match their operation and review name.")
     name = prefix + operation_id
-    if product == "coordinator":
-        metadata = job["metadata"]
-        stem = prefix.rstrip("-") if found and not suffix else metadata["name"]
-        name = f"{stem}-{operation_id}"
-        if len(name) > 63:
-            # The rendered name may already be truncated. Include the release
-            # identity so two releases with the same visible prefix stay distinct.
-            identity = [metadata["namespace"], labels[0]["app.kubernetes.io/instance"], name]
-            digest = json_sha256(identity)[:16]
-            stem = stem[:63 - len(digest) - 1].rstrip("-")
-            name = f"{stem}-{digest}"
     for resource in (job, policy):
         if resource is not None:
             resource["metadata"]["name"] = name
@@ -575,17 +497,14 @@ def name_reviewed_operation(job, policy, kind, operation_id, reference, *, produ
         item[OPERATION_ID] = operation_id
     if kind == "apply-initial":
         containers = job["spec"]["template"]["spec"]["containers"]
-        args = next((item.get("args", []) for item in containers if item["name"] == f"{product}ctl"), [])
+        args = next((item.get("args", []) for item in containers if item["name"] == "bregctl"), [])
         flag = "--operator-reference"
         if args.count(flag) != 1:
             raise OperationError("The reviewed initial activation must contain one change reference.")
         position = args.index(flag) + 1
         if args[position:position + 1] != [BUNDLE_CHANGE_REFERENCE]:
             raise OperationError("The reviewed initial activation must contain the change-reference placeholder.")
-        # Reopen renders the Coordinator Job only to compare it with the
-        # retained one, so it keeps the placeholder and submits nothing.
-        if reference is not None:
-            args[position] = reference
+        args[position] = reference
 
 
 def named_item(item):
@@ -625,10 +544,6 @@ class Installation:
         self.taken_at = None
         self.serving_render = None
         self.target = decode_json(args.values.read_text(), "Operator values")
-
-    @property
-    def coordinator_database_id(self):
-        return getattr(self.args, "coordinator_database_id", None)
 
     def require_staged_package(self):
         """Refuse a values file without the BReg package that every BReg operation stages."""
@@ -1055,33 +970,25 @@ class Installation:
                 self.release_lease(failed)
             self.holder = None
 
-    def render_job(self, kind, overrides=None, *, product="breg"):
-        coordinator_initial = product == "coordinator" and kind == "apply-initial"
-        name = ("initial-" + self.args.bundle_manifest_sha256[:16] if coordinator_initial
-                else f"{kind[:12]}-{uuid.uuid4().hex[:8]}")
+    def render_job(self, kind, overrides=None):
+        name = f"{kind[:12]}-{uuid.uuid4().hex[:8]}"
         # Only --operator-reference supplies the reference, never a values file.
         reference = None
-        if product == "breg" and kind in ACTIVATION_KINDS:
+        if kind in ACTIVATION_KINDS:
             reference = getattr(self.args, "operator_reference", None)
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
-        elif coordinator_initial:
-            reference = getattr(self.args, "operator_reference", None) or None
         review = getattr(self.args, "bundle_review", None)
         if review is not None:
-            kinds = COORDINATOR_BUNDLE_OPERATIONS if product == "coordinator" else BUNDLE_OPERATIONS
-            if kind not in kinds or overrides is not None:
-                label = "BReg" if product == "breg" else "Coordinator"
+            if kind not in BUNDLE_OPERATIONS or overrides is not None:
                 raise OperationError(
-                    f"The bundle does not review that {label} operation. For upgrades, use the ordinary operator path."
+                    "The bundle does not review that BReg operation. For upgrades, use the ordinary operator path."
                 )
-            manifest = (review / "operations" / f"{product}-{kind}.yaml").read_text(encoding="utf-8")
+            manifest = (review / "operations" / f"breg-{kind}.yaml").read_text(encoding="utf-8")
             job, policy, digest = rendered_operation(
                 self.kubectl("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest)
             )
-            name_reviewed_operation(job, policy, kind, name, reference, product=product)
-            if coordinator_initial:
-                job["metadata"]["annotations"][BUNDLE_ANNOTATION] = self.args.bundle_manifest_sha256
+            name_reviewed_operation(job, policy, kind, name, reference)
             return job, policy, digest
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
@@ -1094,19 +1001,11 @@ class Installation:
             self.kubectl("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest)
         )
 
-    def job(self, kind, expected_digest=None, overrides=None, *, product="breg"):
-        job, policy, digest = (self.render_job(kind, overrides) if product == "breg"
-                               else self.render_job(kind, overrides, product=product))
+    def job(self, kind, expected_digest=None, overrides=None):
+        job, policy, digest = self.render_job(kind, overrides)
         if expected_digest and digest != expected_digest:
             raise OperationError("The configured package changed during the operation.")
         name = job["metadata"]["name"]
-        if product == "coordinator" and kind == "apply-initial":
-            prior = self.kubectl("get", "job", name, "--ignore-not-found", "-o", "name")
-            if prior.strip():
-                raise OperationError(
-                    f"Reviewed Coordinator Job {name} already exists. Inspect its outcome. If deployment-status "
-                    f"shows no activation, delete it with `kubectl delete job {name}` and retry."
-                )
         self.fence()
         policy_uid = None
         if policy:
@@ -1162,74 +1061,17 @@ class Installation:
             )
         if policy:
             self.remove_policy(policy["metadata"]["name"], name, policy_uid, owned=True)
-        output = self.kubectl("logs", f"job/{name}", "--container", f"{product}ctl")
-        label = "BReg" if product == "breg" else "Coordinator"
-        report = decode_job_report(output, name, label)
+        output = self.kubectl("logs", f"job/{name}", "--container", "bregctl")
+        report = decode_job_report(output, name)
         # Only a report that was read and decoded makes the outcome known. A
         # Failed Job can mean its Pod was deleted while the command still ran.
         self.active_job = None
-        command = "apply" if product == "coordinator" and kind == "apply-initial" else kind
-        if (terminal != "Complete" or report.get("ok") is not True
-                or (product == "coordinator" and report.get("command") != command)):
+        if terminal != "Complete" or report.get("ok") is not True:
             diagnostic = next(iter(report.get("diagnostics", [])), {})
             code = diagnostic.get("code", "") if isinstance(diagnostic, dict) else ""
             suffix = f" ({code})" if re.fullmatch(r"[a-z0-9.-]{1,100}", str(code)) else ""
-            raise OperationError(f"{label} {kind} failed in Job {name}{suffix}. Review the Job and product ledger.")
+            raise OperationError(f"BReg {kind} failed in Job {name}{suffix}. Review the Job and product ledger.")
         return report, digest
-
-    def coordinator_receipt_name(self):
-        return self.args.release + "-coordinator-activation"
-
-    def coordinator_activation_evidence(self, digest, active):
-        """Bind reopen to an immutable receipt or the retained successful apply Job."""
-        name = self.coordinator_receipt_name()
-        expected = {
-            "apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
-            "metadata": {"name": name, "namespace": self.args.namespace},
-            "data": {
-                "bundle": self.args.bundle_manifest_sha256, "databaseId": self.coordinator_database_id,
-                "workflowsDigest": digest, "activationId": active["activationId"],
-            },
-        }
-        try:
-            if self.bundle_configmap(expected) is not None:
-                return active["activationId"]
-        except OperationError as error:
-            raise OperationError("The live activation does not match the recorded Coordinator activation receipt.") from error
-        job, _, job_digest = self.render_job("apply-initial", product="coordinator")
-        job_name = job["metadata"]["name"]
-        output = self.kubectl("get", "job", job_name, "--ignore-not-found", "-o", "json")
-        retained = decode_json(output, "Reviewed Coordinator activation Job") if output.strip() else {}
-        metadata = retained.get("metadata", {})
-        if (job_digest != digest or metadata.get("name") != job_name
-                or metadata.get("namespace") != self.args.namespace or not metadata.get("uid")
-                or metadata.get("deletionTimestamp") is not None
-                or any(metadata.get("annotations", {}).get(key) != value
-                       for key, value in job["metadata"]["annotations"].items())
-                or not any(c.get("type") == "Complete" and c.get("status") == "True"
-                           for c in retained.get("status", {}).get("conditions", []))):
-            raise OperationError("No complete review-bound Job proves the recorded Coordinator activation. Keep the front closed and inspect the Job and ledger.")
-        report = decode_job_report(self.kubectl("logs", f"job/{job_name}", "--container", "coordinatorctl"),
-                                   job_name, "Coordinator")
-        observed = report.get("activation")
-        if (report.get("ok") is not True or report.get("command") != "apply"
-                or report.get("workflowsDigest") != digest
-                or not coordinator_active_matches(observed, digest, self.coordinator_database_id)
-                or observed["activationId"] != active["activationId"]):
-            raise OperationError("The live activation differs from the recorded Coordinator activation in the reviewed Job.")
-        self.fence()
-        try:
-            created = decode_json(
-                self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(expected)),
-                "Coordinator activation receipt",
-            )
-        except OperationError:
-            if self.bundle_configmap(expected) is None:
-                raise
-        else:
-            if not self.bundle_configmap_matches(created, expected):
-                raise OperationError("The Coordinator activation receipt did not preserve the reviewed identity.")
-        return active["activationId"]
 
     def abandon_job(self, job, policy, policy_uid):
         """Release a Job's policy and lock once Kubernetes confirms it never created the Job."""
@@ -1250,8 +1092,7 @@ class Installation:
     def delete_policy(self, policy, uid):
         """Delete a NetworkPolicy only while it is still the object with this uid.
 
-        Two runs can create policies of the same name, as the reviewed
-        Coordinator apply does, so a name alone could remove another run's.
+        A name alone could remove a policy recreated by another run.
         """
         if not isinstance(uid, str) or not uid:
             raise OperationError(f"NetworkPolicy {policy} has no uid to delete it by.")
@@ -1275,15 +1116,6 @@ class Installation:
                            f"or delete it with `kubectl delete networkpolicy {policy}` once no operation is running.")
             print(f"registry-stack: NetworkPolicy {policy} was not removed. {cleanup} {error}", file=sys.stderr)
 
-    def require_no_ordinary_coordinator(self, values):
-        coordinator = values.get("coordinator", {})
-        if not self.coordinator_database_id and coordinator.get("enabled") and coordinator.get("serve"):
-            raise OperationError(
-                "The Helm values serve Coordinator outside a reviewed bundle, and the operator changes a serving "
-                "Coordinator only through its reviewed bundle. Set coordinator.serve to false in the applied Helm "
-                "values first, or use the reviewed bundle."
-            )
-
     def stop(self):
         self.fence()
         releases = self.releases()
@@ -1294,11 +1126,8 @@ class Installation:
         if getattr(self.args, "bundle_review", None) is not None:
             recorded = self.require_reviewed_revision(releases)
         else:
-            recorded = self.values(all_values=False) or {}
-            self.require_no_ordinary_coordinator(recorded)
+            recorded = ordinary_recorded_values(self.values(all_values=False) or {})
         stopped = release_values(recorded, serve=False)
-        if self.coordinator_database_id:
-            stopped = without_coordinator(stopped)
         if recorded != stopped:
             front_stopped = without_front(recorded)
             if recorded != front_stopped:
@@ -1314,15 +1143,6 @@ class Installation:
                     front, "Session and application host Pods did not terminate. The products still serve.",
                     ("replicasets", "pods"), deadline,
                 )
-            if self.coordinator_database_id:
-                coordinator_stopped = without_coordinator(front_stopped)
-                if coordinator_stopped != front_stopped:
-                    self.apply_values(coordinator_stopped, "Stop Coordinator before its dependencies")
-                coordinator = f"{self.selector},app.kubernetes.io/component=coordinator"
-                deadline = time.monotonic() + self.args.timeout
-                message = "Coordinator did not terminate. Its dependencies still serve."
-                self.refuse_surviving_front(coordinator, deadline, message=message)
-                self.wait_for_pods(coordinator, message, ("replicasets", "pods"), deadline)
             self.apply_values(stopped, "Stop the Helm release")
         self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
 
@@ -1420,13 +1240,6 @@ class Installation:
                     bundle_operation_values(self.target, kind, self.args.database_id),
                     "--show-only", BREG_JOB_TEMPLATE,
                 )
-            if self.coordinator_database_id:
-                for kind in COORDINATOR_BUNDLE_OPERATIONS:
-                    self.check_reviewed_render(
-                        review / "operations" / f"coordinator-{kind}.yaml",
-                        coordinator_operation_values(self.target, kind),
-                        "--show-only", COORDINATOR_JOB_TEMPLATE,
-                    )
             return
         try:
             self.serving_render = command_output(
@@ -1519,8 +1332,6 @@ class Installation:
 
     def apply_release(self, serve):
         values = release_values(self.target, serve=serve)
-        if self.coordinator_database_id and not serve:
-            values = without_coordinator(values)
         # Helm waits for each apply, so a stopped or absent front starts after
         # the products are ready. A front that already serves stays up: taking
         # it down would recreate Session and sign everyone out.
@@ -1529,8 +1340,6 @@ class Installation:
             front = [(deployed or {}).get(module, {}) for module in FRONT]
             if not any(module.get("enabled") and module.get("serve") for module in front):
                 before_front = without_front(values)
-                if self.coordinator_database_id and not (deployed or {}).get("coordinator", {}).get("serve"):
-                    self.apply_values(without_coordinator(before_front), "Start Coordinator dependencies")
                 self.apply_values(before_front, "Apply Helm release before Session and the application host")
         self.apply_values(values, "Apply Helm release")
 
@@ -1538,12 +1347,6 @@ class Installation:
         status, _ = self.job("status", digest)
         verify_active(status, digest, self.args.database_id)
         self.job("doctor", digest)
-        return status
-
-    def coordinator_status(self):
-        digest = self.target["coordinator"]["package"]["expectedDigest"]
-        status, _ = self.job("deployment-status", digest, product="coordinator")
-        verify_coordinator_status(status, digest, self.coordinator_database_id)
         return status
 
     def read_receipt(self):
@@ -1687,11 +1490,10 @@ class Installation:
         return isinstance(rendered, str) and bool(rendered.strip()) and manifest.strip() == rendered.strip()
 
     def upgrade(self):
-        self.require_no_ordinary_coordinator(self.target)
+        refuse_retired_workload(self.target)
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
-        live_values = self.values()
-        self.require_no_ordinary_coordinator(live_values)
+        live_values = ordinary_recorded_values(self.values())
         self.check_serving_render()
         deployed = live_values["breg"]
         current = deployed["package"]["expectedDigest"]
@@ -1768,7 +1570,7 @@ class Installation:
         return status
 
     def apply(self):
-        self.require_no_ordinary_coordinator(self.target)
+        refuse_retired_workload(self.target)
         # Use the same chart bytes for the plan, activation and Helm apply.
         with tempfile.TemporaryDirectory(prefix="registry-stack-chart-") as directory:
             source = self.chart
@@ -1793,8 +1595,7 @@ class Installation:
             if getattr(self.args, "bundle_review", None) is not None:
                 recorded = self.require_reviewed_revision(existing)
             else:
-                recorded = self.values(all_values=False)
-                self.require_no_ordinary_coordinator(recorded or {})
+                recorded = ordinary_recorded_values(self.values(all_values=False) or {})
                 require_install_retry(self.target, recorded)
         digest = self.target["breg"]["package"]["expectedDigest"]
         plan, _ = self.job("plan", digest)
@@ -1810,26 +1611,6 @@ class Installation:
                 "Activating the package needs --operator-reference. Reopening an active installation does not."
             )
         self.stage_bundle_configmaps()
-        coordinator_initial = False
-        if self.coordinator_database_id:
-            coordinator_digest = self.target["coordinator"]["package"]["expectedDigest"]
-            coordinator_plan, _ = self.job("plan", coordinator_digest, product="coordinator")
-            coordinator_initial = coordinator_needs_activation(
-                coordinator_plan, coordinator_digest, self.coordinator_database_id,
-            )
-            if not existing and not coordinator_initial:
-                raise OperationError("Coordinator is active outside this Helm release. Use its recovery procedure.")
-            if coordinator_initial and recorded.get("coordinator", {}).get("serve"):
-                raise OperationError("The serving Coordinator lost its activation. Inspect deployment-status and recover it explicitly.")
-            if coordinator_initial and not getattr(self.args, "operator_reference", None):
-                raise OperationError("Activating Coordinator needs --operator-reference.")
-            if coordinator_initial:
-                receipt = self.kubectl("get", "configmap", self.coordinator_receipt_name(),
-                                       "--ignore-not-found", "-o", "name")
-                if receipt.strip():
-                    raise OperationError("The recorded Coordinator activation is missing from the database. Use its recovery procedure.")
-            else:
-                recorded_activation = self.coordinator_activation_evidence(coordinator_digest, coordinator_plan["active"])
         if existing and action:
             self.stop()
         elif not existing:
@@ -1837,24 +1618,11 @@ class Installation:
         if action:
             self.job(action, digest)
         status = self.verify_ready(digest)
-        if self.coordinator_database_id:
-            active = coordinator_plan["active"]
-            if coordinator_initial:
-                report, _ = self.job("apply-initial", coordinator_digest, product="coordinator")
-                active = report.get("activation")
-                if (report.get("workflowsDigest") != coordinator_digest
-                        or not coordinator_active_matches(active, coordinator_digest, self.coordinator_database_id)):
-                    raise OperationError("Coordinator initial apply did not verify the reviewed activation.")
-                recorded_activation = self.coordinator_activation_evidence(coordinator_digest, active)
-            coordinator = self.coordinator_status()
-            if coordinator["active"]["activationId"] != recorded_activation:
-                raise OperationError("The reviewed Coordinator activation changed before serving. Inspect deployment-status.")
-            status = {**status, "coordinator": coordinator}
         self.apply_release(serve=True)
         return status
 
     def adopt(self):
-        self.require_no_ordinary_coordinator(self.target)
+        refuse_retired_workload(self.target)
         messaging = self.target.get("messaging") or {}
         if messaging.get("enabled") and messaging.get("serve") and not self.args.confirm_messages_settled:
             raise OperationError(
@@ -1874,7 +1642,7 @@ class Installation:
         self.check_serving_render()
         live_values = self.values() if self.releases() else None
         if live_values is not None:
-            self.require_no_ordinary_coordinator(live_values)
+            live_values = ordinary_recorded_values(live_values)
             if live_values["breg"].get("serve"):
                 raise OperationError(
                     "This release already serves BReg. Nothing was changed. If adopt-restored finished, nothing is "
@@ -1888,7 +1656,7 @@ class Installation:
             "Could not confirm that every Pod of this release has ended. One of them may serve the restored database. "
             "Nothing was changed. Find out why they still run, then run the same command again. For a Pod on a lost "
             "server, confirm that the server is off, then remove the node or the Pod. `stop` does not stop "
-            "Coordinator, Messaging or the Document Store: set their serve values to false in the applied Helm "
+            "Messaging or the Document Store: set their serve values to false in the applied Helm "
             "values, and keep breg.serve false there.",
             notice=f"Waiting up to {self.args.timeout} seconds for the Pods of this release to end.",
         )
@@ -1967,7 +1735,8 @@ def bind_service_bundle(args, snapshot):
         args.namespace = manifest.get("namespace")
         args.release = manifest.get("release")
         args.database_id = manifest.get("databaseId")
-        args.coordinator_database_id = manifest.get("coordinatorDatabaseId")
+        if "coordinatorDatabaseId" in manifest:
+            raise OperationError("Keep Coordinator cases on their original installation and use its operator.")
         args.chart = snapshot / "chart"
         args.values = snapshot / "values.json"
         args.bundle_configmaps = snapshot / "configmaps.json"
@@ -1978,17 +1747,11 @@ def bind_service_bundle(args, snapshot):
         values = decode_json(args.values.read_text(encoding="utf-8"), "Reviewed Helm values")
         if not isinstance(values, dict):
             raise OperationError("Reviewed Helm values must be a JSON object.")
-        managed_coordinator = isinstance(args.coordinator_database_id, str) and bool(args.coordinator_database_id)
-        require_supported_bundle_workloads(values, coordinator=managed_coordinator, status_only=args.action == "status")
-        if (args.coordinator_database_id is not None and not managed_coordinator
-                or managed_coordinator != bool(values.get("coordinator", {}).get("enabled"))):
-            raise OperationError("The reviewed Coordinator values and database identity must agree.")
+        require_supported_bundle_workloads(values, status_only=args.action == "status")
         reviewed_manifests = [
             *bundle_release_renders(values),
             *(f"operations/breg-{kind}.yaml" for kind in BUNDLE_OPERATIONS),
         ]
-        if managed_coordinator:
-            reviewed_manifests.extend(f"operations/coordinator-{kind}.yaml" for kind in COORDINATOR_BUNDLE_OPERATIONS)
         (snapshot / "operations").mkdir()
         for file in reviewed_manifests:
             shutil.copyfile(args.bundle / file, snapshot / file, follow_symlinks=False)
@@ -2019,12 +1782,6 @@ def bind_service_bundle(args, snapshot):
                     "The Helm service bundle must contain uniquely named immutable ConfigMaps in its recorded namespace."
                 )
             names.add(name)
-        if managed_coordinator:
-            runtime = values["coordinator"].get("runtimeConfig", {})
-            key = runtime.get("key", "runtime.yaml")
-            if not any(item["metadata"]["name"] == runtime.get("configMapName") and key in item["data"]
-                       for item in items):
-                raise OperationError("The reviewed bundle must contain the immutable Coordinator runtime ConfigMap.")
     except (BundleError, OSError, UnicodeError) as error:
         raise OperationError(f"Cannot read the Helm service bundle. {error}") from error
 
@@ -2053,7 +1810,7 @@ def main():
     for command in (install, upgrade):
         command.add_argument(
             "--operator-reference", type=operator_reference,
-            help="Change or ticket reference that BReg and Coordinator record, as a keyed hash, with a package "
+            help="Change or ticket reference that BReg records, as a keyed hash, with a package "
             "activation. Needed only when the command activates a package.",
         )
     restore = commands.add_parser("adopt-restored", help="Adopt a restored copy after permanently fencing the source.")
@@ -2126,13 +1883,9 @@ def run_operation(args):
         if getattr(args, "bundle_review", None) is not None and args.action in ("status", "stop"):
             installation.check_serving_render()
         if args.action == "status":
-            if installation.coordinator_database_id:
-                installation.require_reviewed_revision(installation.releases())
             status, digest = installation.job("status")
             verify_active(status, digest, args.database_id)
             report = {"helm": installation.releases(), "database": status}
-            if installation.coordinator_database_id:
-                report["coordinator"] = installation.coordinator_status()
             print(json.dumps(report, indent=2))
         elif args.action == "claim-status":
             report, _ = installation.job("claim-status")

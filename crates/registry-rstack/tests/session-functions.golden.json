@@ -1,7 +1,7 @@
 {
   "functions": {
     "serviceId": "permits",
-    "declarationDigest": "sha256:55c203c25530de9ac204e126c39bba563d1cffb956e38b54b1da25903c42e4ab",
+    "declarationDigest": "sha256:58008a396d045b94192b432e52a1b44a355ea71b028e5fe368540803b897ce8a",
     "machineAudience": "urn:registry:service:permits:functions",
     "passes": {
       "perSession": 16,
@@ -55,11 +55,6 @@
             {
               "clientId": "scheduled-b",
               "role": "scheduler"
-            }
-          ],
-          "coordinator": [
-            {
-              "clientId": "notices-worker"
             }
           ]
         },

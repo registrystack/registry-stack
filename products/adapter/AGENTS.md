@@ -60,7 +60,7 @@ public `registry-breg-client` for authoritative bill and instruction reads and
 restricted binding and reporting Actions. Its authoring tool may inherit that
 host closure and link the provider connectors for offline fixture replay. Core
 and engine remain source-neutral and have no payment types, stores or product
-clients. No product runtime, tooling, database crate or Coordinator client
+clients. No product runtime, tooling or database crate
 enters the payment host closure.
 
 ## Gates

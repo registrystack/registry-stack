@@ -35,7 +35,7 @@ fn refusal(value: Value) -> ConfigError {
 
 fn config() -> Value {
     json!({ "connections": [{ "id":"fees", "institutionId":"ministry", "serviceId":"permit",
-      "allowedClients":["payment-coordinator"], "requiredScope":"payments:collections",
+      "allowedClients":["payment-service"], "requiredScope":"payments:collections",
       "binding": { "simulation":true, "currency":"USD", "currencyScale":2, "providerCredentialRef":"secret:env/SIMULATOR_TOKEN",
         "providerCredentialIdentity":"synthetic-producer", "replayWindowSeconds":3600,
         "provider": { "type":"simulator", "connection": {

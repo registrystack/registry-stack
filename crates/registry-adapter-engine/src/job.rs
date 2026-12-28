@@ -1715,8 +1715,6 @@ fn compile_source_scripts<S: ArtifactSource + ?Sized>(
 }
 
 /// Add the one destination-owned entrypoint to the compiled script closure.
-/// Signed events have no mapping program; direct BReg never loads one lazily
-/// at hand-off time.
 /// Compile the job-owned destination mapping. A stale digest pin is refused
 /// at the pin, with the command that repins it.
 fn compile_destination_script<S: ArtifactSource + ?Sized>(
@@ -1729,13 +1727,13 @@ fn compile_destination_script<S: ArtifactSource + ?Sized>(
             "the destination mapping could not compile: {reason}"
         ))
     };
-    if let JobDestination::DirectBreg { mapping, .. } = destination {
-        if !clean_job_artifact_path(&mapping.file) {
-            return Err(compile_error(
-                "the mapping path is not a clean job-relative artifact path",
-            ));
-        }
-        match scripts.add_job_mapping_from(artifacts, mapping) {
+    let JobDestination::DirectBreg { mapping, .. } = destination;
+    if !clean_job_artifact_path(&mapping.file) {
+        return Err(compile_error(
+            "the mapping path is not a clean job-relative artifact path",
+        ));
+    }
+    match scripts.add_job_mapping_from(artifacts, mapping) {
             Ok(()) => {}
             Err(ScriptLoadError::DigestMismatch {
                 path,
@@ -1754,7 +1752,6 @@ fn compile_destination_script<S: ArtifactSource + ?Sized>(
             }
             Err(error) => return Err(compile_error(&error.to_string())),
         }
-    }
     Ok(())
 }
 
@@ -2318,6 +2315,7 @@ mod tests {
         let files = [
             "pack.yaml",
             "job.yaml",
+            "map.rhai",
             "job-runtime.yaml",
             "profile.yaml",
             "project.yaml",

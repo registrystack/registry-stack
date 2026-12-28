@@ -216,10 +216,10 @@ class SyncRegistryClientNodeLicenceTest(unittest.TestCase):
             with self.subTest(licence=licence):
                 self.assertIn(licence, self.gated)
 
-    def test_the_coordinator_binding_licences_are_gated(self) -> None:
+    def test_retired_coordinator_licences_are_not_generated(self) -> None:
         for licence in COORDINATOR_LICENCES:
             with self.subTest(licence=licence):
-                self.assertIn(licence, self.gated)
+                self.assertNotIn(licence, self.gated)
 
 
 if __name__ == "__main__":

@@ -676,7 +676,7 @@ test('the preview host omits a public call failure from its per-call logs', asyn
   const logs = []
   const fail = async () => { throw new Error('test handler failure') }
   const host = await startFunctionHost(new Map([['search', fail], ['staff', fail]]), {
-    authorize: () => 'gateway', coordinatorOnly: new Set(), machineFunctions: new Set(),
+    authorize: () => 'gateway', machineOnly: new Set(), machineFunctions: new Set(),
     log: line => logs.push(line),
   })
   t.after(() => host.close())
@@ -838,7 +838,7 @@ test('Session page functions enforce per-caller concurrency per signed-in person
     notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
   }
   const host = await startFunctionHost(new Map([['who', module]]), {
-    authorize: () => 'gateway', coordinatorOnly: new Set(), machineFunctions: new Set(),
+    authorize: () => 'gateway', machineOnly: new Set(), machineFunctions: new Set(),
     functionLimits: { who: { timeoutSeconds: 10, bodyBytes: 1, concurrency: { perCaller: 1, total: 2 } } },
   })
   t.after(async () => {
@@ -2313,7 +2313,7 @@ test('Session-backed private page functions refuse caller context headers before
   ])
 })
 
-test('machine and Coordinator functions refuse caller context headers with 401 Bearer before token verification', async t => {
+test('machine functions refuse caller context headers with 401 Bearer before token verification', async t => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const issuer = 'https://issuer.example'
   const audience = 'urn:preview:functions'
@@ -2327,13 +2327,7 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
     return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
   }
   const machineToken = jwt()
-  const coordinatorToken = jwt({ sub: 'coord-client', client_id: 'coord-client', scope: 'function:workflow' })
-  const validRun = {
-    'registry-run-id': '00000000-0000-4000-8000-000000000001',
-    'registry-run-step': 'submit',
-    'registry-run-attempt': '1',
-    'registry-run-timeout': '5000',
-  }
+  const publishToken = jwt({ sub: 'publisher', client_id: 'publisher', scope: 'function:publish' })
 
   const host = await listen(t, (_request, response) => response.writeHead(204).end())
   const root = await tempPageDirectory(t, 'registry-session-machine-refusal-')
@@ -2349,14 +2343,17 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
     application: host.origin, publicDirectory: root,
     passes,
     log: line => logs.push(line),
-    // Machine and Coordinator calls never ask Session.
+    // Machine calls never ask Session.
     session: { check: () => assert.fail('A machine call must not reach Session.') },
-    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['workflow'], actor: 'applicant', breg: {} },
+    preview: { page: '/', functions: ['draft'], machineOnlyFunctions: ['publish'], actor: 'applicant', breg: {} },
     machine: {
       issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
       functions: {
         draft: { 'worker-client': { kind: 'machine', role: 'writer' } },
-        workflow: { 'coord-client': { kind: 'coordinator', role: 'workflow' } },
+        publish: {
+          publisher: { kind: 'machine', role: 'publisher' },
+          stale: { kind: 'coordinator', role: 'publisher' },
+        },
       },
     },
   })
@@ -2374,13 +2371,12 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
     },
   )
 
-  // Control cases prove token verification, route disclosure, Coordinator checks and dispatch work normally.
+  // Control cases prove token verification, route disclosure, and dispatch work normally.
   assert.equal((await call('draft', machineToken)).status, 204)
-  assert.equal((await call('workflow', coordinatorToken, validRun)).status, 204)
+  assert.equal((await call('publish', publishToken)).status, 204)
+  const staleToken = jwt({ sub: 'stale', client_id: 'stale', scope: 'function:publish' })
+  for (const name of ['publish', 'missing']) assert.equal((await call(name, staleToken)).status, 401)
   assert.equal((await call('missing', machineToken)).status, 404)
-  const missingRun = await call('workflow', coordinatorToken)
-  assert.equal(missingRun.status, 400)
-  assert.equal((await missingRun.json()).code, 'session.coordinator-run-headers')
   assert.equal(host.calls.length, 2)
   assert.deepEqual(contextHeadersOf(host.calls[0].headers), [null, null, null])
   assert.deepEqual(contextHeadersOf(host.calls[1].headers), [null, null, null])
@@ -2393,14 +2389,13 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
   for (const [name, marker] of Object.entries(callerContextMarkers)) {
     for (const value of [marker, '']) {
       await assertContextRefusal(await call('draft', machineToken, { [name]: value }), machineRefusal)
-      await assertContextRefusal(await call('workflow', coordinatorToken, { ...validRun, [name]: value }), machineRefusal)
+      await assertContextRefusal(await call('publish', publishToken, { [name]: value }), machineRefusal)
     }
   }
-  // Refusal precedes token verification, 404 route lookup, idempotency-key check, and Coordinator run/timeout checks.
+  // Refusal precedes token verification, 404 route lookup and the idempotency-key check.
   await assertContextRefusal(await call('missing', machineToken, { 'txn-token': '' }), machineRefusal)
   await assertContextRefusal(await call('draft', machineToken, { 'registry-acting-for': '' }, { keyed: false }), machineRefusal)
-  await assertContextRefusal(await call('workflow', coordinatorToken, { 'registry-acting-for-actor': '' }), machineRefusal)
-  await assertContextRefusal(await call('workflow', coordinatorToken, { ...validRun, 'registry-run-timeout': '0', 'txn-token': callerContextMarkers['txn-token'] }), machineRefusal)
+  await assertContextRefusal(await call('publish', publishToken, { 'registry-acting-for-actor': '' }), machineRefusal)
   await assertContextRefusal(await call('draft', machineToken, { 'txn-token': '' }, { method: 'HEAD', keyed: false }), { ...machineRefusal, head: true })
 
   assert.equal(host.calls.length, hostBefore)
@@ -2614,7 +2609,7 @@ test('a webhook delivery reaches its function only through the Session webhook c
     notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
   }
   const preview = {
-    page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'publish'],
+    page: '/', functions: ['draft'], machineOnlyFunctions: ['publish'], webhookFunctions: ['receive', 'publish'],
     actors: { applicant: { breg: {} } },
   }
   const limits = bodyBytes => ({ timeoutSeconds: 120, bodyBytes, concurrency: { perCaller: 4, total: 8 } })
@@ -2641,7 +2636,7 @@ test('a webhook delivery reaches its function only through the Session webhook c
   }
   const key = 'synthetic-function-host-key-0123456789abcdefghij'
   const host = await startFunctionHost(undefined, {
-    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']),
+    authorize: functionHostAuthorizer(key), machineOnly: new Set(['publish']), machineFunctions: new Set(['publish']),
     generations,
   })
   t.after(() => host.close())
@@ -2752,7 +2747,7 @@ test('a webhook delivery reaches its function only through the Session webhook c
   assert.equal(handled.at(-1).url, gateway.origin + '/api/webhooks/functions/receive')
   assert.ok(!JSON.stringify(handled.at(-1).headers).includes(token), 'The handler received the path token.')
 
-  // A function whose other caller is Coordinator still takes its webhook.
+  // A function whose other caller is a machine still takes its webhook.
   const mixed = await deliver('/api/webhooks/functions/publish')
   assert.equal(mixed.status, 202)
   assert.equal(webhookChecks().at(-1).url, '/webhook/api/webhooks/functions/publish')

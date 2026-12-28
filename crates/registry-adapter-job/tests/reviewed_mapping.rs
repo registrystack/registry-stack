@@ -99,9 +99,7 @@ async fn reviewed_mapping_runs_both_modes_on_a_real_page_and_refuses_bad_relatio
             json!({"contacts":[{"id":"2","role":"home","zone":"A"},
             {"id":"1","role":"home","zone":"A"}],"zones":[{"id":"A","label":"North"}]})
         );
-        let JobDestination::DirectBreg { mapping, .. } = &program.job.destination else {
-            unreachable!()
-        };
+        let JobDestination::DirectBreg { mapping, .. } = &program.job.destination;
         let map = |body: &Value| {
             program.map_destination(mapping, &json!({"body":body,"headers":{},"properties":{}}))
         };

@@ -57,6 +57,11 @@ impl Fixture {
         let profile_digest = registry_platform_config::sha256_uri(BASE_PROFILE.as_bytes());
         let pack = root.path().join("pack.yaml");
         let job = root.path().join("job.yaml");
+        std::fs::write(
+            root.path().join("map.rhai"),
+            "fn map_item(exchange) { exchange.body }\n",
+        )
+        .expect("the fixture mapping");
         let runtime = root.path().canonicalize().unwrap().join("job-runtime.yaml");
         std::fs::write(&pack, pack_text).expect("SFTP pack");
         std::fs::write(root.path().join("profile.yaml"), BASE_PROFILE).expect("SFTP profile");
@@ -129,13 +134,16 @@ source:
   pack: {{ id: case-api-pack, version: "1", digest: {pack_digest} }}
   route: kobo-submissions
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:sftp-cli
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection: {{ fields: [id, status, note] }}
 triggers: [{{ kind: interval, delayMilliseconds: 60000 }}]
 profile:
@@ -187,10 +195,15 @@ fn runtime_json(server: &SftpSourceServer) -> Vec<u8> {
             "runtimeUrlRef": "secret:env/JOB_TEST_DB",
             "transport": "loopback-plaintext"
         },
-        "destinations": {"coordinator-test": {
-            "type": "signed-coordinator-event",
+        "destinations": {"breg-test": {
+            "type": "direct-breg",
             "baseUrl": "http://127.0.0.1:9",
-            "hmacSha256KeyRef": "secret:env/JOB_TEST_SIGNING_KEY",
+            "tokenEndpoint": "http://127.0.0.1:9/token",
+            "clientAssertionAudience": "http://127.0.0.1:9",
+            "clientId": "ingestion",
+            "scopes": ["registry:write"],
+            "resource": "urn:example:registry",
+            "privateKeyRef": "secret:env/JOB_UNRESOLVED_DESTINATION_KEY",
             "attemptTimeoutMilliseconds": 1000
         }}
     }))

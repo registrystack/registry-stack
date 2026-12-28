@@ -235,21 +235,19 @@ fn product_help_says_that_a_command_is_irreversible() {
 }
 
 #[test]
-fn coordinator_identity_facts_help_remains_available_offline() {
-    let output = run(&[
-        "coordinator",
-        "generate",
-        "identity-facts",
-        "--help",
-        "--format",
-        "json",
-    ]);
-    assert!(output.status.success(), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        report["command"]["invocation"],
-        "rstack coordinator generate identity-facts"
-    );
+fn retired_component_is_refused_before_installation_or_dispatch() {
+    for args in [
+        ["install", "coordinator"],
+        ["help", "coordinator"],
+        ["coordinator", "--help"],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Coordinator is retired"),
+            "{output:?}"
+        );
+    }
 }
 
 #[test]
@@ -437,7 +435,7 @@ fn piped_output_keeps_the_human_default() {
     let output = String::from_utf8(output.stdout).unwrap();
     assert!(output.starts_with("No installation selected."));
     assert!(output.contains("breg: availability unknown, version unavailable, path none"));
-    assert!(output.contains("coordinator: availability unknown, version unavailable, path none"));
+    assert!(!output.contains("coordinator:"));
     assert!(output.contains("adapter: availability unknown, version unavailable, path none"));
     assert!(output.contains("session: availability unknown, version unavailable, path none"));
     assert!(output.contains("compact: availability unknown, version unavailable, path none"));
@@ -458,7 +456,7 @@ fn unselected_component_inventory_has_stable_detail_fields() {
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let components = report["components"].as_array().unwrap();
-    assert_eq!(components.len(), 13);
+    assert_eq!(components.len(), 12);
     assert!(components
         .iter()
         .any(|component| component["name"] == "session"));

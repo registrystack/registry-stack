@@ -60,11 +60,6 @@ RUNNERS: dict[str, frozenset[str]] = {
     "products/breg/scripts/test-attachment-s3.sh": frozenset(),
     "products/breg/scripts/test-postgres.sh": frozenset(),
     "products/casework/scripts/check-checkpoint.sh": frozenset(),
-    "products/coordinator/scripts/test-breg-action.py": frozenset({"native_citizen"}),
-    "products/coordinator/scripts/test-office-answer.sh": frozenset(),
-    "products/coordinator/scripts/test-postgres.sh": frozenset(),
-    "products/coordinator/scripts/test-restore.sh": frozenset(),
-    "products/coordinator/scripts/test-standby.sh": frozenset(),
     "products/flow/scripts/test-host-carry.sh": frozenset(),
     "products/messaging/scripts/check-role-assignment.sh": frozenset(),
 }

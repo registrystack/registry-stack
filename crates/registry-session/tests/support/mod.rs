@@ -1585,7 +1585,7 @@ fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
             "functions:\n  serviceId: permits\n",
             "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n",
         )
-        .replace("          signIns: [citizen, staff]\n", "          signIns: [citizen, staff]\n        machine:\n          - {clientId: scheduler-client, role: scheduler}\n        coordinator:\n          - {clientId: coordinator-client}\n")
+        .replace("          signIns: [citizen, staff]\n", "          signIns: [citizen, staff]\n        machine:\n          - {clientId: scheduler-client, role: scheduler}\n")
         .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {signIns: [citizen]}}\npages:\n")
 }
 

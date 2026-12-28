@@ -52,6 +52,11 @@ async fn compiled_sftp_source_runs_through_the_shared_csv_decoder() {
     let profile = root.path().join("profile.yaml");
     let project = root.path().join("project.yaml");
     let job = root.path().join("job.yaml");
+    std::fs::write(
+        root.path().join("map.rhai"),
+        "fn map_item(exchange) { exchange.body }\n",
+    )
+    .expect("the fixture mapping");
     let runtime = root.path().join("runtime.yaml");
     std::fs::write(&pack, pack_text).expect("pack");
     std::fs::write(&profile, BASE_PROFILE).expect("profile");
@@ -91,13 +96,16 @@ source:
   pack: {{ id: case-api-pack, version: "1", digest: {pack_digest} }}
   route: kobo-submissions
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:sftp-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection: {{ fields: [id, status, note] }}
 triggers: [{{ kind: interval, delayMilliseconds: 60000 }}]
 profile:

@@ -16,7 +16,7 @@
         "declarationDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "products": {
           "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": {"enum": ["breg", "casework", "coordinator", "messaging", "evidence"]}
+          "items": {"enum": ["breg", "casework", "messaging", "evidence"]}
         }
       }
     },
@@ -107,7 +107,7 @@
             "properties": {
               "cluster": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128},
               "listenPort": {"$ref": "#/definitions/loopbackPort"},
-              "target": {"enum": ["breg", "casework", "coordinator", "pages", "functions"]}
+              "target": {"enum": ["breg", "casework", "pages", "functions"]}
             }
           }
         },
@@ -405,63 +405,6 @@
         "affinity": {"type": "object"}
       }
     },
-    "coordinator": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {"type": "boolean"},
-        "serve": {"type": "boolean"},
-        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 25, "maximum": 3600},
-        "image": {"$ref": "#/definitions/digestImageWithPolicy"},
-        "runtimeConfig": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "configMapName": {"$ref": "#/definitions/dnsName"},
-            "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
-          }
-        },
-        "runtimeSecrets": {"$ref": "#/definitions/secretReference"},
-        "migrationSecrets": {"$ref": "#/definitions/secretReference"},
-        "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
-        "package": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "existingClaim": {"$ref": "#/definitions/dnsName"},
-            "expectedDigest": {"$ref": "#/definitions/digest"},
-            "mountPath": {"const": "/var/lib/registry-coordinator/package"}
-          }
-        },
-        "audit": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "existingClaim": {"$ref": "#/definitions/dnsName"},
-            "mountPath": {"const": "/var/lib/registry-coordinator/audit"}
-          }
-        },
-        "service": {"allOf": [{"$ref": "#/definitions/service"}, {"properties": {"type": {"const": "ClusterIP"}}}]},
-        "ingress": {"$ref": "#/definitions/ingress"},
-        "resources": {"$ref": "#/definitions/resources"},
-        "operation": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {"type": "boolean"},
-            "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
-            "kind": {"enum": ["plan", "apply", "apply-initial", "deployment-status", "doctor"]},
-            "operatorReference": {"type": "string", "maxLength": 256},
-            "ttlSecondsAfterFinished": {"type": "integer", "minimum": 60, "maximum": 604800},
-            "activeDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 7200}
-          }
-        },
-        "networkPolicy": {"$ref": "#/definitions/networkPolicy"},
-        "nodeSelector": {"$ref": "#/definitions/stringMap"},
-        "tolerations": {"type": "array", "items": {"type": "object"}},
-        "affinity": {"type": "object"}
-      }
-    },
     "messaging": {
       "type": "object",
       "additionalProperties": false,
@@ -696,26 +639,6 @@
     {
       "if": {"properties": {"casework": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
       "then": {"properties": {"casework": {"properties": {"serve": {"const": false}}}}}
-    },
-    {
-      "if": {"properties": {"coordinator": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
-      "then": {"properties": {"coordinator": {"properties": {"serve": {"const": false}}}}}
-    },
-    {
-      "if": {"properties": {"coordinator": {"properties": {"serve": {"const": true}}}}},
-      "then": {"properties": {"coordinator": {"properties": {"enabled": {"const": true}}}}}
-    },
-    {
-      "if": {"properties": {"coordinator": {"properties": {"enabled": {"const": true}}}}},
-      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "coordinator": {"$ref": "#/definitions/requiredPackagedService"}}}
-    },
-    {
-      "if": {"properties": {"coordinator": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
-      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "coordinator": {"$ref": "#/definitions/requiredPackagedServiceOperation"}}}
-    },
-    {
-      "if": {"properties": {"coordinator": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"enum": ["apply", "apply-initial"]}}}}}}},
-      "then": {"properties": {"coordinator": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
     },
     {
       "if": {"properties": {"messaging": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},

@@ -335,6 +335,13 @@ bindings: []
         )
     }
 
+    fn job_artifacts() -> artifacts::PackArtifactBytes {
+        artifacts::PackArtifactBytes::new([(
+            "map.rhai".to_owned(),
+            b"fn map_item(exchange) { exchange.body }\n".to_vec(),
+        )])
+    }
+
     fn job_yaml(pack_digest: &str) -> String {
         format!(
             r#"apiVersion: id.registrystack.org/formats/adapter/job/v1alpha1
@@ -349,13 +356,16 @@ source:
     digest: {pack_digest}
   route: memory-page
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:case-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - id
@@ -490,7 +500,7 @@ profile:
             _directory,
         ) = artifacts();
         let pack_artifacts = pack_artifacts();
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
         let inputs = CompileInputs {
             pack: &pack,
             profile: &profile,
@@ -546,7 +556,7 @@ profile:
             .expect("consultation"),
         );
         let pack_artifacts = pack_artifacts();
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
         let error = compile(
             &CompileInputs {
                 pack: &pack,
@@ -594,7 +604,7 @@ profile:
             .expect("the original directory is removed");
         assert!(!removed_directory.exists());
         let pack_artifacts = pack_artifacts();
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
         let inputs = CompileInputs {
             pack: &pack,
             profile: &profile,
@@ -656,7 +666,7 @@ profile:
                 ],
             ),
         ];
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
 
         for (case, pack_artifacts, expected) in cases {
             let inputs = CompileInputs {
@@ -703,7 +713,7 @@ profile:
             _directory,
         ) = artifacts();
         let pack_artifacts = pack_artifacts();
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
         let inputs = CompileInputs {
             pack: &pack,
             profile: &profile,
@@ -790,7 +800,7 @@ profile:
             }))
             .expect("the bindings parse");
         let pack_artifacts = pack_artifacts();
-        let job_artifacts = artifacts::PackArtifactBytes::default();
+        let job_artifacts = job_artifacts();
         let inputs = CompileInputs {
             pack: &pack,
             profile: &profile,

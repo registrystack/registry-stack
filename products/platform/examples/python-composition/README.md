@@ -3,7 +3,7 @@
 This reference application uses the `registry-stack-client` wheel from the
 matching Registry Stack release to prepare a BReg Proposal, expose Casework
 reviewer operations, apply an exact approved source version, and submit one
-reviewed notice to Messaging. It needs no Coordinator. Choose only the products
+reviewed notice to Messaging. Choose only the products
 your application uses; this example's apply-and-notify command deliberately uses
 all three.
 

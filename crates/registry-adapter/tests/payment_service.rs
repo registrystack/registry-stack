@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 fn config() -> PaymentsConfig {
     serde_json::from_value(json!({"connections":[{
-    "id":"fees","institutionId":"ministry","serviceId":"permit","allowedClients":["coordinator"],"requiredScope":"payments:collections",
+    "id":"fees","institutionId":"ministry","serviceId":"permit","allowedClients":["payment-service"],"requiredScope":"payments:collections",
     "binding":{"simulation":true,"currency":"USD","currencyScale":2,"providerCredentialRef":"secret:env/SIMULATOR_TOKEN","providerCredentialIdentity":"producer","replayWindowSeconds":3600,
       "provider":{"type":"simulator","connection":{"baseUrl":"http://127.0.0.1:8099/","tenant":"pilot","biller":"ministry","billerName":"Ministry","callbackUrl":"https://programme.example.test/callback","payerFiBic":"SIMBANK"}},
       "registry":{"baseUrl":"http://127.0.0.1:8080/","recordType":"service-fee-bill","recordRoute":"service-fee-bills","readProfile":"reporter","bindProfile":"binder","receiptProfile":"reporter","bindAction":"bind-payment-attempt","receiptAction":"record-payment-receipt","credentialRef":"secret:env/REPORTER_TOKEN","credentialIdentity":"payment-adapter"}
@@ -60,7 +60,7 @@ fn caller() -> Caller {
     Caller {
         reference: "workflow-service".into(),
         issuer: "https://issuer.example.test".into(),
-        client_id: "coordinator".into(),
+        client_id: "payment-service".into(),
         scopes: vec!["payments:collections".into()],
         scope_claim: "scope".into(),
     }
@@ -914,7 +914,7 @@ async fn a_service_refuses_live_collection_connections() {
 fn generic_provider_config(origin: &str, pack_bytes: &[u8], id: &str) -> PaymentsConfig {
     serde_json::from_value(json!({"connections":[{
         "id":"fees","institutionId":"ministry","serviceId":"permit",
-        "allowedClients":["coordinator"],"requiredScope":"payments:collections",
+        "allowedClients":["payment-service"],"requiredScope":"payments:collections",
         "binding":{
           "providerPack":{"id":id,"version":"1","digest":registry_platform_config::sha256_uri(pack_bytes)},
           "simulation":false,"currency":"KES","currencyScale":2,

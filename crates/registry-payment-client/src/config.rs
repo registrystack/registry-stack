@@ -79,7 +79,7 @@ impl PaymentClientConfig {
     }
 
     /// Maximum identical same-key resends after an unknown keyed mutation.
-    /// Coordinator sets this to zero because its durable worker owns retries.
+    /// Set this to zero when the caller owns retries.
     #[must_use]
     pub fn with_maximum_mutation_retries(mut self, value: u8) -> Self {
         self.maximum_mutation_retries = value;

@@ -32,7 +32,7 @@ fn attempt_freezes_the_pack_settings_and_exact_prepared_submit_bytes() {
     let attempt = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction(),
         binding,
         prepared.clone(),
@@ -54,7 +54,7 @@ fn mapped_observation_must_match_the_independent_breg_tuple() {
     let attempt = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction(),
         binding.clone(),
         prepared_submit(&binding, &intent.correlation_id),
@@ -113,7 +113,7 @@ fn custody_accepts_two_provider_wire_shapes_without_changing_the_breg_tuple() {
     let first = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p-first".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction.clone(),
         binding.clone(),
         first_request,
@@ -123,7 +123,7 @@ fn custody_accepts_two_provider_wire_shapes_without_changing_the_breg_tuple() {
     let second = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p-second".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction,
         binding,
         second_request,
@@ -166,7 +166,7 @@ fn provider_correlation_is_stable_and_namespace_bound() {
     let attempt = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction,
         binding,
         prepared,
@@ -188,7 +188,7 @@ fn correlation_separates_authoritative_sources_and_full_instruction_revisions() 
     let first = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         first_instruction,
         first_binding.clone(),
         prepared_submit(&first_binding, &first_intent.correlation_id),
@@ -205,7 +205,7 @@ fn correlation_separates_authoritative_sources_and_full_instruction_revisions() 
     let from_other_source = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction(),
         other_source.clone(),
         prepared_submit(&other_source, &other_intent.correlation_id),
@@ -227,7 +227,7 @@ fn correlation_separates_authoritative_sources_and_full_instruction_revisions() 
     let from_revised_instruction = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         revised_instruction,
         revised_binding.clone(),
         prepared_submit(&revised_binding, &revised_intent.correlation_id),
@@ -259,7 +259,7 @@ fn correlation_canonicalizes_equivalent_provider_and_source_origins() {
     let first = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction(),
         first_binding.clone(),
         prepared_submit(&first_binding, &first_intent.correlation_id),
@@ -281,7 +281,7 @@ fn correlation_canonicalizes_equivalent_provider_and_source_origins() {
     let second = G2pAttempt::new(
         Uuid::new_v4(),
         "g2p".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction(),
         second_binding.clone(),
         prepared_submit(&second_binding, &second_intent.correlation_id),
@@ -314,7 +314,7 @@ fn connection_refuses_wrong_programme_and_funding_before_attempt_custody() {
         G2pAttempt::new(
             Uuid::new_v4(),
             "g2p".to_owned(),
-            "coordinator".to_owned(),
+            "payment-service".to_owned(),
             wrong_funding,
             binding.clone(),
             prepared_submit(

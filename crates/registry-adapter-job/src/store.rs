@@ -962,7 +962,7 @@ pub(crate) struct PriorRow {
     pub revision_possibly_admitted: bool,
     /// The persisted event identity time for this item key.
     pub first_seen: SystemTime,
-    /// The frozen signed-event time for the current sequence.
+    /// The frozen start time for this sequence.
     pub event_time: SystemTime,
     /// The latest delivery attempt persisted for the current sequence.
     pub delivery_attempt: i64,
@@ -1412,7 +1412,7 @@ pub(crate) async fn check_unfenced_retry(
     Ok(())
 }
 
-/// Freeze or verify the selected public receiver identity before a signed
+/// Freeze or verify the selected public receiver identity before a
 /// delivery leaves the process. The write and lease renewal commit together.
 /// A retry whose receipt may have been lost proceeds only under exact
 /// identity equality: a pending retry, and a rescan of a refused row whose
@@ -1424,10 +1424,7 @@ pub(crate) async fn check_unfenced_retry(
 /// replace the stored ones without comparison. That refusal answered the
 /// latest attempt, but a row that carries `admitted_before` may have had an
 /// earlier first registration admitted; this function does not guard that
-/// case. The destination does: for such a row the Coordinator destination
-/// selects its revised trigger, and without one, or on the direct BReg
-/// destination, it names no delivery identity, so nothing binds and the
-/// item is held.
+/// case. Direct BReg delivery binds no identity for that row and holds it.
 ///
 /// # Errors
 ///

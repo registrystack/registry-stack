@@ -25,28 +25,27 @@ def metadata(package, dependency, kind=None):
 
 
 class DevRunnerReachTests(unittest.TestCase):
-    def test_serving_hosts_inherit_only_coordinator_cli_dependencies(self):
+    def test_serving_hosts_refuse_direct_and_transitive_tool_dependencies(self):
         for runtime in SERVING_HOSTS:
             self.assertNotIn(runtime, DEV_RUNNER_HOSTS)
             for tool in (DEV_RUNNER, "registry-thunderid-tooling"):
                 with self.subTest(runtime=runtime, tool=tool):
                     self.assertTrue(dependency_violations(metadata(runtime, tool)))
-                    graph = metadata(runtime, "registry-coordinator")
-                    graph["packages"].extend([
-                        {"id": "coordinator", "name": "registry-coordinator", "dependencies": []},
-                        {"id": "other", "name": "registry-other", "dependencies": []},
-                        {"id": "tool", "name": tool, "dependencies": []},
-                    ])
-                    nodes = graph["resolve"]["nodes"]
-                    edge = {"pkg": "tool", "dep_kinds": [{"kind": None}]}
-                    nodes[0]["deps"] = [{"pkg": "coordinator", "dep_kinds": [{"kind": None}]}]
-                    nodes.extend([{"id": "coordinator", "deps": [edge]}, {"id": "tool", "deps": []}])
-                    self.assertEqual(dependency_violations(graph), [])
-                    nodes[0]["deps"].append({"pkg": "other", "dep_kinds": [{"kind": None}]})
-                    nodes.append({"id": "other", "deps": [edge]})
-                    self.assertEqual(dependency_violations(graph), [
-                        f"Unapproved normal dependency: {runtime} -> registry-other -> {tool}",
-                    ])
+                    for dependency in ("registry-coordinator", "registry-other"):
+                        graph = metadata(runtime, dependency)
+                        graph["packages"].extend([
+                            {"id": "product", "name": dependency, "dependencies": []},
+                            {"id": "tool", "name": tool, "dependencies": []},
+                        ])
+                        nodes = graph["resolve"]["nodes"]
+                        nodes[0]["deps"] = [{"pkg": "product", "dep_kinds": [{"kind": None}]}]
+                        nodes.extend([
+                            {"id": "product", "deps": [{"pkg": "tool", "dep_kinds": [{"kind": None}]}]},
+                            {"id": "tool", "deps": []},
+                        ])
+                        self.assertEqual(dependency_violations(graph), [
+                            f"Unapproved normal dependency: {runtime} -> {dependency} -> {tool}",
+                        ])
 
     def test_missing_resolution_graph_fails(self):
         graph = metadata("registry-adapter-job", "registry-platform-testing")
@@ -104,16 +103,14 @@ class DevRunnerReachTests(unittest.TestCase):
     def test_runtime_references_are_limited_to_named_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for crate, approved in (
-                ("registry-render", "bundle.rs"),
-                ("registry-coordinator", "project_check.rs"),
-            ):
+            for crate in ("registry-render", *SERVING_HOSTS):
                 source = root / "crates" / crate / "src"
                 source.mkdir(parents=True)
-                (source / approved).write_text("registry_rstack_dev::some_function();\n")
+                if crate == "registry-render":
+                    (source / "bundle.rs").write_text("registry_rstack_dev::some_function();\n")
                 (source / "serve.rs").write_text("registry_rstack_dev::some_function();\n")
             failures = source_violations(root)
-            self.assertEqual(len(failures), 2)
+            self.assertEqual(len(failures), 1 + len(SERVING_HOSTS))
             self.assertTrue(all("serve.rs:1" in failure for failure in failures))
 
     def test_unapproved_crate_reaches_runner_through_approved_host(self):

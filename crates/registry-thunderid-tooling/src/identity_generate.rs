@@ -1481,7 +1481,6 @@ fn generate_with_function_keys(
         .map(|id| deployment_file::Client {
             id: id.to_owned(),
             public_jwks_file: functions::jwks_file(id),
-            coordinator_project: None,
             side: None,
             roles: function_bindings
                 .roles
@@ -1589,7 +1588,7 @@ fn generate_with_function_keys(
                     &format!("{pointer}/roles"),
                     "identity.deployment.function-client-role",
                     "a functions caller must have actorKind service in its assigned roles",
-                    "Assign only service roles, or use a different client for Coordinator function calls.",
+                    "Assign only service roles to the function caller.",
                 );
             }
             attributes.insert(ACTOR_KIND.to_owned(), json!(ActorKind::Service.as_str()));
@@ -1734,9 +1733,6 @@ fn generate_with_function_keys(
         let mut identity = json!({"kind": "machine", "sub": agent_id});
         if has_functions && !is_default && function_role.is_none() {
             identity["roles"] = json!(client.roles);
-        }
-        if let Some(project) = &client.coordinator_project {
-            identity["coordinatorProject"] = json!(project);
         }
         if is_default || function_role.is_some() {
             identity["publicJwksFile"] = json!(client.public_jwks_file);

@@ -65,7 +65,7 @@
     },
     "coordinator": {
       "display_name": "Registry Coordinator",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "coordinator/",
       "asset_prefix": "registry-coordinator",
       "members": ["coordinator", "coordinatorctl"],

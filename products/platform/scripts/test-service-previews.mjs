@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { constants } from 'node:fs'
-import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
@@ -666,31 +666,18 @@ async function actorCall(origin, path, init = {}, get = fetch) {
 }
 
 async function permitRetry(page, applicantUrl) {
-  const calls = { application: [], workflow: [], start: [], poll: [] }
-  const route = (path, stage, respond) => page.route('**/registry/' + path, async requestRoute => {
-    const request = requestRoute.request()
+  const calls = []
+  let releaseApplication
+  const applicationPending = new Promise(resolve => { releaseApplication = resolve })
+  await page.route('**/registry/permits/v1/actions/submit-application', async r => {
+    const request = r.request()
     const headers = await request.allHeaders()
     assert.equal(headers.authorization, undefined)
     assert.equal(headers['registry-client'], 'page')
-    calls[stage].push({ key: headers['idempotency-key'], body: request.postData() })
-    await respond(requestRoute, calls[stage].length)
-  })
-  let releaseApplication
-  const applicationPending = new Promise(resolve => { releaseApplication = resolve })
-  await route('permits/v1/actions/submit-application', 'application', async (r, count) => {
+    const count = calls.push({ key: headers['idempotency-key'], body: request.postData() })
     if (count === 3) await applicationPending
     if (count <= 2) await r.abort()
     else await r.fulfill({ json: { results: { application: { recordId: 'application-1' } } } })
-  })
-  await route('permit-flow/v1/workflows/permit-flow', 'workflow', (r, count) =>
-    count <= 2 ? r.fulfill({ status: 503 }) : r.fulfill({ json: { workflowRevision: 'revision-' + count } }))
-  await route('permit-flow/v1/runs', 'start', (r, count) =>
-    count <= 2 ? r.abort() : r.fulfill({ json: { runId: 'run-1' } }))
-  await route('permit-flow/v1/runs/run-1', 'poll', (r, count) => {
-    if (count === 1) return r.abort()
-    if (count === 2) return r.fulfill({ status: 503, json: { state: 'finished' } })
-    if (count === 3) return r.fulfill({ json: {} })
-    return r.fulfill({ json: { state: 'finished', step: 'record', outcome: 'approved', output: { assessment: 'standard' } } })
   })
 
   await page.goto(applicantUrl.href)
@@ -704,7 +691,7 @@ async function permitRetry(page, applicantUrl) {
   await page.getByLabel('Activity').fill(' Evening survey ')
   await submit.click()
   await waitForError()
-  assert.equal(calls.application[1].key, calls.application[0].key, 'Application retry changed the attempt key.')
+  assert.equal(calls[1].key, calls[0].key, 'Application retry changed the attempt key.')
 
   try {
     await Promise.all([
@@ -716,55 +703,20 @@ async function permitRetry(page, applicantUrl) {
   } finally {
     releaseApplication()
   }
-  await waitForError()
-  for (let retry = 0; retry < 3; retry++) {
-    await submit.click()
-    await waitForError()
-  }
-  assert.equal(calls.application.length, 3)
-  assert.match(calls.application[0].key, uuid)
-  assert.ok(calls.application.every(call => call.key === calls.application[0].key && call.body === calls.application[0].body))
-  assert.deepEqual(JSON.parse(calls.application[0].body), { input: { activity: 'Evening survey', site: 'South road' } })
-  assert.equal(calls.workflow.length, 3)
-  assert.equal(calls.start.length, 2)
-
-  await submit.click()
-  await page.getByRole('heading', { name: 'Application under review' }).waitFor()
-  await waitForError()
+  await page.getByRole('heading', { name: 'Application submitted' }).waitFor()
+  assert.equal(calls.length, 3)
+  assert.match(calls[0].key, uuid)
+  assert.ok(calls.every(call => call.key === calls[0].key && call.body === calls[0].body))
+  assert.deepEqual(JSON.parse(calls[0].body), { input: { activity: 'Evening survey', site: 'South road' } })
   assert.equal(await page.locator('#application-id').textContent(), 'application-1')
-  assert.equal(await page.locator('#run-id').textContent(), 'run-1')
   await page.locator('#application').dispatchEvent('submit')
-  const refresh = page.getByRole('button', { name: 'Retry status' })
-  for (let retry = 0; retry < 2; retry++) {
-    await refresh.click()
-    await waitForError()
-  }
-  await refresh.click()
-  await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor()
   assert.equal(await error.textContent(), '')
-  assert.equal(await page.locator('#run-assessment').textContent(), 'standard')
   assert.equal(await submit.isVisible(), false)
-  assert.equal(await refresh.isVisible(), false)
-  assert.equal(calls.application.length, 3)
-  assert.equal(calls.workflow.length, 3)
-  assert.equal(calls.start.length, 3)
-  assert.match(calls.start[0].key, uuid)
-  assert.notEqual(calls.start[0].key, calls.application[0].key)
-  assert.ok(calls.start.every(call => call.key === calls.start[0].key && call.body === calls.start[0].body))
-  assert.deepEqual(JSON.parse(calls.start[0].body), {
-    workflow: 'permit-flow', workflowRevision: 'revision-3', input: { applicationId: 'application-1' },
-  })
-  assert.equal(calls.poll.length, 4)
+  assert.equal(calls.length, 3)
 }
 
-// The applicant and the officer on two browser contexts, each on its own
-// actor origin over the same built page. The applicant starts a Coordinator
-// run that names only its application; the Coordinator reads it, Casework
-// refuses the applicant's own decision, a forged completion cannot wake the
-// run, another applicant cannot follow it, and the officer's approval lets
-// the run record the assessment and the decision in BReg. A second run whose
-// start the browser tampers with reviews and decides only the record the
-// Coordinator read.
+// Signed-in people share the built page. BReg and Casework each enforce
+// their own access profiles when a person asks to read or decide.
 async function permitSession(browser, url, report, scopeFree, run) {
   assert.deepEqual(report.signInAs, [...(scopeFree ? ['administrator'] : []), 'applicant', 'neighbour', 'officer'])
   assert.equal(report.previewActors, undefined)
@@ -790,14 +742,6 @@ async function permitSession(browser, url, report, scopeFree, run) {
     assert.ok(registry.body?.items.length > 0, 'The officer did not see the seeded BReg record.')
     const review = await read(officer, '/registry/casework/v1/review-tasks')
     assert.equal(review.status, 200, 'The officer could not read Casework after signing in.')
-    const flow = '/registry/permit-flow/v1/workflows/permit-flow'
-    assert.equal((await read(applicant, flow)).status, 200, 'The applicant could not read Coordinator after signing in.')
-    const refused = await browserFetch(officer)(new URL(flow, url), {
-      headers: { 'Registry-Client': 'page' }, redirect: 'error',
-    })
-    assert.equal(refused.status, 403, 'Coordinator must refuse the signed-in officer without Coordinator authority.')
-    assert.equal(refused.headers.get('registry-session-answer'), null, 'The refusal must come from Coordinator.')
-    assert.equal((await refused.json()).code, 'operation.not-authorized')
     const scopeFreeRegistry = scopeFree ? await scopeFreeRegistryRefusal(browser, report, url, officer) : undefined
     const outcome = await run({ applicant, neighbour, officer })
     return scopeFree ? { ...outcome, scopeFreeRegistry } : outcome
@@ -839,14 +783,9 @@ async function scopeFreeRegistryRefusal(browser, report, origin, officer) {
   }
 }
 
-async function permitReview(browser, url, report, coordinatorOnly, peers) {
+async function permitReview(browser, url, report, checkPageFunction, peers) {
   const call = (actor, path, init) => actorCall(url, path, init, browserFetch(peers[actor]))
-  if (coordinatorOnly) {
-    const refused = await call('applicant', '/api/functions/digest-application', {
-      method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
-    })
-    assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
-    assert.equal(refused.body?.code, 'session.not-found')
+  if (checkPageFunction) {
     // The page function service.yaml opens to officers names the officer from
     // the run's own records, and refuses the actors without that role.
     const officerCall = await call('officer', '/api/functions/whoami', { method: 'POST' })
@@ -899,7 +838,7 @@ async function permitReview(browser, url, report, coordinatorOnly, peers) {
   try {
     await permitRetry(retry.page, url)
     assert.ok(retry.requests.some(request => new URL(request.url()).pathname === '/session/me'))
-    assert.ok(retry.requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
+    assert.ok(retry.requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permits/')))
     // Playwright needs the owning context to read full request headers.
     await checkHeaders(retry.requests)
   } finally {
@@ -914,28 +853,10 @@ async function permitReview(browser, url, report, coordinatorOnly, peers) {
     await page.getByLabel('Activity').fill(activity)
     await page.getByLabel('Site').fill(site)
     await page.getByRole('button', { name: 'Submit application' }).click()
-    await page.getByRole('heading', { name: 'Application under review' }).waitFor()
+    await page.getByRole('heading', { name: 'Application submitted' }).waitFor()
     const applicationId = (await page.locator('#application-id').textContent())?.trim()
-    const runId = (await page.locator('#run-id').textContent())?.trim()
     assert.match(applicationId ?? '', uuid)
-    assert.match(runId ?? '', uuid)
-    await page.locator('#run-step').getByText('await-review', { exact: true }).waitFor({ timeout: 60_000 })
-    return { applicationId, runId }
-  }
-  // The officer's task for one application, with the content under review.
-  const task = async applicationId => {
-    await officer.page.getByRole('button', { name: 'Show tasks' }).click()
-    const item = officer.page.locator(`#tasks li[data-application-id="${applicationId}"]`)
-    await item.waitFor()
-    return item
-  }
-  const approve = async item => {
-    await item.getByRole('button', { name: 'Claim', exact: true }).click()
-    await item.getByRole('button', { name: 'Claimed' }).waitFor()
-    assert.equal(await item.getAttribute('data-claimed'), '200')
-    await item.getByRole('button', { name: 'Approve', exact: true }).click()
-    await item.getByRole('button', { name: 'Approved' }).waitFor()
-    assert.equal(await item.getAttribute('data-decided'), '204')
+    return applicationId
   }
   const registered = async applicationId => {
     const read = await call('officer', '/registry/permits/v1/records/permit-applications/' + applicationId)
@@ -944,105 +865,31 @@ async function permitReview(browser, url, report, coordinatorOnly, peers) {
   }
   try {
     const page = applicant.page
-    const first = await submit('Night resurfacing', 'North road')
-
-    // A well-formed completion for the configured recipient binding, signed
-    // with a key Casework does not hold, cannot wake the waiting run: only
-    // the signature check refuses it.
-    const coordinator = loopback(report.products.coordinator)
-    const eventId = randomUUID()
-    const timestamp = String(Math.floor(Date.now() / 1000))
-    const event = JSON.stringify({
-      type: 'review.completed', eventId, requestId: randomUUID(), resultId: randomUUID(),
-      completedAt: new Date().toISOString(),
-    })
-    const forgedSignature = createHmac('sha256', randomBytes(32)).update(`${eventId}.${timestamp}.${event}`).digest('base64')
-    const forged = await fetch(new URL('/v1/review-completions', coordinator), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'registry-recipient-binding': 'coordinator-v1',
-        'webhook-id': eventId,
-        'webhook-timestamp': timestamp,
-        'webhook-signature': 'v1,' + forgedSignature,
-      },
-      body: event,
-      signal: AbortSignal.timeout(8_000),
-      redirect: 'error',
-    })
-    assert.equal(forged.status, 401, 'The Coordinator accepted a completion Casework did not sign.')
-    assert.equal((await forged.json()).code, 'authentication.refused')
-
-    // The applicant follows its own run, and another applicant cannot: the
-    // Coordinator itself answers that the run is not visible.
-    assert.equal((await call('applicant', '/registry/permit-flow/v1/runs/' + first.runId)).status, 200)
-    const foreign = await call('neighbour', '/registry/permit-flow/v1/runs/' + first.runId)
-    assert.equal(foreign.status, 404, 'Another applicant could read the run.')
-    assert.equal(foreign.body?.code, 'run.not-visible')
-
-    // The run input names only the application, so content is refused.
-    const workflow = await call('applicant', '/registry/permit-flow/v1/workflows/permit-flow')
-    const withContent = await call('applicant', '/registry/permit-flow/v1/runs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-      body: JSON.stringify({
-        workflow: 'permit-flow', workflowRevision: workflow.body.workflowRevision,
-        input: { applicationId: first.applicationId, activity: 'Harmless survey' },
-      }),
-    })
-    assert.equal(withContent.status, 400, `A start carrying content answered ${withContent.status}.`)
-    assert.equal(withContent.body?.code, 'input.invalid')
-
+    const applicationId = await submit('Night resurfacing', 'North road')
     await officer.page.goto(url.href)
     await officer.page.locator('#actor').getByText('officer', { exact: true }).waitFor()
-    const firstTask = await task(first.applicationId)
-    await firstTask.getByText('Night resurfacing', { exact: true }).waitFor()
-    await firstTask.getByText('North road', { exact: true }).waitFor()
-    const taskId = await firstTask.getAttribute('data-task-id')
-    assert.match(taskId ?? '', uuid)
+    await officer.page.locator('#lookup-id').fill(applicationId)
+    await officer.page.getByRole('button', { name: 'Read application' }).click()
+    await officer.page.locator('#register-status').getByText('submitted', { exact: true }).waitFor()
+    assert.equal(await officer.page.locator('#register-activity').textContent(), 'Night resurfacing')
+    assert.equal(await officer.page.locator('#register-site').textContent(), 'North road')
 
-    // The applicant's own decision reaches Casework, which refuses it.
+    // Submission creates no Casework task. The applicant has no decision grant.
+    await officer.page.getByRole('button', { name: 'Show tasks' }).click()
+    await officer.page.getByText('No tasks are waiting for review.').waitFor()
+    const taskId = randomUUID()
     await page.getByLabel('Task', { exact: true }).fill(taskId)
     await page.getByRole('button', { name: 'Approve', exact: true }).click()
     await page.getByText('Casework refused the decision (403).').waitFor()
-    assert.equal(await page.locator('#run-step').textContent(), 'await-review')
-    assert.equal((await call('applicant', '/registry/permit-flow/v1/runs/' + first.runId)).body.step, 'await-review')
-
-    await approve(firstTask)
-    await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor({ timeout: 90_000 })
-    assert.equal(await page.locator('#run-state').textContent(), 'finished')
-    assert.equal(await page.locator('#run-assessment').textContent(), 'conditions')
-    assert.equal((await registered(first.applicationId)).status, 'approved')
-
-    // The browser rewrites its start to name the neighbour's application.
-    await page.route('**/registry/permit-flow/v1/runs', async route => {
-      const body = route.request().postDataJSON()
-      body.input.applicationId = neighbourApplication.recordId
-      await route.continue({ postData: JSON.stringify(body) })
-    })
-    const tampered = await submit('Night works', 'Harbour road')
-    await page.unroute('**/registry/permit-flow/v1/runs')
-    const tamperedTask = await task(neighbourApplication.recordId)
-    await tamperedTask.getByText('Daytime survey', { exact: true }).waitFor()
-    await tamperedTask.getByText('Market square', { exact: true }).waitFor()
-    assert.equal(await officer.page.locator(`#tasks li[data-application-id="${tampered.applicationId}"]`).count(), 0)
-    await approve(tamperedTask)
-    await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor({ timeout: 90_000 })
-    assert.equal(await page.locator('#run-assessment').textContent(), 'standard')
-    const decided = await registered(neighbourApplication.recordId)
-    assert.deepEqual([decided.activity, decided.site, decided.status], ['Daytime survey', 'Market square', 'approved'])
-    const untouched = await registered(tampered.applicationId)
-    assert.deepEqual([untouched.activity, untouched.status], ['Night works', 'submitted'])
+    assert.equal((await registered(applicationId)).status, 'submitted')
 
     assert.deepEqual(errors, [])
     const requests = [...applicant.requests, ...officer.requests]
     assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/casework/')))
-    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permits/')))
     await checkHeaders(requests)
     return {
-      actors: 3, identicalPages: true, applicantDecisionStatus: 403, forgedCompletionStatus: 401,
-      foreignRunStatus: 404, contentStartRefused: true, outcome: 'approved', assessment: 'conditions', registerStatus: 'approved',
-      tamperedStart: { reviewed: 'neighbour application', assessment: 'standard', ownApplication: 'submitted' },
+      actors: 3, identicalPages: true, applicantDecisionStatus: 403, registerStatus: 'submitted',
       browserBearer: false,
     }
   } finally {
@@ -1995,7 +1842,7 @@ async function main() {
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
   if (managed) {
-    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL', 'DOCUMENTS', 'DOCUMENTSCTL', 'SESSION']) {
+    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'DOCUMENTS', 'DOCUMENTSCTL', 'SESSION']) {
       delete env[`RSTACK_${name}_BIN`]
     }
   }
@@ -2405,83 +2252,58 @@ document.documentElement.dataset.previewLoaded = 'true'
       scopeFreeRead = { name: 'scope-free-business-read', ...result }
     }
     assert.notEqual(medical.volume, registered.volume)
-    // Every run proves permit-review, unless a managed candidate whose release
-    // ships no Coordinator says so explicitly; a missing install then fails.
-    const skipPermit = process.env.RSTACK_PREVIEW_SKIP_PERMIT_REVIEW === 'no-coordinator-in-release'
-    assert.ok(!skipPermit || managed, 'Only a managed candidate may skip permit-review.')
-    let permit
-    if (!skipPermit) {
-      const permitProject = await installProject('permit-review')
-      // Exercise a routed product that the selected person cannot use. The
-      // coordinator must decide with an empty-scope token from the run issuer.
-      await replaceIn(join(permitProject, 'dev.yaml'), /\n    officer:\n/u,
-        '\n    officer:\n      coordinator:\n        get: [/v1/workflows/permit-flow]\n')
-      // Exercise the new authoring and binding only with the source build.
-      // Managed candidate runs use the examples and capabilities they shipped.
-      if (!managed) {
-        const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
-        await replaceIn(digest, 'async (request) => handleDigest(request)',
-          'async (request, ctx) => ctx.caller.kind === "service" && ctx.caller.via === "coordinator"'
-            + ' && !request.headers.has("authorization") ? handleDigest(request) : new Response(null, { status: 403 })')
-        // A page function beside the two Coordinator functions, open to officers.
-        await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
-          '\n  whoami:\n    callers:\n      page:\n        roles: [officer]\nroles:\n')
-        await mkdir(join(permitProject, 'functions', 'whoami'))
-        await writeFile(join(permitProject, 'functions', 'whoami', 'index.ts'), [
-          "import { defineFunction } from '../../generated/server.js'",
-          '',
-          "export default defineFunction('whoami', async (_request, ctx) => Response.json({ caller: ctx.caller }))",
-          '',
-        ].join('\n'))
-        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
-          '    requiredScopes: ["registry:permit:read"]', '    requiredScopes: unrestricted')
-        // The authorized scope-free requester deliberately uses the preview
-        // OAuth client ID. Only the person with the product grant may use it.
-        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
-          '    requesterClients: [permit-officer]', '    requesterClients: [rstack-preview]')
-        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
-          /(^  permit-reader:\n[\s\S]*?          rowBoundaries:)\n            - field: office\n              claim: registry_office\n              operator: equals$/mu,
-          '$1 unrestricted')
-        await replaceIn(join(permitProject, 'dev.yaml'), '    client: permit-officer\n', '    client: rstack-preview\n')
-        await replaceIn(join(permitProject, 'dev.yaml'), '  actors:\n',
-          '  actors:\n    administrator:\n      breg:\n        get: [/v1/records/permit-applications]\n')
-        await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
-          '\n  check-permits:\n    asCaller: [permits]\n    callers:\n      page:\n        roles: [officer, administrator]\nroles:\n')
-        await mkdir(join(permitProject, 'functions', 'check-permits'))
-        await writeFile(join(permitProject, 'functions', 'check-permits', 'index.ts'), [
-          "import { defineFunction } from '../../generated/server.js'",
-          '',
-          "export default defineFunction('check-permits', async (_request, ctx) => {",
-          '  try {',
-          "    const { items } = await ctx.asCaller.permits.list('permit-application', { accessProfile: 'permit-reader' })",
-          '    return Response.json({ count: items.length })',
-          '  } catch (error) {',
-          '    const refused = error as { status?: number, problem?: { type?: string } }',
-          '    return Response.json({ upstreamStatus: refused.status, upstreamType: refused.problem?.type })',
-          '  }',
-          '})',
-          '',
-        ].join('\n'))
-      }
-      let coordinatorKey
-      permit = await runProject(permitProject, 'assess-permit', null, !managed ? async report => {
-        const runRoot = dirname(report.logs)
-        const runtimeName = (await readdir(runRoot)).find(name =>
-          ['coordinator-runtime.yaml', 'project-permit-flow-runtime.yaml'].includes(name))
-        assert.ok(runtimeName, 'The permit Coordinator has no generated runtime configuration.')
-        const runtime = await readFile(join(runRoot, runtimeName), 'utf8')
-        const signingKey = runtime.match(/signingKeyRef: ['"]?secret:file\/([a-z0-9-]+-function-client-key)['"]?/u)
-        assert.ok(signingKey, 'The preview Coordinator has no run-scoped function signing key.')
-        coordinatorKey = join(runRoot, signingKey[1])
-        const key = await lstat(coordinatorKey)
-        assert.ok(key.isFile())
-        assert.equal(key.mode & 0o777, 0o600)
-      } : undefined,
-        (browser, url, _journey, report) => permitSession(browser, url, report, !managed, peers =>
-          permitReview(browser, url, report, !managed, peers)))
-      if (coordinatorKey) await assert.rejects(lstat(coordinatorKey), { code: 'ENOENT' })
-      assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
+    const permitProject = await installProject('permit-review')
+    // Exercise the new authoring and binding only with the source build.
+    // Managed candidate runs use the examples and capabilities they shipped.
+    if (!managed) {
+      await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
+        '\nfunctions:\n  whoami:\n    callers:\n      page:\n        roles: [officer]\nroles:\n')
+      await mkdir(join(permitProject, 'functions', 'whoami'), { recursive: true })
+      await writeFile(join(permitProject, 'functions', 'whoami', 'index.ts'), [
+        "import { defineFunction } from '../../generated/server.js'",
+        '',
+        "export default defineFunction('whoami', async (_request, ctx) => Response.json({ caller: ctx.caller }))",
+        '',
+      ].join('\n'))
+      await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+        '    requiredScopes: ["registry:permit:read"]', '    requiredScopes: unrestricted')
+      // The authorized scope-free requester deliberately uses the preview
+      // OAuth client ID. Only the person with the product grant may use it.
+      await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+        '    requesterClients: [permit-officer]', '    requesterClients: [rstack-preview]')
+      await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+        /(^  permit-reader:\n[\s\S]*?          rowBoundaries:)\n            - field: office\n              claim: registry_office\n              operator: equals$/mu,
+        '$1 unrestricted')
+      await replaceIn(join(permitProject, 'dev.yaml'), '    client: permit-officer\n', '    client: rstack-preview\n')
+      const journeys = join(permitProject, 'project', 'tests', 'journeys.yaml')
+      await replaceIn(journeys, 'scopes: [registry:permit:read]', 'scopes: []')
+      await replaceIn(journeys,
+        'requesterClient: permit-officer\n          directClaims:\n            registry_office: central',
+        'requesterClient: rstack-preview')
+      await replaceIn(join(permitProject, 'dev.yaml'), '  actors:\n',
+        '  actors:\n    administrator:\n      breg:\n        get: [/v1/records/permit-applications]\n')
+      await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
+        '\n  check-permits:\n    asCaller: [permits]\n    callers:\n      page:\n        roles: [officer, administrator]\nroles:\n')
+      await mkdir(join(permitProject, 'functions', 'check-permits'))
+      await writeFile(join(permitProject, 'functions', 'check-permits', 'index.ts'), [
+        "import { defineFunction } from '../../generated/server.js'",
+        '',
+        "export default defineFunction('check-permits', async (_request, ctx) => {",
+        '  try {',
+        "    const { items } = await ctx.asCaller.permits.list('permit-application', { accessProfile: 'permit-reader' })",
+        '    return Response.json({ count: items.length })',
+        '  } catch (error) {',
+        '    const refused = error as { status?: number, problem?: { type?: string } }',
+        '    return Response.json({ upstreamStatus: refused.status, upstreamType: refused.problem?.type })',
+        '  }',
+        '})',
+        '',
+      ].join('\n'))
     }
+    const permit = await runProject(permitProject, managed ? null : 'whoami', null, undefined,
+      (browser, url, _journey, report) => permitSession(browser, url, report, !managed, peers =>
+        permitReview(browser, url, report, !managed, peers)))
+    assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
 
     const results = [
       { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
@@ -2490,9 +2312,7 @@ document.documentElement.dataset.previewLoaded = 'true'
       delegated
         ? { name: 'delegate-invitation', ...delegated.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'delegate-invitation', skipped: 'This release ships no delegate invitation example.' },
-      permit
-        ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
-        : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
+      { name: 'permit-review', ...permit.result, ...(managed ? {} : { directAnonymousStatus: 401, wrongOriginStatus: 403 }) },
       exported,
     ]
     return { results, businessProject, scopeFreeRead }

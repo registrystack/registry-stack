@@ -1,7 +1,5 @@
 // Check the recipe's Envoy relays: the function host reaches the gateway's functions
-// door, the gateway's BReg relay forwards only to BReg, and the
-// products' namespace reaches only the host's Coordinator listener, which
-// admits only the function host key.
+// door, the gateway's BReg relay forwards only to BReg.
 // REFERENCE_YAML_MODULE names the yaml package entry point, as for the other
 // recipe tests.
 import assert from 'node:assert/strict'

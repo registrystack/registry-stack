@@ -389,7 +389,7 @@ test('supplied release tools serve from separate FIPS bundles ready for native f
   const library = 'libaws_lc_fips_0_14_2_crypto.dylib';
   const wrapperLibrary = 'libaws_lc_fips_0_14_2_rust_wrapper.dylib';
   const entries = [];
-  const tools = ['breg', 'coordinator'];
+  const tools = ['breg', 'casework'];
   for (const name of tools) {
     const stem = `${name}-v0.53.0-macos-arm64`;
     const source = join(root, stem);

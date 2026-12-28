@@ -102,8 +102,6 @@ functions:
           signIns: [citizen, staff]
         machine:
           - {clientId: scheduler-client, role: scheduler}
-        coordinator:
-          - {clientId: coordinator-client}
       timeoutSeconds: 20
     preview:
       prefix: /api/functions/preview

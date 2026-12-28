@@ -458,7 +458,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 self.assertEqual(
                     (module._candidate_image_names("0.37.0") - ({"relay"} if version == "1.0.0" else set()))
                     | {"registry-render", "evidence-oid4vci", "breg-mcp", "breg-review", "messaging"}
-                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-compact", "registry-service-runtime"} if version == "1.0.0" else set()),
+                    | ({"evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-compact", "registry-service-runtime"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -786,7 +786,6 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         )
         self.assertIn("release/scripts/build-release-binaries.sh", canonical)
 
-    @mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_canonical_binary_shards_are_exact_source_inputs_to_one_consumer(
         self,
     ) -> None:
@@ -881,35 +880,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         self.assertNotIn(
             "messagingctl", operator_tools.split(messaging_gate, 1)[0]
         )
-        coordinator_gate = (
-            'coordinator_in_release="$(python3 release/scripts/release_roster.py \\\n'
-            '  coordinator-binaries-in-release "${{ needs.validate.outputs.version }}")"\n'
-            'if [[ "${coordinator_in_release}" == true ]]; then\n'
-        )
-        self.assertIn(coordinator_gate, merge)
-        coordinator_smoke = merge.split(coordinator_gate, 1)[1].split("\nfi\n", 1)[0]
-        image_gate = (
-            'coordinator_image_in_release="$(python3 release/scripts/release_roster.py \\\n'
-            '    coordinator-in-release "${{ needs.validate.outputs.version }}")"\n'
-            '  if [[ "${coordinator_image_in_release}" == true ]]; then\n'
-        )
-        self.assertIn(image_gate, coordinator_smoke)
-        binary_smoke, image_smoke = coordinator_smoke.split(image_gate, 1)
-        image_smoke = image_smoke.split("\n  fi\n", 1)[0]
-        for binary in ("coordinator", "coordinatorctl"):
-            self.assertIn(
-                f'"dist/bin/{binary}-${{{{ needs.validate.outputs.tag }}}}-linux-amd64" --version',
-                binary_smoke,
-            )
-            self.assertNotIn(f"dist/image-bin/{binary}", binary_smoke)
-            self.assertIn(f"dist/image-bin/{binary} --version", image_smoke)
-            self.assertIn(
-                f'"{binary} ${{{{ needs.validate.outputs.version }}}}"',
-                coordinator_smoke,
-            )
-        self.assertNotIn(
-            "coordinator", operator_tools.split(coordinator_gate, 1)[0]
-        )
+        self.assertNotIn("coordinator", merge)
         breg_services = merge.split(
             'breg_services_in_release="$(python3 release/scripts/release_roster.py \\\n'
             '  breg-services-in-release "${{ needs.validate.outputs.version }}")"\n'
@@ -1178,7 +1149,6 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         post_install = (
             'set -euo pipefail\nversion="0.44.0"\n'
             'destination="${RUNNER_TEMP}/rstack-install-smoke"\n'
-            'coordinator_in_release=false\n'
             'documents_component=false\n'
             + 'test -L '
             + smoke.split("test -L ", 1)[1]
@@ -1241,12 +1211,12 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 "      printf '%s\\n' "
                 "'{\"schema_version\":\"registry.rstack.components.v1\","
                 "\"components\":[{\"name\":\"breg\",\"installed\":true},"
-                "{\"name\":\"evidence\",\"installed\":true}]}'\n"
+                "{\"name\":\"evidence\",\"installed\":true},{\"name\":\"casework\",\"installed\":true}]}'\n"
                 "    else\n"
                 "      printf '%s\\n' "
                 "'{\"schema_version\":\"registry.rstack.components.v1\","
                 "\"components\":[{\"name\":\"breg\",\"installed\":false},"
-                "{\"name\":\"evidence\",\"installed\":false}]}'\n"
+                "{\"name\":\"evidence\",\"installed\":false},{\"name\":\"casework\",\"installed\":false}]}'\n"
                 "    fi\n"
                 "    ;;\n"
                 '  "breg --version")\n'
@@ -1256,6 +1226,10 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 '  "evidence --version")\n'
                 '    [[ "${selected}" == true ]]\n'
                 "    printf 'evidencectl 0.44.0\\n'\n"
+                "    ;;\n"
+                '  "casework --version")\n'
+                '    [[ "${selected}" == true ]]\n'
+                "    printf 'caseworkctl 0.44.0\\n'\n"
                 "    ;;\n"
                 "  *)\n"
                 "    exit 2\n"
@@ -1308,6 +1282,8 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                     [*command, "components", "list", "--format", "json"],
                     [*command, "breg", "--version"],
                     [*command, "evidence", "--version"],
+                    [*command, "components", "list", "--format", "json"],
+                    [*command, "casework", "--version"],
                 ],
             )
 
@@ -1394,7 +1370,6 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             self.assertNotIn(retired, assemble)
         self.assertIn("crates/registry-evidencectl/install.sh", assemble)
 
-    @mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_builds_and_smokes_stable_native_client_packages(self) -> None:
         text, document = workflow("release-candidate.yml")
         clients = document["jobs"]["clients"]
@@ -1681,13 +1656,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             "    fi",
             node_smoke,
         )
-        self.assertIn('coordinator-client-in-release "${CLIENT_VERSION}"', node_smoke)
-        self.assertIn(
-            'if [[ "${coordinator_in_release}" == true ]]; then\n'
-            '      expected_addons=$((expected_addons + 1))\n'
-            "    fi",
-            node_smoke,
-        )
+        self.assertNotIn("coordinator", node_smoke)
         self.assertIn(
             "node_modules/@registrystack/client-node-${{ matrix.napi_platform }}",
             node_smoke,
@@ -1854,21 +1823,18 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                         publish.index('for root_package in "${root_packages[@]}"'))
         self.assertNotIn("npm pack", publish)
 
-    @mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_candidate_client_smoke_counts_and_internal_wheel_names(self) -> None:
         _, document = workflow("release-candidate.yml")
         node = step_run(document, "clients", "Smoke Node client packages")
         count = node.split("expected_addons=3", 1)[1].split('test "$(find', 1)[0]
-        for messaging, scheduling, coordinator, expected in (
-            ("false", "false", "false", "4"),
-            ("true", "false", "false", "5"),
-            ("true", "true", "false", "6"),
-            ("true", "true", "true", "7"),
+        for messaging, scheduling, expected in (
+            ("false", "false", "4"),
+            ("true", "false", "5"),
+            ("true", "true", "6"),
         ):
             with self.subTest(
                 messaging_in_release=messaging,
                 scheduling_in_release=scheduling,
-                coordinator_in_release=coordinator,
             ):
                 result = subprocess.run(
                     [
@@ -1876,7 +1842,6 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                         "-c",
                         f"include_casework=1\nmessaging_in_release={messaging}\n"
                         f"scheduling_in_release={scheduling}\n"
-                        f"coordinator_in_release={coordinator}\n"
                         f"expected_addons=3{count}\nprintf '%s' \"${{expected_addons}}\"",
                     ],
                     capture_output=True,
@@ -1893,7 +1858,6 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             "casework",
             "messaging",
             "scheduling",
-            "coordinator",
             "discovery",
             "evidence",
         ):
@@ -1913,7 +1877,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 suffix = (
                     "_native"
                     if product
-                    in {"breg", "casework", "messaging", "scheduling", "coordinator"}
+                    in {"breg", "casework", "messaging", "scheduling"}
                     else ""
                 )
                 self.assertEqual(f"registry_{product}_client{suffix}", result.stdout)
@@ -2138,28 +2102,6 @@ class MessagingClientWorkflowStructureTest(unittest.TestCase):
                 self.assertLessEqual(used_options, compile_options)
                 self.assertIn("--output", used_options)
 
-    @mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
-    def test_coordinator_smokes_follow_the_shared_release_roster(self) -> None:
-        for name, job in (
-            ("release-candidate.yml", "build-canonical"),
-            ("release-rehearsal.yml", "canonical-linux"),
-        ):
-            with self.subTest(workflow=name):
-                _, document = workflow(name)
-                smoke = step_run(document, job, "Merge and smoke the canonical Linux payload")
-                self.assertIn("coordinator-in-release", smoke)
-                coordinator = smoke.split("coordinator-in-release", 1)[1].split("\nfi\n", 1)[0]
-                for binary in ("coordinator", "coordinatorctl"):
-                    self.assertIn(f"dist/image-bin/{binary} --version", coordinator)
-                self.assertIn(
-                    '"${coordinatorctl_binary}" init "${coordinator_project}"',
-                    coordinator,
-                )
-                self.assertIn(
-                    '"${coordinatorctl_binary}" check "${coordinator_project}"',
-                    coordinator,
-                )
-
     def test_adapter_smokes_follow_the_shared_release_roster(self) -> None:
         for name, job in (
             ("release-candidate.yml", "build-canonical"),
@@ -2247,25 +2189,11 @@ class MessagingClientWorkflowStructureTest(unittest.TestCase):
         node = step_run(candidate, "clients", "Build Node client packages")
         self.assertIn('platform_clients+=(messaging)', node)
 
-    @mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
-    def test_release_client_jobs_select_coordinator_from_the_shared_roster_alone(self) -> None:
-        for name, job, steps in (
-            ("release-candidate.yml", "clients", ("Build Python client wheels", "Build Node client packages")),
-            ("release-rehearsal.yml", "node-clients", ("Build, package, and smoke Linux Node clients",)),
-        ):
-            for step in steps:
-                with self.subTest(workflow=name, step=step):
-                    _, document = workflow(name)
-                    build = step_run(document, job, step)
-                    self.assertIn('coordinator-client-in-release "${CLIENT_VERSION}"', build)
-        _, candidate = workflow("release-candidate.yml")
-        python = step_run(candidate, "clients", "Build Python client wheels")
-        self.assertIn("clients+=(coordinator)", python)
-        self.assertIn("--coordinator-wheel", python)
-        self.assertIn('"${coordinator_wheel_args[@]}"', python)
-        self.assertNotIn("--include-coordinator", python)
-        node = step_run(candidate, "clients", "Build Node client packages")
-        self.assertIn("platform_clients+=(coordinator)", node)
+    def test_retired_coordinator_is_absent_from_build_and_rehearsal_jobs(self) -> None:
+        for name in ("release-candidate.yml", "release-rehearsal.yml", "release-repeatability.yml"):
+            with self.subTest(workflow=name):
+                text, _ = workflow(name)
+                self.assertNotIn("coordinator", text.lower())
 
 
 class HeldClientRosterWorkflowStructureTest(unittest.TestCase):
@@ -2314,7 +2242,6 @@ class MacOSFipsWorkflowStructureTest(unittest.TestCase):
             "casework_wheel_args",
             "messaging_wheel_args",
             "scheduling_wheel_args",
-            "coordinator_wheel_args",
         ):
             with self.subTest(array=name):
                 expansion = f'"${{{name}[@]}}"'
@@ -3805,7 +3732,9 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.57.0"] = sorted([*cases["v0.56.1"], "documents"])
         cases["v0.60.99"] = list(cases["v0.57.0"])
         cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-compact", "registry-service-runtime"])
-        cases["v1.0.0"] = list(cases["v0.61.0"])
+        cases["v0.62.0"] = list(cases["v0.61.0"])
+        cases["v0.63.0"] = sorted(set(cases["v0.62.0"]) - {"coordinator"})
+        cases["v1.0.0"] = list(cases["v0.63.0"])
         manifests = {}
         for tag, image_names in cases.items():
             with self.subTest(tag=tag):
@@ -3908,7 +3837,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                 ),
             },
         ]
-        for tag in ("v0.40.0", "v0.42.0", "v0.44.0", "v0.51.0", "v1.0.0"):
+        for tag in ("v0.40.0", "v0.42.0", "v0.44.0", "v0.51.0", "v0.63.0", "v1.0.0"):
             with self.subTest(tag=tag, changed="coordinator"):
                 changed = dict(manifests[tag])
                 changed["images"] = [
@@ -4635,7 +4564,6 @@ PYTHON_REQUIRES = ">=3.11"
 PYTHON_STABLE_ABI_FEATURE = "abi3-py311"
 PYTHON_WHEEL_ABI_TAG = "cp311-abi3"
 PYTHON_CLIENT_PACKAGES = (
-    "registry-coordinator-client-py",
     "registry-render-client-py",
     "registry-breg-client-py",
     "registry-casework-client-py",

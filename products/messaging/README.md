@@ -21,7 +21,7 @@ Messaging does not own why or when to send, recipient identity or contact
 directories, consent to be contacted, or any registry mutation. Those stay
 with the caller's source of record.
 
-- No Messaging crate depends on a Base Registry Engine, Casework, Coordinator,
+- No Messaging crate depends on a Base Registry Engine, Casework,
   Scheduling, or Evidence crate, and no crate of those products depends on the
   Messaging runtime or its tooling. Products reach Messaging over its public
   HTTP contract, like any external caller.

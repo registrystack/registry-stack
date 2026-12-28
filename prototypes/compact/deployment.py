@@ -10,7 +10,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import socket
 import stat
@@ -18,7 +17,6 @@ import subprocess
 import sys
 import time
 
-import functions_host
 
 # How long a stopping child may drain before it is killed. A BReg runtime may
 # configure a grace of up to 300 seconds and the host waits longer than its
@@ -120,7 +118,7 @@ def runtime_args(files, members):
     return [part for p in members for part in ("--runtime", p, files[p])]
 
 
-def command(bins, service, files, layout, members, functions):
+def command(bins, service, files, layout, members):
     if layout == "standalone":
         (name,) = members
         args = ["--posture", "development", "--runtime-config", files[name]]
@@ -133,7 +131,6 @@ def command(bins, service, files, layout, members, functions):
         bins / "registry-compact",
         "--development",
         service,
-        *(["--external-functions"] if functions else []),
         *(item for name in members for item in ("--only", name)),
         *runtime_args(files, members),
     ]
@@ -177,15 +174,8 @@ def prepare(args, files):
     if service.name != "service.yaml" or service.is_symlink() or not service.is_file():
         raise Refused("expected service.yaml")
     plan = inspect(bins, service, files)
-    functions = plan["functions"]
-    if functions:
-        if functions != ["digest-application"] or not plan["functionPort"]:
-            raise Refused(
-                "expected the Coordinator-only digest-application and a local digester binding"
-            )
-        plan["host"] = functions_host.review(service, plan["functionPort"])
-        if plan["host"]["declarationDigest"] != plan["declarationDigest"]:
-            raise Refused("function declaration changed")
+    if plan["functions"]:
+        raise Refused("This harness runs product services only.")
     plan.update(
         layout=args.layout,
         inspectorDigest=file_digest(bins / "registry-compact"),
@@ -196,7 +186,7 @@ def prepare(args, files):
     commands = {}
     for members in groups(files, args.layout):
         unit = "+".join(members)
-        cmd = command(bins, service, files, args.layout, members, bool(functions))
+        cmd = command(bins, service, files, args.layout, members)
         commands[unit] = cmd
         plan["units"][unit] = {
             "members": list(members),
@@ -300,23 +290,6 @@ def supervise(processes, waiting, stopping):
         time.sleep(0.1)
 
 
-def read_key(fd, stopping, timeout=10):
-    deadline = time.monotonic() + timeout
-    data = bytearray()
-    while not stopping():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise Refused("Functions key pipe timed out before EOF")
-        if select.select([fd], [], [], min(left, 0.1))[0]:
-            block = os.read(fd, 257 - len(data))
-            if not block:
-                return bytes(data)
-            data.extend(block)
-            if len(data) > 256:
-                raise Refused("invalid Functions key size")
-    raise Refused("Functions startup cancelled")
-
-
 def run(args, files):
     stops = []
 
@@ -336,29 +309,14 @@ def run(args, files):
         plan, commands = prepare(args, files)
         if args.approved != plan["digest"]:
             raise Refused("inputs or placement changed, review a new plan")
-        node = bool(plan["functions"]) and args.unit in (None, "functions")
-        if not chosen and not node:
+        if not chosen:
             raise Refused("select a unit from the reviewed plan")
         products = {p: plan["products"][p] for p in chosen}
         listeners = [
             bind for settings in products.values() for bind in settings["listeners"]
         ]
-        if node:
-            listeners.append("127.0.0.1:" + str(plan["functionPort"]))
         check_ports(listeners)
         processes = {}
-        if node:
-            if sys.stdin.isatty():
-                raise Refused(
-                    "supply the development Functions key on a private stdin pipe"
-                )
-            key = read_key(sys.stdin.fileno(), stopping)
-            if stopping():
-                return
-            processes["functions"] = stack.enter_context(
-                functions_host.start(args.development, plan["host"], key)
-            )
-        # Recheck the approved bytes after any slow Functions build. Operators
         # must keep the staged tree immutable, including external secret files.
         if file_digest(args.development) != "sha256:" + plan["declarationDigest"]:
             raise Refused("service.yaml changed after inspection")
@@ -420,7 +378,7 @@ def main():
     )
     parser.add_argument("--approved", help="digest from plan")
     parser.add_argument(
-        "--unit", help="run a single reviewed process group or functions"
+        "--unit", help="run a single reviewed process group"
     )
     args = parser.parse_args()
     if (args.action == "run") != bool(args.approved) or (

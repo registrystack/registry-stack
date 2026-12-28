@@ -24,8 +24,7 @@ Six rules govern ingestion jobs:
 2. One owner per concern: the source owns its data and acts as the retry buffer. The job reads,
    projects, maps for direct BReg, hands off, and tracks position. BReg and review providers own
    authority, review, and application.
-3. Products stand alone: the job may hold a BReg client behind off-by-default `direct-breg` or
-   Coordinator trigger signing keys, never another product's client.
+3. Only the optional `direct-breg` feature gives the job a BReg client.
 4. Identity and progress only, never payloads at rest. The cursor advances only after the page
    settles, and a stopped pass leaves it unchanged.
 5. The bounded pass is the only unit of work. Triggers decide only when a pass starts, hook bodies
@@ -123,16 +122,15 @@ Each pass:
 2. Reads one page from the saved cursor.
 3. Compares item digests: new or changed rows become `pending` and hand off. Unchanged `pending`
    rows retry with the same identity `(job, key, sequence)`. Unchanged settled rows skip.
-4. Records destination answers: `acknowledged` (with Proposal/Action/Run reference), `refused`
-   (`adapter.job.breg.<word>` or `adapter.job.coordinator.<word>`), or stops the whole pass without
+4. Records destination answers: `acknowledged` (with Proposal or Action reference), `refused`
+   (`adapter.job.breg.<word>`), or stops the whole pass without
    moving the cursor on deployment-scoped failures or `--refusal-limit` consecutive identical
    refusals (default 20 per pass).
 5. Acknowledges queue pages if applicable and advances the cursor.
 
 An item edited after a first hand-off (including after a lost answer and refused retry) never
 creates a second registration: it is held as `adapter.job.revised-item` (no Adapter release
-command, resolve in the owning product) or sent to Coordinator's optional
-`destination.revisedReceiver`. Source deletions are reported by `rescan` only and never trigger
+command, resolve in BReg). Source deletions are reported by `rescan` only and never trigger
 cancels or tombstones.
 
 {/* Evidence: crates/registry-adapter-core/src/job.rs, JobProfile, ReadBounds, ProjectionDecl,
@@ -143,13 +141,11 @@ cancels or tombstones.
 
 ## Destinations
 
-| Aspect | Direct to BReg (`direct-breg`) | Signed event to Coordinator (`signed-coordinator-event`) |
-| --- | --- | --- |
-| Destination | One BReg immediate Action or Proposal start and submit with no lookup | An existing signed event trigger |
-| Adapter holds | `registry-breg-client` + BReg credential | One 32 to 64 byte HMAC key per trigger, no product client |
-| Mapping | [Reviewed field mapping](../adapter/#field-mapping) or a job-owned Rhai script | Rhai Transform inside the Coordinator workflow |
-| Retry identity | Command keys from `(job, key, sequence)` | Stable event ID from `(job, key, sequence)` |
-| Accepted means | BReg committed Action or submitted Proposal | Coordinator admitted event and opened a Run |
+Use `direct-breg` for an immediate Action or to start and submit a Proposal.
+Give the BReg client a credential for that operation.
+Use a [reviewed field mapping](../adapter/#field-mapping) or a job-owned Rhai script.
+Retries keep the command keys derived from `(job, key, sequence)`.
+An acknowledgement means BReg committed the Action or accepted the Proposal for review.
 
 A bulk-file hand-off for `bregctl data import` is not implemented, and jobs never launch other
 product CLIs.
@@ -195,33 +191,6 @@ Restore the original approved set or reconcile the pending receipt with the rece
     crates/registry-adapter-job/tests/seam.rs;
     crates/registry-adapter-job/tests/direct_breg_native.rs. */}
 
-### Signed event to Coordinator
-
-Each item sends one canonical JSON `HookEnvelope` (`job: {id, version}`, `key`, `sequence`,
-`digest`, `item`, and optional `priorRunId`) as a Standard Webhooks `POST` to
-`/v1/events/{workflowId}/{triggerId}` with `webhook-id`, `webhook-timestamp` (within 300s of
-Coordinator's clock), and `webhook-signature`. Coordinator admits the Run atomically and
-deduplicates repeats by event ID. In production, a development-marked Coordinator response stops
-the pass with `adapter.job.coordinator.event.outcome-uncertain`, leaving the item `pending` and the
-cursor unchanged until the production receiver is restored.
-
-The receiver and body freeze before sending (`adapter.job.coordinator-receiver-changed`,
-`coordinator-body-changed`). Optionally set `destination.revisedReceiver` (`trigger`, `eventType`,
-`dataSchema` distinct from the registration trigger) plus `revisedReceiver.hmacSha256KeyRef` in
-the runtime file so revised items trigger a revision workflow (note that `priorRunId` may be absent
-after uncertain admission, so the workflow must avoid duplicate registrations).
-
-Generate distinct 32 to 64 byte keys per trigger (`(umask 077; openssl rand -hex 32 | tr -d '\n' > key)`)
-and share each with its Coordinator trigger. Rotate by setting `hmacSha256KeyRef` to the new key
-and `previousHmacSha256KeyRef` to the old key (sends both `v1,<base64>` signatures, current first),
-then remove `previousHmacSha256KeyRef` after Coordinator switches.
-
-{/* Evidence: crates/registry-adapter-core/src/job.rs, RevisedEventReceiver;
-    crates/registry-adapter-connectors/src/coordinator_event.rs;
-    crates/registry-adapter-job/src/runtime_destination.rs;
-    crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs;
-    crates/registry-adapter-job/tests/signed_coordinator_event_native.rs. */}
-
 ## Custody and operator commands
 
 | Control | Protects against | Cost |
@@ -229,7 +198,6 @@ then remove `previousHmacSha256KeyRef` after Coordinator switches.
 | No payloads in item table | DB dump exposing personal data | Retries require source retention |
 | Declared field projection | Whole forms reaching downstream systems | Explicit field list |
 | Narrow destination grants | Ingestion token approving or applying changes | Start/Submit/Get or single Action only |
-| Per-trigger HMAC keys (Coordinator) | Forged events starting Runs | Rotatable keys and synced clocks |
 | Value-free logs and status | Personal data in logs | None (`--show-values` preview opt-in only) |
 
 Use `adapterctl job provision` to create the DB and roles, then `adapter-job` subcommands

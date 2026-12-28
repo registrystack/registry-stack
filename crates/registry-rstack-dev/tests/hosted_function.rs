@@ -1274,7 +1274,6 @@ fn check_invocations(cases: &[InvocationCase]) {
         }
         let host = Host::parse_from(args);
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        // The Coordinator tool runs the shared host from an active runtime.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

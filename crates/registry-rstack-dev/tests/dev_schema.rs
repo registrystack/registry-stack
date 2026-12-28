@@ -336,6 +336,7 @@ fn the_service_schema_matches_the_authored_header_and_closed_product_shape() {
         json!({"breg": {"projects": {}}}),
         json!({"breg": {"projects": {"invalid.id": {"path": "registry"}}}}),
         json!({"coordinator": {"path": "workflow"}}),
+        json!({"coordinator": {"projects": {"prepare": {"path": "first"}, "issue": {"path": "second"}}}}),
         json!({"messaging": {"path": "notices", "unknown": true}}),
     ] {
         let mut changed = valid.clone();
@@ -345,8 +346,7 @@ fn the_service_schema_matches_the_authored_header_and_closed_product_shape() {
 
     let mut changed = valid;
     changed["products"] = json!({
-        "coordinator": {"projects": {"prepare": {"path": "first"}, "issue": {"path": "second"}}},
-        "evidence": {"projects": {"documents": {"path": "evidence"}}},
+        "evidence": {"projects": {"documents": {"path": "evidence"}, "checks": {"path": "checks"}}},
         "messaging": {"path": "notices"},
     });
     assert!(schema.is_valid(&changed), "{changed}");

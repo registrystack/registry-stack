@@ -126,7 +126,7 @@ SECRETS=$JOURNEY_OUT/secrets
 STAGES=' header algorithm token-type key signature issuer audience time client scope profile unavailable '
 # Every product a token reaches. The realm names a caller client for each, so
 # every one of their client secrets is generated even when fewer are selected.
-TOKEN_PRODUCTS='breg casework messaging scheduling documents coordinator adapter evidence render'
+TOKEN_PRODUCTS='breg casework messaging scheduling documents adapter evidence render'
 
 # ---------------------------------------------------------------------------
 # The issuer the run uses
@@ -276,7 +276,7 @@ harness_edit() {
 }
 
 # prefix_secret_references PRODUCT FILE: rename every secret:file reference
-# outside a comment to PRODUCT-NAME, so ten products share one secret folder.
+# outside a comment to PRODUCT-NAME, so products share one secret folder.
 prefix_secret_references() {
 	perl -i -pe '
 		BEGIN { $product = shift @ARGV }
@@ -516,7 +516,6 @@ KC_STATUS=''
 KC_BODY=''
 CASEWORK_SUBJECT=''
 DOCUMENTS_SUBJECT=''
-COORDINATOR_SUBJECT=''
 BREG_HOOK_PORT=''
 BREG_SCOPE_UNLINKS=0
 BREG_KEYCLOAK_CLAIM_SCOPE='breg-fixture-claims'
@@ -654,7 +653,7 @@ breg_keycloak_editor_scope() {
 }
 
 # keycloak_service_account_subject CLIENT_ID VAR: the `sub` of the client's
-# service account, which a Coordinator policy names.
+# service account for the configured caller.
 keycloak_service_account_subject() {
 	local _kc_client _kc_subject
 	keycloak_client_uuid "$1" _kc_client
@@ -817,17 +816,6 @@ product_specs = {
                 "scopes": ["documents:staff"],
                 "claims": {"registry_actor_kind": "service"},
             },
-        ],
-    },
-    "coordinator": {
-        "audience": "urn:example:coordinator",
-        "scopes": ["coordinator:start"],
-        "clients": [
-            {
-                "id": "coordinator-producer",
-                "scopes": ["coordinator:start"],
-                "claims": {"registry_actor_kind": "service"},
-            }
         ],
     },
     "adapter": {
@@ -1029,10 +1017,6 @@ recipe() {
 		TOOL=documentsctl CLIENT=civil-registry-app AUDIENCE=urn:example:documents SCOPE=documents:custody
 		CALL_PATH=/v1/document-policies
 		;;
-	coordinator)
-		TOOL=coordinatorctl CLIENT=coordinator-producer AUDIENCE=urn:example:coordinator SCOPE=coordinator:start
-		CALL_PATH=/v1/workflows/coordinator
-		;;
 	adapter)
 		TOOL=adapterctl CLIENT=registry-adapter-example-client
 		CALL_METHOD=POST CALL_PATH=/v1/records/person
@@ -1169,7 +1153,7 @@ bind_casework_producer() {
 # prepare: the product's starter, its package and its runtime file, with the
 # paths and ports of this machine.
 step_prepare() {
-	local product=$1 package=$WORK/package digest workflow block starter_deployment
+	local product=$1 package=$WORK/package
 	case "$product" in
 	breg)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
@@ -1244,32 +1228,6 @@ step_prepare() {
 			destination=$(printf 'destinations:\n  hooks:\n    owning-system-events:\n      url: http://127.0.0.1:%s/document-events\n      hmacSha256KeyRef: secret:file/owning-system-events-hmac' "$DOCUMENTS_RECEIVER_PORT")
 			edit "$RUNTIME_FILE" $'\nretention:\n' $'\n'"$destination"$'\nretention:\n'
 		fi
-		;;
-	coordinator)
-		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
-		[[ $CELL_OVER -eq 0 ]] || return 0
-		reader_command prepare --concepts package -- "$TOOL_BIN" --format json package "$PROJECT" --output "$package"
-		[[ $CELL_OVER -eq 0 ]] || return 0
-		digest=$(jq -er '.packageDigest' "$JOURNEY_STEP_STDOUT") ||
-			journey_harness_failure "the coordinatorctl package report names no packageDigest; see $JOURNEY_STEP_STDOUT"
-		workflow=$(perl -ne 'if (/^  id: (\S+)/) { print $1; last }' "$PROJECT/workflow.yaml")
-		[[ -n "$workflow" ]] || journey_harness_failure "cannot read the workflow id from $PROJECT/workflow.yaml"
-		RUNTIME_FILE=$PROJECT/runtime.yaml
-		harness_edit "$RUNTIME_FILE" "    root: $PROJECT/.coordinator/secrets" "    root: $SECRETS"
-		edit "$RUNTIME_FILE" "  runtimeUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL" \
-			"  runtimeUrlRef: secret:file/runtime-database-url" database-url,secret-file
-		edit "$RUNTIME_FILE" "  migrationUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL" \
-			"  migrationUrlRef: secret:file/migration-database-url"
-		block=$(fill_template "$PROJECTS_DIR/coordinator/deployment.yaml" \
-			"PACKAGE=$package" "DIGEST=$digest" "PORT=$PORT" "SUBJECT=$COORDINATOR_SUBJECT" \
-			"WORKFLOW=$workflow" "WORK=$WORK")
-		starter_deployment=$(perl -0777 -ne '
-			my @blocks = /^(deployment:\n(?:^ +[^\n]*\n)+)/mg;
-			die "expected exactly one starter deployment block\n" unless @blocks == 1;
-			print $blocks[0];' -- "$RUNTIME_FILE") ||
-			journey_harness_failure "cannot locate the Coordinator starter deployment"
-		edit "$RUNTIME_FILE" "$starter_deployment" "$block" \
-			package,listener-bind,tls-termination,audience,scope-claim,access-profile,required-scopes,database-role
 		;;
 	adapter)
 		local example=$JOURNEY_ROOT/products/adapter/examples/facade-recovery
@@ -1465,9 +1423,6 @@ step_issuer() {
 	casework | scheduling)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
-	coordinator)
-		reader_command issuer -- "$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check "$PROJECT"
-		;;
 	adapter)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT/project.yaml" \
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml" \
@@ -1523,7 +1478,7 @@ step_issuer() {
 # product's provisioning makes; every other reference gets random bytes.
 write_product_secrets() {
 	# shellcheck disable=SC2034 # url is read by name in write_own_secret
-	local product=$1 name password url bytes
+	local product=$1 name password url
 	harness_places_secrets "$product" || return 0
 	if [[ "$(field "$product" usesPostgres)" == true ]]; then
 		journey_secret_new "$product-migration-password" 24
@@ -1542,33 +1497,7 @@ write_product_secrets() {
 		[[ -n "$name" && ! -e "$SECRETS/$name" ]] || continue
 		[[ "$name" == "$product-"* ]] ||
 			journey_harness_failure "journey script error: the secret reference $name of $product was not renamed"
-		bytes=32
-		# Coordinator symmetric keys are exactly 32 bytes in a file (16 random
-		# bytes written as 32 hexadecimal characters); its signingKeyRef is a
-		# private JWK.
-		if [[ "$product" == coordinator && "$name" == coordinator-client-key ]]; then
-			local jwk jwk_d
-			# shellcheck disable=SC2034 # jwk and jwk_d are read by name in write_own_secret and journey_secret_register
-			jwk=$(node -e '
-				const { privateKey } = require("node:crypto").generateKeyPairSync("ed25519");
-				const jwk = privateKey.export({ format: "jwk" });
-				process.stdout.write(JSON.stringify({
-					kty: jwk.kty, kid: "journey-client", alg: "EdDSA",
-					crv: jwk.crv, d: jwk.d, x: jwk.x
-				}));
-			') || journey_harness_failure "cannot generate Ed25519 JWK for $name"
-			jwk_d=$(printf '%s' "$jwk" | jq -r '.d // empty') ||
-				journey_harness_failure "cannot extract private key component for $name"
-			[[ -n "$jwk_d" ]] || journey_harness_failure "generated Ed25519 JWK for $name has no private key"
-			journey_secret_register "$name" jwk
-			journey_secret_register "$name-d" jwk_d
-			write_own_secret "$name" jwk
-			continue
-		fi
-		if [[ "$product" == coordinator ]]; then
-			bytes=16
-		fi
-		journey_secret_new "$name" "$bytes"
+		journey_secret_new "$name" 32
 	done < <(secret_references "$RUNTIME_FILE")
 }
 
@@ -1712,7 +1641,7 @@ step_database() {
 	database_step database.provision "$TOOL ${provision[*]}" -- "$TOOL_BIN" "${provision[@]}"
 	[[ $CELL_OVER -eq 0 ]] || return 0
 	case "$product" in
-	casework | messaging | documents | coordinator)
+	casework | messaging | documents)
 		database_step database.connect "$TOOL apply --runtime-config $RUNTIME_FILE" -- \
 			"$TOOL_BIN" apply --runtime-config "$RUNTIME_FILE" --format json
 		;;
@@ -1777,7 +1706,7 @@ step_database() {
 serve_command() {
 	local product=$1
 	case "$product" in
-	breg | coordinator) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
+	breg) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
 	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
 	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	adapter)
@@ -3160,10 +3089,6 @@ run_thunderid_chunk() {
 			thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" civil-registry-app subject_token "urn:example:documents"
 			token_subject subject_token DOCUMENTS_SUBJECT
 			;;
-		coordinator)
-			thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" coordinator-producer subject_token "urn:example:coordinator"
-			token_subject subject_token COORDINATOR_SUBJECT
-			;;
 		esac
 	done
 	for product in "${chunk_products[@]}"; do
@@ -3242,7 +3167,6 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 					keycloak_default_scope case-portal documents:staff
 					keycloak_service_account_subject "$CLIENT" DOCUMENTS_SUBJECT
 					;;
-				coordinator) keycloak_service_account_subject "$CLIENT" COORDINATOR_SUBJECT ;;
 				esac
 			done
 		fi

@@ -15,7 +15,7 @@ set -euo pipefail
 #
 # Without an option every suite runs. CI runs the two parts on two hosts:
 # --hosts runs the suites of the job host, and --native runs the job
-# destinations against the built BReg and Coordinator.
+# destination against the built BReg.
 if [[ "$#" -gt 1 || ("$#" -eq 1 && "$1" != --hosts && "$1" != --native) ]]; then
 	printf 'Usage: %s [--hosts | --native]\n' "$0" >&2
 	exit 2
@@ -129,24 +129,22 @@ if [[ "$part" != --native ]]; then
 	# a pass under test never leases against another test's expectations.
 	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features postgres-test -- --test-threads=1
 
-	# The signed destination suite exercises byte-stable retries across the
-	# store's PostgreSQL timestamp precision, including a lost admission answer.
 	# The host-level file proof binds row-decoder identity before source I/O and
 	# refuses legacy or changed selectors without calling the destination.
 	# Keep job-sftp off here so the file host still proves its refusal.
 	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
-		--features job-file,postgres-test,signed-coordinator-event \
-		--test signed_coordinator_event_postgres --test job_file_host -- --test-threads=1
+		--features job-file,postgres-test,direct-breg \
+		--test job_file_host -- --test-threads=1
 
 	# Run the whole host library with the PostgreSQL source: activation, trust
 	# roots, plaintext cancellation and bounded reads. The separate TLS fixture
 	# selects only TLS cancellation.
-	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --lib -- --test-threads=1
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,direct-breg --lib -- --test-threads=1
 
 	# The read-only PostgreSQL source host: the statement transaction refuses a
 	# SELECT with a write effect, the byte bounds hold before delivery, and the
 	# compiled source authority survives a replaced runtime file.
-	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --test postgres_source_host -- --test-threads=1
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,direct-breg --test postgres_source_host -- --test-threads=1
 
 	# Hook ingress only wakes the real CLI pass. This target proves authenticated
 	# socket admission and source re-read against the durable store; request bodies
@@ -155,19 +153,19 @@ if [[ "$part" != --native ]]; then
 
 	# Exercise the actual job CLI across read-only SFTP, the durable item store and
 	# the destination receiver using the same disposable database authority.
-	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-sftp,postgres-test,signed-coordinator-event --test sftp_cli_host -- --test-threads=1
+	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-sftp,postgres-test,direct-breg --test sftp_cli_host -- --test-threads=1
 
 	# Each broker target owns its loopback RabbitMQ fixtures. Serial execution
 	# keeps process-global TLS providers and synthetic credential environments
 	# isolated; the pass suite uses the PostgreSQL fixture above as well, and
 	# carries job-file so a build with both broker and file sources stays proven.
 	PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
-		--features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file \
+		--features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,direct-breg,job-file \
 		--test rabbitmq_source --test rabbitmq_pass -- --test-threads=1
 fi
 
 if [[ "$part" != --hosts ]]; then
-	# Build BReg and Coordinator together from this checkout, then run the
+	# Build BReg from this checkout, then run the
 	# ignored job-destination proofs through the real product binaries and this
 	# disposable PostgreSQL authority. The Python runner selects the exact Cargo
 	# artifacts, so an ambient or previously frozen binary cannot enter the proof.

@@ -37,10 +37,6 @@ import { CONTRACTS as schedulingContracts } from './generate-scheduling-configur
 import { CONTRACTS as caseworkContracts } from './generate-casework-configuration.mjs';
 import { CONTRACTS as renderContracts } from './generate-render-configuration.mjs';
 import { CONTRACTS as messagingContracts } from './generate-messaging-configuration.mjs';
-import {
-  CONTRACTS as coordinatorContracts,
-  OPERATION_CATALOG as coordinatorOperationCatalog,
-} from './generate-coordinator-configuration.mjs';
 import { CONTRACTS as documentsContracts } from './generate-documents-configuration.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -199,7 +195,7 @@ test('archive generation excludes current-source generators', async () => {
       new RegExp(`scripts/${script.replace('.', '\\.')}`),
     );
   }
-  // Only legacy archive staging may supply a missing Coordinator table.
+  // Only pinned release sources can supply a Coordinator table.
   const legacyCoordinator = /scripts\/generate-coordinator-configuration\.mjs/u;
   assert.doesNotMatch(archiveGeneration, legacyCoordinator);
   assert.doesNotMatch(packageJson.scripts['generate:source'], legacyCoordinator);
@@ -213,13 +209,13 @@ test('archive generation excludes current-source generators', async () => {
     'docs/site/public/examples/evidence-source-recipes.tar.gz',
     'docs/site/src/content/docs/reference/cli',
     'docs/site/src/data/generated/cli-reference.json',
+    'docs/site/src/data/generated/coordinator-configuration.json',
     'docs/site/src/data/generated/evidence-configuration.json',
     'docs/site/src/data/generated/breg-configuration.json',
     'docs/site/src/data/generated/scheduling-configuration.json',
     'docs/site/src/data/generated/casework-configuration.json',
     'docs/site/src/data/generated/render-configuration.json',
     'docs/site/src/data/generated/messaging-configuration.json',
-    'docs/site/src/data/generated/coordinator-configuration.json',
     'docs/site/src/data/generated/documents-configuration.json',
     'docs/site/src/data/generated/configuration-formats.json',
   ]);
@@ -396,12 +392,10 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
       ...caseworkContracts,
       ...renderContracts,
       ...messagingContracts,
-      ...coordinatorContracts,
       ...documentsContracts,
     ].map((contract) => contract.file),
     bregClientCapabilities,
     configurationFormatsSource,
-    coordinatorOperationCatalog,
   ]) {
     const destination = resolve(repoRoot, file);
     await mkdir(dirname(destination), { recursive: true });
@@ -422,9 +416,7 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
   assert.ok(JSON.parse(currentFormats).products.length > 0);
   assert.equal(JSON.parse(await readFile(renderPath, 'utf8')).contracts.length, renderContracts.length);
   assert.equal(JSON.parse(await readFile(messagingPath, 'utf8')).contracts.length, messagingContracts.length);
-  const currentCoordinator = JSON.parse(await readFile(coordinatorPath, 'utf8'));
-  assert.equal(currentCoordinator.contracts.length, coordinatorContracts.length);
-  assert.ok(currentCoordinator.operations.length > 0);
+  await assert.rejects(readFile(coordinatorPath), { code: 'ENOENT' });
   assert.equal(JSON.parse(await readFile(documentsPath, 'utf8')).contracts.length, documentsContracts.length);
   await restore();
   await assert.rejects(readFile(cliPath), { code: 'ENOENT' });

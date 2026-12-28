@@ -2,16 +2,16 @@
   "apiVersion": "id.registrystack.org/formats/rstack/access-report/v1alpha1",
   "kind": "RStackAccessReport",
   "reportVersion": 1,
-  "declarationDigest": "sha256:e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14",
+  "declarationDigest": "sha256:7b383e8dd115477b0b8b83ccd42821db26624497bdf964e86c623fc283ec63c4",
   "identities": [
     {
       "role": "reader",
       "products": [
-        "coordinator",
+        "evidence",
         "permits"
       ],
       "accessProfiles": {
-        "coordinator": [
+        "evidence": [
           "run"
         ],
         "permits": [
@@ -30,17 +30,16 @@
       "callers": {
         "machine": {
           "roles": []
-        },
-        "coordinator": false
+        }
       },
       "asCaller": [],
       "asService": {
         "role": "reader",
         "products": [
-          "coordinator"
+          "evidence"
         ],
         "accessProfiles": {
-          "coordinator": [
+          "evidence": [
             "run"
           ]
         }
@@ -71,8 +70,7 @@
           "roles": [
             "scheduler"
           ]
-        },
-        "coordinator": true
+        }
       },
       "asCaller": [
         "permits"
@@ -116,8 +114,7 @@
       "callers": {
         "page": {
           "roles": []
-        },
-        "coordinator": false
+        }
       },
       "asCaller": [],
       "personCanStartServiceCall": false,

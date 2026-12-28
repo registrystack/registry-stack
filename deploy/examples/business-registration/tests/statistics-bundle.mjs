@@ -262,7 +262,7 @@ export async function statisticsBundle(scratch) {
       product: { ...product, project: join(project, 'project') },
       ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
       functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
-      preview: { page: '/', breg: {}, functions: [], coordinatorFunctions: functions },
+      preview: { page: '/', breg: {}, functions: [], machineOnlyFunctions: functions },
       functionProducts: Object.fromEntries(functions.map(name => [name, []])),
       functionServiceProducts: Object.fromEntries(Object.entries(statisticsFunctions)
         .map(([name, role]) => [name, { role, products: [product.id] }])),

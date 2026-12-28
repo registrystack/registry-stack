@@ -38,14 +38,5 @@
       "via": "public"
     },
     "header": "eyJraW5kIjoicHVibGljIiwidmlhIjoicHVibGljIn0"
-  },
-  "coordinator": {
-    "decoded": {
-      "kind": "service",
-      "via": "coordinator",
-      "role": null,
-      "clientId": "coordinator-client"
-    },
-    "header": "eyJjbGllbnRJZCI6ImNvb3JkaW5hdG9yLWNsaWVudCIsImtpbmQiOiJzZXJ2aWNlIiwicm9sZSI6bnVsbCwidmlhIjoiY29vcmRpbmF0b3IifQ"
   }
 }

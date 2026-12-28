@@ -2,10 +2,6 @@
 members = [
     "crates/registry-compact",
     "crates/registry-service-runtime",
-    "crates/registry-coordinator",
-    "crates/registry-coordinator-client",
-    "crates/registry-coordinator-client-node",
-    "crates/registry-coordinator-client-py",
     "crates/registry-review-client",
     "crates/registry-review-protocol",
     "crates/registry-payment-protocol",
@@ -236,8 +232,6 @@ registry-platform-calendar = { path = "crates/registry-platform-calendar", versi
 registry-cli-reference = { path = "crates/registry-cli-reference", version = "0.63.0" }
 registry-platform-canonical-json = { path = "crates/registry-platform-canonical-json", version = "0.63.0" }
 registry-platform-config = { path = "crates/registry-platform-config", version = "0.63.0" }
-registry-coordinator = { path = "crates/registry-coordinator", version = "0.63.0" }
-registry-coordinator-client = { path = "crates/registry-coordinator-client", version = "0.63.0" }
 registry-platform-crypto = { path = "crates/registry-platform-crypto", version = "0.63.0" }
 registry-platform-dispatch = { path = "crates/registry-platform-dispatch", version = "0.63.0" }
 registry-platform-hooks = { path = "crates/registry-platform-hooks", version = "0.63.0" }
@@ -358,9 +352,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"] }
 rmcp = { version = "3.9.0", default-features = false }
 # Keep Rhai strings off smartstring's reported unsound conversion path.
-# `internals` exposes the syntax tree and the registered-function table, which
-# the Coordinator reads to refuse calls to helpers its pure profile lacks; the
-# exact version pin above keeps that unstable surface fixed.
+# Keep the unstable Rhai API fixed to the reviewed release.
 rhai = { version = "=1.27.0", features = ["sync", "serde", "compact_str", "internals"] }
 # One TLS backend, AWS-LC, for the whole workspace. `prefer-post-quantum`
 # offers the hybrid X25519MLKEM768 group first, so even a config built without

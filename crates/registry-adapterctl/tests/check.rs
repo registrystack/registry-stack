@@ -2438,7 +2438,9 @@ fn job_directory_without_runtime() -> tempfile::TempDir {
     for name in ["pack.yaml", "profile.yaml", "project.yaml"] {
         std::fs::write(pack.join(name), base_job_text(name)).unwrap();
     }
-    std::fs::write(root.path().join("job.yaml"), base_job_text("job.yaml")).unwrap();
+    for name in ["job.yaml", "map.rhai"] {
+        std::fs::write(root.path().join(name), base_job_text(name)).unwrap();
+    }
     root
 }
 
@@ -2676,6 +2678,9 @@ fn job_check_with(replaced: &str, text: &str, extra: &[&str]) -> (ExitCode, Valu
         .unwrap();
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join(replaced), text).unwrap();
+    if replaced == "job.yaml" {
+        std::fs::write(root.path().join("map.rhai"), base_job_text("map.rhai")).unwrap();
+    }
     let path = |name: &str| {
         let chosen = if name == replaced {
             root.path().join(name)

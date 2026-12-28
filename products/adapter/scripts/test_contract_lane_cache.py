@@ -70,7 +70,7 @@ class ContractLaneCacheTests(unittest.TestCase):
             with self.subTest(lane=lane):
                 self.assertEqual(self.lane_commands(lane, expected_status=2), [])
 
-    def test_file_to_coordinator_targets_share_one_build(self):
+    def test_file_to_breg_targets_share_one_build(self):
         targets = {"posture", "job_file_host"}
         commands = []
         for line in self.lane_commands("connectors"):
@@ -83,7 +83,7 @@ class ContractLaneCacheTests(unittest.TestCase):
         self.assertIn("--locked", args)
         self.assertEqual(args[args.index("-p") + 1], "registry-adapter-job")
         features = args[args.index("--features") + 1].split(",")
-        self.assertCountEqual(features, ["job-file", "signed-coordinator-event"])
+        self.assertCountEqual(features, ["job-file", "direct-breg"])
         self.assertCountEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--test"], targets)
 
     def run_helper(self, enabled, target):

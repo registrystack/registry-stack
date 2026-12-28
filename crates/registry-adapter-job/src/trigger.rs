@@ -532,13 +532,9 @@ mod tests {
             },
             source: job_source(),
             destination: serde_json::from_value(serde_json::json!({
-                "type": "signed-coordinator-event",
-                "binding": "coordinator-test",
-                "workflow": "job-test",
-                "trigger": "item-received",
-                "source": "urn:registry-adapter:job:job-test",
-                "eventType": "org.example.item-received.v1",
-                "dataSchema": "urn:example:schema:item-received:v1"
+                "type":"direct-breg","binding":"breg-test","mode":"immediate",
+            "accessProfile":"writer","action":"register-case","receiptRetentionDays":7,
+            "mapping": {"file":"map.rhai","entrypoint":"map_item","digest":"sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91"}
             }))
             .expect("a destination"),
             projection: registry_adapter_core::ProjectionDecl::default(),

@@ -23,8 +23,7 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use registry_adapter_core::{AdapterJob, JobIdentity};
 use registry_adapter_engine::job::compile_job;
 use registry_adapter_job::destination::{
-    DeliverableItem, DeliveryFamily, DeliveryIdentity, HandOffOutcome, JobDestination,
-    NullDestination,
+    DeliverableItem, DeliveryIdentity, HandOffOutcome, JobDestination, NullDestination,
 };
 use registry_adapter_job::pass::{run_pass, PassOptions, StopReason};
 use registry_adapter_job::store::{self, ItemStatus};
@@ -390,7 +389,6 @@ impl JobDestination for ScriptedDestination {
 
 #[derive(Clone)]
 struct IdentifiedDestination {
-    family: DeliveryFamily,
     identity: [u8; 32],
     canonical_body: Result<[u8; 32], ()>,
     scripted: ScriptedDestination,
@@ -398,16 +396,7 @@ struct IdentifiedDestination {
 
 impl IdentifiedDestination {
     fn script(identity: [u8; 32], outcomes: Vec<HandOffOutcome>) -> Self {
-        Self::script_for(DeliveryFamily::Coordinator, identity, outcomes)
-    }
-
-    fn script_for(
-        family: DeliveryFamily,
-        identity: [u8; 32],
-        outcomes: Vec<HandOffOutcome>,
-    ) -> Self {
         Self {
-            family,
             identity,
             canonical_body: Ok([0x33; 32]),
             scripted: ScriptedDestination::script(outcomes),
@@ -426,7 +415,6 @@ impl JobDestination for IdentifiedDestination {
         _item: &DeliverableItem,
     ) -> Option<DeliveryIdentity> {
         Some(DeliveryIdentity {
-            family: self.family,
             receiver: self.identity,
             canonical_body: self.canonical_body,
         })
@@ -473,7 +461,6 @@ impl JobDestination for BregShapedDestination {
             return None;
         }
         Some(DeliveryIdentity {
-            family: DeliveryFamily::Breg,
             receiver: [0x11; 32],
             canonical_body: Ok([0x33; 32]),
         })
@@ -1006,8 +993,7 @@ async fn a_malformed_reviewed_child_in_the_last_item_stops_before_staging_the_pa
     .await
     .unwrap();
     drop(client);
-    let destination = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
+    let destination = IdentifiedDestination::script(
         [0x11; 32],
         vec![acknowledged("first"), acknowledged("second")],
     );
@@ -1091,7 +1077,6 @@ async fn a_pending_breg_retry_maps_once_and_sends_the_operation_it_identified() 
             item: &'a DeliverableItem,
         ) -> PreparedDelivery<'a> {
             PreparedDelivery::mapped(
-                DeliveryFamily::Breg,
                 [0x11; 32],
                 self.map(item),
                 |_| [0x33; 32],
@@ -1104,7 +1089,6 @@ async fn a_pending_breg_retry_maps_once_and_sends_the_operation_it_identified() 
             item: &DeliverableItem,
         ) -> Option<DeliveryIdentity> {
             Some(DeliveryIdentity {
-                family: DeliveryFamily::Breg,
                 receiver: [0x11; 32],
                 canonical_body: self.map(item).map(|_| [0x33; 32]).map_err(|_| ()),
             })
@@ -1156,23 +1140,20 @@ async fn a_reviewed_job_requires_a_breg_identity_before_polling_the_delivery() {
     let program = compile(&fixture).await;
     let pool = isolated().await.pool;
     let missing = ScriptedDestination::script(vec![acknowledged("unexpected")]);
-    let wrong = IdentifiedDestination::script([0x11; 32], vec![acknowledged("unexpected")]);
-    for destination in [&missing as &dyn JobDestination, &wrong] {
-        let result = run_pass(&pool, &program, destination, options(20)).await;
-        assert!(missing.delivered().is_empty() && wrong.delivered().is_empty());
-        assert_eq!(result.items_acknowledged, 0);
-        assert_eq!(
-            result.stopped,
-            Some(StopReason::DestinationStop {
-                code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
-            })
-        );
-        assert_eq!(
-            item(&pool, "submissions/one").await.unwrap().status,
-            ItemStatus::Pending
-        );
-        assert!(state(&pool, "case-daily").await.position.is_none());
-    }
+    let result = run_pass(&pool, &program, &missing, options(20)).await;
+    assert!(missing.delivered().is_empty());
+    assert_eq!(result.items_acknowledged, 0);
+    assert_eq!(
+        result.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
+        })
+    );
+    assert_eq!(
+        item(&pool, "submissions/one").await.unwrap().status,
+        ItemStatus::Pending
+    );
+    assert!(state(&pool, "case-daily").await.position.is_none());
     let bound = BregShapedDestination::script(vec![acknowledged("recovered")]);
     let result = run_pass(&pool, &program, &bound, options(20)).await;
     assert_eq!(result.items_acknowledged, 1);
@@ -1245,16 +1226,12 @@ impl JobDestination for RefusingMapping<'_> {
         item: &DeliverableItem,
     ) -> Option<DeliveryIdentity> {
         let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } =
-            &self.0.job.destination
-        else {
-            unreachable!()
-        };
+            &self.0.job.destination;
         let result = self
             .0
             .map_destination(mapping, &json!({"body":item.projected}));
         assert!(result.is_err());
         Some(DeliveryIdentity {
-            family: DeliveryFamily::Breg,
             receiver: [0x11; 32],
             canonical_body: Err(()),
         })
@@ -1379,8 +1356,7 @@ async fn a_mapping_refusal_after_an_uncertain_handoff_keeps_the_bound_delivery_p
     let program = compile(&fixture).await;
     let pool = isolated().await.pool;
     let uncertain = "adapter.job.breg-outcome-uncertain";
-    let mut destination = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
+    let mut destination = IdentifiedDestination::script(
         [0x11; 32],
         vec![HandOffOutcome::StopPass {
             code: uncertain.into(),
@@ -1432,11 +1408,7 @@ async fn a_reviewed_plan_is_frozen_when_staging_even_if_the_first_receiver_bind_
     let fixture = reviewed::fixture("immediate").await;
     let original = compile(&fixture).await;
     let pool = isolated().await.pool;
-    let destination = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
-        [0x11; 32],
-        vec![acknowledged("recovered")],
-    );
+    let destination = IdentifiedDestination::script([0x11; 32], vec![acknowledged("recovered")]);
     // Interrupt the pass after staging commits but before the first send.
     pool.get()
         .await
@@ -1469,10 +1441,7 @@ async fn a_reviewed_plan_is_frozen_when_staging_even_if_the_first_receiver_bind_
     reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
     let changed = compile(&fixture).await;
     let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } =
-        &original.job.destination
-    else {
-        unreachable!()
-    };
+        &original.job.destination;
     let body =
         registry_adapter_job::projection::reviewed(&original.job.projection, &reviewed::row())
             .unwrap();
@@ -1610,8 +1579,7 @@ async fn a_completed_refusal_can_use_a_new_reviewed_plan_only_on_an_explicit_res
     let fixture = reviewed::fixture("immediate").await;
     let pool = isolated().await.pool;
     let original = compile(&fixture).await;
-    let destination = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
+    let destination = IdentifiedDestination::script(
         [0x11; 32],
         vec![refused("operation.invalid"), acknowledged("corrected")],
     );
@@ -1690,8 +1658,7 @@ async fn pending_delivery_stops_before_a_second_send_when_only_an_unused_code_ch
     let fixture = reviewed::fixture("proposal").await;
     let pool = isolated().await.pool;
     let program = compile(&fixture).await;
-    let original = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
+    let original = IdentifiedDestination::script(
         [0x11; 32],
         vec![HandOffOutcome::StopPass {
             code: "adapter.job.breg-outcome-uncertain".into(),
@@ -1709,7 +1676,7 @@ async fn pending_delivery_stops_before_a_second_send_when_only_an_unused_code_ch
         .contains("omit"));
     reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
     let changed = compile(&fixture).await;
-    let retry = IdentifiedDestination::script_for(DeliveryFamily::Breg, [0x11; 32], vec![]);
+    let retry = IdentifiedDestination::script([0x11; 32], vec![]);
     let drifted = run_pass(&pool, &changed, &retry, options(20)).await;
     assert_eq!(
         drifted.stopped,
@@ -1718,11 +1685,7 @@ async fn pending_delivery_stops_before_a_second_send_when_only_an_unused_code_ch
         })
     );
     assert!(retry.delivered().is_empty());
-    let restored = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
-        [0x11; 32],
-        vec![acknowledged("recovered")],
-    );
+    let restored = IdentifiedDestination::script([0x11; 32], vec![acknowledged("recovered")]);
     let recovered = run_pass(&pool, &program, &restored, options(20)).await;
     assert_eq!(recovered.items_redelivered, 1);
     assert_eq!(restored.delivered().len(), 1);
@@ -1734,54 +1697,10 @@ async fn pending_delivery_stops_before_a_second_send_when_only_an_unused_code_ch
 async fn a_pending_breg_delivery_stops_on_receiver_drift_under_a_breg_code() {
     let (fixture, pool) = pass_fixture().await;
     let program = compile(&fixture).await;
-    let original = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
-        [0x11; 32],
-        vec![HandOffOutcome::StopPass {
-            code: "adapter.job.breg-outcome-uncertain".to_string(),
-        }],
-    );
-    let first = run_pass(&pool, &program, &original, options(20)).await;
-    assert_eq!(original.delivered().len(), 1);
-    assert!(matches!(
-        first.stopped,
-        Some(StopReason::DestinationStop { .. })
-    ));
-
-    let changed = IdentifiedDestination::script_for(DeliveryFamily::Breg, [0x22; 32], vec![]);
-    let drifted = run_pass(&pool, &program, &changed, options(20)).await;
-    assert_eq!(
-        drifted.stopped,
-        Some(StopReason::DestinationStop {
-            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.to_string(),
-        })
-    );
-    assert!(
-        changed.delivered().is_empty(),
-        "receiver drift stops before a second BReg call"
-    );
-    assert!(state(&pool, "case-daily").await.position.is_none());
-
-    let restored = IdentifiedDestination::script_for(
-        DeliveryFamily::Breg,
-        [0x11; 32],
-        vec![acknowledged("run-recovered"), acknowledged("run-b")],
-    );
-    let recovered = run_pass(&pool, &program, &restored, options(20)).await;
-    assert_eq!(recovered.items_redelivered, 1);
-}
-
-/// A maybe-admitted delivery cannot be redirected under the same event id.
-/// Deployment drift stops before a second recipient call, leaves the position
-/// unchanged, and restoring the frozen identity resumes the pending attempt.
-#[tokio::test]
-async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
-    let (fixture, pool) = pass_fixture().await;
-    let program = compile(&fixture).await;
     let original = IdentifiedDestination::script(
         [0x11; 32],
         vec![HandOffOutcome::StopPass {
-            code: "adapter.job.coordinator.event.outcome-uncertain".to_string(),
+            code: "adapter.job.breg-outcome-uncertain".to_string(),
         }],
     );
     let first = run_pass(&pool, &program, &original, options(20)).await;
@@ -1796,12 +1715,12 @@ async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
     assert_eq!(
         drifted.stopped,
         Some(StopReason::DestinationStop {
-            code: registry_adapter_job::pass::COORDINATOR_RECEIVER_CHANGED.to_string(),
+            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.to_string(),
         })
     );
     assert!(
         changed.delivered().is_empty(),
-        "receiver drift stops before a second recipient call"
+        "receiver drift stops before a second BReg call"
     );
     assert!(state(&pool, "case-daily").await.position.is_none());
 
@@ -1811,7 +1730,48 @@ async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
     );
     let recovered = run_pass(&pool, &program, &restored, options(20)).await;
     assert_eq!(recovered.items_redelivered, 1);
+}
+
+/// A reviewed write with an uncertain outcome stays bound to its receiver.
+/// Deployment drift stops before a second recipient call, leaves the position
+/// unchanged, and restoring the frozen identity resumes the pending attempt.
+#[tokio::test]
+async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
+    let fixture = reviewed::fixture("immediate").await;
+    let pool = isolated().await.pool;
+    let program = compile(&fixture).await;
+    let original = IdentifiedDestination::script(
+        [0x11; 32],
+        vec![HandOffOutcome::StopPass {
+            code: "adapter.job.breg-outcome-uncertain".to_string(),
+        }],
+    );
+    let first = run_pass(&pool, &program, &original, options(20)).await;
+    assert_eq!(original.delivered().len(), 1);
+    assert!(matches!(
+        first.stopped,
+        Some(StopReason::DestinationStop { .. })
+    ));
+
+    let changed = IdentifiedDestination::script([0x22; 32], vec![]);
+    let drifted = run_pass(&pool, &program, &changed, options(20)).await;
+    assert_eq!(
+        drifted.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.to_string(),
+        })
+    );
+    assert!(
+        changed.delivered().is_empty(),
+        "receiver drift stops before a second recipient call"
+    );
+    assert!(state(&pool, "case-daily").await.position.is_none());
+
+    let restored = IdentifiedDestination::script([0x11; 32], vec![acknowledged("run-recovered")]);
+    let recovered = run_pass(&pool, &program, &restored, options(20)).await;
+    assert_eq!(recovered.items_redelivered, 1);
     let delivered = restored.delivered();
+    assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].delivery_attempt, 2);
     assert_eq!(
         delivered[0].event_time,
@@ -3802,13 +3762,9 @@ fn job_with_trigger(trigger: Value) -> AdapterJob {
             "route": "submissions-page"
         },
         "destination": {
-            "type": "signed-coordinator-event",
-            "binding": "coordinator-test",
-            "workflow": "case-ingestion",
-            "trigger": "submitted",
-            "source": "urn:registry-adapter:job:case-daily",
-            "eventType": "org.example.case-submitted.v1",
-            "dataSchema": "urn:example:schema:case-submitted:v1"
+            "type":"direct-breg","binding":"breg-test","mode":"immediate",
+            "accessProfile":"writer","action":"register-case","receiptRetentionDays":7,
+            "mapping": {"file":"map.rhai","entrypoint":"map_item","digest":"sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91"}
         },
         "projection": {"fields": ["id"]},
         "triggers": [trigger],
@@ -4452,11 +4408,16 @@ fn add_unresolved_non_store_secrets(fixture: &JobFixture) {
         "passwordRef": "secret:env/JOB_UNRESOLVED_SOURCE_PASSWORD"
     });
     runtime["destinations"] = json!({
-        "coordinator-test": {
-            "type": "signed-coordinator-event",
-            "baseUrl": "https://coordinator.example.invalid",
-            "hmacSha256KeyRef": "secret:env/JOB_UNRESOLVED_DESTINATION_KEY",
-            "attemptTimeoutMilliseconds": 3000
+        "breg-test": {
+            "type": "direct-breg",
+            "baseUrl": "http://127.0.0.1:9",
+            "tokenEndpoint": "http://127.0.0.1:9/token",
+            "clientAssertionAudience": "http://127.0.0.1:9",
+            "clientId": "ingestion",
+            "scopes": ["registry:write"],
+            "resource": "urn:example:registry",
+            "privateKeyRef": "secret:env/JOB_UNRESOLVED_DESTINATION_KEY",
+            "attemptTimeoutMilliseconds": 1000
         }
     });
     std::fs::write(
@@ -4873,13 +4834,7 @@ async fn status_explains_aggregate_holds_without_promising_release() {
 /// Inspect derives recovery ownership from the authored destination and
 /// prints only the stored destination reference plus static guidance.
 #[tokio::test]
-async fn inspect_explains_direct_and_coordinator_holds_without_item_values() {
-    let coordinator = JobFixture::start(
-        job_fixture::PAGE_SCRIPT,
-        vec![(200, reply_page())],
-        job_fixture::Edits::Ordered,
-    )
-    .await;
+async fn inspect_explains_direct_holds_without_item_values() {
     let direct = JobFixture::start_direct_breg(
         vec![(200, reply_page())],
         "http://127.0.0.1:9",
@@ -4918,13 +4873,13 @@ async fn inspect_explains_direct_and_coordinator_holds_without_item_values() {
             "BReg's own authority",
         ),
         (
-            &coordinator,
+            &direct,
             "adapter.job.revised-item",
             None,
-            Some("run-a"),
-            "coordinator",
-            Some("run-a"),
-            "Coordinator's own authority",
+            Some("proposal-a"),
+            "breg",
+            Some("proposal-a"),
+            "BReg's own authority",
         ),
     ] {
         let isolated = isolated().await;

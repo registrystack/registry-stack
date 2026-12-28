@@ -23,7 +23,6 @@ TITLES = {
     "discovery": "Discovery",
     "registry-render": "Render",
     "registry-manifest": "Manifest",
-    "coordinator": "Coordinator",
     "adapter": "Adapter",
     "documents": "Document Store",
 }
@@ -208,6 +207,8 @@ def main() -> None:
         )
     else:
         specs = release_roster.ADDITIONAL_INSTALLERS
+    if args.package is not None and "coordinator" in specs:
+        parser.error("use the historical release tag to package Coordinator installers")
     unknown_exclusions = sorted(set(args.exclude_unit) - {"discovery"})
     if unknown_exclusions:
         parser.error(f"unsupported excluded release unit: {unknown_exclusions[0]}")

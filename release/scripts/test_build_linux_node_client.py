@@ -224,7 +224,7 @@ class BuildLinuxNodeClientTest(unittest.TestCase):
 
     def test_reuses_compiler_paths_for_all_products_in_one_job(self) -> None:
         compilers = []
-        for client in ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "coordinator", "render", "documents"):
+        for client in ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render", "documents"):
             self.make_client(client, "aarch64-unknown-linux-gnu", "linux-arm64-gnu")
             result = self.run_build(client=client)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -260,15 +260,17 @@ class BuildLinuxNodeClientTest(unittest.TestCase):
         record()
         self.assertEqual(len(set(compilers)), len(compilers))
 
-    def test_rejects_retired_relay_before_build(self) -> None:
-        self.make_client("relay", "aarch64-unknown-linux-gnu", "linux-arm64-gnu")
-        result = self.run_build(client="relay")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn(
-            "client must be discovery, evidence, breg, casework, messaging, scheduling, coordinator, render, or documents",
-            result.stderr,
-        )
-        self.assertFalse(self.napi_log.exists())
+    def test_rejects_retired_clients_before_build(self) -> None:
+        for client in ("relay", "coordinator"):
+            with self.subTest(client=client):
+                self.make_client(client, "aarch64-unknown-linux-gnu", "linux-arm64-gnu")
+                result = self.run_build(client=client)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(
+                    "client must be discovery, evidence, breg, casework, messaging, scheduling, render, or documents",
+                    result.stderr,
+                )
+                self.assertFalse(self.napi_log.exists())
 
     def test_refuses_an_unexpected_existing_wrapper(self) -> None:
         self.make_client("evidence", "aarch64-unknown-linux-gnu", "linux-arm64-gnu")

@@ -8,7 +8,6 @@ export interface LiveManifest {
   readonly products: {
     readonly breg: string
     readonly casework: string
-    readonly coordinator: string
     readonly documents: string
     readonly evidence: string
     readonly messaging: string
@@ -25,7 +24,6 @@ export interface LiveManifest {
     readonly caseworkAdmin: string
     readonly caseworkStaff: string
     readonly caseworkRequester: string
-    readonly coordinatorCaller: string
     readonly documentsCustodian: string
     readonly evidenceCaller: string
     readonly messagingSender: string
@@ -54,7 +52,6 @@ export interface LiveManifest {
   readonly metadata: {
     readonly issuer: string
     readonly caseworkStaffSubject: string
-    readonly coordinatorWorkflow: string
     readonly renderDocumentType: string
     readonly oid4vpPolicy: string
     readonly oid4vciConfigurationId: string

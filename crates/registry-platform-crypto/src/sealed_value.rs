@@ -87,7 +87,7 @@ mod tests {
     fn identity_version_key_and_bytes_are_authenticated() {
         let key = [0x42; 32];
         let context = Context {
-            domain: "coordinator/value/v1",
+            domain: "test-product/value/v1",
             scope: &["database", "run", "input", ""],
             key_version: 7,
         };

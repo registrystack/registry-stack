@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 use super::{
     access_token_hash, CallContextKeySet, CallContextKeySetError, CallContextVerificationError,
-    CallContextVerifier, CallContextVerifierConfigError, VerifiedCallContextSubject,
-    CALL_CONTEXT_INVALID_CODE, CALL_CONTEXT_TOKEN_TYPE, TXN_TOKEN_HEADER,
+    CallContextVerifier, CallContextVerifierConfigError, CALL_CONTEXT_INVALID_CODE,
+    CALL_CONTEXT_TOKEN_TYPE, TXN_TOKEN_HEADER,
 };
 use crate::call_context::tests::{
     INVALID_DECLARATION_DIGESTS, SYNTHETIC_BARE_DIGEST, SYNTHETIC_DIGEST,
@@ -34,7 +34,7 @@ use crate::StaticJwksError;
 
 const TRUST_DOMAIN: &str = "https://service.example";
 const PRODUCT_AUDIENCE: &str = "https://breg.example/api";
-const COORDINATOR_AUDIENCE: &str = "https://coordinator.example/api";
+const OTHER_AUDIENCE: &str = "https://other.example/api";
 const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 const SIGN_IN_ISSUER: &str = "https://issuer.example";
 const SYNTHETIC_TXN: &str = "call-0123456789abcdef";
@@ -198,24 +198,6 @@ fn machine_claims() -> CallContextClaims {
     );
     claims.rctx.caller_role = Some("batch-sync".to_owned());
     claims.tctx.service_role = Some("registry-writer".to_owned());
-    claims
-}
-
-fn coordinator_claims() -> CallContextClaims {
-    let mut claims = with_function(
-        base_claims(
-            SYNTHETIC_CLIENT_SUB,
-            CallContextCallerKind::Service,
-            CallVia::Coordinator,
-        ),
-        "issue-certificate",
-    );
-    claims.tctx.run = Some(RunCorrelation {
-        id: "run-synthetic-01".to_owned(),
-        step: "verify_record".to_owned(),
-        attempt: 2,
-    });
-    claims.rctx.caller_role = Some("workflow-runner".to_owned());
     claims
 }
 
@@ -394,7 +376,7 @@ fn absent_txn_token_header_returns_none_and_leaves_acting_for_header_to_policy()
 }
 
 #[test]
-fn a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_seven_cases() {
+fn a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_valid_cases() {
     let key = generate_es256_key("ctx-k1");
     let verifier = build_verifier(&[&key]);
     let hasher = AuditProfile::production_from_secret_bytes(vec![42; 32].into())
@@ -438,16 +420,6 @@ fn a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_seven_ca
                 "callId": SYNTHETIC_TXN, "callerKind": "service", "via": "machine",
                 "function": "sync-records", "declarationDigest": SYNTHETIC_DIGEST,
                 "clientPseudonym": client, "callerRole": "batch-sync", "serviceRole": "registry-writer",
-            }),
-        ),
-        (
-            "coordinator",
-            coordinator_claims(),
-            json!({
-                "callId": SYNTHETIC_TXN, "callerKind": "service", "via": "coordinator",
-                "function": "issue-certificate", "declarationDigest": SYNTHETIC_DIGEST,
-                "clientPseudonym": client, "callerRole": "workflow-runner",
-                "runId": "run-synthetic-01", "runStep": "verify_record", "runAttempt": 2,
             }),
         ),
         (
@@ -547,9 +519,9 @@ fn verifies_every_valid_call_shape_into_typed_context() {
     assert_eq!(fn_meta.service, "permits-portal");
     assert_eq!(fn_meta.declaration_digest, SYNTHETIC_DIGEST);
 
-    // 3. Person function call asService toward Coordinator carrying a BReg register.
+    // 3. Person function call asService toward another audience carrying a BReg register.
     // Proves register matching is NOT forced to equal accepted_audience here.
-    let mut coord_service_claims = person_function_claims(
+    let mut other_service_claims = person_function_claims(
         "start-application",
         Some("workflow-starter"),
         Some(ActingForContext {
@@ -557,24 +529,24 @@ fn verifies_every_valid_call_shape_into_typed_context() {
             party: SYNTHETIC_PARTY.to_owned(),
         }),
     );
-    coord_service_claims.tctx.audience = COORDINATOR_AUDIENCE.to_owned();
-    let coord_service_token = sign_claims(&coord_service_claims, &key);
-    let mut coord_headers = headers_with_txn(&coord_service_token);
-    coord_headers.insert(
+    other_service_claims.tctx.audience = OTHER_AUDIENCE.to_owned();
+    let other_service_token = sign_claims(&other_service_claims, &key);
+    let mut other_headers = headers_with_txn(&other_service_token);
+    other_headers.insert(
         HeaderName::from_static(ACTING_FOR_HEADER),
         HeaderValue::from_static("different-party-left-to-policy-layer"),
     );
-    let coord_service = verifier
-        .verify_optional_header_at(&coord_headers, COORDINATOR_AUDIENCE, SYNTHETIC_BEARER, NOW)
-        .expect("person asService to Coordinator verifies without header/register policy")
+    let other_service = verifier
+        .verify_optional_header_at(&other_headers, OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .expect("person asService to another audience verifies without header/register policy")
         .expect("context present");
-    assert_eq!(coord_service.audience, COORDINATOR_AUDIENCE);
+    assert_eq!(other_service.audience, OTHER_AUDIENCE);
     assert_eq!(
-        coord_service.service_role.as_deref(),
+        other_service.service_role.as_deref(),
         Some("workflow-starter")
     );
     assert_eq!(
-        coord_service.acting_for,
+        other_service.acting_for,
         Some(ActingForContext {
             register: PRODUCT_AUDIENCE.to_owned(),
             party: SYNTHETIC_PARTY.to_owned(),
@@ -605,25 +577,7 @@ fn verifies_every_valid_call_shape_into_typed_context() {
     assert!(machine_sub.schedule.is_none());
     assert!(machine_sub.webhook.is_none());
 
-    // 5. Coordinator call.
-    let coord_token = sign_claims(&coordinator_claims(), &key);
-    let coord = verifier
-        .verify_token_at(&coord_token, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
-        .expect("coordinator call verifies");
-    let VerifiedCallContextSubject::Service(coord_sub) = &coord.subject else {
-        panic!("expected service subject");
-    };
-    assert_eq!(coord_sub.via, CallVia::Coordinator);
-    assert_eq!(
-        coord_sub.run,
-        Some(RunCorrelation {
-            id: "run-synthetic-01".to_owned(),
-            step: "verify_record".to_owned(),
-            attempt: 2,
-        })
-    );
-
-    // 6. Scheduled round.
+    // 5. Scheduled round.
     let sched_token = sign_claims(&scheduled_round_claims(), &key);
     let sched = verifier
         .verify_token_at(&sched_token, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
@@ -638,7 +592,7 @@ fn verifies_every_valid_call_shape_into_typed_context() {
     );
     assert!(sched_sub.run.is_some());
 
-    // 7. Queued webhook.
+    // 6. Queued webhook.
     let queued_token = sign_claims(&queued_webhook_claims(), &key);
     let queued = verifier
         .verify_token_at(&queued_token, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
@@ -654,7 +608,7 @@ fn verifies_every_valid_call_shape_into_typed_context() {
     );
     assert!(queued_sub.run.is_some());
 
-    // 8. Inline webhook.
+    // 7. Inline webhook.
     let inline_token = sign_claims(&inline_webhook_claims(), &key);
     let inline = verifier
         .verify_token_at(&inline_token, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
@@ -806,7 +760,7 @@ fn supports_published_key_rotation_and_rejects_retired_or_cross_signed_keys() {
     let new_key = generate_es256_key("ctx-rot-2");
 
     let old_token = sign_claims(&direct_page_party_claims(), &old_key);
-    let new_token = sign_claims(&coordinator_claims(), &new_key);
+    let new_token = sign_claims(&scheduled_round_claims(), &new_key);
 
     // Overlap phase: both public keys published in pinned JWKS.
     write_public_document(&path, &jwks_bytes(&[old_key.public(), new_key.public()]));
@@ -1139,7 +1093,7 @@ fn assert_signature_and_payload_refusals(
     missing_txn.as_object_mut().expect("object").remove("txn");
     let mut unknown_via = valid_payload.clone();
     unknown_via["rctx"]["via"] = json!("batch");
-    let mut run_missing_attempt = serde_json::to_value(coordinator_claims()).expect("coord");
+    let mut run_missing_attempt = serde_json::to_value(scheduled_round_claims()).expect("schedule");
     run_missing_attempt["tctx"]["run"]
         .as_object_mut()
         .expect("run")
@@ -1271,11 +1225,6 @@ fn assert_claim_and_binding_refusals(
                 "disallowed_pair_person_machine",
                 direct_page_party_claims,
                 |c| c.rctx.via = CallVia::Machine,
-            ),
-            (
-                "disallowed_pair_person_coordinator",
-                direct_page_party_claims,
-                |c| c.rctx.via = CallVia::Coordinator,
             ),
             (
                 "disallowed_pair_person_schedule",
@@ -1429,15 +1378,6 @@ fn assert_claim_and_binding_refusals(
             claim_err(
                 Val::InvalidClaimValue("rctx.signInIssuer"),
                 "invalid-claim-value",
-            ),
-        ),
-        (
-            "coordinator_missing_run",
-            coordinator_claims,
-            |c| c.tctx.run = None,
-            claim_err(
-                Val::MissingRequiredClaim("tctx.run"),
-                "missing-required-claim",
             ),
         ),
         (

@@ -16,7 +16,6 @@ const inputs = {
   discovery: '../../crates/registry-discovery/openapi.json',
   render: '../../products/render/generated/registry-render.openapi.json',
   casework: '../../products/casework/generated/registry-casework.openapi.json',
-  coordinator: '../../products/coordinator/generated/openapi/coordinator.openapi.json',
   documents: '../../products/documents/generated/registry-documents.openapi.json',
   evidence: '../../products/evidence/generated/registry-evidence.openapi.json',
   'evidence-oid4vp': '../../products/evidence/generated/registry-evidence-oid4vp.openapi.json',
@@ -45,7 +44,7 @@ const services: Record<string, ServiceDescription> = {
   },
   'breg-facility-all-products': {
     registers: { facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } },
-    products: ['casework', 'coordinator', 'documents', 'evidence', 'evidence-oid4vci', 'messaging', 'scheduling'],
+    products: ['casework', 'documents', 'evidence', 'evidence-oid4vci', 'messaging', 'scheduling'],
   },
   'two-registers': {
     registers: {

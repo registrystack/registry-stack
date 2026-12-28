@@ -39,11 +39,8 @@ roster; a source change cannot redefine an older manifest by recomputing its
 inventory. `registry-stack.nightly-roster.v2.0` is the roster before Registry
 Coordinator joined. `registry-stack.nightly-roster.v2.1` adds the
 `coordinator` image and the Linux amd64 `coordinator` and `coordinatorctl`
-binaries, and nightlies use it from the base version that
-`COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE` in `release/scripts/release_roster.py`
-names, never ahead of `COORDINATOR_FIRST_RELEASE`. The
-reader accepts both, so a v2.0 nightly built from the same base version before
-Coordinator joined stays readable. `registry-stack.nightly-roster.v2.2` adds
+binaries. The reader accepts both frozen profiles.
+`registry-stack.nightly-roster.v2.2` adds
 the v0.44.0 binary roster for all supported platforms and additional installers
 that support nightly builds. The roster includes the `rstack` launcher on Linux
 amd64, Linux arm64, and macOS arm64.
@@ -58,16 +55,17 @@ add the standalone `registry-language-server` for Linux amd64 and macOS arm64
 to v2.4 and v2.5 respectively, from the base version that
 `LANGUAGE_SERVER_FIRST_RELEASE` names. Its `--version` reports the Cargo package
 version; `nightly.json`, the asset name, and its checksum authenticate the exact
-nightly source. The numbered v0.52.0 release adds the
-Coordinator image, but nightlies keep it out while
-`COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE` is `None`, until the Coordinator
-release advisory baseline is reviewed. Until then, nightlies from base version
-v0.52.0 use v2.6, which carries the Coordinator binaries without the image.
+nightly source. The numbered v0.52.0 release added the Coordinator image.
+Profile v2.6 carries the Coordinator binaries without the image.
 `registry-stack.nightly-roster.v2.8` and `registry-stack.nightly-roster.v2.9`
 add the Registry Document Store `documents` and `documentsctl` binaries on all
 three platforms and the `documents` installer to v2.6 and v2.7 respectively,
 from base version v0.57.0, which `DOCUMENTS_FIRST_RELEASE` names. No profile
 carries the Document Store image.
+New builds from base v0.63.0 use `registry-stack.nightly-roster.v2.10`,
+which removes the Coordinator installer and both Coordinator binaries on
+all three platforms from v2.8. Earlier builds with that same base version
+still verify against the profile recorded in their manifest.
 No profile carries the Session binary or image. Numbered releases add the
 binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen
@@ -111,7 +109,6 @@ v0.44.0; older immutable nightly profiles retain their original inventory.
 | Registry Discovery | `crates/registry-discovery/install.sh` | `DISCOVERY_INSTALL_DIR` | `DISCOVERY_ASSET_DIR` |
 | Registry Render | `crates/registry-render/install.sh` | `REGISTRY_RENDER_INSTALL_DIR` | `REGISTRY_RENDER_ASSET_DIR` |
 | Registry Manifest | `crates/registry-manifest-cli/install.sh` | `REGISTRY_MANIFEST_INSTALL_DIR` | `REGISTRY_MANIFEST_ASSET_DIR` |
-| Registry Coordinator | `crates/registry-coordinator/install.sh` | `COORDINATOR_INSTALL_DIR` | `COORDINATOR_ASSET_DIR` |
 
 The nightly publishes the `rstack` launcher binary on every supported platform,
 but does not publish an `rstack` nightly installer. That installer bootstraps
@@ -124,7 +121,6 @@ macOS arm64 assets. Scheduling installs its runtime and CLI on all three.
 macOS binaries that use FIPS include their libraries in checksum-covered
 archives. Manifest links AWS-LC statically, without FIPS, and ships as a plain
 executable.
-Coordinator's binary distribution does not release its separately held image.
 
 The additional installer sources are generated from the transactional Casework
 template. After changing the shared installer behavior, run

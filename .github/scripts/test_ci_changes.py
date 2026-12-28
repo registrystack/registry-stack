@@ -436,6 +436,19 @@ def replayed_tutorial_pages(toolset: str) -> list[str]:
 
 
 class CiRetirementTest(unittest.TestCase):
+    def test_retired_coordinator_is_not_built_or_distributed(self) -> None:
+        self.assertNotIn("coordinator", SHARDS)
+        self.assertNotIn("coordinator", CI_BINARIES)
+        self.assertNotIn("coordinatorctl", CI_BINARIES)
+        workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
+        for member in workspace["members"]:
+            self.assertFalse(member.startswith("crates/registry-coordinator"), member)
+        for workflow in ("ci", "nightly-rust-coverage", "release-candidate"):
+            source = Path(f".github/workflows/{workflow}.yml").read_text()
+            with self.subTest(workflow=workflow):
+                self.assertNotRegex(source, r"\bregistry-coordinator\b|\bcoordinatorctl\b|coordinator-postgres")
+
+
     def test_current_ci_surfaces_do_not_reference_retired_notary(self) -> None:
         current_ci_surfaces = (
             Path(".github/dependabot.yml"),
@@ -1054,7 +1067,6 @@ class CiChangesTest(unittest.TestCase):
             "rust-tests",
             "config-conformance",
             "casework-postgres",
-            "coordinator-postgres",
             "adapter-contracts",
             "adapter-job-postgres",
             "adapter-native-payment",
@@ -1083,7 +1095,7 @@ class CiChangesTest(unittest.TestCase):
         # journeys and the Casework development runs await the shared binaries
         # before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(54, slots)
+        self.assertEqual(47, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -1178,7 +1190,6 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-native-payment",
                 "breg-contracts",
                 "casework-postgres",
-                "coordinator-postgres",
                 "documents-postgres",
                 "evidence-postgres",
                 "messaging-postgres",
@@ -1286,20 +1297,6 @@ class CiChangesTest(unittest.TestCase):
         for target in ran["registry-bregctl"]:
             source = Path(f"crates/registry-bregctl/tests/{target.removeprefix('test:')}.rs").read_text()
             self.assertNotIn('feature = "schema"', source, target)
-
-    def test_coordinator_database_filters_name_every_gated_test(self) -> None:
-        """The database job runs only the gated tests of two shared targets."""
-        script = Path("products/coordinator/scripts/test-postgres.sh").read_text().replace("\\\n", " ")
-        commands = [shlex.split(line) for line in script.splitlines() if line.lstrip().startswith("cargo test ")]
-        crate = Path("crates/registry-coordinator")
-        for flag, root in ((["--lib"], "src/lib.rs"), (["--test", "procedure_draft"], "tests/procedure_draft.rs")):
-            with self.subTest(target=flag[-1]):
-                [command] = [c for c in commands if "--" in c and c[c.index("--") - len(flag):c.index("--")] == flag]
-                self.assertIn("postgres-test", command)
-                filters = {word for word in command[command.index("--") + 1:] if not word.startswith("-")}
-                gated = postgres_gated_tests(crate / root)
-                self.assertTrue(gated)
-                self.assertEqual(gated, filters)
 
     def test_gated_test_names_follow_module_paths_not_file_names(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1451,7 +1448,6 @@ class CiChangesTest(unittest.TestCase):
             "adapter-native-boundaries",
             "adapter-native-payment",
             "adapter-openbao",
-            "coordinator-postgres",
             "session-gateway",
             "release-tool",
             "release-tool-required",
@@ -1515,7 +1511,6 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-native-boundaries",
                 "adapter-native-payment",
                 "adapter-openbao",
-                "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
                 "config-schemas",
@@ -1555,7 +1550,6 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-native-boundaries",
                 "adapter-native-payment",
                 "adapter-openbao",
-                "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
                 "config-schemas",
@@ -1772,8 +1766,6 @@ class CiChangesTest(unittest.TestCase):
             "crates/registry-breg-review/src/config.rs",
             "crates/registry-platform-config/src/blocks.rs",
             "crates/registry-messaging/src/config.rs",
-            "crates/registry-coordinator/src/runtime.rs",
-            "products/coordinator/generated/runtime/runtime.schema.json",
             "products/messaging/generated/runtime/runtime.schema.json",
             "crates/registry-breg/src/runtime_config.rs",
             "crates/registry-render/src/manifest.rs",
@@ -2655,8 +2647,6 @@ class CiChangesTest(unittest.TestCase):
                 self.assertIn(package, selected)
                 if package != "registry-payment-client":
                     self.assertTrue(outputs["adapter_contracts"])
-                if package != "registry-payment-simulator-connector":
-                    self.assertTrue(outputs["coordinator"])
 
     def test_adapter_contract_job_runs_the_facade_recovery_runner(self) -> None:
         job = self.workflow_jobs["adapter-contracts"]
@@ -2763,7 +2753,6 @@ class CiChangesTest(unittest.TestCase):
             "products/adapter/scripts/test-payment-native.mjs",
             "products/breg/examples/payment-fee-issuance/run-native.sh",
             "products/breg/scripts/test-postgres-tls.sh",
-            "products/coordinator/examples/payment-collections/workflow.yaml",
             "tools/payment-simulator/src/payment_simulator/api.py",
         ):
             with self.subTest(path=path):
@@ -2889,108 +2878,10 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["release_tool"])
 
-    def test_coordinator_selects_its_runtime_consumers_and_postgres_proof(self) -> None:
-        consumers = [
-            "registry-cli-docs",
-            "registry-compact",
-            "registry-coordinator",
-            "registry-rstack",
-            "registry-service-runtime",
-        ]
-        for path in (
-            "crates/registry-coordinator/src/worker.rs",
-            "products/coordinator/examples/delayed-follow-up/workflow.yaml",
-            "products/coordinator/scripts/test-postgres.sh",
-        ):
-            with self.subTest(path=path):
-                outputs = classify(self.workspace, (path,))
-                self.assertEqual(outputs["rust_packages"], consumers)
-                self.assertTrue(outputs["coordinator"])
-                self.assertFalse(outputs["messaging_postgres"])
-                self.assertEqual(
-                    rust_shards(outputs),
-                    [
-                        {
-                            "name": "developer-tools",
-                            "packages": [name for name in consumers if name != "registry-coordinator"],
-                            "all_features": False,
-                        },
-                        {
-                            "name": "coordinator",
-                            "packages": ["registry-coordinator"],
-                            "all_features": False,
-                        },
-                    ],
-                )
-
-        for dependency in (
-            "registry-platform-dispatch",
-            "registry-platform-testing",
-            "registry-breg-client",
-            "registry-casework-client",
-            "registry-messaging-client",
-            "registry-scheduling-client",
-        ):
-            with self.subTest(dependency=dependency):
-                outputs = classify(self.workspace, (f"crates/{dependency}/src/lib.rs",))
-                self.assertTrue(outputs["coordinator"])
-
-    def test_coordinator_configuration_formats_run_the_existing_conformance_job(self) -> None:
-        for path in (
-            "products/coordinator/generated/project/project.schema.json",
-            "products/coordinator/generated/runtime/runtime.schema.json",
-            "products/coordinator/generated/fixture/fixture.schema.json",
-            "products/coordinator/scripts/check-schemas.sh",
-        ):
-            with self.subTest(path=path):
-                self.assertTrue(classify(self.workspace, (path,))["config_conformance"])
-        steps = self.workflow_jobs["config-schemas"]["steps"]
-        self.assertTrue(any(step.get("run") == "products/coordinator/scripts/check-schemas.sh" for step in steps))
-        self.assertIn("registry-coordinator", CONFIG_CHECK_PACKAGES)
-
-    def test_coordinator_postgres_proof_has_its_own_database_job(self) -> None:
-        job = self.workflow_jobs["coordinator-postgres"]
-        path = "products/coordinator/scripts/test-postgres.sh"
-        self.assertCountEqual(["runtime", "office", "register", "events", "recovery"], job["strategy"]["matrix"]["part"])
-        # The two halves of the suite run on two hosts, and nothing else runs it.
-        halves = {step["if"]: step for step in job["steps"] if step.get("run", "").startswith(path)}
-        self.assertEqual(
-            {"matrix.part == 'runtime'": f"{path} --runtime", "matrix.part == 'recovery'": f"{path} --rest"},
-            {condition: step["run"] for condition, step in halves.items()},
-        )
-        proof = halves["matrix.part == 'runtime'"]
-        self.assertEqual(proof["env"], halves["matrix.part == 'recovery'"]["env"])
-        # A Coordinator change pays only for its own suite, never Messaging's.
-        self.assertNotIn("coordinator", self.workflow_jobs["messaging-postgres"]["if"])
-        self.assertIn("COORDINATOR_TEST_DATABASE_URL", proof["env"])
-        self.assertIn("COORDINATOR_MESSAGING_TEST_DATABASE_URL", proof["env"])
-        self.assertIn("COORDINATOR_SCHEDULING_TEST_DATABASE_URL", proof["env"])
-        database_urls = (
-            proof["env"]["COORDINATOR_TEST_DATABASE_URL"],
-            proof["env"]["COORDINATOR_MESSAGING_TEST_DATABASE_URL"],
-            proof["env"]["COORDINATOR_SCHEDULING_TEST_DATABASE_URL"],
-        )
-        self.assertEqual(len(set(database_urls)), 3)
-        database_preparation = "\n".join(
-            step.get("run", "") for step in job["steps"]
-        )
-        self.assertTrue(database_urls[1].endswith("/coordinator_messaging"))
-        self.assertIn("createdb coordinator_messaging", database_preparation)
-        self.assertTrue(database_urls[2].endswith("/coordinator_scheduling"))
-        self.assertIn("createdb coordinator_scheduling", database_preparation)
-        script = Path("products/coordinator/scripts/test-postgres.sh").read_text()
-        self.assertRegex(script, r"cargo test --locked -p registry-coordinator[^\n]*--lib")
-        self.assertIn("--test messaging_integration", script)
-        self.assertIn("--test process_restart", script)
-        self.assertIn("--test worker_kill", script)
-        self.assertIn("--test deployment_postgres", script)
-        self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
-
     def test_split_suites_keep_their_complete_command_inventory(self) -> None:
         # Each half skips only what the other half runs, and a run without an
         # option skips nothing. The halves may share only builds.
         for path, halves in (
-            ("products/coordinator/scripts/test-postgres.sh", ("--runtime", "--rest")),
             ("products/adapter/scripts/test-job-postgres.sh", ("--hosts", "--native")),
         ):
             with self.subTest(script=path), tempfile.TemporaryDirectory() as directory:
@@ -3004,7 +2895,6 @@ class CiChangesTest(unittest.TestCase):
                 home.mkdir(parents=True)
                 recorder = '#!/bin/bash\nif [[ "$1" == metadata ]]; then echo \'{"target_directory": "/t"}\'; exit; fi\n'
                 recorder += 'printf \'%s\\n\' "${0##*/} $*" >>"$COMMAND_LOG"\n'
-                recorder += 'printf \'%s\\n\' "${!COORDINATOR_*}|$*" >>"$COMMAND_LOG.environment"\n'
                 (tools / "docker").write_text("#!/bin/bash\n")
                 # The shell's own python3 reads the metadata; it runs a script only for the native suite.
                 (tools / "python3").write_text(
@@ -3024,9 +2914,6 @@ class CiChangesTest(unittest.TestCase):
                             "PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(root / "home"),
                             "COMMAND_LOG": str(log), "CARGO_TARGET_DIR": "/t",
                             "ADAPTER_TEST_DATABASE_URL": "postgresql://127.0.0.1/adapter",
-                            "COORDINATOR_TEST_DATABASE_URL": "coordinator",
-                            "COORDINATOR_MESSAGING_TEST_DATABASE_URL": "messaging",
-                            "COORDINATOR_SCHEDULING_TEST_DATABASE_URL": "scheduling",
                         },
                         check=True, capture_output=True, text=True,
                     )
@@ -3038,15 +2925,6 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(all(command.startswith("cargo build ") for command in shared), shared)
                 second = [command for command in second if command not in shared]
                 self.assertTrue(second)
-                # Every test program that starts a product gets its executables.
-                for line in Path(f"{log}.environment").read_text().splitlines():
-                    exported, _, arguments = line.partition("|")
-                    for target in re.findall(r"--test (\w+)", arguments) if "-p registry-coordinator " in arguments else ():
-                        program = Path(f"crates/registry-coordinator/tests/{target}.rs").read_text()
-                        for product in ("Messaging", "Scheduling"):
-                            if re.search(rf"\b{product}::start", program):
-                                for suffix in ("", "CTL"):
-                                    self.assertIn(f"COORDINATOR_{product.upper()}{suffix}_BIN", exported.split(), arguments)
                 self.assertEqual(commands(), first + second)
                 source = script.read_text().replace("\\\n", " ")
                 self.assertEqual(len(re.findall(r"(?m)^[^#\n]*\bcargo (?:build|test) ", source)),
@@ -3054,74 +2932,6 @@ class CiChangesTest(unittest.TestCase):
                 refused = subprocess.run(("bash", str(script), "--other"), capture_output=True, check=False,
                                          env={**os.environ, "CARGO_TARGET_DIR": "/t"})
                 self.assertEqual(2, refused.returncode)
-
-    def test_coordinator_office_journeys_run_every_ignored_casework_test(self) -> None:
-        job = self.workflow_jobs["coordinator-postgres"]
-        path = "products/coordinator/scripts/test-office-answer.sh"
-        [office] = [step for step in job["steps"] if step.get("if") == "matrix.part == 'office'"]
-        self.assertEqual([path, f"{path} --reminder"], office["run"].splitlines())
-        names = [name for name in office["env"] if name.endswith("_DATABASE_URL")]
-        self.assertEqual(3, len({office["env"][name] for name in names}))
-        preparation = "\n".join(step.get("run", "") for step in job["steps"])
-        self.assertIn("createdb coordinator_casework", preparation)
-        # These programs need a built Casework, so every test in them is
-        # ignored and no other job runs them.
-        script = Path(path).read_text().replace("\\\n", " ")
-        for target in ("withdrawal_native", "owner_question_native"):
-            source = Path(f"crates/registry-coordinator/tests/{target}.rs").read_text()
-            self.assertEqual(source.count("#[tokio::test"), source.count("#[ignore"), target)
-            self.assertRegex(script, rf"--test {target} -- --ignored")
-
-    def test_coordinator_register_journeys_run_against_a_real_register(self) -> None:
-        job = self.workflow_jobs["coordinator-postgres"]
-        # Each builds BReg with other features, so each has a host of its own.
-        for part, command, product in (
-            ("register", "products/coordinator/scripts/test-office-answer.sh --disposition", "CASEWORK"),
-            ("events", "python3 products/coordinator/scripts/test-breg-action.py", "MESSAGING"),
-        ):
-            with self.subTest(part=part):
-                [step] = [step for step in job["steps"] if command in step.get("run", "")]
-                self.assertEqual(f"matrix.part == '{part}'", step["if"])
-                self.assertEqual(command, step["run"])
-                self.assertEqual(
-                    {"COORDINATOR_TEST_DATABASE_URL", f"COORDINATOR_{product}_TEST_DATABASE_URL"}, set(step["env"])
-                )
-                self.assertEqual(2, len(set(step["env"].values())))
-
-    def test_coordinator_recovery_scripts_run_with_the_tools_of_the_server(self) -> None:
-        job = self.workflow_jobs["coordinator-postgres"]
-        [recovery] = [step for step in job["steps"] if "test-restore.sh" in step.get("run", "")]
-        self.assertEqual("matrix.part == 'recovery'", recovery["if"])
-        # Each command names one test, and a filter that selects none exits 0.
-        self.assertIn("script=products/coordinator/scripts/test-restore.sh\n", recovery["run"])
-        self.assertIn("grep -c '^test result: ok\\. 1 passed'", recovery["run"])
-        script = Path("products/coordinator/scripts/test-restore.sh").read_text()
-        self.assertEqual(script.count("cargo test "), script.count("--exact"))
-        names = [name for name in recovery["env"] if name.endswith("_DATABASE_URL")]
-        self.assertEqual(2, len({recovery["env"][name] for name in names}))
-        # pg_dump refuses a server of a later major version than its own, and
-        # the runner carries an earlier one.
-        major = re.search(r"postgres:(\d+)\.", job["services"]["postgres"]["image"])[1]
-        [install] = [step for step in job["steps"] if f"postgresql-client-{major}" in step.get("run", "")]
-        self.assertEqual(recovery["if"], install["if"])
-        self.assertLess(job["steps"].index(install), job["steps"].index(recovery))
-        tools = f"/usr/lib/postgresql/{major}/bin"
-        self.assertEqual(f"{tools}/pg_dump", recovery["env"]["COORDINATOR_PG_DUMP"])
-        self.assertEqual(f"{tools}/psql", recovery["env"]["COORDINATOR_PSQL"])
-
-    def test_coordinator_standby_script_runs_on_the_image_of_the_service(self) -> None:
-        job = self.workflow_jobs["coordinator-postgres"]
-        [standby] = [step for step in job["steps"] if "test-standby.sh" in step.get("run", "")]
-        self.assertEqual("matrix.part == 'recovery'", standby["if"])
-        self.assertIn("script=products/coordinator/scripts/test-standby.sh\n", standby["run"])
-        self.assertIn("grep -c '^test result: ok\\. 1 passed'", standby["run"])
-        script = Path("products/coordinator/scripts/test-standby.sh").read_text()
-        self.assertEqual(script.count("cargo test "), script.count("--exact"))
-        # The runner has this image already, so the script pulls nothing.
-        self.assertIn("${COORDINATOR_TEST_POSTGRES_IMAGE:-", script)
-        self.assertEqual(
-            job["services"]["postgres"]["image"], standby["env"]["COORDINATOR_TEST_POSTGRES_IMAGE"]
-        )
 
     def test_every_ignored_or_cited_test_has_a_run(self) -> None:
         # Any crate, contract or page can add an ignored test or a citation, so
@@ -3413,7 +3223,6 @@ class CiChangesTest(unittest.TestCase):
             "crates/registry-evidence-client-py/src/lib.rs",
             "crates/registry-messaging-client-py/src/lib.rs",
             "crates/registry-scheduling-client-py/src/lib.rs",
-            "crates/registry-coordinator-client-py/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(
@@ -4746,7 +4555,6 @@ class CiChangesTest(unittest.TestCase):
                     {
                         "breg",
                         "casework",
-                        "coordinator",
                         "discovery",
                         "evidence",
                         "developer-tools",
@@ -4881,7 +4689,7 @@ class CiChangesTest(unittest.TestCase):
         # surfaces. Flow's separately locked host also links this client.
         self.assertEqual(
             {entry["name"] for entry in rust_shards(outputs)},
-            {"adapter", "breg", "casework", "coordinator", "flow", "stack-client", "developer-tools", "mcp"},
+            {"adapter", "breg", "casework", "flow", "stack-client", "developer-tools", "mcp"},
         )
         self.assertEqual(set(outputs["rust_packages"]) & set(SHARDS["flow"]), {"registry-flow-delivery"})
 
@@ -5175,7 +4983,6 @@ class CiChangesTest(unittest.TestCase):
             "products/platform/scripts/test_check_client_assumptions.py",
             "products/evidence/generated/registry-evidence-oid4vci.openapi.json",
             "products/casework/generated/registry-casework.openapi.json",
-            "products/coordinator/generated/openapi/coordinator.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
             "products/evidence/generated/registry-evidence.openapi.json",
             "products/messaging/generated/registry-messaging.openapi.json",
@@ -5195,14 +5002,17 @@ class CiChangesTest(unittest.TestCase):
 
     def test_a_document_selects_the_client_that_is_tested_against_it(self) -> None:
         root = Path.cwd()
-        tested = 0
+        tested = set()
         for source in sorted(root.glob("crates/*/src/openapi_tests.rs")):
             for document in re.findall(r'include_str!\(\s*"([^"]+\.json)"', source.read_text(encoding="utf-8")):
                 path = (source.parent / document).resolve().relative_to(root).as_posix()
                 with self.subTest(source=source.parts[-3], path=path):
                     self.assertIn(source.parts[-3], classify(self.workspace, (path,))["rust_packages"])
-                tested += 1
-        self.assertGreaterEqual(tested, 4)
+                tested.add(source.parts[-3])
+        self.assertLessEqual(
+            {"registry-casework-client", "registry-discovery-client", "registry-review-client"},
+            tested,
+        )
 
     def test_typescript_clients_ignore_unrelated_changes(self) -> None:
         self.assertFalse(
@@ -5234,8 +5044,6 @@ class CiChangesTest(unittest.TestCase):
 
     def test_typescript_clients_run_the_whole_compact_launcher_suite(self) -> None:
         for path in (
-            "prototypes/compact/functions_host.py",
-            "prototypes/compact/functions.test.mjs",
             "prototypes/compact/uv.lock",
             "crates/registry-compact/src/main.rs",
             "products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml",
@@ -5261,7 +5069,6 @@ class CiChangesTest(unittest.TestCase):
             ["install", "-d", "-m", "0700", "$TMPDIR"],
             ["uv", "run", "--frozen", "--project", "prototypes/compact",
              "python", "-m", "unittest", "discover", "-s", "prototypes/compact"],
-            ["node", "--test", "prototypes/compact/functions.test.mjs"],
         ])
 
     def test_typescript_clients_run_the_reference_store_against_their_postgres(self) -> None:
@@ -5329,12 +5136,10 @@ class CiChangesTest(unittest.TestCase):
             ["done"],
         ])
 
-    def test_python_composition_and_release_client_example_run_native_clients(self) -> None:
+    def test_python_composition_runs_native_clients(self) -> None:
         for path in (
             "products/platform/examples/python-composition/service.py",
             "products/platform/examples/python-composition/uv.lock",
-            "products/coordinator/examples/reviewed-notice/released_client.py",
-            "products/coordinator/examples/reviewed-notice/tests/test_released_client.py",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["client_bindings"])
@@ -5427,7 +5232,6 @@ class CiChangesTest(unittest.TestCase):
         for name in (
             "Install uv",
             "Test direct Python composition with the exact checkout client",
-            "Test released-client Coordinator example",
         ):
             self.assertEqual(conditions[name], "matrix.suite == 'installed'")
 
@@ -5557,36 +5361,6 @@ class CiChangesTest(unittest.TestCase):
         self.assertTrue(outputs["client_bindings"])
         self.assertIn("registry-scheduling-client-node", outputs["rust_packages"])
         self.assertIn("registry-scheduling-client-py", outputs["rust_packages"])
-
-    def test_coordinator_bindings_run_the_native_client_job(self) -> None:
-        # The Coordinator bindings are covered only by the shared native-client
-        # job, and the Python one also ships in the assembled package the
-        # application tutorial imports.
-        for path in (
-            "crates/registry-coordinator-client-node/src/lib.rs",
-            "crates/registry-coordinator-client-py/src/lib.rs",
-        ):
-            with self.subTest(path=path):
-                outputs = classify(self.workspace, (path,))
-                self.assertTrue(outputs["client_bindings"])
-                self.assertIn(
-                    path.split("/")[1], outputs["rust_packages"]
-                )
-        self.assertTrue(
-            classify(
-                self.workspace, ("crates/registry-coordinator-client-py/src/lib.rs",)
-            )["evidence_tutorial"]
-        )
-
-    def test_a_coordinator_client_change_also_runs_the_binding_job(self) -> None:
-        # Both bindings are Cargo path-dependents of the Rust client, so a
-        # client change can alter the native surface the packages wrap.
-        outputs = classify(
-            self.workspace, ("crates/registry-coordinator-client/src/lib.rs",)
-        )
-        self.assertTrue(outputs["client_bindings"])
-        self.assertIn("registry-coordinator-client-node", outputs["rust_packages"])
-        self.assertIn("registry-coordinator-client-py", outputs["rust_packages"])
 
     def test_an_sdk_or_verifier_change_also_runs_the_binding_job(self) -> None:
         # Both bindings are Cargo path-dependents of the SDK and the verifier,
@@ -5948,7 +5722,6 @@ on:
             ("crates/registry-bregctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-caseworkctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-adapterctl/src/lib.rs", {"registry-rstack"}),
-            ("crates/registry-coordinator/src/cli.rs", {"registry-rstack"}),
             ("crates/registry-discoveryctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-documentsctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-evidencectl/src/lib.rs", {"registry-rstack"}),
@@ -6023,42 +5796,7 @@ on:
         self.assertIn('npm --prefix "$recipe" ci', proof["run"])
         self.assertIn('bash "$recipe/tests/test-egress.sh"', proof["run"])
 
-    def test_the_upgrade_profile_starts_from_the_one_recorded_release(self) -> None:
-        for path in (
-            "release/scripts/rehearse-upgrade.py",
-            "release/scripts/breg_answers.py",
-            "deploy/examples/business-registration/tests/rehearse-upgrade.sh",
-            "deploy/examples/business-registration/tests/upgrade-from.txt",
-            "deploy/examples/business-registration/reviewed-notice/README.md",
-            "crates/registry-coordinator/src/lib.rs",
-        ):
-            with self.subTest(path=path):
-                outputs = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(outputs["reference_host_smoke"])
-                self.assertTrue(outputs["ci_binaries"])
-        # A manifest does not name the old release, so it says nothing about the upgrade.
-        manifest = classify(self.workspace, ("release/manifests/registry-stack-beta-51.yaml",), pull_request=True)
-        self.assertFalse(manifest["reference_host_smoke"])
-        self.assertFalse(manifest["ci_binaries"])
-        steps = self.workflow_jobs["reference-host-smoke"]["steps"]
-        only = "matrix.profile == 'workflow-upgrade'"
-        cosign = next(step for step in steps if step["name"] == "Install cosign for the upgrade rehearsal")
-        rehearsal = next(step for step in steps if step["name"] == "Rehearse the upgrade from a published release")
-        report = next(step for step in steps if step["name"] == "Upload the upgrade report")
-        self.assertEqual([only] * 3, [step["if"] for step in (cosign, rehearsal, report)])
-        self.assertLess(steps.index(cosign), steps.index(rehearsal))
-        self.assertNotIn("continue-on-error", rehearsal)
-        run = rehearsal["run"]
-        # A newly published release must not change what this job tests.
-        self.assertIn('tag=$(<"$recipe/tests/upgrade-from.txt")', run)
-        self.assertNotRegex(run, r"v[0-9]+\.[0-9]+")
-        self.assertIn('--fetch-only --compact-set --from-tag "$tag"', run)
-        self.assertIn('git fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"', run)
-        self.assertIn('bash "$recipe/tests/rehearse-upgrade.sh" "$tag"', run)
-        self.assertEqual("error", report["with"]["if-no-files-found"])
-        self.assertIn(report["with"]["path"].rsplit("/", 1)[1], run)
-
-    def test_a_workspace_version_change_rehearses_the_upgrade(self) -> None:
+    def test_a_workspace_version_change_rehearses_the_reference_host(self) -> None:
         # A release pull request changes the version in Cargo.toml, and the lock entries of the workspace members.
         lock = LockChange(frozenset(), False, "workspace versions only")
         for paths, change in ((("Cargo.toml",), None), (("Cargo.toml", "Cargo.lock"), lock)):
@@ -6066,7 +5804,7 @@ on:
                 outputs = classify(self.workspace, paths, pull_request=True, lock_change=change)
                 self.assertTrue(outputs["reference_host_smoke"])
                 self.assertTrue(outputs["ci_binaries"])
-        self.assertIn("workflow-upgrade", self.workflow_jobs["reference-host-smoke"]["strategy"]["matrix"]["profile"])
+        self.assertIn("casework-image", self.workflow_jobs["reference-host-smoke"]["strategy"]["matrix"]["profile"])
 
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
@@ -6082,11 +5820,8 @@ on:
             "products/platform/examples/service-previews/delegate-invitation/project/registry.yaml",
             "products/breg/scripts/test-business-registration-claim.py",
             "products/breg/scripts/test-delegate-invitation.py",
-            "products/coordinator/examples/reviewed-notice/workflow.yaml",
-            "products/coordinator/examples/reviewed-notice-service/service.yaml",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
             "products/casework/contracts/source-pair-routes.json",
-            "crates/registry-coordinator/src/lib.rs",
             "crates/registry-messaging/src/lib.rs",
         ):
             with self.subTest(path=path):
@@ -6098,9 +5833,7 @@ on:
                             for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertCountEqual(job["strategy"]["matrix"]["profile"],
-                              ["breg", "breg-ledger", "casework", "coordinator", "coordinator-image", "workflow",
-                               "workflow-image", "workflow-process", "workflow-online-held", "workflow-online-released",
-                               "workflow-upgrade", "source"])
+                              ["breg", "breg-ledger", "casework", "casework-image", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -6124,12 +5857,12 @@ on:
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
         self.assertEqual(
-            "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
+            "matrix.profile == 'breg' || matrix.profile == 'casework'",
             browser["if"],
         )
         chromium = next(step for step in job["steps"] if "install-chromium.sh" in step.get("run", ""))
         self.assertEqual(
-            browser["if"] + " || matrix.profile == 'breg-ledger' || matrix.profile == 'coordinator-image'", chromium["if"]
+            browser["if"] + " || matrix.profile == 'breg-ledger' || matrix.profile == 'casework-image'", chromium["if"]
         )
         self.assertLess(job["steps"].index(chromium), job["steps"].index(browser))
         build = next(step for step in job["steps"] if 'npm --prefix "$client" run build' in step.get("run", ""))
@@ -6146,9 +5879,9 @@ on:
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
-                "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs",
                 "$recipe/tests/door-probe.test.mjs", "$recipe/tests/provided-ledger.test.mjs",
-                "$recipe/tests/ledger-logs.test.mjs",
+                "$recipe/tests/jwks-diff.test.mjs", "$recipe/tests/ledger-logs.test.mjs",
             ],
             [
                 "REFERENCE_CLIENT_PACKAGE=$client",
@@ -6161,6 +5894,11 @@ on:
             ],
             ["claim_args=()"],
             ["if", "[[", "$REFERENCE_PROFILE", "==", "breg", "]];", "then"],
+            [
+                "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests",
+                "-p", "test_upgrade_rehearsal.py", "-k", "BasePackage",
+            ],
             ["claim_args=(--claim)"],
             ["fi"],
             [
@@ -6188,7 +5926,7 @@ on:
         # Each profile that writes the browser receipt uploads it.
         checked = next(step for step in job["steps"] if step.get("name") == "Upload the checked browser receipt")
         self.assertEqual(
-            "matrix.profile != 'coordinator-image' && !startsWith(matrix.profile, 'workflow-')", checked["if"]
+            "matrix.profile != 'casework-image'", checked["if"]
         )
         claim = next(
             step for step in job["steps"]
@@ -6220,78 +5958,15 @@ on:
             ["uv", "run", "--script", "$proof", "--bregctl", "$binaries/bregctl",
              "--breg", "$binaries/breg"],
         ])
-        journey = next(
-            step for step in job["steps"]
-            if step.get("name") == "Run the reviewed-notice workflow journey"
-        )
-        self.assertEqual("matrix.profile == 'workflow'", journey["if"])
-        commands = [
-            words for line in journey["run"].replace("\\\n", "").splitlines()
-            if (words := shlex.split(line, comments=True))
-        ]
-        self.assertEqual(commands, [
-            ["set", "-euo", "pipefail"],
-            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
-            ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
-            [
-                "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
-                "$recipe/tests/reviewed-notice-inputs.test.mjs", "$recipe/tests/jwks-diff.test.mjs",
-            ],
-            [
-                "bash", "$recipe/tests/run-reviewed-notice.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
-                "$RUNNER_TEMP/reference-host-receipt.json",
-            ],
-        ])
-        compact = next(
-            step for step in job["steps"]
-            if step.get("name") == "Repeat the journey with one shared process"
-        )
-        self.assertEqual("matrix.profile == 'workflow-process'", compact["if"])
-        # One run covers the overlay and the change to native containers and back.
-        self.assertEqual(compact["env"], {
-            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "REFERENCE_COMPACT_ROLLBACK": "1",
-            "REFERENCE_RECOVERY": "stopped",
-        })
-        self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', compact["run"])
-        # The parts of the recovery proof that run leaves out are profiles of their own.
-        restore = next(
-            step for step in job["steps"]
-            if step.get("name") == "Back up the shared process without a stop and run the restore drill"
-        )
-        self.assertEqual("startsWith(matrix.profile, 'workflow-online-')", restore["if"])
-        self.assertEqual(restore["env"], {
-            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "PROFILE": "${{ matrix.profile }}",
-        })
-        self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', restore["run"])
-        # The script names the parts of the drill, and each one has a profile.
-        drill = Path("deploy/examples/business-registration/tests/online-backup-restore.sh").read_text()
-        parts = re.search(r'case "\$drill_part" in all \| (.+?)\) ;;', drill)[1].split(" | ")
-        self.assertEqual({f"workflow-online-{part}" for part in parts},
-                         {profile for profile in job["strategy"]["matrix"]["profile"]
-                          if profile.startswith("workflow-online-")})
-        export, = [line.strip() for line in restore["run"].splitlines() if "REFERENCE_RECOVERY" in line]
-        for part in parts:
-            chosen = subprocess.run(["bash", "-c", export + '\nprintf %s "$REFERENCE_RECOVERY"'], check=True, text=True,
-                                    capture_output=True, env={**os.environ, "PROFILE": f"workflow-online-{part}"})
-            self.assertEqual(f"online-{part}", chosen.stdout)
-        for step in (compact, restore):
-            self.assertNotIn("continue-on-error", step)
-        image = next(step for step in job["steps"] if step.get("id") == "compact-image")
-        for condition in (compact["if"], restore["if"], "matrix.profile == 'workflow-upgrade'"):
-            self.assertIn(condition, image["if"].split(" || "))
-        for line in (
-            '"$RUNNER_TEMP/ci-image-binaries/registry-compact"',
-            "--file release/docker/Dockerfile.registry-compact",
-            '.Config.Entrypoint == ["/usr/local/bin/registry-compact"]',
-        ):
-            self.assertIn(line, image["run"])
-        receipt = next(
-            step for step in job["steps"]
-            if step.get("name") == "Upload the shared process journey receipt"
-        )
-        self.assertEqual(f"{compact['if']} || {restore['if']}", receipt["if"])
-        self.assertEqual("error", receipt["with"]["if-no-files-found"])
-        self.assertIn(receipt["with"]["path"].rsplit("/", 1)[1], compact["run"])
+        image = next(step for step in job["steps"] if step.get("name") == "Repeat the journey with the common service image")
+        self.assertEqual("matrix.profile == 'casework-image'", image["if"])
+        self.assertIn('bash "$recipe/tests/run-reference.sh" casework', image["run"])
+        self.assertIn('REFERENCE_SERVICE_RUNTIME_IMAGE="$image"', image["run"])
+        self.assertIn('REFERENCE_SERVICE_RUNTIME_CRASH=1', image["run"])
+        upload = next(step for step in job["steps"] if step.get("name") == "Upload the common image journey receipt")
+        self.assertEqual(image["if"], upload["if"])
+        self.assertEqual("error", upload["with"]["if-no-files-found"])
+        self.assertIn(upload["with"]["path"].rsplit("/", 1)[1], image["run"])
         source = next(
             step for step in job["steps"]
             if step.get("name") == "Run the reviewed-source journey"
@@ -6379,6 +6054,7 @@ on:
             root + "dhis2-publisher/restricted/mapping.json",
             root + "dhis2-publisher/project/tests/journeys.yaml",
             root + "dhis2-publisher/README.md",
+            root + "permit-review/web/src/page.ts",
             root + "dhis2-publisher/web/src/page.ts",
             "products/platform/scripts/test-service-previews.mjs",
             "products/platform/scripts/service-previews.test.mjs",
@@ -6405,7 +6081,6 @@ on:
         preview = root + "dhis2-publisher/configure.mjs"
         for path, reader in (
             (root + "business-registration/dev.yaml", "registry-rstack-dev"),
-            (root + "permit-review/web/src/page.ts", "registry-rstack"),
             (root + "permit-review/casework/casework.yaml", "registry-caseworkctl"),
             (root + "delegate-invitation/project/registry.yaml", "registry-bregctl"),
             (root + "dhis2-publisher/project/registry.yaml", "registry-breg"),
@@ -6452,10 +6127,8 @@ on:
             "deploy/examples/business-registration/static-types.json",
             "deploy/examples/business-registration/package.json",
             "deploy/examples/business-registration/package-lock.json",
-            # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
-            "crates/registry-coordinator/src/lib.rs",
             "crates/registry-session/src/lib.rs",
             "crates/registry-scheduling/src/lib.rs",
             "crates/registry-schedulingctl/src/main.rs",
@@ -6504,19 +6177,17 @@ on:
         self.assertIn("# skipped 0", dhis2["run"])
         self.assertIn("dev export-preview", dhis2["run"])
         for package in (
-            "registry-casework", "registry-caseworkctl", "registry-coordinator", "registry-session",
+            "registry-casework", "registry-caseworkctl", "registry-session",
             "registry-scheduling", "registry-schedulingctl", "registry-documents", "registry-documentsctl",
         ):
             self.assertIn(package, CI_BINARY_PACKAGES)
         for binary in (
-            "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl", "registry-session",
+            "breg", "bregctl", "casework", "caseworkctl", "registry-session",
             "scheduling", "schedulingctl", "documents", "documentsctl",
         ):
             self.assertIn(binary, CI_BINARIES)
             name = binary.removeprefix("registry-").upper()
             self.assertEqual(browser["env"][f"RSTACK_{name}_BIN"], "${{ runner.temp }}/ci-binaries/" + binary)
-        # A candidate whose release ships the Coordinator installs it and must
-        # pass permit-review; only one without it may skip, through the roster.
         candidate = yaml.safe_load(Path(".github/workflows/release-candidate.yml").read_text())
         runs = [
             step.get("run", "")
@@ -6524,18 +6195,12 @@ on:
             for step in job.get("steps", [])
         ]
         install = next(run for run in runs if "rstack-${tag}-install.sh" in run)
-        self.assertIn("coordinator-binaries-in-release", install)
-        self.assertIn("components+=(casework coordinator)", install)
+        self.assertIn("components=(breg evidence casework)", install)
+        self.assertIn('"caseworkctl ${version}"', install)
         smoke = next(run for run in runs if "test-service-previews.mjs" in run)
-        self.assertIn("coordinator-binaries-in-release", smoke)
-        self.assertIn("RSTACK_PREVIEW_SKIP_PERMIT_REVIEW=no-coordinator-in-release", smoke)
-        # A roster failure fails the step: its output is assigned first, never
-        # read inside [[ ]], where set -e does not stop a failed substitution.
-        for run in (install, smoke):
-            self.assertIn('coordinator_in_release="$(python3 release/scripts/release_roster.py', run)
-            self.assertNotRegex(run, r'\$\(python3 release/scripts/release_roster\.py\s*\\?\s*coordinator-binaries-in-release[^)]*\)"\s*[!=]=')
-        self.assertIn('for component in casework coordinator; do', install)
-        self.assertIn('"${component}ctl ${version}"', install)
+        self.assertNotIn("RSTACK_PREVIEW_SKIP_PERMIT_REVIEW", smoke)
+        self.assertEqual(candidate["jobs"]["reference-host"]["strategy"]["matrix"]["profile"],
+                         ["breg", "casework", "source"])
 
     def test_delegate_invitation_function_tests_run_in_source_preview_smoke(self) -> None:
         smoke = Path("products/platform/scripts/test-service-previews.mjs").read_text(encoding="utf-8")
@@ -6615,17 +6280,13 @@ on:
                 self.assertTrue(Path(path).is_file())
                 self.assertTrue(classify(self.workspace, (path,))["docs"])
 
-    def test_messaging_coordinator_and_render_schema_changes_run_docs(self) -> None:
+    def test_messaging_and_render_schema_changes_run_docs(self) -> None:
         """The docs configuration reference pages are generated from these files."""
         for path in (
             "products/messaging/generated/authoring/project.schema.json",
             "products/messaging/generated/authoring/template.schema.json",
             "products/messaging/generated/authoring/provider.schema.json",
             "products/messaging/generated/runtime/runtime.schema.json",
-            "products/coordinator/generated/project/project.schema.json",
-            "products/coordinator/generated/fixture/fixture.schema.json",
-            "products/coordinator/generated/runtime/runtime.schema.json",
-            "products/coordinator/generated/operations/catalog.json",
             "products/render/schemas/project.schema.json",
             "products/render/schemas/labels.schema.json",
             "products/render/schemas/runtime.schema.json",
@@ -6633,13 +6294,6 @@ on:
             with self.subTest(path=path):
                 self.assertTrue(Path(path).is_file())
                 self.assertTrue(classify(self.workspace, (path,))["docs"])
-        # An operation's own input schema is not read by any docs generator.
-        self.assertFalse(
-            classify(
-                self.workspace,
-                ("products/coordinator/generated/operations/evaluation.evaluate.v1.input.schema.json",),
-            )["docs"]
-        )
 
     def test_casework_config_schema_change_runs_docs(self) -> None:
         """The docs Casework configure and operate pages are generated from these files."""
@@ -6756,7 +6410,10 @@ on:
         self.assertIn(
             "products/scheduling/generated/registry-scheduling.openapi.json", sources
         )
-        for path in sorted(sources):
+        # Archived documentation still reads this file from its release tag.
+        archived = "products/coordinator/generated/openapi/coordinator.openapi.json"
+        self.assertFalse(Path(archived).exists())
+        for path in sorted(sources - {archived}):
             with self.subTest(path=path):
                 self.assertTrue(Path(path).is_file())
                 self.assertTrue(classify(self.workspace, (path,))["docs"])
@@ -6813,7 +6470,6 @@ on:
             "registry-messagingctl",
             "registry-schedulingctl",
             "registry-discoveryctl",
-            "registry-coordinator",
             "registry-cli-docs",
         ):
             with self.subTest(package=package):
@@ -6840,7 +6496,6 @@ on:
     def test_external_reader_yaml_examples_run_docs(self) -> None:
         for path in (
             "crates/registry-breg-review/README.md",
-            "products/coordinator/examples/product-events/README.md",
             "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
         ):
             with self.subTest(path=path):
@@ -7693,13 +7348,9 @@ on:
             "crates/registry-documents/src/activation.rs",
             "crates/registry-messaging/src/activation.rs",
             "crates/registry-scheduling/src/store/activation.rs",
-            "crates/registry-coordinator/src/deployment.rs",
-            "crates/registry-coordinator/src/store.rs",
-            "crates/registry-coordinator/src/cli.rs",
             *(
                 f"crates/{package}/src/lib.rs"
                 for package in journeys
-                if package != "registry-coordinator"
             ),
         ]
         for graph, workspace in (("real", self.workspace), ("edgeless", edgeless)):
@@ -8029,7 +7680,6 @@ class LockfileSelectionTest(unittest.TestCase):
                     "registry-adapter-engine",
                     "registry-adapter-transform",
                     "registry-breg",
-                    "registry-coordinator",
                     "registry-evidence",
                     "registry-evidence-authoring",
                     "registry-evidencectl",
@@ -8296,7 +7946,6 @@ class ProductFileReadersTest(unittest.TestCase):
         ),
         ("crates/registry-breg/tests/postgres_restored_definitions.rs", "products"): (),
         ("crates/registry-compact/src/packages.rs", "products"): (),
-        ("crates/registry-coordinator/tests/evidence_service.rs", "products"): (),
         ("crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "products"): (),
         ("crates/registry-evidencectl/tests/file_check.rs", "products"): (),
         ("crates/registry-language-server/tests/starter_projects.rs", "products"): (),
@@ -8337,7 +7986,6 @@ class ProductFileReadersTest(unittest.TestCase):
                 'std::env::var("RSTACK_ROLE_BASELINE_ROOT")', ()
             )
             for target in (
-                "products/**/dev.yaml",
                 "products/render/examples/starter",
                 "products/render/examples/starter/dev.yaml",
             )
@@ -8353,8 +8001,6 @@ class ProductFileReadersTest(unittest.TestCase):
             "runs test-rstack-dev.py with --production-checks adapter only",
         ("adapter-native-boundaries", "products/platform/scripts/test-application-ui.mjs"):
             "runs test-rstack-dev.py with --production-checks adapter only",
-        ("deployment", f"{PREVIEWS}/permit-review/*"):
-            "lints run-one-host.sh; chart-cluster runs it",
         ("deployment", "products/platform/scripts/prepare-service-preview-locks.mjs"):
             "lints run-one-host.sh; chart-cluster runs it",
         # The archives rebuild for the archive recipe's own inputs only.
@@ -9636,7 +9282,7 @@ class SharedBinariesTest(unittest.TestCase):
         self.assertIn("ci-image-binaries", host["needs"])
         download = next(step for step in host["steps"] if step.get("with", {}).get("name") == "ci-image-binaries")
         self.assertEqual(
-            "matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')", download["if"]
+            "matrix.profile == 'casework-image'", download["if"]
         )
         self.assertFalse(any(f"/ci-binaries/{package}" in step.get("run", "") for step in host["steps"]
                              for package in ("registry-service-runtime", "registry-compact")))

@@ -68,7 +68,7 @@ const encode = value => Buffer.from(typeof value === 'string' ? value : JSON.str
 const person = { kind: 'person', via: 'page', person: {
   subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: { locale: 'en' },
 } }
-const coordinator = { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator-permits' }
+const machineCaller = { kind: 'service', via: 'machine', role: null, clientId: 'batch-permits' }
 const logs = []
 const hostCall = (overrides = {}) => ({
   productsUrl: '127.0.0.1:54321', secrets: {}, bundleDigest: 'b'.repeat(64), declarationDigest: 'd'.repeat(64),
@@ -309,7 +309,7 @@ try {
   await generations.start()
   const functionKey = 'disposable-preview-host-key-fixture'
   host = await startFunctionHost(undefined, {
-    authorize: functionHostAuthorizer(functionKey), coordinatorOnly: new Set(), machineFunctions: new Set(), generations,
+    authorize: functionHostAuthorizer(functionKey), machineOnly: new Set(), machineFunctions: new Set(), generations,
   })
   const session = {
     async check({ target }) {
@@ -1089,12 +1089,12 @@ test('preview generation splits page and function bindings and keeps request cre
   const versionCheck = (value: string) => `assertClientVersion(${JSON.stringify(value)})`
   assert.ok(authoredPage.includes(versionComment(version)))
   assert.ok(authoredPage.includes(versionCheck(version)))
-  // The fingerprint represents the 0.55.1 authored page, with only its release stamps normalized.
+  // Normalize release stamps so the fingerprint tracks the generated page across releases.
   const snapshot = authoredPage
     .replace(versionComment(version), versionComment('0.55.1'))
     .replace(versionCheck(version), versionCheck('0.55.1'))
   assert.equal(createHash('sha256').update(snapshot).digest('hex'),
-    '394d7dbac03c8638785b6af31106c1e03643ec022033925695b02bc465aeb44f')
+    '5376691fee7d63d3a6a94806698b262cea29b3aa763bdcfd268536742de82f3c')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /cannot start Proposals/u)
@@ -1310,18 +1310,18 @@ const before = calls.length
 const served = []
 const asService = defineFunction('renew', (_request, ctx) => {
   served.push(ctx.caller)
-  assert.throws(() => ctx.asCaller.licences, /A coordinator call has no person for asCaller to act as/u)
+  assert.throws(() => ctx.asCaller.licences, /A machine call has no person for asCaller to act as/u)
   return new Response(null, { status: 204 })
 })
 assert.equal((await asService.handle(new Request('http://127.0.0.1:8080/api/functions/renew', {
-  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator) }),
+  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(machineCaller) }),
 }), hostCall())).status, 204)
 await settle()
-assert.deepEqual(served, [coordinator])
+assert.deepEqual(served, [machineCaller])
 assert.equal(calls.length, before)
 const machine = defineFunction('digest', (_request, ctx) => Response.json(Object.keys(ctx).includes('asCaller')))
 assert.equal(await (await machine.handle(new Request('http://127.0.0.1:8080/api/functions/digest', {
-  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator) }),
+  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(machineCaller) }),
 }), hostCall())).json(), false)
 
 // The same binding behind the preview's private function host.
@@ -1333,7 +1333,7 @@ const hostedRenew = defineFunction('renew', async (request, ctx) => {
   return new Response(null, { status: 204 })
 })
 const server = await startFunctionHost(new Map([['renew', request => hostedRenew.handle(request, hostCall())]]), {
-  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+  authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(), machineFunctions: new Set(['renew']),
   log: message => hostLogs.push(message),
 })
 try {
@@ -1342,19 +1342,16 @@ try {
     headers: { ...platformHeaders(), 'x-registry-preview-function': hostKey, 'x-registry-preview-origin': 'http://127.0.0.1:12345' },
   })
   assert.deepEqual([gateway.status, gateway.headers.get('registry-call-id')], [204, callId])
-  const coordinatorCall = await networkFetch(server.origin + '/functions/renew', {
+  const directCall = await networkFetch(server.origin + '/functions/renew', {
     method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + hostKey, ...platformHeaders() },
   })
-  assert.equal(coordinatorCall.status, 204)
-  assert.match(coordinatorCall.headers.get('registry-call-id'), /^[0-9a-f]{32}$/u)
-  assert.notEqual(coordinatorCall.headers.get('registry-call-id'), callId)
+  assert.equal(directCall.status, 401)
 } finally {
   await server.close()
 }
 assert.deepEqual(hosted.map(([url, method, kind, key]) => [new URL(url).origin === 'http://127.0.0.1:12345' ? 'public' : new URL(url).origin,
   new URL(url).pathname + new URL(url).search, method, kind, key]), [
   ['public', '/api/functions/renew/sub?x=1', 'PUT', 'person', null],
-  [server.origin, '/api/functions/renew', 'POST', 'service', null],
 ])
 assert.deepEqual(hostLogs, [])
 
@@ -1371,7 +1368,7 @@ await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
 })
 
-test('a machine function has only its declared service clients and the Coordinator run context', t => {
+test('a machine function has only its declared service clients', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-machine-function', 'digest',
     '--preview-service-function', 'digest=licence-registry:breg')
@@ -1390,15 +1387,13 @@ const { defineFunction } = await import(new URL('server.js', pathToFileURL(proce
 const digest = defineFunction('digest', async (_request, ctx) => {
   assert.ok(!('asCaller' in ctx))
   await ctx.asService.licences.list('licence', { accessProfile: 'licence-officer' })
-  return Response.json(ctx.run)
+  return Response.json(ctx.caller)
 })
-const id = '00000000-0000-4000-8000-000000000001'
 const answer = await digest.handle(new Request('http://127.0.0.1:8080/api/functions/digest', {
-  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'registry-call-run-id': id,
-    'registry-call-run-step': 'notify', 'registry-call-run-attempt': '2' }),
+  headers: platformHeaders({ 'registry-call-caller': encode(machineCaller) }),
 }), hostCall())
 assert.equal(answer.status, 200)
-assert.deepEqual(await answer.json(), { id, step: 'notify', attempt: 2 })
+assert.deepEqual(await answer.json(), machineCaller)
 assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authority]),
   [['/products/licence-registry/v1/records/licences', 'service']])
 `, compiled)
@@ -1613,22 +1608,22 @@ await without.text()
 assert.deepEqual(observed(), [digest(personKey, callId, 'auto', 'submitMessage', 0),
   'already-chosen', digest(personKey, callId, 'auto', 'submitMessage', 3)])
 assert.equal(logs.filter(line => /retries.*not deduplicated/iu.test(line.message)).length, 1)
-const noServiceKey = await call(coordinator, undefined)
+const noServiceKey = await call(machineCaller, undefined)
 assert.equal(noServiceKey.status, 500)
 assert.equal(sent.length, 0)
 for (const role of [null, 'reader']) {
-  const who = JSON.stringify(['service', coordinator.via, coordinator.clientId, role])
-  const response = await call({ ...coordinator, role }, 'request-key')
+  const who = JSON.stringify(['service', machineCaller.via, machineCaller.clientId, role])
+  const response = await call({ ...machineCaller, role }, 'request-key')
   assert.equal(response.status, 200)
   assert.equal((await response.json()).explicit, digest(who, 'request-key', 'renew:é', '雪', 7, ''))
   assert.equal(observed()[0], digest(who, 'request-key', 'auto', 'submitMessage', 0))
 }
 const callers = [
-  { ...coordinator, via: 'machine', role: 'reader', clientId: 'batch-one' },
-  { ...coordinator, via: 'machine', role: 'reader', clientId: 'batch-two' },
-  coordinator,
-  { ...coordinator, clientId: 'coordinator-two' },
-  { ...coordinator, via: 'machine' },
+  { ...machineCaller, role: 'reader', clientId: 'batch-one' },
+  { ...machineCaller, role: 'reader', clientId: 'batch-two' },
+  machineCaller,
+  { ...machineCaller, clientId: 'batch-two' },
+  { ...machineCaller, via: 'robot' },
   { ...person, person: { ...person.person, issuer: 'https://issuer.example/tenant:a', subject: 'b' } },
   { ...person, person: { ...person.person, issuer: 'https://issuer.example/tenant', subject: 'a:b' } },
 ]
@@ -1647,7 +1642,7 @@ for (const [callKey, idempotencyKey] of [[undefined, undefined], ['request-key',
     return new Response(null, { status: 204 })
   })
   const answer = await submitOnly.handle(new Request('http://127.0.0.1/api/functions/renew', {
-    headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': callKey }),
+    headers: platformHeaders({ 'registry-call-caller': encode(machineCaller), 'idempotency-key': callKey }),
   }), hostCall())
   const problem = answer.body === null ? undefined : await answer.json()
   keyFailures.push([answer.status, problem?.code, problem?.outcomeUnknown])
@@ -1778,7 +1773,7 @@ let handler = seed
 const host = await startFunctionHost(new Map([['renew', request => handler.handle(request, hostCall({
   productsUrl: new URL(listener.origin).host,
 }))]]), {
-  authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(),
+  authorize: functionHostAuthorizer(functionKey), machineOnly: new Set(), machineFunctions: new Set(),
 })
 const gateway = await startPreviewGateway({
   origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
@@ -1862,7 +1857,7 @@ const handler = defineFunction('renew', async (request, ctx) => {
 const host = await startFunctionHost(new Map([['renew', request => handler.handle(request, hostCall({
   productsUrl: new URL(listener.origin).host,
 }))]]), {
-  authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(),
+  authorize: functionHostAuthorizer(functionKey), machineOnly: new Set(), machineFunctions: new Set(),
 })
 // Session answers a service swap whose credential it cannot read as
 // unavailable, and refuses a product the person has no mapping for.
@@ -1941,7 +1936,7 @@ const handlers = [
 ]
 const host = await startFunctionHost(new Map(handlers.map(handler => [handler.name, request =>
   handler.handle(request, hostCall({ productsUrl: new URL(listener.origin).host })),
-])), { authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set() })
+])), { authorize: functionHostAuthorizer(functionKey), machineOnly: new Set(), machineFunctions: new Set() })
 // Neither handler calls a product, so the Session double swaps nothing.
 const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } }
 const session = await pageSession(preview, { passes, sessionProducts })
@@ -2021,7 +2016,7 @@ const cookies = [
   ...ordinaryCookies,
 ].join('; ')
 assert.deepEqual(await (await call(person, cookies)).json(), { cookie: ordinaryCookies.join('; ') })
-assert.deepEqual(await (await call(coordinator, cookies)).json(), { cookie: null })
+assert.deepEqual(await (await call(machineCaller, cookies)).json(), { cookie: null })
 `, compile())
 })
 
@@ -2042,7 +2037,7 @@ globalThis.fetch = async (url, init) => {
 }
 const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const request = (timeout = '10000') => new Request('http://app.example/api/functions/renew', {
-  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': 'fixture',
+  headers: platformHeaders({ 'registry-call-caller': encode(machineCaller), 'idempotency-key': 'fixture',
     'registry-call-timeout': timeout }),
 })
 const retry = { 'retry-after': '7' }
@@ -2735,8 +2730,8 @@ assert.deepEqual({
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)
-await assertProblem(call(get, coordinator), 503, 'upstream-failed', false, 'notifications', '1')
-await assertProblem(call(async () => new Promise(() => {}), coordinator, '60'), 503, 'timeout', false, undefined, '1')
+await assertProblem(call(get, machineCaller), 503, 'upstream-failed', false, 'notifications', '1')
+await assertProblem(call(async () => new Promise(() => {}), machineCaller, '60'), 503, 'timeout', false, undefined, '1')
 await assertProblem(call(async () => new Promise(() => {}), person, '60'), 504, 'timeout')
 const unused = 'private synthetic error'
 const fail = () => { throw new Error(unused) }
@@ -3455,7 +3450,7 @@ test('the handler receives valid future via values for person and service caller
     'export function disposition(caller: Caller) {',
     "  if (caller.kind === 'person') return caller.via === 'webhook' ? caller.person.subject : caller.via",
     "  if (caller.kind === 'public') return caller.via",
-    "  if (caller.via === 'coordinator') return caller.clientId",
+    "  if (caller.via === 'machine') return caller.clientId",
     "  return caller.via === 'robot' || caller.via === 'schedule' ? caller.via : null",
     '}',
   ].join('\n'))
@@ -3475,23 +3470,23 @@ const call = caller => renew.handle(new Request('http://127.0.0.1:8080/api/funct
   headers: platformHeaders({ 'registry-call-caller': encode(caller) }),
 }), hostCall())
 for (const caller of [
-  { ...coordinator, via: 'robot' },
+  { ...machineCaller, via: 'robot' },
   { ...person, via: 'webhook' },
-  { ...coordinator, via: 'schedule' },
+  { ...machineCaller, via: 'schedule' },
 ]) {
   const answer = await call(caller)
   assert.equal(answer.status, 200)
   assert.deepEqual(await answer.json(), caller)
 }
 for (const caller of [
-  { ...coordinator, kind: undefined },
-  { ...coordinator, kind: 'SERVICE' },
-  { ...coordinator, clientId: undefined },
-  { ...coordinator, clientId: 7 },
+  { ...machineCaller, kind: undefined },
+  { ...machineCaller, kind: 'SERVICE' },
+  { ...machineCaller, clientId: undefined },
+  { ...machineCaller, clientId: 7 },
   { ...person, via: '' },
-  { ...coordinator, via: 'some_robot' },
+  { ...machineCaller, via: 'some_robot' },
   { ...person, via: 'Webhook' },
-  { ...coordinator, via: 'a'.repeat(65) },
+  { ...machineCaller, via: 'a'.repeat(65) },
 ]) assert.equal((await call(caller)).status, 500)
 assert.equal(handled.length, 3)
 `, compiled))
@@ -3507,7 +3502,7 @@ import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const request = (options = {}, headers = {}) => new Request('http://127.0.0.1:8080/api/functions/renew', {
-  method: 'POST', headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator), ...headers }),
+  method: 'POST', headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(machineCaller), ...headers }),
   duplex: 'half', ...options,
 })
 const small = hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 4 } })
@@ -3556,21 +3551,22 @@ assert.equal(logs.length, 1)
 const warning = "The function's error answer could not be sent with a known outcome. The answer status was changed to 503."
 assert.ok(logs[0].level === 'warn' && logs[0].message === warning)
 `, compiled))
-  await t.test('an oversized Coordinator upload is refused before the handler runs', () => runScript(setup + String.raw`
+  await t.test('an oversized machine upload is refused before the handler runs', () => runScript(setup + String.raw`
 const { functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
-const hostKey = 'synthetic-coordinator-host-key-0123456789'
+const hostKey = 'synthetic-machine-host-key-0123456789'
 let ran = false
 const renew = defineFunction('renew', () => { ran = true; return new Response(null) })
 const host = await startFunctionHost(new Map([['renew', {
   handle: request => renew.handle(request, small),
   notStarted: renew.notStarted,
 }]]), {
-  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+  authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(), machineFunctions: new Set(['renew']),
   functionLimits: { renew: { ...small.limits, concurrency: { perCaller: 1, total: 1 } } },
 })
 try {
   const answer = await fetch(host.origin + '/functions/renew', {
-    method: 'POST', body: '12345', headers: { authorization: 'Bearer ' + hostKey },
+    method: 'POST', body: '12345', headers: { ...platformHeaders({ 'registry-call-caller': encode(machineCaller) }),
+      'x-registry-preview-function': hostKey, 'x-registry-preview-machine': '1' },
   })
   assert.equal(answer.status, 413)
   const problem = await answer.json()
@@ -4221,9 +4217,9 @@ test('declared function references select typed clients for every callable produ
     '--route-prefix', 'civilRecords=/registry/civil-records',
     '--register', 'adapter=' + adapter, '--route-prefix', 'adapter=/registry/adapter']
   const products = ['licence-registry:breg', 'civil-records:breg', 'adapter:adapter', 'render:render',
-    'messaging:messaging', 'scheduling:scheduling', 'coordinator:coordinator', 'evidence:evidence',
+    'messaging:messaging', 'scheduling:scheduling', 'evidence:evidence',
     'casework:casework', 'documents:documents']
-  const result = generate(...registers, '--products', 'render,messaging,scheduling,coordinator,evidence,casework,documents',
+  const result = generate(...registers, '--products', 'render,messaging,scheduling,evidence,casework,documents',
     '--preview-function', 'process=' + products.join(','))
   assert.equal(result.status, 0, result.stderr)
   const entry = join(generated, 'process.ts')
@@ -4248,7 +4244,6 @@ test('declared function references select typed clients for every callable produ
     "    asCaller.render.call('getV1DocumentTypes'),",
     "    asCaller.messaging.call('getReady'),",
     "    asCaller.scheduling.call('getHealth'),",
-    "    asCaller.coordinator.call('live'),",
     "    asCaller.evidence.call('getEvidenceJwks'),",
     "    asCaller.casework.call('listReviewResults'),",
     "    asCaller.documents.listDocumentsPage(),",

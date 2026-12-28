@@ -251,12 +251,6 @@ fn check(
                 }
             })
         }
-        registry_adapter_core::JobDestination::SignedCoordinatorEvent { binding, .. } => {
-            serde_json::json!({
-                "type": "signed-coordinator-event",
-                "binding": binding.as_str(),
-            })
-        }
     };
     let mut report = serde_json::json!({
         "ok": true,
@@ -878,10 +872,6 @@ fn next_step_for_stop_text(text: &str) -> Option<&'static str> {
         Some(store::POSTURE_RECOVERY)
     } else if text.contains(registry_adapter_job::pass::ITEM_IDENTITY_MIGRATION_REQUIRED) {
         Some("If the keyPointer or CSV change is intended, run adapter-job rebind-identity <job.yaml> --pack <pack> --runtime <runtime>; stored items are kept and the new identity reads them as new. Otherwise restore the previous job definition.")
-    } else if text.contains(registry_adapter_job::pass::COORDINATOR_IDENTITY_UNRECORDED) {
-        Some("A pending signed delivery was staged before store schema 103 recorded its receiver and body identity, so this binary cannot prove a retry is the same event. Restore the pre-upgrade database backup, run passes with the previous binary until adapter-job status lists no pending items, then upgrade and run init-store again.")
-    } else if text.contains(registry_adapter_job::pass::COORDINATOR_BODY_CHANGED) {
-        Some("A pending delivery was first attempted under a different job.version or projection. Restore the previous job definition, run passes until the pending item settles (adapter-job status lists the pending keys), then ship the change.")
     } else if text.contains(registry_adapter_job::pass::BREG_IDENTITY_UNRECORDED) {
         Some("A pending BReg delivery was staged before store schema 103 recorded its receiver and operation identity, so this binary cannot prove a retry is the same write. Restore the pre-upgrade database backup, run passes with the previous binary until adapter-job status lists no pending items, then upgrade and run init-store again.")
     } else if text.contains(registry_adapter_job::pass::BREG_BODY_CHANGED) {
@@ -960,7 +950,6 @@ async fn status(
                 "pendingPastHorizon": horizon.expired,
             }))
         }
-        registry_adapter_core::JobDestination::SignedCoordinatorEvent { .. } => None,
     };
     let hold_guidance = counts
         .holds_by_code
@@ -1154,20 +1143,6 @@ fn hold_guidance(
                     }
                 };
                 ("breg", action)
-            }
-            registry_adapter_core::JobDestination::SignedCoordinatorEvent { .. } => {
-                let action = match scope {
-                    HoldGuidanceScope::Aggregate => {
-                        "Use inspect on each held item before claiming a destination reference. Resolve any Run and linked review under Coordinator's own authority. The Adapter keeps held items held; unchanged rescans skip them."
-                    }
-                    HoldGuidanceScope::Item(Some(_)) => {
-                        "Resolve the Run named by destinationReference and any linked review under Coordinator's own authority. The Adapter keeps this item held; unchanged rescans skip it."
-                    }
-                    HoldGuidanceScope::Item(None) => {
-                        "No destination reference is established. Inspect Coordinator admission and event-idempotency records, then resolve the outcome under Coordinator's own authority. The Adapter keeps this item held; unchanged rescans skip it."
-                    }
-                };
-                ("coordinator", action)
             }
         }
     };
@@ -1668,7 +1643,7 @@ mod tests {
     #[test]
     fn body_drift_and_the_identity_fence_each_carry_a_next_step() {
         let drift = StopReason::DestinationStop {
-            code: registry_adapter_job::pass::COORDINATOR_BODY_CHANGED.to_owned(),
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.to_owned(),
         };
         let next = stop_next_step(&drift).expect("body drift names its recovery");
         assert!(
@@ -1676,7 +1651,7 @@ mod tests {
             "{next}"
         );
         assert_eq!(
-            next_step_for_stop_text("destination-stop:adapter.job.coordinator-body-changed"),
+            next_step_for_stop_text("destination-stop:adapter.job.breg-body-changed"),
             Some(next),
             "status repeats the pass's next step from the recorded text"
         );
@@ -1686,7 +1661,7 @@ mod tests {
     #[test]
     fn an_unrecorded_delivery_identity_names_the_settle_first_recovery() {
         let stop = StopReason::DestinationStop {
-            code: registry_adapter_job::pass::COORDINATOR_IDENTITY_UNRECORDED.to_owned(),
+            code: registry_adapter_job::pass::BREG_IDENTITY_UNRECORDED.to_owned(),
         };
         let next = stop_next_step(&stop).expect("an unrecorded identity names its recovery");
         for step in [
@@ -1699,7 +1674,7 @@ mod tests {
             assert!(next.contains(step), "missing {step:?}: {next}");
         }
         assert_eq!(
-            next_step_for_stop_text("destination-stop:adapter.job.coordinator-identity-unrecorded"),
+            next_step_for_stop_text("destination-stop:adapter.job.breg-identity-unrecorded"),
             Some(next)
         );
     }
@@ -1950,7 +1925,6 @@ mod tests {
     #[test]
     fn every_current_hold_code_has_value_free_destination_guidance() {
         let direct = example_job("job.yaml");
-        let coordinator = example_job("job.coordinator.yaml");
         let cases = [
             (
                 &direct.destination,
@@ -1975,18 +1949,6 @@ mod tests {
                 "adapter.job.breg.idempotency.expired",
                 "proposal-expired",
                 "breg",
-            ),
-            (
-                &coordinator.destination,
-                "adapter.job.revised-item",
-                "run-revised",
-                "coordinator",
-            ),
-            (
-                &coordinator.destination,
-                "adapter.job.coordinator.event.start-conflict",
-                "run-conflict",
-                "coordinator",
             ),
             (
                 &direct.destination,
@@ -2050,60 +2012,48 @@ mod tests {
     #[test]
     fn aggregate_and_reference_free_holds_state_what_the_operator_knows() {
         let direct = example_job("job.yaml");
-        let coordinator = example_job("job.coordinator.yaml");
-        for (destination, code, authority, records) in [
-            (
-                &direct.destination,
-                "adapter.job.breg.idempotency.expired",
-                "BReg's own authority",
-                "BReg admission and idempotency records",
-            ),
-            (
-                &coordinator.destination,
-                "adapter.job.coordinator.event.start-conflict",
-                "Coordinator's own authority",
-                "Coordinator admission and event-idempotency records",
-            ),
-        ] {
-            let aggregate = hold_guidance(
-                destination,
-                ItemStatus::Held,
-                Some(code),
-                HoldGuidanceScope::Aggregate,
-            )
-            .expect("aggregate status has guidance");
-            assert_eq!(aggregate["destinationReference"], serde_json::Value::Null);
-            let aggregate_action = aggregate["nextAction"]
-                .as_str()
-                .expect("aggregate status names an action");
-            assert!(aggregate_action.contains("Use inspect on each held item"));
-            assert!(aggregate_action.contains(authority));
-            assert!(aggregate_action.contains("keeps held items held"));
-            assert!(aggregate_action.contains("unchanged rescans skip them"));
-            assert!(!aggregate_action.contains("referenced"));
-            assert!(!aggregate_action.contains("retry"));
+        let destination = &direct.destination;
+        let code = "adapter.job.breg.idempotency.expired";
+        let authority = "BReg's own authority";
+        let records = "BReg admission and idempotency records";
+        let aggregate = hold_guidance(
+            destination,
+            ItemStatus::Held,
+            Some(code),
+            HoldGuidanceScope::Aggregate,
+        )
+        .expect("aggregate status has guidance");
+        assert_eq!(aggregate["destinationReference"], serde_json::Value::Null);
+        let aggregate_action = aggregate["nextAction"]
+            .as_str()
+            .expect("aggregate status names an action");
+        assert!(aggregate_action.contains("Use inspect on each held item"));
+        assert!(aggregate_action.contains(authority));
+        assert!(aggregate_action.contains("keeps held items held"));
+        assert!(aggregate_action.contains("unchanged rescans skip them"));
+        assert!(!aggregate_action.contains("referenced"));
+        assert!(!aggregate_action.contains("retry"));
 
-            let without_reference = hold_guidance(
-                destination,
-                ItemStatus::Held,
-                Some(code),
-                HoldGuidanceScope::Item(None),
-            )
-            .expect("the held item has guidance");
-            assert_eq!(
-                without_reference["destinationReference"],
-                serde_json::Value::Null
-            );
-            let item_action = without_reference["nextAction"]
-                .as_str()
-                .expect("the held item names an action");
-            assert!(item_action.contains("No destination reference is established"));
-            assert!(item_action.contains(records));
-            assert!(item_action.contains(authority));
-            assert!(item_action.contains("keeps this item held"));
-            assert!(item_action.contains("unchanged rescans skip it"));
-            assert!(!item_action.contains("retry"));
-        }
+        let without_reference = hold_guidance(
+            destination,
+            ItemStatus::Held,
+            Some(code),
+            HoldGuidanceScope::Item(None),
+        )
+        .expect("the held item has guidance");
+        assert_eq!(
+            without_reference["destinationReference"],
+            serde_json::Value::Null
+        );
+        let item_action = without_reference["nextAction"]
+            .as_str()
+            .expect("the held item names an action");
+        assert!(item_action.contains("No destination reference is established"));
+        assert!(item_action.contains(records));
+        assert!(item_action.contains(authority));
+        assert!(item_action.contains("keeps this item held"));
+        assert!(item_action.contains("unchanged rescans skip it"));
+        assert!(!item_action.contains("retry"));
     }
 
     #[test]

@@ -3236,8 +3236,8 @@ mod tests {
                 "products": [
                     {"id": "businesses", "product": "breg", "project": ".",
                         "audience": "registry-service"},
-                    {"id": "permit-flow", "product": "coordinator", "project": "coordinator",
-                        "audience": "coordinator-service"}
+                    {"id": "permit-check", "product": "evidence", "project": "evidence",
+                        "audience": "evidence-service"}
                 ],
                 "people": {
                     "breg-only": crate::roles::preview_viewer(serde_json::from_value(json!({
@@ -3245,15 +3245,15 @@ mod tests {
                         "displayName": "BReg Person", "emailVerified": true,
                         "roles": ["reader"], "claims": {"breg": {"office": "central"}}
                     })).unwrap()),
-                    "coordinator": {"subject": "subject-2", "client": "coordinator-authored-client",
-                        "displayName": "Coordinator Person",
-                        "grants": {"coordinator": {"profile": "producer", "scopes": ["coordinator.run"],
-                            "claims": {"registry_actor_kind": "human", "workflow_role": "producer"}}}},
+                    "evidence": {"subject": "subject-2", "client": "evidence-authored-client",
+                        "displayName": "Evidence Person",
+                        "grants": {"evidence": {"profile": "producer", "scopes": ["evidence.run"],
+                            "claims": {"registry_actor_kind": "human", "assertion_role": "producer"}}}},
                     "excluded": {"subject": "subject-3", "client": "excluded-client",
                         "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}},
                     "machine": {"subject": "subject-4", "client": "machine-client",
                         "client_credentials": true,
-                        "grants": {"coordinator": {"profile": "producer", "scopes": ["coordinator.run"]}}}
+                        "grants": {"evidence": {"profile": "producer", "scopes": ["evidence.run"]}}}
                 }, "journeyFile": "dev-journeys.yaml"},
             "schema_people": [],
             "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
@@ -3264,9 +3264,9 @@ mod tests {
         input.breg_authority = None;
         for (alias, product, key) in [
             ("breg-only", Product::Breg, "businesses"),
-            ("coordinator", Product::Coordinator, "permit-flow"),
+            ("evidence", Product::Evidence, "permit-check"),
             ("excluded", Product::Breg, "businesses"),
-            ("machine", Product::Coordinator, "permit-flow"),
+            ("machine", Product::Evidence, "permit-check"),
         ] {
             let grant = input
                 .plan
@@ -3323,10 +3323,10 @@ mod tests {
             },
             BTreeSet::from([
                 "breg-only".to_owned(),
-                "coordinator".to_owned(),
+                "evidence".to_owned(),
                 "machine".to_owned(),
             ]),
-            BTreeSet::from(["businesses".to_owned(), "permit-flow".to_owned()]),
+            BTreeSet::from(["businesses".to_owned(), "permit-check".to_owned()]),
             registrations,
         )
         .unwrap();
@@ -3373,7 +3373,7 @@ mod tests {
             assert_eq!(page.status(), StatusCode::OK);
             let page = page.text().await.unwrap();
             assert!(page.contains("BReg Person"));
-            assert!(page.contains("Coordinator Person"));
+            assert!(page.contains("Evidence Person"));
             assert!(!page.contains("value=\"excluded\""));
             assert!(!page.contains("value=\"machine\""));
             let transaction = page
@@ -3419,7 +3419,7 @@ mod tests {
             assert_eq!(breg_identity["email_verified"], true);
 
             let sso = http
-                .get(authorize("coordinator", "coordinator-service", "coordinator.run", false))
+                .get(authorize("evidence", "evidence-service", "evidence.run", false))
                 .header(header::COOKIE, &cookie)
                 .send()
                 .await
@@ -3428,7 +3428,7 @@ mod tests {
             let empty: Value = http
                 .post(format!("{}/token", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(exchange(&code_from(&sso), "coordinator-service"))
+                .body(exchange(&code_from(&sso), "evidence-service"))
                 .send()
                 .await
                 .unwrap()
@@ -3437,7 +3437,7 @@ mod tests {
                 .unwrap();
             assert_eq!(empty["scope"], "openid");
             let empty_access = claims(empty["access_token"].as_str().unwrap());
-            assert_eq!(empty_access["aud"], "coordinator-service");
+            assert_eq!(empty_access["aud"], "evidence-service");
             assert_eq!(
                 empty_access["client_id"],
                 "rstack-preview-identity:0123456789abcdef0123456789abcdef"
@@ -3453,7 +3453,7 @@ mod tests {
                 .post(format!("{}/token", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(format!(
-                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={}&resource=coordinator-service",
+                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={}&resource=evidence-service",
                     empty["refresh_token"].as_str().unwrap(),
                 ))
                 .send()
@@ -3475,7 +3475,7 @@ mod tests {
                 .post(format!("{}/token", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(format!(
-                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={initial}&resource=coordinator-service"
+                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={initial}&resource=evidence-service"
                 ))
                 .send()
                 .await
@@ -3484,7 +3484,7 @@ mod tests {
             assert_eq!(replayed.json::<Value>().await.unwrap()["error"], "invalid_grant");
 
             let picker = http
-                .get(authorize("fresh", "coordinator-service", "coordinator.run", true))
+                .get(authorize("fresh", "evidence-service", "evidence.run", true))
                 .header(header::COOKIE, &cookie)
                 .send()
                 .await
@@ -3492,7 +3492,7 @@ mod tests {
             assert_eq!(picker.status(), StatusCode::OK);
             let picker = picker.text().await.unwrap();
             assert!(picker.contains("BReg Person"));
-            assert!(picker.contains("Coordinator Person"));
+            assert!(picker.contains("Evidence Person"));
             let transaction = picker
                 .split("name=\"transaction\" value=\"")
                 .nth(1)
@@ -3503,28 +3503,28 @@ mod tests {
             let selected = http
                 .post(format!("{}/authorize", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(format!("transaction={transaction}&identity=coordinator"))
+                .body(format!("transaction={transaction}&identity=evidence"))
                 .send()
                 .await
                 .unwrap();
-            let coordinator: Value = http
+            let evidence: Value = http
                 .post(format!("{}/token", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(exchange(&code_from(&selected), "coordinator-service"))
+                .body(exchange(&code_from(&selected), "evidence-service"))
                 .send()
                 .await
                 .unwrap()
                 .json()
                 .await
                 .unwrap();
-            let coordinator_access = claims(coordinator["access_token"].as_str().unwrap());
-            assert_eq!(coordinator["scope"], "openid coordinator.run");
-            assert_eq!(coordinator_access["client_id"], "coordinator-authored-client");
-            assert_eq!(coordinator_access["workflow_role"], "producer");
-            assert_eq!(coordinator_access["rstack_dev_actor"], "coordinator");
-            let coordinator_identity = claims(coordinator["id_token"].as_str().unwrap());
-            assert_eq!(coordinator_identity["email"], "coordinator@example.invalid");
-            assert!(coordinator_identity.get("email_verified").is_none());
+            let evidence_access = claims(evidence["access_token"].as_str().unwrap());
+            assert_eq!(evidence["scope"], "openid evidence.run");
+            assert_eq!(evidence_access["client_id"], "evidence-authored-client");
+            assert_eq!(evidence_access["assertion_role"], "producer");
+            assert_eq!(evidence_access["rstack_dev_actor"], "evidence");
+            let evidence_identity = claims(evidence["id_token"].as_str().unwrap());
+            assert_eq!(evidence_identity["email"], "evidence@example.invalid");
+            assert!(evidence_identity.get("email_verified").is_none());
         });
     }
 

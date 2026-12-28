@@ -10,16 +10,18 @@ import { exchange, portalCheckout, ready, relay, start } from './payment-native-
 
 test('checkout rechecks the signed-in person and current bill on every visit', async () => {
   const bill = { billId: 'bill-one', billVersion: 1 };
-  const application = { citizen: 'owner', representatives: new Set(['delegate']), bill, runId: 'run-one' };
+  const application = { citizen: 'owner', representatives: new Set(['delegate']), bill, collectionId: 'collection-one' };
   let calls = 0;
-  const read = async (run, input) => {
-    assert.equal(run, application.runId);
+  const read = async (id, input) => {
+    assert.equal(id, application.collectionId);
     assert.deepEqual(input, bill);
     calls += 1;
     return { ...bill, collectionId: 'collection-one' };
   };
   await portalCheckout(application, 'owner', bill, read);
   await portalCheckout(application, 'delegate', bill, read);
+  await assert.rejects(portalCheckout(application, 'owner', bill,
+    async () => ({ ...bill, collectionId: 'other-collection' })), /binding changed/);
   application.representatives.clear();
   await assert.rejects(portalCheckout(application, 'delegate', bill, read), /not visible/);
   await assert.rejects(portalCheckout(application, 'stranger', bill, read), /not visible/);

@@ -150,7 +150,7 @@ pub struct SessionFunctionsBlock {
     /// How many function calls may be in progress at once.
     #[serde(default)]
     pub passes: PassCaps,
-    /// Dedicated audience for machine and Coordinator callers.
+    /// Dedicated audience for machine callers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
@@ -325,20 +325,11 @@ impl SessionFunction {
     }
 
     pub fn has_machine_caller(&self) -> bool {
-        !self.callers.machine.is_empty() || !self.callers.coordinator.is_empty()
+        !self.callers.machine.is_empty()
     }
 
     pub fn machine_clients(&self) -> impl Iterator<Item = &ExternalId> {
-        self.callers
-            .machine
-            .iter()
-            .map(|entry| &entry.client_id)
-            .chain(
-                self.callers
-                    .coordinator
-                    .iter()
-                    .map(|entry| &entry.client_id),
-            )
+        self.callers.machine.iter().map(|entry| &entry.client_id)
     }
 
     pub fn authorities(&self) -> impl Iterator<Item = &ProductModule> {
@@ -459,8 +450,6 @@ pub struct FunctionCallers {
     pub public: Option<PublicCaller>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machine: Vec<MachineCaller>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coordinator: Vec<CoordinatorCaller>,
     /// A webhook sender. Session verifies each delivery before the function
     /// runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -513,15 +502,6 @@ pub struct MachineCaller {
         schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
     )]
     pub role: Option<LocalId>,
-}
-
-/// A listed Coordinator project client, with no machine role.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(feature = "schema", schemars(rename = "CoordinatorCallerConfig"))]
-pub struct CoordinatorCaller {
-    pub client_id: ExternalId,
 }
 
 /// A page caller: the sign-in kinds that may call the function.

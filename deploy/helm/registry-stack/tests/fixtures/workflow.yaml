@@ -1,42 +1,4 @@
-# Layered over complete.yaml: Coordinator and Messaging beside BReg and
-# Casework, for the reviewed-notice workflow.
-coordinator:
-  enabled: true
-  serve: true
-  image:
-    repository: ghcr.io/registrystack/coordinator
-    digest: sha256:8888888888888888888888888888888888888888888888888888888888888888
-  runtimeConfig:
-    configMapName: coordinator-runtime
-  runtimeSecrets:
-    secretName: coordinator-runtime-inputs
-  migrationSecrets:
-    secretName: coordinator-migration-inputs
-  caBundleKey: https-ca.pem
-  package:
-    existingClaim: coordinator-package
-    expectedDigest: sha256:9999999999999999999999999999999999999999999999999999999999999999
-  audit:
-    existingClaim: coordinator-audit
-  ingress:
-    enabled: true
-    className: traefik
-    host: workflows.registry.example
-    tls:
-      secretName: workflows-tls
-  networkPolicy:
-    ingress:
-      - namespaceSelector:
-          matchLabels:
-            kubernetes.io/metadata.name: ingress-system
-    dependencyEgress:
-      - to:
-          ipBlock:
-            cidr: 198.51.100.0/24
-        ports:
-          - protocol: TCP
-            port: 5432
-
+# Layered over complete.yaml: Messaging beside BReg and Casework.
 messaging:
   enabled: true
   serve: true

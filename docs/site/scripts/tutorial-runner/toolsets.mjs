@@ -270,7 +270,7 @@ function productToolset({
 // load into each package, so an installed package needs no library path, as
 // a released one needs none.
 const ASSEMBLE = 'release/scripts/assemble-registry-client-packages.py';
-const CLIENT_PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling', 'coordinator'];
+const CLIENT_PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling'];
 
 // Serve every npm package packed in dir, as an npm registry on a loopback
 // port: each package document lists the versions found, and a tarball is

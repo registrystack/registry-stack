@@ -15,7 +15,6 @@ from pathlib import Path
 PRODUCT_PREFIXES = (
     "registry-breg",
     "registry-casework",
-    "registry-coordinator",
     "registry-documents",
     "registry-discovery",
     "registry-render",

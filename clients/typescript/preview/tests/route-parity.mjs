@@ -237,18 +237,18 @@ async function deployedRoutes(scratch, deployment) {
 
 // The functions a preview serves, as rstack dev reads them from service.yaml:
 // a function with a page caller, or with no callers, is the page's, and one
-// with a machine or Coordinator caller and no page caller has no page route.
+// with a machine caller and no page caller has no page route.
 function servedFunctions(service) {
   const declared = service.functions ?? {}
   assert.ok(typeof declared === 'object' && !Array.isArray(declared), 'Expected service.yaml functions as a mapping.')
   const functions = []
-  const coordinatorFunctions = []
+  const machineOnlyFunctions = []
   for (const [id, { callers } = {}] of Object.entries(declared)) {
     if (callers === undefined || callers.page !== undefined) functions.push(id)
-    else if (callers.machine !== undefined || callers.coordinator !== undefined) coordinatorFunctions.push(id)
-    else assert.fail('Expected a page, machine or coordinator caller: ' + id)
+    else if (callers.machine !== undefined) machineOnlyFunctions.push(id)
+    else assert.fail('Expected a page or machine caller: ' + id)
   }
-  return { functions, coordinatorFunctions }
+  return { functions, machineOnlyFunctions }
 }
 
 async function developmentRoutes(t, scratch, name, { caseworkShapes = [], bregReads = [] } = {}) {
@@ -450,11 +450,10 @@ test('route parity rejects a seeded extra module in a checked Session inventory'
 // The machine and pass door refusal table in Session's contract. Signed tokens
 // are generated independently of the gateway's verifier.
 test('function doors return the Session statuses, codes and headers', async t => {
-  const { person, machineNamed, machineDefault, coordinator: coordinatorFixture } = JSON.parse(await readFile(
+  const { person, machineNamed, machineDefault } = JSON.parse(await readFile(
     new URL('../../../../crates/registry-session/tests/fixtures/caller-headers.json', import.meta.url), 'utf8'))
   const named = machineNamed.decoded
   const defaultCaller = machineDefault.decoded
-  const coordinatorCaller = coordinatorFixture.decoded
   const root = await mkdtemp(join(tmpdir(), 'registry-function-door-parity-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Preview</p>')
@@ -471,7 +470,6 @@ test('function doors return the Session statuses, codes and headers', async t =>
     return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
   }
   const seen = []
-  const logs = []
   const forwardedPaths = []
   const peer = createServer((request, response) => {
     seen.push(request.headers)
@@ -486,8 +484,8 @@ test('function doors return the Session statuses, codes and headers', async t =>
     application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
     preview: {
       page: '/', actor: person.decoded.person.signInKind, breg: {}, functions: ['draft', 'page-only'],
-      coordinatorFunctions: ['workflow', 'default-only'],
-    }, origin: null, port: 0, passes, log: line => logs.push(line),
+      machineOnlyFunctions: ['default-only'],
+    }, origin: null, port: 0, passes,
     productId: 'records', sessionProducts: { records: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
     session: signedInSession({
       subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind,
@@ -496,7 +494,6 @@ test('function doors return the Session statuses, codes and headers', async t =>
       functions: {
         draft: { [named.clientId]: { kind: named.via, role: named.role }, 'clock-client': { kind: named.via, role: named.role } },
         'default-only': { [defaultCaller.clientId]: { kind: defaultCaller.via, role: defaultCaller.role } },
-        workflow: { [coordinatorCaller.clientId]: { kind: coordinatorCaller.via, role: coordinatorCaller.role } },
       } },
   })
   t.after(() => gateway.close())
@@ -523,7 +520,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
     jwt({ act: {} }), jwt({ may_act: {} }), jwt({ registry_grant_other: true }),
     jwt({ exp: now + 331 }), jwt({ iss: 'https://another.example' }), jwt({ iat: now - 60, exp: now - 31 }),
     jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
-    jwt({ nbf: now + 100 }), jwt({ client_id: coordinatorCaller.clientId }), 'bad.signature.parts',
+    jwt({ nbf: now + 100 }), jwt({ client_id: defaultCaller.clientId }), 'bad.signature.parts',
   ]) await problem('draft', invalid, unauthorized)
   for (const token of [undefined, 'bad.signature.parts', jwt({ aud: 'urn:other' }), jwt({ client_id: 'unconfigured-client' })]) {
     for (const name of ['draft', 'missing', 'page-only']) await problem(name, token, unauthorized)
@@ -555,61 +552,21 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.deepEqual(JSON.parse(Buffer.from(incoming[functionCallHeaders.caller], 'base64url').toString()),
     named)
   await problem('draft', jwt(), [429, 'session.rate-limited', '1', 'no-store', null, '1'])
-  const coordinator = jwt({ client_id: coordinatorCaller.clientId, scope: 'function:workflow function:draft' })
-  await problem('draft', coordinator, unauthorized)
-  const run = {
-    'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '200',
-  }
-  for (const [headers, status, code, title] of [
-    [{}, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
-    [{ ...run, 'registry-run-attempt': '0' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
-    [{ ...run, 'registry-run-attempt': '4294967296' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
-    [{ ...run, 'registry-run-timeout': '18446744073709551616' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
-    [run, 504, 'coordinator-timeout', 'Coordinator call timed out'],
-    [{ ...run, 'registry-run-timeout': '0' }, 504, 'coordinator-timeout', 'Coordinator call timed out'],
-  ]) {
-    const answer = await call('workflow', coordinator, headers)
-    assert.deepEqual([answer.status, answer.headers.get('registry-session-answer'), answer.headers.get('cache-control'),
-      answer.headers.get('www-authenticate'), answer.headers.get('registry-call-pass')], [status, '1', 'no-store', null, null])
-    const callId = answer.headers.get('registry-call-id')
-    assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
-    assert.ok(logs.some(line => line.includes(callId) && line.includes(coordinatorCaller.clientId)
-      && line.includes('session.' + code)), 'each verified refusal logs its caller, call ID and reason')
-    assert.ok(logs.every(line => !line.includes(coordinator)), 'the log omits the credential')
-    assert.deepEqual(await answer.json(), {
-      type: 'https://id.registrystack.org/problems/registry-platform/session/' + code,
-      title, status, code: 'session.' + code,
-    })
-  }
-  await problem('workflow', jwt(), unauthorized)
-  assert.equal(seen.length, 1)
-  const workflow = await call('workflow', coordinator, {
-    'registry-run-id': sampleId, 'registry-run-step': 'digest',
-    'registry-run-attempt': '0'.repeat(12) + '2', 'registry-run-timeout': '0'.repeat(24) + '800',
-    'registry-call-run-attempt': '99',
-  })
-  assert.equal(workflow.status, 204)
-  assert.deepEqual([seen[1]['registry-call-run-id'], seen[1]['registry-call-run-step'], seen[1]['registry-call-run-attempt']],
-    [sampleId, 'digest', '2'])
-  assert.ok(Number(seen[1][functionCallHeaders.timeout]) <= 600)
-  assert.equal(seen[1]['registry-run-id'], undefined)
-  assert.deepEqual(JSON.parse(Buffer.from(seen[1][functionCallHeaders.caller], 'base64url').toString()),
-    coordinatorCaller)
 
   const pageAnswer = await fetch(gateway.origin + '/api/functions/draft', {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page',
       cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; prefs=a,b; ReGiStRy-SiGnIn=synthetic' },
   })
   assert.equal(pageAnswer.status, 204)
-  assert.equal(seen[2].cookie, 'prefs=a,b')
+  assert.equal(seen[1].cookie, 'prefs=a,b')
   const clock = await call('draft', jwt({ client_id: 'clock-client', nbf: now + 10 }))
   assert.equal(clock.status, 204)
-  assert.deepEqual(JSON.parse(Buffer.from(seen[2][functionCallHeaders.caller], 'base64url').toString()),
+  assert.deepEqual(JSON.parse(Buffer.from(seen[1][functionCallHeaders.caller], 'base64url').toString()),
     { ...person.decoded, person: { ...person.decoded.person, claims: {} } })
   const defaultAnswer = await call('default-only/urn:123?q=a%20b', jwt({ client_id: defaultCaller.clientId, scope: 'function:default-only' }))
   assert.equal(defaultAnswer.status, 204)
-  assert.equal(forwardedPaths[4], '/functions/default-only/urn:123?q=a%20b')
-  assert.deepEqual(JSON.parse(Buffer.from(seen[4][functionCallHeaders.caller], 'base64url').toString()), defaultCaller)
+  assert.equal(forwardedPaths[3], '/functions/default-only/urn:123?q=a%20b')
+  assert.deepEqual(JSON.parse(Buffer.from(seen[3][functionCallHeaders.caller], 'base64url').toString()), defaultCaller)
 
 })
 
@@ -734,7 +691,7 @@ test('the preview relays the function outcome header only on answers', async t =
   assert.deepEqual(seen.map(call => call.headers[header]), [undefined, undefined, undefined])
 })
 
-test('the preview function host strips an outcome header from a direct Coordinator call', async t => {
+test('the preview function host strips an outcome header from a gateway call', async t => {
   const { header, answers } = sessionFunctionOutcome
   const { status, value } = answers['not-written']
   const key = 'synthetic-preview-host-key-0123456789'
@@ -742,10 +699,10 @@ test('the preview function host strips an outcome header from a direct Coordinat
   const host = await startFunctionHost(new Map([['draft', request => {
     seen.push(request.headers.get(header))
     return new Response('Function refused', { status, headers: { [header]: value } })
-  }]]), { authorize: functionHostAuthorizer(key), machineFunctions: new Set(['draft']), coordinatorOnly: new Set() })
+  }]]), { authorize: functionHostAuthorizer(key), machineFunctions: new Set(['draft']), machineOnly: new Set() })
   t.after(() => host.close())
   const answer = await fetch(host.origin + '/functions/draft', {
-    headers: { authorization: 'Bearer ' + key, [header.toUpperCase()]: 'unknown' },
+    headers: { 'x-registry-preview-function': key, [header.toUpperCase()]: 'unknown' },
   })
   assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, value, 'Function refused'])
   assert.deepEqual(seen, [null])

@@ -1,14 +1,18 @@
 import { createPublicKey, verify } from 'node:crypto'
 
 const compact = /^Bearer ([A-Za-z0-9_-]+)[.]([A-Za-z0-9_-]+)[.]([A-Za-z0-9_-]+)$/u
-const runIdentifier = /^[a-zA-Z0-9_-]{1,128}$/u
 const idTokenClaims = ['nonce', 'at_hash', 'c_hash', 's_hash']
 const clockLeeway = 30
 
 // The run issuer signs only ES256 and publishes exactly one key.
 export function machineTokenVerifier({ issuer, audience, jwk, functions }) {
   const key = createPublicKey({ key: jwk, format: 'jwk' })
-  const clients = new Set(Object.values(functions).flatMap(entries => Object.keys(entries)))
+  const clients = new Set()
+  for (const callers of Object.values(functions)) {
+    for (const [client, caller] of Object.entries(callers)) {
+      if (caller?.kind === 'machine') clients.add(client)
+    }
+  }
   return authorization => {
     if (authorization?.length !== 1 || authorization[0].length > 8192) return undefined
     const parts = compact.exec(authorization[0])
@@ -39,17 +43,4 @@ export function machineTokenVerifier({ issuer, audience, jwk, functions }) {
       return undefined
     }
   }
-}
-
-export const coordinatorHeaders = ['registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout']
-
-export function coordinatorRun(headers) {
-  const values = coordinatorHeaders.map(name => headers[name])
-  if (values.some(value => value?.length !== 1)) return undefined
-  const [[id], [step], [attempt], [timeout]] = values
-  if (!runIdentifier.test(id) || !runIdentifier.test(step) || !/^[0-9]+$/u.test(attempt) || !/^[0-9]+$/u.test(timeout)) return undefined
-  const attemptNumber = Number(attempt)
-  const milliseconds = BigInt(timeout)
-  if (attemptNumber === 0 || attemptNumber > 0xffffffff || milliseconds > 0xffff_ffff_ffff_ffffn) return undefined
-  return { id, step, attempt: attemptNumber, timeout: Number(milliseconds > 200n ? milliseconds - 200n : 0n) }
 }

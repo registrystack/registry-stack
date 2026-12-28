@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 ";
-pub(super) const WORKFLOW_ISSUER: &str = "https://workflow-issuer.example.test";
+pub(super) const ALTERNATE_ISSUER: &str = "https://alternate-issuer.example.test";
 const TOOL_VERSION: &str = "0.53.0-dev";
 const CASEWORK_EXAMPLE: &str =
     include_str!("../../../../../products/casework/examples/canonical-review/casework.yaml");
@@ -192,8 +192,6 @@ impl ReviewFixture {
             .env("RSTACK_DEV_STATE_DIR", self.root().join("runs"))
             .env("RSTACK_BREG_BIN", self.root().join("bregctl"))
             .env("RSTACK_CASEWORK_BIN", self.root().join("caseworkctl"))
-            .env("RSTACK_COORDINATORCTL_BIN", self.root().join("caseworkctl"))
-            .env("RSTACK_COORDINATOR_BIN", self.root().join("caseworkctl"))
             .output()
             .unwrap()
     }
@@ -226,7 +224,7 @@ impl ReviewFixture {
         self.write_casework(report);
     }
 
-    pub(super) fn add_coordinator(&self, policy: &str) {
+    pub(super) fn add_alternate_producer(&self, policy: &str) {
         let mut casework: Value = serde_json::from_slice(
             &fs::read(self.root().join("casework/explanation.json")).unwrap(),
         )
@@ -246,42 +244,20 @@ impl ReviewFixture {
                     "context": {"mode": "submitted"},
                     "stages": [{"excludeInitiator": false}],
                 }));
-            "workflow-items"
+            "alternate-items"
         };
-        let mut producer = Self::producer(
-            "workflow-requester",
-            WORKFLOW_ISSUER,
-            "synthetic-workflow-producer",
+        let producer = Self::producer(
+            "alternate-requester",
+            ALTERNATE_ISSUER,
+            "synthetic-alternate-producer",
             namespace,
             policy,
         );
-        producer["completion"] = json!({"destinationId": "wake-flow", "recipientBinding": "flow"});
         casework["trustedProducers"]
             .as_array_mut()
             .unwrap()
             .push(producer);
         self.write_casework(casework);
-
-        let service = self.root().join("service.yaml");
-        let dev = self.root().join("dev.yaml");
-        fs::create_dir(self.root().join("workflow")).unwrap();
-        fs::write(self.root().join("workflow/workflow.yaml"), "").unwrap();
-        fs::write(
-            &service,
-            format!(
-                "{}  coordinator:\n    projects:\n      flow: {{path: workflow}}\n",
-                fs::read_to_string(&service).unwrap(),
-            ),
-        )
-        .unwrap();
-        fs::write(
-            &dev,
-            fs::read_to_string(&dev).unwrap().replace(
-                "audiences: {",
-                "audiences: {flow: 'urn:synthetic:workflow', ",
-            ),
-        )
-        .unwrap();
     }
 
     pub(super) fn contract(name: &str, action: &str, namespace: &str) -> Value {

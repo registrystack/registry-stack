@@ -18,8 +18,8 @@ import release_roster  # noqa: E402
 
 
 class AdditionalInstallersTest(unittest.TestCase):
-    VERSION = "0.44.0"
-    TAG = "v0.44.0"
+    VERSION = "0.63.0"
+    TAG = "v0.63.0"
 
     def _command(self, mode: str, path: Path, *extra: str) -> list[str]:
         return [
@@ -117,17 +117,18 @@ class AdditionalInstallersTest(unittest.TestCase):
                 "--package",
                 str(output),
                 "--version",
-                "0.44.0",
+                "0.63.0",
                 "--tag",
-                "v0.44.0",
+                "v0.63.0",
             ]
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(0, result.returncode, result.stderr)
-            for name in release_roster.additional_installers((0, 44, 0)):
-                pinned = output / f"{name}-v0.44.0-install.sh"
+            self.assertFalse(any(path.name.startswith("coordinator") for path in output.iterdir()))
+            for name in release_roster.additional_installers((0, 63, 0)):
+                pinned = output / f"{name}-v0.63.0-install.sh"
                 alias = output / f"{name}-install.sh"
                 self.assertEqual(pinned.read_bytes(), alias.read_bytes())
-                self.assertIn('default_version="v0.44.0"', pinned.read_text())
+                self.assertIn('default_version="v0.63.0"', pinned.read_text())
                 if name == "discovery":
                     self.assertIn('release_namespace="stack"', pinned.read_text())
                     self.assertIn('numbered_platforms="all-native"', pinned.read_text())
@@ -155,34 +156,32 @@ class AdditionalInstallersTest(unittest.TestCase):
             )
 
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn("Smoked 7 numbered additional installers", result.stdout)
+            self.assertIn("Smoked 8 numbered additional installers", result.stdout)
             self.assertEqual(
                 before, {path.name: path.read_bytes() for path in bundle.iterdir()}
             )
             self.assertEqual([], list(scratch.iterdir()))
             self.assertFalse((bundle / "SHA256SUMS").exists())
 
+    def test_old_installers_still_have_metadata_but_require_their_own_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            self.assertIn("coordinator", release_roster.additional_installers((0, 62, 0)))
+            result = subprocess.run(
+                [sys.executable, str(Path(additional_installers.__file__)),
+                 "--package", str(output), "--version", "0.62.0", "--tag", "v0.62.0"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("historical release tag", result.stderr)
+            self.assertEqual(list(output.iterdir()), [])
+
     def test_adapter_installer_joins_the_numbered_release_from_v0_46_0(self):
         with tempfile.TemporaryDirectory() as temporary:
             before = Path(temporary) / "before"
             current = Path(temporary) / "current"
             for output, version in ((before, "0.45.0"), (current, "0.46.0")):
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(Path(additional_installers.__file__)),
-                        "--package",
-                        str(output),
-                        "--version",
-                        version,
-                        "--tag",
-                        f"v{version}",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(0, result.returncode, result.stderr)
+                self._package_in_process(output, version)
             self.assertFalse(any(path.name.startswith("adapter") for path in before.iterdir()))
             pinned = (current / "adapter-v0.46.0-install.sh").read_text()
             self.assertEqual(pinned, (current / "adapter-install.sh").read_text())
@@ -200,7 +199,12 @@ class AdditionalInstallersTest(unittest.TestCase):
             "--tag",
             f"v{version}",
         ]
-        with mock.patch.object(sys, "argv", argv):
+        # Exercise the other products' original boundaries without requiring
+        # the retired Coordinator installer in this checkout.
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(release_roster, "COORDINATOR_RETIREMENT_RELEASE", (0, 44, 0)),
+        ):
             additional_installers.main()
 
     def test_document_store_installer_joins_from_its_first_release(self):
@@ -310,7 +314,7 @@ class AdditionalInstallersTest(unittest.TestCase):
             scratch.mkdir()
             self._package(bundle)
             self._write_linux_payloads(bundle)
-            missing = bundle / f"coordinatorctl-{self.TAG}-linux-amd64"
+            missing = bundle / f"documentsctl-{self.TAG}-linux-amd64"
             missing.unlink()
             before = {path.name: path.read_bytes() for path in bundle.iterdir()}
 

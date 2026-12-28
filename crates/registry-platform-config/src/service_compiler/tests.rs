@@ -262,7 +262,7 @@ fn the_retired_product_list_is_refused_with_the_mapping_named() {
     assert_eq!(diagnostic.path, "/products");
     assert_eq!(
         diagnostic.suggested_action,
-        "Write each product as products.<kind>.projects.<member>.path for breg, coordinator, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>."
+        "Write each product as products.<kind>.projects.<member>.path for breg, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>."
     );
     let source = diagnostic.source.as_ref().expect("a located diagnostic");
     assert_eq!((source.line, source.column), (Some(6), Some(3)));
@@ -442,6 +442,29 @@ roles:
     actorKind: service
     accessProfiles: {breg: [permit-intake]}
 ";
+
+#[test]
+fn retired_coordinator_declarations_are_refused_at_their_source() {
+    for (service, functions, path) in [
+        (coordinator_service(), "", "/products/coordinator"),
+        (
+            FUNCTION_SERVICE.to_owned(),
+            "functions: {review-inbox: {callers: {coordinator: {}}}}\n",
+            "/functions/review-inbox/callers/coordinator",
+        ),
+    ] {
+        let report = function_plan_with(&service, functions)
+            .err()
+            .expect("a retired declaration cannot authorize service calls");
+        assert_eq!(
+            codes_and_paths(&report),
+            found(&[("config.removed-key", path)])
+        );
+        assert!(refusal(report)
+            .suggested_action
+            .contains("Coordinator is retired"));
+    }
+}
 
 /// The function service with a Coordinator project beside BReg and Casework.
 fn coordinator_service() -> String {
@@ -1435,7 +1458,6 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                     roles: vec![id("officer")]
                 }),
                 machine: None,
-                coordinator: false,
                 public: false,
                 public_browse: false,
                 webhook: None,
@@ -1460,7 +1482,6 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
                 machine: None,
-                coordinator: false,
                 public: false,
                 public_browse: false,
                 webhook: None,
@@ -1487,7 +1508,6 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 machine: Some(MachineCallers {
                     roles: vec![id("intake")]
                 }),
-                coordinator: false,
                 public: false,
                 public_browse: false,
                 webhook: None,
@@ -1510,7 +1530,6 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             callers: CompiledCallers {
                 page: None,
                 machine: Some(MachineCallers { roles: Vec::new() }),
-                coordinator: false,
                 public: false,
                 public_browse: false,
                 webhook: None,
@@ -1543,7 +1562,6 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
                 machine: None,
-                coordinator: false,
                 public: false,
                 public_browse: false,
                 webhook: None,
@@ -1553,101 +1571,97 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
     );
 }
 
+fn evidence_service() -> String {
+    FUNCTION_SERVICE.replace(
+        "  casework: {path: casework}\n",
+        "  casework: {path: casework}\n  evidence:\n    projects:\n      permit-flow: {path: evidence}\n",
+    )
+}
+
 #[test]
 fn a_product_reference_names_the_client_member_that_reaches_it() {
-    let service = coordinator_service().replace(
-        "      permit-flow: {path: coordinator}\n",
-        "      permit-flow: {path: coordinator}\n      intake-flow: {path: coordinator}\n",
+    let service = evidence_service().replace(
+        "      permit-flow: {path: evidence}\n",
+        "      permit-flow: {path: evidence}\n      intake-flow: {path: evidence}\n",
     );
     let plan = function_plan_with(
         &service,
         "functions:\n  review-inbox:\n    asCaller: [permit-flow]\n",
     )
-    .expect("a named Coordinator project");
+    .expect("a named Evidence project");
     assert_eq!(
         compiled(&plan, "review-inbox").as_caller,
         [product(
             "permit-flow",
-            ProductKind::Coordinator,
+            ProductKind::Evidence,
             true,
             "permitFlow"
         )]
     );
-    // A function names one Coordinator project by its kind, which is the
-    // client's coordinator member.
+    // A function names one Evidence project by its kind, which is the
+    // client's evidence member.
     let plan = function_plan_with(
-        &coordinator_service(),
-        "functions:\n  review-inbox:\n    asCaller: [coordinator]\n",
+        &evidence_service(),
+        "functions:\n  review-inbox:\n    asCaller: [evidence]\n",
     )
-    .expect("one Coordinator project");
+    .expect("one Evidence project");
     assert_eq!(
         compiled(&plan, "review-inbox").as_caller,
         [ProductRef {
-            name: id("coordinator"),
-            kind: ProductKind::Coordinator,
+            name: id("evidence"),
+            kind: ProductKind::Evidence,
             project: Some(id("permit-flow")),
-            member: "coordinator".to_owned(),
+            member: "evidence".to_owned(),
         }]
     );
 }
 
 #[test]
-fn coordinator_and_evidence_projects_cannot_use_reserved_client_members() {
-    for (kind, label, fixture) in [
-        ("coordinator", "Coordinator", coordinator_service()),
-        (
-            "evidence",
-            "Evidence",
-            FUNCTION_SERVICE.replace(
-                "  casework: {path: casework}\n",
-                "  casework: {path: casework}\n  evidence:\n    projects:\n      permit-flow: {path: evidence}\n",
-            ),
-        ),
-    ] {
-        for name in ["to-string", "then", "casework", "adapter", "render"] {
-            let service = fixture.replace("permit-flow", name);
-            let diagnostic = refusal(
-                function_plan_with(&service, "")
-                    .err()
-                    .unwrap_or_else(|| panic!("reserved {kind} project name {name} was accepted")),
-            );
-            assert_eq!(diagnostic.code, "rstack.service.client-member");
-            assert_eq!(diagnostic.path, format!("/products/{kind}/projects/{name}"));
-            assert!(diagnostic.message.contains(label), "{diagnostic:?}");
-        }
+fn evidence_projects_cannot_use_reserved_client_members() {
+    let (kind, label, fixture) = ("evidence", "Evidence", evidence_service());
+    for name in ["to-string", "then", "casework", "adapter", "render"] {
+        let service = fixture.replace("permit-flow", name);
+        let diagnostic = refusal(
+            function_plan_with(&service, "")
+                .err()
+                .unwrap_or_else(|| panic!("reserved {kind} project name {name} was accepted")),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.client-member");
+        assert_eq!(diagnostic.path, format!("/products/{kind}/projects/{name}"));
+        assert!(diagnostic.message.contains(label), "{diagnostic:?}");
     }
 }
 
 #[test]
-fn a_coordinator_project_can_use_its_own_kind_as_its_client_member() {
-    let service = coordinator_service().replace(
-        "      permit-flow: {path: coordinator}\n",
-        "      permit-flow: {path: coordinator}\n      coordinator: {path: coordinator}\n",
+fn an_evidence_project_can_use_its_own_kind_as_its_client_member() {
+    let service = evidence_service().replace(
+        "      permit-flow: {path: evidence}\n",
+        "      permit-flow: {path: evidence}\n      evidence: {path: evidence}\n",
     );
     let plan = function_plan_with(
         &service,
-        "functions:\n  review-inbox:\n    asCaller: [coordinator, permit-flow]\n",
+        "functions:\n  review-inbox:\n    asCaller: [evidence, permit-flow]\n",
     )
-    .expect("two Coordinator projects, including one named coordinator");
+    .expect("two Evidence projects, including one named evidence");
     assert_eq!(
         compiled(&plan, "review-inbox").as_caller,
         [
-            product("coordinator", ProductKind::Coordinator, true, "coordinator"),
-            product("permit-flow", ProductKind::Coordinator, true, "permitFlow"),
+            product("evidence", ProductKind::Evidence, true, "evidence"),
+            product("permit-flow", ProductKind::Evidence, true, "permitFlow"),
         ]
     );
     assert!(plan
         .products
         .iter()
-        .filter(|product| product.product == "coordinator")
+        .filter(|product| product.product == "evidence")
         .all(|product| product.member.is_none()));
 }
 
 #[test]
 fn projects_of_different_kinds_cannot_share_a_camel_case_client_member() {
-    let service = coordinator_service().replace(
-        "      permit-flow: {path: coordinator}\n",
-        "      permit-1: {path: coordinator}\n  evidence:\n    projects:\n      permit1: {path: evidence}\n",
+    let service = FUNCTION_SERVICE.replace(
+        "      permits: {path: registry}\n",
+        "      permit-1: {path: registry}\n  evidence:\n    projects:\n      permit1: {path: evidence}\n",
     );
     let report = function_plan_with(&service, "")
         .err()
@@ -1663,16 +1677,16 @@ fn projects_of_different_kinds_cannot_share_a_camel_case_client_member() {
 
 #[test]
 fn a_product_kind_is_refused_where_the_service_names_its_projects() {
-    let two_flows = coordinator_service().replace(
-        "      permit-flow: {path: coordinator}\n",
-        "      permit-flow: {path: coordinator}\n      intake-flow: {path: coordinator}\n",
+    let two_projects = evidence_service().replace(
+        "      permit-flow: {path: evidence}\n",
+        "      permit-flow: {path: evidence}\n      intake-flow: {path: evidence}\n",
     );
     let report = function_plan_with(
-        &two_flows,
-        "functions:\n  review-inbox:\n    asCaller: [breg, coordinator, casework]\n",
+        &two_projects,
+        "functions:\n  review-inbox:\n    asCaller: [breg, evidence, casework]\n",
     )
     .err()
-    .expect("breg and coordinator are kinds here");
+    .expect("breg and evidence are kinds here");
     assert_eq!(
         codes_and_paths(&report),
         found(&[
@@ -1700,18 +1714,18 @@ fn a_product_kind_is_refused_where_the_service_names_its_projects() {
     );
     assert_eq!(
         message("/functions/review-inbox/asCaller/1"),
-        "coordinator is a product kind. This service calls them intake-flow and permit-flow."
+        "evidence is a product kind. This service calls them intake-flow and permit-flow."
     );
 
-    // One Coordinator project is written as coordinator, not as its project
+    // One Evidence project is written as evidence, not as its project
     // ID, and the next step names every spelling the service accepts.
     let diagnostic = refusal(
         function_plan_with(
-            &coordinator_service(),
+            &evidence_service(),
             "functions:\n  review-inbox:\n    asCaller: [permit-flow]\n",
         )
         .err()
-        .expect("one Coordinator project is written by its kind"),
+        .expect("one Evidence project is written by its kind"),
     );
     assert_eq!(diagnostic.code, "rstack.service.function-unknown-product");
     assert_eq!(
@@ -1720,7 +1734,7 @@ fn a_product_kind_is_refused_where_the_service_names_its_projects() {
     );
     assert_eq!(
         diagnostic.suggested_action,
-        "Use one of: casework, coordinator, permits."
+        "Use one of: casework, evidence, permits."
     );
 }
 
@@ -1728,7 +1742,7 @@ fn a_product_kind_is_refused_where_the_service_names_its_projects() {
 fn a_project_id_can_use_the_breg_kind_spelling() {
     // Functions name BReg projects by ID. With two Evidence projects, breg
     // can name one of them while permits still resolves to BReg.
-    let service = coordinator_service().replace(
+    let service = FUNCTION_SERVICE.replace(
         "  casework: {path: casework}\n",
         "  casework: {path: casework}\n  evidence:\n    projects:\n      breg: {path: evidence}\n      checks: {path: evidence}\n",
     );
@@ -1749,11 +1763,11 @@ fn a_project_id_can_use_the_breg_kind_spelling() {
 #[test]
 fn a_function_no_person_calls_may_not_act_as_its_caller() {
     let report = function_plan_with(
-        &coordinator_service(),
+        FUNCTION_SERVICE,
         "functions:
   assess-permit:
     asCaller: [permits]
-    callers: {coordinator: {}}
+    callers: {machine: {roles: [intake]}}
   nightly-reminders:
     asCaller: [casework]
     callers: {machine: {}}
@@ -2237,7 +2251,6 @@ fn public_mode_accepts_a_function_with_its_own_service_role() {
     assert!(!function.callers.public_browse);
     assert!(function.callers.page.is_none());
     assert!(function.callers.machine.is_none());
-    assert!(!function.callers.coordinator);
     assert!(function.as_caller.is_empty());
     assert_eq!(
         function.as_service.as_ref().map(|service| &service.role),
@@ -2428,7 +2441,7 @@ fn empty_function_lists_and_an_empty_callers_mapping_are_refused() {
         .unwrap();
     assert_eq!(
         callers.suggested_action,
-        "Declare public, page, machine, coordinator or webhook under callers, or remove callers to let any signed-in person call it from a page."
+        "Declare public, page, machine or webhook under callers, or remove callers to let any signed-in person call it from a page."
     );
 }
 
@@ -2503,7 +2516,6 @@ fn an_inline_webhook_caller_compiles_without_handing_its_secret_to_the_function(
         CompiledCallers {
             page: None,
             machine: None,
-            coordinator: false,
             public: false,
             public_browse: false,
             webhook: Some(WebhookCaller {
@@ -2749,10 +2761,7 @@ fn the_access_report_names_a_webhook_caller_without_its_secret() {
     let json: serde_json::Value =
         serde_json::from_str(&report("  fee-paid:\n    callers:\n      webhook: {scheme: path-token, secret: payment-webhook, delivery: inline}\n").into_json(None).unwrap())
             .unwrap();
-    assert_eq!(
-        json["functions"][0]["callers"],
-        json!({"coordinator": false, "webhook": true})
-    );
+    assert_eq!(json["functions"][0]["callers"], json!({"webhook": true}));
     let encoded = with.into_json(None).unwrap();
     assert!(!encoded.contains("payment-webhook"), "{encoded}");
     // The saved report reads back as a comparison baseline.
@@ -2760,7 +2769,7 @@ fn the_access_report_names_a_webhook_caller_without_its_secret() {
 
     let text = with.to_string();
     assert!(
-        text.contains("\n  Machine callers: default service caller client\n  Coordinator callers: none\n  Webhook callers: a sender Session verifies\n"),
+        text.contains("\n  Machine callers: default service caller client\n  Webhook callers: a sender Session verifies\n"),
         "{text}"
     );
     assert!(!text.contains("payment-webhook"), "{text}");
@@ -2984,32 +2993,6 @@ fn compiled_stream_limits_round_trip_and_keep_both_clocks_bounded() {
 }
 
 #[test]
-fn stream_with_coordinator_caller_is_refused() {
-    let diagnostic = refusal(
-        function_plan_with(
-            &coordinator_service(),
-            "functions:
-  assess-permit:
-    callers: {coordinator: {}}
-    limits: {stream: {}}
-",
-        )
-        .err()
-        .expect("a Coordinator step needs a whole answer"),
-    );
-    assert_eq!(diagnostic.path, "/functions/assess-permit/limits/stream");
-    assert_eq!(diagnostic.code, "rstack.service.function-stream-caller");
-    assert_eq!(
-        diagnostic.message,
-        "A streaming function cannot have a Coordinator caller."
-    );
-    assert_eq!(
-        diagnostic.suggested_action,
-        "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer."
-    );
-}
-
-#[test]
 fn stream_max_below_timeout_is_refused() {
     for limits in [
         "{timeoutSeconds: 20, stream: {maximumSeconds: 19}}",
@@ -3093,40 +3076,23 @@ fn stream_product_calls_can_cover_the_whole_answer() {
 }
 
 #[test]
-fn coordinator_and_machine_callers_need_no_roles() {
-    let plan = function_plan_with(
-        &coordinator_service(),
+fn default_machine_callers_need_no_roles() {
+    let plan = function_plan(
         "functions:
-  assess-permit:
-    callers: {coordinator: {}}
   nightly-reminders:
     callers: {machine: {}}
     limits: {timeoutSeconds: 900}
 ",
     )
-    .expect("Coordinator and the default machine client need no role");
-    assert_eq!(
-        compiled(&plan, "assess-permit").callers,
-        CompiledCallers {
-            page: None,
-            machine: None,
-            coordinator: true,
-            public: false,
-            public_browse: false,
-            webhook: None,
-        }
-    );
+    .expect("the default machine client needs no role");
     assert_eq!(
         compiled(&plan, "nightly-reminders").callers.machine,
         Some(MachineCallers { roles: Vec::new() })
     );
-    // A function only Coordinator calls may run as long as a machine one.
-    let plan = function_plan_with(
-        &coordinator_service(),
-        "functions:\n  assess-permit:\n    callers: {coordinator: {}}\n    limits: {timeoutSeconds: 900}\n",
-    )
-    .expect("900 seconds without a page caller");
-    assert_eq!(compiled(&plan, "assess-permit").limits.timeout_seconds, 900);
+    assert_eq!(
+        compiled(&plan, "nightly-reminders").limits.timeout_seconds,
+        900
+    );
 }
 
 #[test]
@@ -3180,21 +3146,6 @@ fn a_function_may_not_call_discovery() {
         "rstack.service.function-product-not-callable"
     );
     assert_eq!(diagnostic.path, "/functions/review-inbox/asCaller/0");
-}
-
-#[test]
-fn a_coordinator_caller_needs_a_coordinator_project() {
-    let diagnostic = refusal(
-        function_plan("functions:\n  assess-permit:\n    callers: {coordinator: {}}\n")
-            .err()
-            .expect("the service has no Coordinator"),
-    );
-    assert_eq!(diagnostic.code, "rstack.service.function-no-coordinator");
-    assert_eq!(
-        diagnostic.path,
-        "/functions/assess-permit/callers/coordinator"
-    );
-    assert_eq!(diagnostic.message, "This service has no Coordinator.");
 }
 
 #[test]
@@ -3361,12 +3312,12 @@ fn deployment_declaration_preserves_the_authored_bytes_around_ui_dev() {
 
 #[cfg(feature = "schema")]
 #[test]
-fn service_schema_explains_who_may_call_from_a_machine_or_coordinator() {
+fn service_schema_explains_who_may_call_from_a_machine() {
     let schema = serde_json::to_value(service_schema()).unwrap();
     assert_eq!(
         schema.pointer("/$defs/CallersDeclaration/properties/machine/description"),
         Some(&serde_json::json!(
-            "Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator."
+            "Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call."
         ))
     );
     assert_eq!(

@@ -205,7 +205,7 @@
       "section": "headers",
       "meaning": "Names the recipient a Casework completion wake is for, so the receiver picks that recipient's signing keys before it checks the signature. It is not signed itself.",
       "set_by": "Casework, on each completion delivery",
-      "read_by": "BReg and Coordinator completion receivers",
+      "read_by": "BReg completion receivers",
       "stripped": "No rule in the shared wire names.",
       "value": "registry-recipient-binding"
     },

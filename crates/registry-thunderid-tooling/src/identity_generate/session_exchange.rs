@@ -9,8 +9,8 @@ use registry_platform_config::{
     SecretReference,
 };
 use registry_platform_yaml::{
-    ApiVersion, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader, Severity,
-    UniqueList,
+    ApiVersion, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader,
+    RemovedKey, Severity, UniqueList,
 };
 use serde::Deserialize;
 
@@ -29,7 +29,11 @@ const FORMAT: FormatSpec<'static> = FormatSpec {
         )],
         retired_api_versions: &[],
     },
-    removed_keys: &[],
+    // Refuse the retired caller before the projection skips non-public callers.
+    removed_keys: &[RemovedKey {
+        pointer: "/functions/entries/*/callers/coordinator",
+        replacement: "Coordinator is retired. Keep existing cases on their original installation.",
+    }],
 };
 
 #[derive(Deserialize)]
@@ -242,6 +246,18 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
         .read(source.bytes, &Expect::one(&FORMAT))
         .map_err(refusal)?;
     let runtime: Runtime = document.decode_at("").map_err(refusal)?;
+    for (index, module) in runtime.modules.iter().enumerate() {
+        if module.product.as_deref() == Some("coordinator") {
+            let diagnostic = document.diagnostic_at_value(
+                Severity::Error,
+                "config.invalid-value",
+                &format!("/modules/{index}/product"),
+                "Coordinator is retired.",
+                "Keep existing cases on their original installation. Remove the retired module from new configurations.",
+            );
+            return Err(refusal(document.report_with([diagnostic])));
+        }
+    }
     let mut connections = BTreeSet::new();
     let service_identities = runtime
         .functions
@@ -1006,24 +1022,67 @@ fn format_exchange_report_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_exchange_report_line, project, Severity, Source};
+    use super::{format_exchange_report_line, project, Projection, Severity, Source, ToolingError};
+
+    const FUNCTION_RUNTIME: &str =
+        include_str!("../../../registry-session/tests/gateway/runtime-functions.yaml");
+
+    fn project_runtime(text: &str) -> Result<Projection, ToolingError> {
+        project(Some(Source {
+            label: "runtime-functions.yaml",
+            bytes: text.as_bytes(),
+        }))
+    }
+
+    #[test]
+    fn retired_session_caller_is_refused_before_projecting_identity() {
+        let text = FUNCTION_RUNTIME.replace(
+            "      callers:\n",
+            "      callers:\n        coordinator: [{clientId: retired-client}]\n",
+        );
+        let refusal = project_runtime(&text)
+            .err()
+            .expect("a retired caller must not be ignored by the Session projection");
+        let report = refusal.report().expect("positioned Session refusal");
+        assert!(report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "config.removed-key"
+                && diagnostic.path == "/functions/entries/renew/callers/coordinator"));
+    }
+
+    #[test]
+    fn retired_session_product_is_refused_before_projecting_identity() {
+        let text = FUNCTION_RUNTIME.replace("    product: documents", "    product: coordinator");
+        let refusal = project_runtime(&text)
+            .err()
+            .expect("an unreached module still names a retired product");
+        let report = refusal.report().expect("positioned Session refusal");
+        assert!(report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "config.invalid-value"
+                && diagnostic.path == "/modules/1/product"));
+    }
+
+    #[test]
+    fn retired_session_product_name_is_still_a_valid_module_id() {
+        let text = FUNCTION_RUNTIME.replace("  - id: data\n", "  - id: coordinator\n");
+        assert!(text.contains("  - id: coordinator\n"));
+        project_runtime(&text)
+            .map_err(|error| error.to_string())
+            .unwrap();
+    }
 
     /// A runtime Session itself reads and ships, with a function that reaches
     /// two products as its caller. A fixture of this crate cannot stand in for
     /// it: one that shared the projection's mistake would pass.
     #[test]
     fn a_shipped_session_runtime_with_functions_is_read_by_function_id() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../registry-session/tests/gateway/runtime-functions.yaml"
-        );
-        let text = std::fs::read_to_string(path).unwrap();
-        let projection = project(Some(Source {
-            label: "runtime-functions.yaml",
-            bytes: text.as_bytes(),
-        }))
-        .map_err(|error| error.to_string())
-        .unwrap();
+        let text = FUNCTION_RUNTIME;
+        let projection = project_runtime(text)
+            .map_err(|error| error.to_string())
+            .unwrap();
         let document = projection.session_document.as_ref().unwrap();
         let line_of = |needle: &str| {
             text.lines()
