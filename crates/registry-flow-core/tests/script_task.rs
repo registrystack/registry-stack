@@ -387,6 +387,48 @@ fn checkpoint_keeps_a_single_private_result_and_rejects_missing_or_damaged_recor
     let report = project.test();
     assert!(report.diagnostics.is_empty());
     assert!(!json!(report).to_string().contains("credit.credited"));
+    let mut wrong = project.clone();
+    wrong
+        .examples
+        .get_mut("examples/credit.json")
+        .unwrap()
+        .expect
+        .values
+        .insert("credit.credited".into(), json!(1));
+    let report = wrong.test();
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "flow.example.mismatch" && d.path == "/expect/values/credit.credited"));
+    assert!(!json!(report.examples)
+        .to_string()
+        .contains("credit.credited"));
+    assert!(plan
+        .decide(
+            &waiting.state,
+            0,
+            Stimulus::Verified {
+                key: key.clone(),
+                output: json!({"credited":20}),
+                receipt: "untrusted".into(),
+            }
+        )
+        .is_err());
+    let mut changed = plan.clone();
+    changed
+        .composition
+        .as_mut()
+        .unwrap()
+        .script_pins
+        .get_mut("credit_days")
+        .unwrap()
+        .helpers = "changed".into();
+    assert!(changed
+        .decide(&waiting.state, 1000, Stimulus::Wake)
+        .is_err());
+    let duplicate = plan.decide(&waiting.state, 0, Stimulus::Wake).unwrap();
+    assert_eq!(json!(duplicate.state), saved);
+
     let wake = |value: Value| {
         plan.decide(
             &serde_json::from_value(value).unwrap(),
@@ -564,4 +606,61 @@ scripts:
             Stimulus::Wake
         )
         .is_err());
+}
+
+#[test]
+fn chained_scripts_restore_in_dependency_order_and_compare_only_when_requested() {
+    let mut files = project().sources().clone();
+    files.get_mut(ROOT).unwrap().extend_from_slice(
+        br#"  carry:
+    runtime: rhai
+    file: scripts/carry.rhai
+    inputs:
+      days: {type: integer, minimum: 0, maximum: 31, basis: derived}
+    outputs:
+      credited: {type: integer, minimum: 0, maximum: 31}
+"#,
+    );
+    files.insert(
+        "scripts/carry.rhai".into(),
+        b"fn transform(input) { #{credited: input.days} }".to_vec(),
+    );
+    replace(
+        &mut files,
+        XML,
+        "<intermediateCatchEvent",
+        r#"<scriptTask id="adjust" scriptFormat="rhai">
+      <extensionElements><flow:script ref="carry">
+        <flow:input name="days" from="credit.credited"/>
+      </flow:script></extensionElements>
+    </scriptTask><intermediateCatchEvent"#,
+    );
+    replace(
+        &mut files,
+        XML,
+        r#"sourceRef="credit" targetRef="pause"/>"#,
+        r#"sourceRef="credit" targetRef="adjust"/>
+    <sequenceFlow id="adjusted" sourceRef="adjust" targetRef="pause"/>"#,
+    );
+    replace(
+        &mut files,
+        XML,
+        r#"name="credited" from="credit.credited""#,
+        r#"name="credited" from="adjust.credited""#,
+    );
+    let p = load_sources(files).unwrap();
+    let start = p
+        .plan
+        .begin("chain", "account", &json!({"days":10,"excused":7}), 0)
+        .unwrap();
+    let wait = p.plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    let saved = json!(wait.state);
+    assert_eq!(saved.to_string().matches("inputDigest").count(), 2);
+    let recovered: Execution = serde_json::from_value(saved).unwrap();
+    let done = p.plan.decide(&recovered, 1000, Stimulus::Wake).unwrap();
+    assert_eq!(done.state.progress.values["record.days"], 17);
+    for id in ["adjust.credited", "credit.credited"] {
+        assert!(!done.state.progress.values.contains_key(id));
+    }
+    assert!(p.test().diagnostics.is_empty());
 }
