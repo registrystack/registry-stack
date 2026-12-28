@@ -77,6 +77,10 @@ impl Execution {
             true
         }
         if !collect(&mut parent.values, std::mem::take(&mut scope.values))
+            || !collect(
+                &mut parent.script_refs,
+                std::mem::take(&mut scope.script_refs),
+            )
             || !collect(&mut parent.origins, std::mem::take(&mut scope.origins))
             || !collect(&mut parent.private, std::mem::take(&mut scope.private))
         {

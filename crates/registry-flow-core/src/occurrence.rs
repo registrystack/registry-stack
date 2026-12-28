@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 mod controls;
+mod scripts;
 use controls::Returned;
 
 const QUANTUM: usize = 32;
@@ -138,6 +139,8 @@ pub struct Completion {
     pub output: Value,
     pub receipt: Option<String>,
     pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<scripts::ScriptCompletion>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,6 +150,8 @@ struct Scope {
     process: String,
     at: String,
     values: Index<Value>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    script_refs: Index<String>,
     origins: Index<BTreeSet<String>>,
     private: Index<Index<Vec<String>>>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
@@ -191,6 +196,7 @@ impl Scope {
             process: p.id.clone(),
             at: p.start.clone(),
             values,
+            script_refs: Index::new(),
             origins: Index::new(),
             private: Index::new(),
             paths: Index::new(),
@@ -319,6 +325,9 @@ impl Plan {
             return Err(invalid(&base.root));
         }
         let mut state = base.clone();
+        if !c.scripts.is_empty() {
+            state.restore_scripts(self)?;
+        }
         let mut intents = Vec::new();
         let mut trace = Vec::new();
         if state.progress.end.is_none() {
@@ -371,6 +380,7 @@ impl Plan {
                 .chain([state.deadline])
                 .min()
         };
+        state.strip_script_values();
         Ok(Change {
             state,
             intents,
@@ -473,6 +483,7 @@ impl Execution {
                 output,
                 receipt,
                 at: self.logical_time,
+                script: None,
             },
         );
         scope.waiting = None;
@@ -488,6 +499,9 @@ impl Execution {
         trace: &mut Vec<String>,
     ) -> Checked<()> {
         if let Some(prior) = self.completed.get(key) {
+            if prior.script.is_some() {
+                return Err(invalid("observation"));
+            }
             if prior.receipt.as_ref() != Some(&receipt) || prior.output != output {
                 self.holds
                     .entry(key.into())
@@ -930,6 +944,10 @@ impl Execution {
                     }
                 }
             }
+            Kind::Local if matches!(step.local, Some(crate::local::Local::Script(_))) => {
+                self.run_script(plan, p, step, scope, edge, trace)?;
+                return Ok(true);
+            }
             Kind::Local => {
                 let (values, paths) = crate::local::execute_with_paths(
                     plan,
@@ -970,6 +988,7 @@ impl FlowExample {
         plan: &Plan,
         timeline: &crate::composition::Timeline,
         trace: &mut Vec<String>,
+        asserted: &mut Index<Value>,
     ) -> Checked<Progress> {
         trace.push("Synthetic example. No requests are sent.".into());
         // Only a new example resolves a local date. An admitted run keeps
@@ -1079,6 +1098,18 @@ impl FlowExample {
             let Some((i, event)) = events.next() else {
                 if state.progress.end.is_none() {
                     return Err(mismatch(timeline.events.len()));
+                }
+                // Only synthetic assertions use display paths. Never publish
+                // the private checkpoint or its arguments in test progress.
+                for done in state.completed.values() {
+                    let Some(script) = &done.script else { continue };
+                    let path = done.occurrence.example_path();
+                    for (field, value) in script.record.output.as_object().into_iter().flatten() {
+                        let name = format!("{path}.{field}");
+                        if self.expect.values.contains_key(&name) {
+                            asserted.insert(name, value.clone());
+                        }
+                    }
                 }
                 return Ok(state.progress);
             };

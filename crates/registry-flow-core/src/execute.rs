@@ -178,7 +178,9 @@ impl Plan {
                         };
                         for (name, value) in values {
                             let key = format!("{current}.{name}");
-                            result.values.insert(key.clone(), value.clone());
+                            if !matches!(step.local, Some(crate::local::Local::Script(_))) {
+                                result.values.insert(key.clone(), value.clone());
+                            }
                             observed.insert(key, value);
                         }
                         None
@@ -422,7 +424,13 @@ impl FlowExample {
         Ok(p)
     }
 
-    fn compare(&self, p: &Progress, plan: &Plan, ordered: bool) -> Vec<Diagnostic> {
+    fn compare(
+        &self,
+        p: &Progress,
+        plan: &Plan,
+        ordered: bool,
+        asserted: &Index<Value>,
+    ) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         let expect = &self.expect;
         let process = &plan.processes[self.process.as_str()];
@@ -485,19 +493,20 @@ impl FlowExample {
             }
         }
         for (k, v) in &expect.values {
-            if p.values.get(k) != Some(v) {
+            let observed = p.values.get(k).or_else(|| asserted.get(k));
+            if observed != Some(v) {
                 let derived = k
                     .split_once('.')
                     .is_some_and(|(id, _)| p.rule.contains_key(id));
                 errors.push(difference(
                     k,
                     Some(v),
-                    p.values.get(k),
+                    observed,
                     derived,
                     ordered.then(|| {
                         (
                             format!("/expect/values/{}", pointer_key(k)),
-                            if p.values.contains_key(k) {
+                            if observed.is_some() {
                                 format!("The observed field {k} differs from the expectation.")
                             } else {
                                 "The expected field was not observed on this route.".into()
@@ -650,16 +659,24 @@ impl Project {
     pub fn test(&self) -> TestReport {
         let mut result = TestReport::default();
         for (file, example) in &self.examples {
+            let mut asserted = Index::new();
             let simulated = match self.timelines.get(file) {
-                Some(t) => {
-                    example.ordered(&self.plan, t, result.trace.entry(file.clone()).or_default())
-                }
+                Some(t) => example.ordered(
+                    &self.plan,
+                    t,
+                    result.trace.entry(file.clone()).or_default(),
+                    &mut asserted,
+                ),
                 None => example.simulate(&self.plan),
             };
             let findings = match simulated {
                 Ok(progress) => {
-                    let findings =
-                        example.compare(&progress, &self.plan, self.timelines.contains_key(file));
+                    let findings = example.compare(
+                        &progress,
+                        &self.plan,
+                        self.timelines.contains_key(file),
+                        &asserted,
+                    );
                     result.examples.insert(file.clone(), progress);
                     findings
                 }
