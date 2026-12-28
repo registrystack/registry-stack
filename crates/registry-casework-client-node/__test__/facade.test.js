@@ -15,6 +15,14 @@ test('facade exports the maintained client and mapped error', () => {
 });
 
 test('description accepts a development peer and ignores additive response members', async (context) => {
+  const fixture = structuredClone(directResponses.description);
+  const inspection = {
+    version: '1', digest: POLICY_DIGEST, outcome: 'found',
+    from: { policy: 'fire_safety', procedure: 'permit', step: 'inspect', untimed: true,
+      question: { venue: 'venue' }, result: { access: 'access' } },
+  };
+  fixture.reviewPolicies[0].requiredAnswers = { inspection };
+  fixture.reviewPolicies[0].stages[0].excludeInitiator = true;
   const server = http.createServer((request, response) => {
     request.resume();
     request.on('end', () => {
@@ -23,7 +31,7 @@ test('description accepts a development peer and ignores additive response membe
         'content-type': 'application/json',
         traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
       });
-      response.end(JSON.stringify(directResponses.description));
+      response.end(JSON.stringify(fixture));
     });
   });
   await listen(server);
@@ -34,6 +42,7 @@ test('description accepts a development peer and ignores additive response membe
   const description = await client.description('one-call-secret', 'staff');
   assert.equal(description.value.projectId, 'fixture');
   assert.equal(description.value.futureMember, undefined);
+  assert.deepEqual(description.value.reviewPolicies[0].requiredAnswers, { inspection });
   assert.deepEqual(description.value.reviewPolicies[0].stages[0].asks, {
     answerWithin: { hours: 1 },
     pauseClocks: true,

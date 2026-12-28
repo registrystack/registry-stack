@@ -3,7 +3,8 @@ import { CaseworkClient, CaseworkClientError, submissionDigest, type ContentDige
   type HumanIdentity, type PolicyBinding, type ReviewCreateRequest, type ReviewRequestAccepted,
   type ReviewTask, type SupervisoryReviewTask, type StaffingDiagnostic, type ReviewTaskDecisionRequest, type ReviewStaffingQuery, type ReviewTaskMarker,
   type ReviewCaseloadMoveRequest, type ReviewClockRecomputeRequest, type ReviewPolicyClosure,
-  type ReviewStagePolicy, type RoutingRule, type ReviewResultFile, type ReviewTaskFile } from '../client'
+  type ReviewStagePolicy, type RoutingRule, type ReviewResultFile, type ReviewTaskFile,
+  type RequiredReviewAnswer } from '../client'
 const client = new CaseworkClient({ baseUrl: 'https://casework.example.test/', attemptTimeoutMilliseconds: 1500, maximumResponseBytes: 1500, maximumMutationRetries: 0 })
 // @ts-expect-error the public response-bound name is maximumResponseBytes
 new CaseworkClient({ baseUrl: 'https://casework.example.test/', maxResponseBytes: 1500 })
@@ -20,6 +21,21 @@ const digest: ContentDigest = `sha256:${'a'.repeat(64)}`
 const subject: SubjectBinding = { source: 'registry', type: 'proposal', id: 'proposal-1', version: '1', digest }
 const policy: PolicyBinding = { id: 'review', version: '1', digest }
 declare const explainedPolicy: ReviewPolicyClosure
+const answerPin = { version: '1', digest, outcome: 'found' }
+const source = { policy: 'fire_safety', procedure: 'permit', step: 'inspect',
+  question: { venue: 'venue' }, result: { access: 'access' } }
+const answers: NonNullable<ReviewPolicyClosure['requiredAnswers']> = {
+  legacy: { ...answerPin, expiresAfterSeconds: [3600] },
+  timed: { ...answerPin, from: { ...source, untimed: false }, expiresAfterSeconds: [3600] },
+  inspection: { ...answerPin, from: { ...source, untimed: true } },
+}
+const step: string | undefined = explainedPolicy.requiredAnswers?.inspection.from?.step
+const access: string | undefined = answers.inspection.from?.result?.access
+// @ts-expect-error a missing interval needs an explicitly untimed source
+const missingInterval: RequiredReviewAnswer = { ...answerPin, from: source }
+// @ts-expect-error an untimed source cannot also require a timer
+const mixedTiming: RequiredReviewAnswer = { ...answerPin, from: { ...source, untimed: true }, expiresAfterSeconds: [3600] }
+void step; void access; void missingInterval; void mixedTiming
 declare const explainedStage: ReviewStagePolicy
 declare const explainedRule: RoutingRule
 const policyLabel: string | undefined = explainedPolicy.label

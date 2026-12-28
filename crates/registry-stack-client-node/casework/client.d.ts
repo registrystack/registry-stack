@@ -506,12 +506,22 @@ export interface ReviewContextContract { id: string; revision: ContentDigest; sc
 export type ReviewContextPolicy = { mode: 'submitted' } | { mode: 'current-source'; provider: string; contract: ReviewContextContract }
 export type ReviewContextCapability = 'human-display' | 'service-status' | 'task-grant-context' | 'routing-context'
 export interface ReviewContextProviderPolicy { id: string; capabilities: ReadonlyArray<ReviewContextCapability>; sourceNamespace: string; deploymentRef: string; serviceProfiles?: Partial<Record<ReviewContextCapability, string>> }
-export interface RequiredReviewAnswer {
+export interface AnswerSource {
+  policy: string
+  procedure: string
+  step: string
+  question?: Readonly<Record<string, string>>
+  result?: Readonly<Record<string, string>>
+  untimed?: boolean
+}
+export type RequiredReviewAnswer = {
   version: string
   digest: ContentDigest
   outcome: string
-  expiresAfterSeconds: ReadonlyArray<SafeInteger>
-}
+} & (
+  | { from?: AnswerSource & { untimed?: false }; expiresAfterSeconds: ReadonlyArray<SafeInteger> }
+  | { from: AnswerSource & { untimed: true }; expiresAfterSeconds?: never }
+)
 export interface ReviewOutcomePolicy {
   id: string
   label: string

@@ -8,8 +8,16 @@ for (const answer of [policy.requiredAnswers?.sample, closure.requiredAnswers?.s
     const version: string = answer.version
     const digest: casework.ContentDigest = answer.digest
     const outcome: string = answer.outcome
-    const intervals: readonly number[] = answer.expiresAfterSeconds
-    void version; void digest; void outcome; void intervals
+    void version; void digest; void outcome
+    if (answer.expiresAfterSeconds === undefined) {
+      const untimed: true = answer.from.untimed
+      const step: string = answer.from.step
+      void untimed; void step
+    } else {
+      const intervals: readonly number[] = answer.expiresAfterSeconds
+      const timed: false | undefined = answer.from?.untimed
+      void intervals; void timed
+    }
   }
 }
 

@@ -177,7 +177,15 @@ impl ReviewPolicy {
                         .all(|producer| producer.review_policies.contains(&target))
                     && p.result_schema.as_ref().is_some_and(|result| {
                         if let Some(source) = &requirement.from {
-                            selected(&p.display_schema, &source.question, &self.display_schema)
+                            let work_matches = p.office_controls().is_none_or(|office| {
+                                office.procedure == source.procedure && office.step == source.step
+                            });
+                            work_matches
+                                && selected(
+                                    &p.display_schema,
+                                    &source.question,
+                                    &self.display_schema,
+                                )
                                 && selected(result, &source.result, &self.display_schema)
                         } else {
                             [&p.display_schema, result]
@@ -193,7 +201,7 @@ impl ReviewPolicy {
                     "casework.review-policy.unavailable-required-answer",
                     format!("{at}/requiredAnswers/{}",registry_platform_yaml::escape_pointer_segment(id)),
                     "the required answer must match a submitted answer policy, its result and its producer grants",
-                    "Pin the exact policy, require a structured outcome, exclude the initiator, grant both policies and include the selected question and answer fields in the approval display.",
+                    "Pin the exact policy, require a structured outcome, exclude the initiator, grant both policies and include the selected question and answer fields in the approval display. Match any named procedure and step to the answer policy's office controls when present.",
                 );
             }
         }
