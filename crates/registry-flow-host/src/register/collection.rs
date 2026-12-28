@@ -7,6 +7,9 @@ use registry_breg_client::{
     BRegSnapshotListRequest, RegistryRecord, RegistryRecordCollectionResponse, RegistryRecordMeta,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Rows and their version evidence are ordered by canonical record identity.
 /// A cursor is consumed within one attempt and never becomes a Flow input.
 pub(super) struct Rows<'a> {

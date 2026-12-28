@@ -3,6 +3,75 @@ use super::*;
 use registry_review_protocol::ReviewRequestAccepted;
 use uuid::Uuid;
 
+#[test]
+fn one_form_uses_only_the_authorized_subset_of_the_frozen_tree() {
+    let row = json!({"type":"collection","basis":"confirmed","maximumItems":3,"maximumBytes":4096,
+    "identity":"building","items":{
+       "building":{"type":"reference","basis":"confirmed"},
+       "name":{"type":"string","basis":"confirmed","maximumLength":24},
+       "exits":{"type":"collection","basis":"confirmed","identity":"exit",
+           "maximumItems":2,"maximumBytes":256,"items":{
+               "exit":{"type":"reference","basis":"confirmed"},
+               "label":{"type":"string","maximumLength":24,"basis":"confirmed"}
+           }}
+    }});
+    let source: Field = serde_json::from_value(row.clone()).unwrap();
+    let mut schema = row;
+    schema.as_object_mut().unwrap().remove("identity");
+    schema["items"].as_object_mut().unwrap().remove("building");
+    let exits = &mut schema["items"]["exits"];
+    exits.as_object_mut().unwrap().remove("identity");
+    exits["items"].as_object_mut().unwrap().remove("exit");
+    let target: Field = serde_json::from_value(schema).unwrap();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let c = Uuid::new_v4();
+    let raw = json!([
+        {"building":a, "name":"A", "exits":[{"exit":"1","label":"A1"},{"exit":"2","label":"A2"}]},
+        {"building":b, "name":"B", "exits":[{"exit":"1","label":"B1"}]},
+        {"building":c, "name":"C", "exits":[]}
+    ]);
+    let display = json!([
+        {"name":"A", "exits":[{"label":"A1"},{"label":"A2"}]},
+        {"name":"B", "exits":[{"label":"B1"}]},
+        {"name":"C", "exits":[]}
+    ]);
+    let proof = json!({"output":{"buildings":raw}, "evidence":{
+        "snapshot":"pinned","projectionDigest":digest(&raw).unwrap(),"pages":3,"bytes":4096,
+        "members":[{"recordId":a,"revision":3},{"recordId":b,"revision":4},{"recordId":c,"revision":7}]
+    }});
+    let check = |data: &Value, shown: &Value| {
+        nested::matches_projection(&source, &target, data, "buildings", Some(shown))
+    };
+    check(&proof, &display).unwrap();
+    assert!(check(&proof, &raw).is_err());
+    let mut mixed = display.clone();
+    mixed[1]["exits"][0] = display[0]["exits"][0].clone();
+    assert!(check(&proof, &mixed).is_err());
+    for (path, value) in [
+        ("/evidence/snapshot", json!("")),
+        ("/evidence/members/1/recordId", json!(a)),
+        ("/evidence/members/0/revision", json!(0)),
+        ("/output/buildings/0/exits/0/label", json!("new")),
+        ("/output/buildings/0/exits/1/exit", json!("1")),
+        ("/evidence/pages", json!(0)),
+    ] {
+        let mut bad = proof.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(check(&bad, &display).is_err(), "{path}");
+    }
+    let bytes = registry_platform_canonical_json::canonicalize_json(&raw)
+        .unwrap()
+        .len();
+    let mut bounded = source;
+    bounded.maximum_bytes = serde_json::from_value(json!(bytes)).unwrap();
+    nested::matches_projection(&bounded, &target, &proof, "buildings", Some(&display)).unwrap();
+    bounded.maximum_bytes = serde_json::from_value(json!(bytes - 1)).unwrap();
+    assert!(
+        nested::matches_projection(&bounded, &target, &proof, "buildings", Some(&display)).is_err()
+    );
+}
+
 fn configuration() -> Config {
     serde_json::from_value(json!({
         "producerId":"water","source":"waterworks","subjectType":"well",
