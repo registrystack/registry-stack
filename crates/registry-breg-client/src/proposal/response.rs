@@ -91,7 +91,7 @@ macro_rules! projection {
 projection!(pub(super) proposal {
     "id", "actionId", "actionRevision", "submittedActionRevision", "input",
     "submissionVersion", "revision", "state" => string, "title", "blockedReason", "createdAt",
-    "firstSubmittedAt", "effectDigest", "verifiedOwner",
+    "firstSubmittedAt", "effectDigest", "verifiedOwner" => optional(verified_owner),
     "links" => links(&["self", "reviewContext", "reviewStatus", "submit", "edit", "revise",
         "rebase", "retry", "cancel", "apply"]),
     "attachments" => map(attachment),
@@ -109,6 +109,7 @@ projection!(pub(super) proposal {
     "decision" => optional(decision),
     "handoffRefusal" => optional(handoff_refusal),
 });
+projection!(verified_owner { "version", "digest", "targetRevision" });
 projection!(pub(super) page {
     "items" => array(list_item), "nextCursor" => string, "notFound" => array(string),
 });
