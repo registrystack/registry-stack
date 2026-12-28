@@ -30,11 +30,13 @@ export CARGO_PROFILE_TEST_DEBUG=0
 coordinator_test_target=$(cargo metadata --locked --no-deps --format-version 1 |
 	python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 
+# Both halves start Messaging. Only the native Scheduling tests start Scheduling.
+cargo build --locked -p registry-messaging -p registry-messagingctl \
+	--features registry-messaging/postgres-test --bin messaging --bin messagingctl
+export COORDINATOR_MESSAGING_BIN="$coordinator_test_target/debug/messaging"
+export COORDINATOR_MESSAGINGCTL_BIN="$coordinator_test_target/debug/messagingctl"
+
 if [[ "$part" != --rest ]]; then
-	cargo build --locked -p registry-messaging -p registry-messagingctl \
-		--features registry-messaging/postgres-test --bin messaging --bin messagingctl
-	export COORDINATOR_MESSAGING_BIN="$coordinator_test_target/debug/messaging"
-	export COORDINATOR_MESSAGINGCTL_BIN="$coordinator_test_target/debug/messagingctl"
 	cargo test --locked -p registry-coordinator --features postgres-test \
 		--test postgres_state --test sealed_definitions --test calendar_limits --test service_deadline --test recovery_audit --test read_lease_recovery \
 		--test messaging_integration --test process_restart --test worker_kill --test command_order \

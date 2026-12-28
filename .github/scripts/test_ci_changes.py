@@ -2826,7 +2826,7 @@ class CiChangesTest(unittest.TestCase):
 
     def test_split_suites_keep_their_complete_command_inventory(self) -> None:
         # Each half skips only what the other half runs, and a run without an
-        # option skips nothing.
+        # option skips nothing. The halves may share only builds.
         for path, halves in (
             ("products/coordinator/scripts/test-postgres.sh", ("--runtime", "--rest")),
             ("products/adapter/scripts/test-job-postgres.sh", ("--hosts", "--native")),
@@ -2842,6 +2842,7 @@ class CiChangesTest(unittest.TestCase):
                 home.mkdir(parents=True)
                 recorder = '#!/bin/bash\nif [[ "$1" == metadata ]]; then echo \'{"target_directory": "/t"}\'; exit; fi\n'
                 recorder += 'printf \'%s\\n\' "${0##*/} $*" >>"$COMMAND_LOG"\n'
+                recorder += 'printf \'%s\\n\' "${!COORDINATOR_*}|$*" >>"$COMMAND_LOG.environment"\n'
                 (tools / "docker").write_text("#!/bin/bash\n")
                 # The shell's own python3 reads the metadata; it runs a script only for the native suite.
                 (tools / "python3").write_text(
@@ -2871,7 +2872,19 @@ class CiChangesTest(unittest.TestCase):
 
                 first, second = (commands(half) for half in halves)
                 self.assertTrue(first and second)
-                self.assertFalse(set(first) & set(second))
+                shared = [command for command in second if command in first]
+                self.assertTrue(all(command.startswith("cargo build ") for command in shared), shared)
+                second = [command for command in second if command not in shared]
+                self.assertTrue(second)
+                # Every test program that starts a product gets its executables.
+                for line in Path(f"{log}.environment").read_text().splitlines():
+                    exported, _, arguments = line.partition("|")
+                    for target in re.findall(r"--test (\w+)", arguments) if "-p registry-coordinator " in arguments else ():
+                        program = Path(f"crates/registry-coordinator/tests/{target}.rs").read_text()
+                        for product in ("Messaging", "Scheduling"):
+                            if re.search(rf"\b{product}::start", program):
+                                for suffix in ("", "CTL"):
+                                    self.assertIn(f"COORDINATOR_{product.upper()}{suffix}_BIN", exported.split(), arguments)
                 self.assertEqual(commands(), first + second)
                 source = script.read_text().replace("\\\n", " ")
                 self.assertEqual(len(re.findall(r"(?m)^[^#\n]*\bcargo (?:build|test) ", source)),
