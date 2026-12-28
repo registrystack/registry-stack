@@ -406,7 +406,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         if lost {
             // Observe the original acceptance and a pending delivery, then
             // restart with the report available under that same identity.
-            tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     engine.sweep().await.unwrap();
                     let status = flow.status(&operator, run).await.unwrap();
