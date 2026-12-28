@@ -1395,7 +1395,11 @@ pub fn compiled_registry_change_set_from_baseline(
         changes,
         migration_plan: None,
     };
-    if compiler_applicable_without_review(previous, &candidate_baseline, &change_set.changes) {
+    if change_set
+        .changes
+        .iter()
+        .all(|change| applicable_without_review(previous, &candidate_baseline, change))
+    {
         change_set.migration_plan = Some(additive_migration_plan(
             previous,
             candidate,
@@ -1439,12 +1443,27 @@ pub fn change_set_to_applicable_migration_plan(
         .ok_or(PackageError::MigrationPlan)
 }
 
-fn compiler_applicable_without_review(
+/// The changes the compiler cannot apply without a reviewed migration. The
+/// change set carries a migration plan exactly when there is none of them.
+#[must_use]
+pub fn changes_needing_review<'a>(
+    previous: &CompiledRegistryMigrationBaseline,
+    candidate: &CompiledRegistry,
+    changes: &'a [CompiledRegistryChange],
+) -> Vec<&'a CompiledRegistryChange> {
+    let candidate = CompiledRegistryMigrationBaseline::from_compiled("", candidate);
+    changes
+        .iter()
+        .filter(|change| !applicable_without_review(previous, &candidate, change))
+        .collect()
+}
+
+fn applicable_without_review(
     previous: &CompiledRegistryMigrationBaseline,
     candidate: &CompiledRegistryMigrationBaseline,
-    changes: &[CompiledRegistryChange],
+    change: &CompiledRegistryChange,
 ) -> bool {
-    changes.iter().all(|change| match change.class {
+    match change.class {
         CompiledRegistryChangeClass::CompatibleAdditive => true,
         CompiledRegistryChangeClass::AccessOrDisclosureChange
             if change.code == CompiledRegistryChangeCode::QueryInventoryChanged =>
@@ -1461,7 +1480,7 @@ fn compiler_applicable_without_review(
         }
         CompiledRegistryChangeClass::AccessOrDisclosureChange => true,
         _ => false,
-    })
+    }
 }
 
 fn compare_registry_identity(

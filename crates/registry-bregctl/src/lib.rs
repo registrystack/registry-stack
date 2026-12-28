@@ -7691,9 +7691,6 @@ fn capture_candidate(
                 )
                 .into());
             }
-            let reviewable = rendered_changes(&changes.changes, |change| {
-                change.class != CompiledRegistryChangeClass::CompatibleAdditive
-            });
             let plan = if let Some(directory) = &args.reviewed_migrations {
                 let review =
                     reviewed_migrations::capture(directory).map_err(|refusal| match refusal {
@@ -7714,7 +7711,9 @@ fn capture_candidate(
                         }
                     })?;
                 prevalidation_schema_fingerprint = Some(review.declared_schema_fingerprint);
-                reviewed_changes = reviewable;
+                reviewed_changes = rendered_changes(&changes.changes, |change| {
+                    change.class != CompiledRegistryChangeClass::CompatibleAdditive
+                });
                 PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
                     prior_baseline: Box::new(baseline.migration_baseline().clone()),
                     prior_schema_fingerprint: baseline.schema_fingerprint().to_owned(),
@@ -7724,12 +7723,31 @@ fn capture_candidate(
                 if registry_breg::package::change_set_to_applicable_migration_plan(&changes)
                     .is_err()
                 {
+                    let needing_review = registry_breg::package::changes_needing_review(
+                        baseline.migration_baseline(),
+                        &compiled,
+                        &changes.changes,
+                    );
+                    let reviewable = rendered_changes(&changes.changes, |change| {
+                        needing_review.contains(&change)
+                    });
+                    // A reviewed migration covers every change that is not a
+                    // compatible addition, so name the others apart.
+                    let covered = rendered_changes(&changes.changes, |change| {
+                        change.class != CompiledRegistryChangeClass::CompatibleAdditive
+                            && !needing_review.contains(&change)
+                    });
+                    let covered = if covered.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" These need no review by themselves, but the reviewed migration covers them too: {covered}.")
+                    };
                     return Err(candidate_failure(
                         command,
                         "migration.review.required",
                         "reviewedMigrations",
                         &format!(
-                            "the successor cannot be applied automatically; the changes to review are: {reviewable}. Run diff, review the migration and its rehearsal evidence, then provide --reviewed-migrations to both test and package"
+                            "the successor cannot be applied automatically; the changes to review are: {reviewable}.{covered} Run diff, review the migration and its rehearsal evidence, then provide --reviewed-migrations to both test and package"
                         ),
                         DiagnosticArtifact::DatabaseMigration,
                         SuggestedAction::CorrectPackageBuild,
