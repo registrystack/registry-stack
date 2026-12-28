@@ -97,6 +97,11 @@ impl Source {
             || applicant != &format!("{id}.{}", selection.applicant)
             || step.roles.get(selection.source.as_str()) != Some(filing)
             || op.activity != Activity::ReadRecord
+            || origin.provider.as_deref() != Some(format!("breg.{}", cfg.read.registry).as_str())
+            || op.native.as_ref().is_some_and(|pin| {
+                pin.project != cfg.read.registry
+                    || pin.record_type.as_ref() != Some(&cfg.read.record_type)
+            })
             || plan.contracts.get(alias).map(|p| &p.provider) != origin.provider.as_ref()
             || origin.operation.as_ref().map(LocalId::as_str) != Some(operation)
             || origin.settings != producer.settings
