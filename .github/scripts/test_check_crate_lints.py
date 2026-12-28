@@ -57,6 +57,12 @@ class CrateLintsTest(unittest.TestCase):
         [problem] = self.problems('[lints.rust]\nunsafe_code = "allow"\n[lints.clippy]\ntodo = "warn"\n')
         self.assertIn("in: rust.unsafe_code.", problem)
 
+    def test_a_node_binding_also_checks_its_casts(self) -> None:
+        binding = "[dependencies]\nnapi-derive.workspace = true\n" + OWN + 'todo = "warn"\n'
+        [problem] = self.problems(binding)
+        self.assertIn("in: clippy.cast_possible_truncation.", problem)
+        self.assertEqual([], self.problems(binding + 'cast_possible_truncation = "warn"\n'))
+
     def test_a_disabled_inheritance_is_refused(self) -> None:
         self.assertEqual(1, len(self.problems("[lints]\nworkspace = false\n")))
 

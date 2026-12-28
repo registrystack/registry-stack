@@ -12,12 +12,14 @@ publish = false
 crate-type = ["cdylib"]
 
 # napi-rs and its macros generate unsafe registration code, so this crate cannot
-# inherit `unsafe_code = "forbid"`. Every other lint is the workspace's, which
-# `.github/scripts/check_crate_lints.py` checks.
+# inherit `unsafe_code = "forbid"`. Every other lint is the workspace's, and
+# `cast_possible_truncation` finds a JavaScript number that is converted without
+# a check. `.github/scripts/check_crate_lints.py` checks this table.
 [lints.rust]
 unsafe_code = "deny"
 
 [lints.clippy]
+cast_possible_truncation = "warn"
 dbg_macro = "warn"
 ignore_without_reason = "warn"
 iter_over_hash_type = "warn"

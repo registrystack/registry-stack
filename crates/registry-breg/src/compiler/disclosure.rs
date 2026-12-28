@@ -291,15 +291,11 @@ fn validate_when(
     errors: &mut Vec<Diagnostic>,
 ) {
     let mut catalog = registry_platform_predicate::SubjectCatalog::default();
-    let mut encrypted = BTreeSet::new();
     for field in &entity.fields {
         catalog.fields.insert(
             field.id.clone(),
             crate::predicate::breg_subject_spec(&field.field_type),
         );
-        if field.encrypted {
-            encrypted.insert(field.id.as_str());
-        }
     }
     let checked = match registry_platform_predicate::typecheck(
         &condition.when,

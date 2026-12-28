@@ -829,7 +829,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 - **`COORDINATOR-RES-15` (cross-origin private JWKS)**: refused at startup as an availability limit (obligation 5).
 - **`COORDINATOR-RES-16` (wait commitment key)**: omits BReg connection ID, at most widening an already authorised list query (owner/workflow scope reapplied).
 - **`COORDINATOR-RES-17` (oversized BReg mutation answer)**: stays uncertain for operator recovery.
-- **`COORDINATOR-RES-18` (`smartstring` in dependency graph)**: Rhai declares unused `smartstring` unconditionally while Coordinator uses `compact_str` (tracked via scoped workspace advisory exception).
+- **`COORDINATOR-RES-18` (`smartstring` in dependency graph)**: Rhai declares unused `smartstring` unconditionally while Coordinator uses `compact_str`. RustSec withdrew its advisory RUSTSEC-2026-0249 on 2026-12-03, so no advisory exception covers the crate.
 
 ### `COORDINATOR-RES-20` to `COORDINATOR-RES-32`: starters, holds, functions, and recovery
 

@@ -128,6 +128,10 @@ fn encode<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| error(DiscoveryClientError::Protocol))
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn positive_u32(value: f64) -> Result<u32> {
     if value.is_finite() && value.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&value) {
         Ok(value as u32)

@@ -96,7 +96,7 @@ pub struct VerifiedHookDelivery {
     pub body: Buffer,
 }
 
-const HOOK_MAXIMUM_SKEW_SECONDS: f64 = 3600.0;
+const HOOK_MAXIMUM_SKEW_SECONDS: i64 = 3600;
 
 fn hook_freshness(
     max_skew_seconds: Option<f64>,
@@ -108,11 +108,14 @@ fn hook_freshness(
         (None, Some(true)) => Ok(BRegHookFreshness::CallerEnforced),
         (Some(_), Some(true)) => Err(invalid()),
         (Some(seconds), None | Some(false)) => {
-            if seconds.fract() != 0.0 || !(1.0..=HOOK_MAXIMUM_SKEW_SECONDS).contains(&seconds) {
-                return Err(invalid());
-            }
+            let seconds = integer_argument(
+                seconds,
+                1,
+                HOOK_MAXIMUM_SKEW_SECONDS,
+                "hook freshness options are invalid",
+            )?;
             Ok(BRegHookFreshness::Within {
-                skew: std::time::Duration::from_secs(seconds as u64),
+                skew: std::time::Duration::from_secs(seconds),
             })
         }
     }
@@ -599,13 +602,15 @@ fn optional_string_array(
     }
 }
 
-fn safe_integer(
+/// A whole JavaScript number from `minimum` to `maximum`, as the integer type
+/// the caller needs.
+fn safe_integer<T: TryFrom<i64>>(
     value: &Value,
     minimum: i64,
     maximum: i64,
     kind: &'static str,
     message: &'static str,
-) -> Result<i64> {
+) -> Result<T> {
     let invalid = || binding_error(kind, message);
     let Value::Number(number) = value else {
         return Err(invalid());
@@ -620,12 +625,29 @@ fn safe_integer(
         {
             return Err(invalid());
         }
-        number as i64
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the value is a whole number in the safe range"
+        )]
+        let integer = number as i64;
+        integer
     };
     if !(minimum..=maximum).contains(&integer) {
         return Err(invalid());
     }
-    Ok(integer)
+    T::try_from(integer).ok().ok_or_else(invalid)
+}
+
+/// An integer argument of an exported function, which arrives as a JavaScript
+/// number. An integer parameter would truncate 1.5 to 1 and wrap 2 ** 32 + 1
+/// to 1, so the function takes the number whole and this conversion refuses it.
+fn integer_argument<T: TryFrom<i64>>(
+    value: f64,
+    minimum: i64,
+    maximum: i64,
+    message: &'static str,
+) -> Result<T> {
+    safe_integer(&json!(value), minimum, maximum, "invalid-request", message)
 }
 
 fn optional_u64(
@@ -636,8 +658,9 @@ fn optional_u64(
 ) -> Result<Option<u64>> {
     match object.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => safe_integer(value, 0, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, kind, message)
-            .map(|value| Some(value as u64)),
+        Some(value) => {
+            safe_integer(value, 0, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, kind, message).map(Some)
+        }
     }
 }
 
@@ -970,7 +993,7 @@ fn validate_exchange_config(value: &Value) -> Result<()> {
             "authorization.exchange.context.deadlineSeconds must be present",
         )
     })?;
-    safe_integer(
+    safe_integer::<i64>(
         deadline,
         0,
         MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
@@ -1264,7 +1287,7 @@ fn statistics_read(value: Value) -> Result<BRegStatisticsRead> {
     const MESSAGE: &str = "statistics read is invalid";
     let mut object = input_object(value, MESSAGE)?;
     if let Some(version) = object.get("version").filter(|value| !value.is_null()) {
-        let version = safe_integer(
+        let version: i64 = safe_integer(
             version,
             1,
             MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
@@ -1277,14 +1300,13 @@ fn statistics_read(value: Value) -> Result<BRegStatisticsRead> {
         .map_err(|_| binding_error("invalid-request", MESSAGE))
 }
 
-fn statistics_version(value: i64) -> Result<u64> {
-    if !(1..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(&value) {
-        return Err(binding_error(
-            "invalid-request",
-            "statistics release version must be a positive safe integer",
-        ));
-    }
-    Ok(value as u64)
+fn statistics_version(value: f64) -> Result<u64> {
+    integer_argument(
+        value,
+        1,
+        MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
+        "statistics release version must be a positive safe integer",
+    )
 }
 
 fn record_options(object: Option<&Map<String, Value>>) -> Result<BRegRecordOptions> {
@@ -1434,7 +1456,7 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
                 "limit must be 1 through 100",
             )?;
             request = request
-                .limit(value as u32)
+                .limit(value)
                 .map_err(|error| binding_error("invalid-request", error.to_string()))?;
         }
     }
@@ -1518,7 +1540,6 @@ fn collection_inputs(
                 "invalid-request",
                 "limit must be 1 through 100",
             )
-            .map(|value| value as u32)
         })
         .transpose()?;
     let filter = optional_string(
@@ -1792,6 +1813,17 @@ fn review_message_result(
             complete_value(Value::Null, result.metadata)
         }
     }
+}
+
+fn message_page_limit(limit: Option<f64>) -> Result<u8> {
+    limit.map_or(Ok(20), |limit| {
+        integer_argument(
+            limit,
+            0,
+            i64::from(u8::MAX),
+            "limit must be a whole number in the page range",
+        )
+    })
 }
 
 fn proposal_message_result(
@@ -2256,12 +2288,7 @@ fn ingestion_run_request(value: Value) -> Result<BRegIngestionRunRequest> {
         "invalid-request",
         "run request inputLength must be a safe integer",
     )?;
-    let builder = builder.input_length(u64::try_from(input_length).map_err(|_| {
-        binding_error(
-            "invalid-request",
-            "run request inputLength must be a safe integer",
-        )
-    })?);
+    let builder = builder.input_length(input_length);
     let item_count = safe_integer(
         object
             .get("itemCount")
@@ -2280,12 +2307,8 @@ fn ingestion_run_request(value: Value) -> Result<BRegIngestionRunRequest> {
         "invalid-request",
         "run request chunkCount must be a positive safe integer",
     )?;
-    let builder = builder
-        .item_count(item_count as u64)
-        .map_err(ingestion_error)?;
-    let builder = builder
-        .chunk_count(chunk_count as u64)
-        .map_err(ingestion_error)?;
+    let builder = builder.item_count(item_count).map_err(ingestion_error)?;
+    let builder = builder.chunk_count(chunk_count).map_err(ingestion_error)?;
     let builder = builder
         .chunk_algorithm_version(required_string(
             &object,
@@ -2333,12 +2356,6 @@ fn ingestion_run_list_query(value: Option<&Value>) -> Result<BRegIngestionRunLis
             "invalid-request",
             "run list query limit must be a positive safe integer",
         )?;
-        let limit = u32::try_from(limit).map_err(|_| {
-            binding_error(
-                "invalid-request",
-                "run list query limit must be a positive safe integer",
-            )
-        })?;
         query = query.limit(limit).map_err(ingestion_error)?;
     }
     if let Some(cursor) = optional_string(
@@ -2385,11 +2402,8 @@ fn ingestion_run_identifier(value: String) -> Result<uuid::Uuid> {
         .map_err(|_| binding_error("invalid-request", "runId must be a UUID"))
 }
 
-fn ingestion_chunk_index(value: i64, message: &'static str) -> Result<u64> {
-    if !(0..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(&value) {
-        return Err(binding_error("invalid-request", message));
-    }
-    Ok(value as u64)
+fn ingestion_chunk_index(value: f64, message: &'static str) -> Result<u64> {
+    integer_argument(value, 0, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, message)
 }
 
 /// One bounded, digest-bound chunk of an ingestion run. The chunk digest is
@@ -2430,7 +2444,7 @@ impl IngestionChunk {
 /// chunk, which `BRegIngestionPrefixDigest` accumulates.
 #[napi]
 pub fn encode_ingestion_chunk(
-    chunk_index: i64,
+    chunk_index: f64,
     items: Value,
     prefix_digest: String,
 ) -> Result<IngestionChunk> {
@@ -2946,16 +2960,13 @@ impl BaseRegistryClient {
     pub async fn statistics_releases(
         &self,
         dataset: String,
-        limit: Option<u32>,
+        limit: Option<f64>,
         cursor: Option<String>,
         access_profile: Option<String>,
         definition_digest: Option<String>,
     ) -> Result<RawOutcome> {
         let limit = limit
-            .map(|value| {
-                u16::try_from(value)
-                    .map_err(|_| binding_error("invalid-request", "limit is invalid"))
-            })
+            .map(|value| integer_argument(value, 0, i64::from(u16::MAX), "limit is invalid"))
             .transpose()?;
         self.inner
             .statistics_releases(
@@ -3010,7 +3021,7 @@ impl BaseRegistryClient {
         &self,
         dataset: String,
         period: String,
-        version: i64,
+        version: f64,
         access_profile: Option<String>,
         format: Option<String>,
     ) -> Result<RawOutcome> {
@@ -3123,7 +3134,7 @@ impl BaseRegistryClient {
         &self,
         dataset: String,
         period: String,
-        version: i64,
+        version: f64,
         reason: String,
         access_profile: String,
         idempotency_key: String,
@@ -3225,23 +3236,23 @@ impl BaseRegistryClient {
         &self,
         record_route: String,
         record_id: String,
-        revision: i64,
+        revision: f64,
         options: Option<Value>,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<RawOutcome> {
         read_cancellation::read(cancellation, async {
-            if !(1..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(&revision) {
-                return Err(binding_error(
-                    "invalid-request",
-                    "revision must be a positive safe integer",
-                ));
-            }
+            let revision = integer_argument(
+                revision,
+                1,
+                MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
+                "revision must be a positive safe integer",
+            )?;
             let options = options_object(options, "record options must be an object")?;
             self.inner
                 .get_record_revision(
                     &record_route,
                     &record_id,
-                    revision as u64,
+                    revision,
                     &record_options(options.as_ref())?,
                 )
                 .await
@@ -3621,10 +3632,16 @@ impl BaseRegistryClient {
     pub async fn read_proposal_submission(
         &self,
         proposal: &Proposal,
-        version: u32,
+        version: f64,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<CompleteOutcome> {
         read_cancellation::read(cancellation, async {
+            let version = integer_argument(
+                version,
+                0,
+                i64::from(u32::MAX),
+                "proposal version must be a whole number",
+            )?;
             let response = self
                 .inner
                 .read_proposal_submission(&proposal.inner, version)
@@ -3819,14 +3836,15 @@ impl BaseRegistryClient {
         &self,
         proposal: &Proposal,
         cursor: Option<String>,
-        limit: Option<u8>,
+        limit: Option<f64>,
     ) -> Result<CompleteOutcome> {
+        let limit = message_page_limit(limit)?;
         let result = self
             .inner
             .list_proposal_messages(
                 registry_breg_client::BRegProposalMessageTarget::Proposal(&proposal.inner),
                 cursor.as_deref(),
-                limit.unwrap_or(20),
+                limit,
             )
             .await
             .map_err(client_error)?;
@@ -3884,8 +3902,9 @@ impl BaseRegistryClient {
         binding: &ProposalReviewBinding,
         context: Value,
         cursor: Option<String>,
-        limit: Option<u8>,
+        limit: Option<f64>,
     ) -> Result<CompleteOutcome> {
+        let limit = message_page_limit(limit)?;
         let document = review_message_document(context)?;
         let target = registry_breg_client::BRegProposalMessageTarget::Review {
             binding: &binding.inner,
@@ -3893,7 +3912,7 @@ impl BaseRegistryClient {
         };
         let result = self
             .inner
-            .list_proposal_messages(target, cursor.as_deref(), limit.unwrap_or(20))
+            .list_proposal_messages(target, cursor.as_deref(), limit)
             .await
             .map_err(client_error)?;
         complete_value(result.value, result.metadata)
@@ -4562,7 +4581,7 @@ impl BaseRegistryClient {
         &self,
         record_route: String,
         run_id: String,
-        chunk_index: i64,
+        chunk_index: f64,
         profile_id: String,
         access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {

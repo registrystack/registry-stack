@@ -55,8 +55,8 @@ use convert::{
     audience_scoped_request_from_json, batch_spec_from_json, config_from_json,
     credential_status_word, datetime_from_unix_millis, evidence_to_json,
     exchange_from_authorization_json, map_client_error, map_config_error, map_conversion_error,
-    pending_limit_from_number, spec_channel_policy_from_json, spec_from_json,
-    status_entry_change_from_json, subject_expectations_to_json,
+    spec_channel_policy_from_json, spec_from_json, status_entry_change_from_json,
+    subject_expectations_to_json, whole_number,
 };
 
 /// Every mapped failure (see `convert::map_client_error` and friends) carries
@@ -364,8 +364,10 @@ impl SdJwtVcBatchResponse {
     /// The credential bound to the holder key the request sent at `index`, or
     /// `null` when the envelope carries no credential at that position.
     #[napi]
-    pub fn credential_for_holder_key(&self, index: u32) -> Result<Option<String>> {
+    pub fn credential_for_holder_key(&self, index: f64) -> Result<Option<String>> {
         catch_panic("reading a batch credential by holder key", || {
+            let index = whole_number(index, "index")
+                .map_err(|error| to_napi_error(map_conversion_error(&error)))?;
             Ok(self
                 .inner
                 .credential_for_holder_key(index as usize)
@@ -858,7 +860,9 @@ impl EvidenceClient {
         cursor: Option<String>,
         limit: Option<f64>,
     ) -> Result<serde_json::Value> {
-        let limit = pending_limit_from_number(limit)
+        let limit = limit
+            .map(|limit| whole_number(limit, "limit"))
+            .transpose()
             .map_err(|error| to_napi_error(map_conversion_error(&error)))?;
         let page = self
             .inner

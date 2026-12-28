@@ -53,9 +53,10 @@ script, so silently returning to Rhai's default backend fails visibly.
 
 Rhai 1.27 still declares `smartstring` as an unconditional dependency. Cargo
 therefore resolves and builds it even though Rhai's selected string code uses
-`compact_str`; the advisory remains in the dependency graph until upstream
-makes `smartstring` optional or removes it. The workspace advisory exception
-records that narrower residual rather than claiming the package is absent.
+`compact_str`, and it stays in the dependency graph until upstream makes
+`smartstring` optional or removes it. RUSTSEC-2026-0249, which called the
+crate unmaintained, was withdrawn on 2026-12-03, so the workspace carries no
+advisory exception for it.
 
 The upgrade does not raise any product's operation limit. Rhai 1.27 now counts
 script callbacks invoked by native functions instead of discarding their

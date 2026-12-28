@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
+  is not a whole number, as a `configuration` error. Before, `1.5` and
+  `2 ** 32 + 1` read as 1 and answered another holder key's credential.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that

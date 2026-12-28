@@ -84,6 +84,22 @@ test('registry metadata retains statistical datasets without entity authority', 
   }
 });
 
+test('a statistics number that is not whole or not in range is refused before HTTP', async () => {
+  const client = new BaseRegistryClient({ baseUrl: 'https://registry.example.invalid' });
+  // An integer conversion would read 1.5 as 1, and 2 ** 32 + 1 as 1.
+  for (const value of [-1, 1.5, 2 ** 53, NaN, Infinity]) {
+    for (const call of [
+      () => client.statisticsReleaseVersion('enrolments', '2025-01', value, 'reader', 'json'),
+      () => client.statisticsWithdraw('enrolments', '2025-01', value, 'disclosure-risk', 'publisher', 'key'),
+    ]) await assert.rejects(call, error => error.kind === 'invalid-request' && /must be a positive safe integer/.test(error.message));
+  }
+  for (const value of [-1, 1.5, 2 ** 16 + 1, 2 ** 32 + 1, NaN]) {
+    await assert.rejects(client.statisticsReleases('enrolments', value), error => (
+      error.kind === 'invalid-request' && /limit is invalid/.test(error.message)
+    ));
+  }
+});
+
 test('statistics methods preserve route, representation, status and caller key', async () => {
   const requests = [];
   const server = http.createServer((request, response) => {

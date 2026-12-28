@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: the Node.js client refuses a statistics release version or limit, a
+  record revision, a Proposal submission version and a Proposal message limit
+  that is not a whole number in range, as `invalid-request` before any request.
+  Before, it truncated a fraction and wrapped a large limit or submission
+  version, so `2 ** 32 + 2` read submission 2.
 - Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
   when the restore changed how PostgreSQL writes some of its definitions. The
   row policies of many Proposal Actions and of `disclosureConditions` with

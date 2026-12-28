@@ -7,6 +7,10 @@ clippy, with none of the lints. A crate that needs one scoped `unsafe` item
 cannot inherit `unsafe_code = "forbid"`, so it repeats the workspace table with
 `unsafe_code = "deny"` and nothing else changed.
 
+A Node.js binding takes every JavaScript number as `f64`, which
+`check_napi_numbers.py` checks. Its table also has `cast_possible_truncation`,
+which refuses `limit as u32`: that reads 1.5 as 1.
+
 Clippy reads one `clippy.toml` for each crate, and a nearer file replaces the
 root one. So each nearer file must repeat every root entry.
 """
@@ -30,12 +34,15 @@ def read(path: Path) -> dict[str, Any]:
 
 def manifest_problem(name: str, manifest: dict[str, Any], workspace_lints: dict[str, Any]) -> str | None:
     lints = manifest.get("lints")
+    node_binding = "napi-derive" in manifest.get("dependencies", {})
     if lints is None:
         return f"{name} has no [lints] table, so no workspace lint applies. Add:\n\n    [lints]\n    workspace = true\n"
     if lints == {"workspace": True}:
         return None
     own = copy.deepcopy(workspace_lints)
     own.setdefault("rust", {})["unsafe_code"] = "deny"
+    if node_binding:
+        own.setdefault("clippy", {})["cast_possible_truncation"] = "warn"
     if lints == own:
         return None
     different = sorted(
@@ -47,7 +54,7 @@ def manifest_problem(name: str, manifest: dict[str, Any], workspace_lints: dict[
     return (
         f"{name} has its own [lints] table, and it differs from [workspace.lints] in: {', '.join(different)}. "
         "Use `workspace = true`. If the crate needs a scoped `unsafe`, copy [workspace.lints] and change only "
-        '`unsafe_code` to "deny"'
+        '`unsafe_code` to "deny". A Node.js binding also adds `cast_possible_truncation = "warn"`'
     )
 
 

@@ -548,6 +548,11 @@ test('Proposal turn, decision and the submission read decode exactly', async () 
     await assert.rejects(client.readProposalSubmission(current, 1),
       error => error.kind === 'problem' && error.code === 'proposal.submission-expired');
     await assert.rejects(client.readProposalSubmission(current, 0), error => error.kind === 'invalid-request');
+    // A 32-bit conversion would read each of these as submission 2 or refuse it for another reason.
+    for (const version of [2.5, 2 ** 32 + 2, -1, NaN]) {
+      await assert.rejects(client.readProposalSubmission(current, version),
+        error => error.kind === 'invalid-request' && /version must be a whole number/.test(error.message));
+    }
     proposal.decision = {...proposal.decision, publicReason: 'x'.repeat(2001)};
     await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
     proposal.decision = {status: 'rejected', decidedAt: '2026-10-01T10:00:00.000000Z'};

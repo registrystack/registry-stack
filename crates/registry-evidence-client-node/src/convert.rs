@@ -343,7 +343,12 @@ pub fn datetime_from_unix_millis(millis: f64) -> Result<DateTime<Utc>, Conversio
             "`asOfMillis` must be a finite number of milliseconds since the UNIX epoch",
         ));
     }
-    DateTime::from_timestamp_millis(millis as i64)
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "an instant has whole milliseconds, and an unrepresentable one is refused below"
+    )]
+    let millis = millis as i64;
+    DateTime::from_timestamp_millis(millis)
         .ok_or_else(|| ConversionError::new("`asOfMillis` is not a representable instant"))
 }
 
@@ -1132,24 +1137,21 @@ pub fn status_entry_change_from_json(value: &Value) -> Result<StatusEntryChange,
     .map_err(ConfigError::Client)
 }
 
-/// A pending page limit from a JavaScript number: a whole number the Rust
-/// client then bounds. A fraction or a value outside `u32` is refused here
-/// rather than truncated.
-pub fn pending_limit_from_number(limit: Option<f64>) -> Result<Option<u32>, ConversionError> {
-    limit
-        .map(|limit| {
-            if limit.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&limit) {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "the value is a whole number inside u32"
-                )]
-                Ok(limit as u32)
-            } else {
-                Err(ConversionError::new("`limit` must be a whole number"))
-            }
-        })
-        .transpose()
+/// An integer argument from a JavaScript number: a page limit the Rust client
+/// then bounds, or a position. A fraction or a value outside `u32` is refused
+/// here; an integer parameter would truncate the one and wrap the other.
+pub fn whole_number(value: f64, name: &str) -> Result<u32, ConversionError> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the value is a whole number inside u32"
+        )]
+        Ok(value as u32)
+    } else {
+        Err(ConversionError::new(format!(
+            "`{name}` must be a whole number"
+        )))
+    }
 }
 
 /// A shape-level failure reports the same stable envelope every mapped

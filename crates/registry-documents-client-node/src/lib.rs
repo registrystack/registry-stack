@@ -518,6 +518,10 @@ fn object<T: DeserializeOwned>(mut value: Value) -> Option<T> {
 // Optional members are omitted. Serde can otherwise read a struct from a
 // positional array, but only the reservation's action list is an array here.
 // napi-rs represents numbers above u32::MAX as f64, including exact counts.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn normalize_fields(fields: &mut serde_json::Map<String, Value>) -> Option<()> {
     for (key, value) in fields {
         match value {
