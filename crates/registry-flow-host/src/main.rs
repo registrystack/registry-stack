@@ -64,6 +64,7 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    let mut diagnostic = None;
     let result = match (cli.command, cli.runtime) {
         (Command::Check(check), None) => {
             return check.run_with(
@@ -104,7 +105,7 @@ async fn main() -> ExitCode {
             None,
         ) => registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service),
         (Command::Worker(command), Some(runtime)) => {
-            registry_flow_host::run_with_prior(
+            registry_flow_host::run_with_prior_diagnostic(
                 Cli {
                     posture: cli.posture,
                     runtime,
@@ -112,6 +113,7 @@ async fn main() -> ExitCode {
                 },
                 &cli.installation,
                 &cli.prior_installation,
+                &mut diagnostic,
             )
             .await
         }
@@ -123,7 +125,11 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{}", serde_json::json!({"code":error.to_string()}));
+            let mut problem = serde_json::json!({"code":error.to_string()});
+            if let Some(diagnostic) = diagnostic {
+                problem["diagnostic"] = serde_json::json!(diagnostic);
+            }
+            eprintln!("{problem}");
             ExitCode::FAILURE
         }
     }

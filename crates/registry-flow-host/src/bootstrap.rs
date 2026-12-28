@@ -9,8 +9,10 @@ mod certificates;
 mod contacts;
 mod reviewed;
 
+#[cfg(test)]
+use crate::installation::{ENVELOPE, ENVELOPE_V2};
 use crate::{
-    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE, ENVELOPE_V2},
+    installation::{decode_export, Grant, Hook, Installation, Provider},
     NotificationInstallation, PermitInstallation, ProductOwner,
 };
 use async_trait::async_trait;
@@ -28,7 +30,7 @@ use registry_platform_httputil::{
     PeerPolicy,
 };
 use registry_platform_posture::{declared, DeclaredPosture};
-use registry_platform_yaml::LocalId;
+use registry_platform_yaml::{Diagnostic, LocalId};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -142,94 +144,27 @@ struct Site {
 }
 
 impl Site {
-    fn load(path: &Path, posture: DeclaredPosture) -> Result<Self> {
-        Self::read(path, posture).map_err(|e| e.error)
-    }
-
-    fn read(
+    fn load(
         path: &Path,
         posture: DeclaredPosture,
-    ) -> std::result::Result<Self, crate::installation::target::ExportError> {
-        let load = |envelope| crate::installation::selectors::load(path, envelope, posture);
-        let (envelope, loaded) = match load(ENVELOPE) {
-            Ok(document) => (ENVELOPE, document),
-            Err(error)
-                if error
-                    .diagnostics()
-                    .iter()
-                    .any(|d| d.code == "config.unsupported-api-version") =>
-            {
-                (
-                    ENVELOPE_V2,
-                    load(ENVELOPE_V2).map_err(catalogue::invalid_installation)?,
-                )
-            }
-            Err(error) => return Err(catalogue::invalid_installation(error)),
-        };
-        Self::from_config(path, posture, envelope, loaded)
-            .map_err(|e| crate::installation::target::failure(e, "/installation"))
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<Self> {
+        let checked = crate::installation::read(path, posture, true);
+        Self::from_config(path, posture, checked, diagnostic)
     }
 
     fn from_config(
         path: &Path,
         posture: DeclaredPosture,
-        envelope: cfg::RuntimeEnvelope,
-        loaded: cfg::LoadedRuntimeConfig<Installation>,
+        checked: crate::installation::Checked,
+        diagnostic: &mut Option<Diagnostic>,
     ) -> Result<Self> {
-        if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none()
-            || envelope != ENVELOPE_V2
-                && (!loaded.config.schedules.is_empty()
-                    || loaded.config.allow_local_scripts.is_some())
-        {
-            return Err(Error::Incompatible);
-        }
-        // External connections and ordinary product bearer credentials are
-        // disjoint. A missing credential never changes a product into a peer.
-        for provider in loaded.config.providers.values() {
-            for grant in provider.operations.values() {
-                let external = grant.external();
-                if !grant.valid_token()
-                    || (external
-                        || grant.maximum_concurrent.is_some()
-                        || grant.reconciliation_role.is_some())
-                        && envelope != ENVELOPE_V2
-                {
-                    return Err(Error::Incompatible);
-                }
-                if let Some(token) = &grant.token_ref {
-                    loaded
-                        .config
-                        .secret_providers
-                        .check_reference("tokenRef", token.as_str())
-                        .map_err(|_invalid_token_reference| Error::Invalid)?;
-                }
-                for variant in grant.variants.iter().flatten() {
-                    if (variant.function.is_some()
-                        || variant.direct_http.is_some()
-                        || variant.adapter.is_some()
-                        || variant.evidence.is_some()
-                        || variant.commands.is_some())
-                        && envelope != ENVELOPE_V2
-                    {
-                        return Err(Error::Incompatible);
-                    }
-                    if let Some(config) = &variant.external {
-                        if !external {
-                            return Err(Error::Incompatible);
-                        }
-                        config.check(
-                            provider.endpoint.as_ref().ok_or(Error::Incompatible)?,
-                            posture.posture,
-                        )?;
-                    }
-                }
-            }
-        }
+        let (envelope, loaded, _) = checked.map_err(|(error, report)| {
+            *diagnostic = cfg::deciding_diagnostic(report.diagnostics()).cloned();
+            error
+        })?;
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let providers = &loaded.config.secret_providers;
-        providers
-            .check()
-            .map_err(|_invalid_secret_providers| Error::Invalid)?;
         let resolver = Arc::new(
             providers
                 .resolver(Some(witness))
@@ -824,13 +759,25 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
 }
 
 pub async fn run_with_prior(
-    mut cli: Cli,
+    cli: Cli,
     installation: &Path,
     prior_installations: &[PathBuf],
 ) -> Result<Value> {
+    run_with_prior_diagnostic(cli, installation, prior_installations, &mut None).await
+}
+
+/// Keep installation diagnostics on the operator CLI, outside runtime errors
+/// that may also reach HTTP clients or durable activity results.
+pub async fn run_with_prior_diagnostic(
+    mut cli: Cli,
+    installation: &Path,
+    prior_installations: &[PathBuf],
+    diagnostic: &mut Option<Diagnostic>,
+) -> Result<Value> {
+    *diagnostic = None;
     let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
-        site: Site::load(installation, posture)?,
+        site: Site::load(installation, posture, diagnostic)?,
         by_revision: OnceLock::new(),
     });
     let load = |path: &Path| {
@@ -885,7 +832,7 @@ pub async fn run_with_prior(
     for (i, path) in paths.into_iter().enumerate() {
         let mut old = prior_installations
             .get(i)
-            .map(|p| Site::load(p, posture))
+            .map(|p| Site::load(p, posture, diagnostic))
             .transpose()?;
         if let Some(site) = &mut old {
             site.resolver = dispatch.site.resolver.clone();

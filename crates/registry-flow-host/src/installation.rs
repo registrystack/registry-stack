@@ -2,6 +2,10 @@
 //! Operator-owned provider exports, credentials and delivery routes. Only the
 //! digest, logical destination and operation policy enter the execution plan.
 
+mod check;
+#[cfg(test)]
+pub(crate) use check::read_bytes;
+pub(crate) use check::{read, Checked};
 pub(crate) mod selectors;
 pub mod target;
 

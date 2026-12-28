@@ -42,7 +42,7 @@ pub(super) fn decode(
     with_version(current, || read(loader))
 }
 
-fn with_version<T>(current: bool, read: impl FnOnce() -> T) -> T {
+pub(super) fn with_version<T>(current: bool, read: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -60,23 +60,7 @@ impl Installation {
         posture: registry_platform_posture::DeclaredPosture,
         environment: bool,
     ) -> cfg::RuntimeFileCheck<Self> {
-        let check = |envelope| {
-            with_version(envelope == ENVELOPE_V2, || {
-                cfg::RuntimeConfigLoader::new(envelope, posture)
-                    .require_trusted_ownership()
-                    .check_offline::<Self>(path, environment, |_| cfg::DEFAULT_STAND_IN)
-            })
-        };
-        let first = check(ENVELOPE);
-        if first
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "config.unsupported-api-version")
-        {
-            check(ENVELOPE_V2)
-        } else {
-            first
-        }
+        super::check::inspect(path, posture, environment).1
     }
 }
 

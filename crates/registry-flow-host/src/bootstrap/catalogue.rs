@@ -17,11 +17,17 @@ impl Site {
 
 // A parser diagnostic may name arbitrary input keys or include their values.
 // Retain only known operator field names under validated local identifiers.
-pub(super) fn invalid_installation(error: cfg::RuntimeConfigError) -> ExportError {
-    let path = error.diagnostics().first().map_or("", |d| d.path.as_str());
+fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> ExportError {
+    let Some(problem) = problem else {
+        return failure(error, "/installation");
+    };
+    let path = problem.path.as_str();
     let keys = path.split('/').collect::<Vec<_>>();
     let local = |s: &str| registry_platform_yaml::LocalId::new(s).is_ok();
     let known = match keys.as_slice() {
+        ["", "apiVersion" | "kind" | "capabilityVersion" | "schedules" | "allowLocalScripts"] => {
+            true
+        }
         ["", "providers", id, "expectedDigest" | "provider" | "contractRef" | "endpoint" | "audience"] => {
             local(id)
         }
@@ -41,7 +47,9 @@ pub(super) fn invalid_installation(error: cfg::RuntimeConfigError) -> ExportErro
         | "previousHmacSha256KeyRef"] => local(id),
         _ => false,
     };
-    failure(Error::Invalid, if known { path } else { "/installation" })
+    let mut error = failure(error, if known { path } else { "/installation" });
+    error.diagnostic.source = problem.source;
+    error
 }
 
 fn approved_site(
@@ -55,7 +63,9 @@ fn approved_site(
         .map_err(|_untrusted_service_path| failure(Error::Invalid, "/service"))?;
     let roles = read_service_roles(service)
         .map_err(|_private_role_diagnostics| failure(Error::Invalid, "/service/roles"))?;
-    let site = Site::read(installation, posture)?;
+    let mut problem = None;
+    let site = Site::load(installation, posture, &mut problem)
+        .map_err(|error| invalid_installation(error, problem))?;
     let providers = &site.config.secret_providers;
     for (alias, provider) in &site.config.providers {
         if provider.endpoint.is_some()
