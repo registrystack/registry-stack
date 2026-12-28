@@ -33,6 +33,25 @@ Its input and simulated responses are both `{}`.
 It expects no calls, the route `start` then `received`, the end `received` and output `{}`.
 To try a failure, change only `expect.end` to `other`, repeat `flow test draft`, then restore `received` and retest.
 
+## Optional v1alpha2 call exercise
+
+Use a separate starter to see what is available before a call and on each exit.
+
+```sh
+flow init intake --template waiting-room
+flow inspect intake --at accept assess
+flow inspect intake --at accept ok --format json
+flow inspect intake --at accept manual --format json
+flow test intake --trace
+```
+
+In `intake/processes/accept.bpmn`, `assess` passes `start.finding` to `classify`.
+Compare `authoring.at.references` on the two edges. Only the `pass` route
+through `ok` can use `assess.acceptedFinding`. In `intake/examples/clear.json`,
+change `advanceSeconds` from `1209600` to `1209599` and repeat the test.
+The expected end is one second away. Restore the full wait and retest.
+The blocked example goes straight to `referred`.
+
 ## Connect the blank project to your own service
 
 Use the operator's aliases and the exact provider identities in the approved files.
@@ -77,6 +96,13 @@ A complete preview has passed the loader and example checks in memory.
 Save its unified diff outside the project, inspect it and apply it to a disposable copy using the paths in the diff.
 Check and test that copy. Regenerate the preview whenever the originals change.
 
+When discovery is partial, fix the indicated source or export and inspect
+the same point again. The checker tries up to 16,384 input substitutions
+per process, prioritizing the requested point. If `complete` is false,
+read the blocker before treating an empty list as a lack of choices.
+Each suggested input is checked with the other mappings in place. Recheck
+after every edit, especially when two inputs must refer to the same filing.
+
 ## Write success and refusal examples
 
 Create one JSON file per case in `examples/`. For a `v1alpha1` example use the starter's envelope.
@@ -84,6 +110,10 @@ Supply `input` and synthetic `responses` keyed by **task ID** for the selected r
 Use the exact outcome codes and only fields available for that outcome.
 For `v1alpha2`, use ordered `events` instead. A response names its `step` and `response`.
 An `advanceSeconds` event moves time. Only the owner response can establish expiry.
+Use `flow test intake --trace --format json` to see qualified step paths.
+For repeated work, distinguish each arm, item and pass. For example,
+`site_path/survey[A]/reassess[2]/ask` identifies the second visit for site A.
+Keep requests in send order even when responses arrive in reverse order.
 
 Independently specify each route and what the office should see.
 
@@ -91,7 +121,8 @@ Independently specify each route and what the office should see.
   A refusal that stops at review should have no later write call.
 - Under `expect.disclosures`, key by task and assert `operation`, `recipient`, `purpose`, `settings`, `fields` and `verifiedInitiator`.
 - Include `expect.route` in visit order, `expect.end` and the complete public `expect.output`.
-  Use `expect.rule` and `expect.values` for decision assertions.
+  Use `expect.rule` for a single-code decision and `expect.values` for named results.
+  For multi-output tables, compare the ordered IDs in the report's `matchedRules` too.
 
 Run `flow test draft --format json`. Compare the passed, failed and skipped counts with the files you intended to run.
 Only passing simulations cover outcomes. Two statuses on a shared edge count separately.
@@ -163,7 +194,8 @@ Ask the operator for a snapshot for this service.
 For the local development host, the operator runs this with their own files and a fresh output path. Request a fresh snapshot after a change to grants, installed handlers or approved exports.
 
 ```sh
-flow-host --posture development --installation installation.yaml catalogue --service service.yaml --for-check target.json
+flow-host --posture development --installation "$PWD/installation.yaml" \
+  catalogue --service "$PWD/service.yaml" --for-check "$PWD/target.json"
 ```
 
 Keep configuration, credentials and owner reports with the operator.
