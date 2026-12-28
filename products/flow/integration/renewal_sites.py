@@ -2,10 +2,15 @@
 """Drive the checked two-site renewal on disposable Flow, Casework and BReg hosts."""
 
 import argparse
+import json
 import os
+import re
 import tempfile
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
+
+import psycopg
 
 import group_register
 import group_runs
@@ -13,6 +18,7 @@ import hosted
 import human_runs as office
 import issuance_runs
 import licensing
+import register_loss
 import register_runs as register
 import rich_reviews as reviews
 import signed_runs
@@ -103,7 +109,7 @@ def check_plan(plan, tested, config, pins):
     assert roles["file"]["policy"] == pins["check_file"] and roles["sites"]["policy"] == pins["visit"]
 
 
-def install(args, root, stack):
+def install(args, root, stack, channel):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
     flow = args.flow_bin_dir / "flow"
@@ -127,6 +133,9 @@ def install(args, root, stack):
         assert headers.get_all("registry-review-work") == ["registry.review.work.v1"]
         assert headers.get_all("registry-review-group") == ["registry.review.group.v1"]
     config, roles, hook = configuration(owners, project, env, pins)
+    if channel:
+        endpoint, *_ = stack.enter_context(register_loss.interrupt(owners, None, loss=channel))
+        config["providers"]["register"]["endpoint"] = endpoint
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
     host.cli("migrate")
@@ -179,22 +188,258 @@ def claim(host, admission, owners, pins, subject, count, person):
     return held
 
 
+class Renewal:
+    """Observe the guarded Action at the existing loopback transport boundary."""
+
+    def __init__(self):
+        self.key = None
+        self.command = None
+        self.replies = []
+
+    def before(self, key, raw):
+        payload = json.loads(raw)
+        assert self.key is None and key and "input" in payload and "preconditions" in payload
+        self.key, self.command = key, payload
+        return False
+
+    def after(self, raw, status, reply):
+        self.replies.append((status, json.loads(reply)))
+        return False
+
+
+def distinct(proofs):
+    for key in ("workId", "requestId", "resultId", "submissionDigest"):
+        assert len({proof[key] for proof in proofs}) == len(proofs)
+
+
+def selected(filing, proofs):
+    distinct(proofs.values())
+    assert set(proofs) == {"file", "A", "B"}
+    sites = [dict(item=group_runs.identity(s), proof=proofs[s.name]) for s in filing.sites]
+    return dict(file=dict(entries=[dict(proof=proofs["file"])]),
+                sites=dict(relationship="sites", entries=sites))
+
+
+def check_review(held, filing, display, pins):
+    assert held.accepted["policy"] == pins["licence_renewal"]
+    assert held.snapshot == display
+    reject_leaks(held.context, "workId", "resultId", "submissionDigest")
+    assert held.context["findings"] == dict(file=[dict(outcome="clear")], sites=[
+        dict(item=group_runs.identity(s), outcome="clear") for s in filing.sites])
+
+
+def check_licence(before, after, committed):
+    assert before["revisionId"] == "2" and before["domainData"]["status"] == "filed"
+    if not committed:
+        assert after == before
+        return
+    assert committed["status"] == "approved"
+    assert after["recordId"] == before["recordId"] and after["revisionId"] == "3"
+    assert after["domainData"] == dict(before["domainData"], status="renewed",
+                                       currentExpiry=before["domainData"]["proposedExpiry"],
+                                       approvalRequestId=committed["requestId"],
+                                       approvalResultId=committed["resultId"])
+
+
+def check_tasks(owners, filing, results):
+    """This office is independently provisioned in the fixture's private cluster."""
+    runtime = read(owners.source.parent / "casework/runtime.yaml")
+    name = runtime["identity"]["databaseId"]
+    assert re.fullmatch(r"group-[0-9a-f]{12}", name)
+    with psycopg.connect(owners.env["RSTACK_DEV_DATABASE_URL"], dbname="cw_" + name[6:],
+                         sslmode="verify-full", sslrootcert=owners.env["RSTACK_DEV_DATABASE_CA"],
+                         options="-c default_transaction_read_only=on") as db:
+        assert db.pgconn.ssl_in_use and db.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        assert db.execute("SELECT (SELECT count(*) FROM casework_review_requests), "
+                          "(SELECT count(*) FROM casework_review_tasks), "
+                          "(SELECT count(*) FROM casework_review_work_keys)").fetchone() == (len(results),) * 3
+        rows = db.execute("SELECT r.request_id::text,r.work_id::text,r.requester_reference,r.lifecycle,t.state "
+                          "FROM casework_review_requests r JOIN casework_review_tasks t USING(request_id) "
+                          "WHERE r.subject_id=%s AND r.subject_version='2'", (filing.record,)).fetchall()
+    assert len(rows) == len(results)
+    return {request: (work, key, state, task) for request, work, key, state, task in rows}
+
+
+def check_work(ledger, run, filing, identity, owners, results, decision, pins):
+    """Follow original work, task and receipt IDs, including the decision's exact answer set."""
+    tasks = check_tasks(owners, filing, results)
+    rows = ledger.execute(
+        "SELECT operation_key,request #>> '{protected,workId}',evidence->'request',evidence->'result' "
+        "FROM registry_flow.flow_effects WHERE run_id=%s AND kind IN ('answer','review') "
+        "AND attempts=1 AND disposition='committed'", (run,)).fetchall()
+    assert len(rows) == len(results)
+    effects = {result["requestId"]: (key, work, body, result) for key, work, body, result in rows}
+    sites = {s.name: group_runs.identity(s) for s in filing.sites}
+    proofs, latest = [], {}
+    for name, result in results:
+        request = result["requestId"]
+        key, work, body, recorded = effects[request]
+        assert result == recorded and work == body["workId"]
+        assert tasks[request] == (work, key, result["status"], "decided")
+        original = body["request"]
+        assert original["requesterReference"] == key
+        assert original["subject"] == identity["subject"] and original["initiator"] == identity["initiator"]
+        assert datetime.fromisoformat(original["firstSubmittedAt"]) == datetime.fromisoformat(identity["firstSubmittedAt"])
+        assert group_runs.digest_of(dict(producer="flow", sourceNamespace="licensing", request=body)) == result["submissionDigest"]
+        snapshot = original["context"]["snapshot"]
+        assert snapshot["decisionPolicy"] == pins["licence_renewal"]
+        if name == "decision":
+            assert decision == result
+            assert original["work"] == dict(procedure="renewal", step="decide", round=1)
+            assert snapshot["work"] == dict(type="decision", answers=selected(filing, latest))
+        else:
+            assert original["work"] == dict(procedure=result["policy"]["id"], step="ask", round=1)
+            expected = dict(type="answer", role="file")
+            if name in sites:
+                expected.update(role="sites", item=sites[name])
+            if name in latest:
+                expected["previous"] = latest[name]
+            assert snapshot["work"] == expected
+        proof = dict(workId=work, requestId=request, round=1, resultId=result["resultId"],
+                     submissionDigest=result["submissionDigest"])
+        proofs.append(proof)
+        latest[name] = proof
+    distinct(proofs)
+    assert not reviews.pending(owners, "staff") and not reviews.pending(owners, "relief")
+    print("Casework distinct tasks and receipts", len(results) - int(bool(decision)), "answers,",
+          int(bool(decision)), "decision. Original filing matched.", flush=True)
+
+
+def check_register(owners, ledger, run, filing, before, decision, channel, changed):
+    committed = decision if decision and decision["status"] == "approved" and not changed else None
+    check_licence(before, register.inspect_licence(owners, filing.record), committed)
+    effects = ledger.execute("SELECT operation_key, attempts, evidence FROM registry_flow.flow_effects "
+                             "WHERE run_id=%s AND request->>'operation'='register.action'", (run,)).fetchall()
+    with hosted.register_observer(owners) as db:
+        rows = db.execute(
+            "SELECT a.application_id::text,r.target_record_id::text,r.target_record_revision,r.mutation_kind,a.result_count "
+            "FROM registry_internal.registry_immediate_action_results r JOIN "
+            "registry_internal.registry_immediate_action_applications a USING(key_reference, action_id) "
+            "WHERE r.action_id='renew_licence'").fetchall()
+        assert db.execute("SELECT count(*) FROM registry_internal.registry_immediate_action_applications "
+                          "WHERE action_id='renew_licence'").fetchone() == (int(bool(committed)),)
+    if not committed and not changed:
+        assert not effects and not rows and channel.key is None and not channel.replies
+        print("No renewal request or write. Original licence unchanged.", flush=True)
+        return
+    [(key, attempts, evidence)] = effects
+    assert key == channel.key and attempts == 1
+    command = channel.command
+    inputs = command["input"]
+    assert inputs["approvalRequestId"] == decision["requestId"] and inputs["approvalResultId"] == decision["resultId"]
+    assert inputs["licenceId"] == filing.record and inputs["newExpiry"] == before["domainData"]["proposedExpiry"]
+    path = "/v1/actions/renew_licence?accessProfile=licensing_write"
+    if changed:
+        [(status, problem)] = channel.replies
+        assert status == 412 and problem["code"] == "precondition.failed" and not rows
+        absent = owners.request("breg", path, "write-worker", method="POST", key=key,
+                                body=dict(observeReceipt=command), expected=(409,))[1]
+        assert absent["code"] == "action.receipt-absent"
+        print("BReg HTTP 412 for changed membership. No receipt or licence write.", flush=True)
+    else:
+        [(status, receipt)] = channel.replies
+        assert status == 200 and receipt["action"] == "renew_licence"
+        assert evidence["applicationId"] == receipt["applicationId"]
+        assert rows == [(receipt["applicationId"], filing.record, 3, "patch", 1)]
+        recovered = owners.request("breg", path, "write-worker", method="POST", key=key,
+                                   body=dict(lookupReceipt=command))[1]
+        assert recovered == receipt
+        print("One guarded patch, original-key BReg receipt", group_runs.digest_of(receipt), flush=True)
+
+
+def observed(host, admission, **counts):
+    def ready():
+        status = host.status(admission)
+        assert status["state"] not in ("failed", "blocked", "cancelled"), status["reason"]
+        return status["occurrences"]["byState"] == counts
+
+    wait_for(ready, 75)
+
+
+def answer(questions, name, outcome, results):
+    result = questions[name].settle(dict(type="answer", outcome=outcome))
+    assert result["status"] == "answered"
+    results.append((name, result))
+    print("Casework", name, outcome, flush=True)
+
+
 def exercise(args):
+    scenario = args.scenario
+    changed = scenario == "changed"
+    channel = None if scenario == "initial" else Renewal()
+    number, category, proposed = register.CASES[0]
     with tempfile.TemporaryDirectory(prefix="flow-sites-") as private, ExitStack() as stack:
-        host, owners, pins = install(args, Path(private), stack)
-        with hosted.serving(host.command, host.env, host.origin):
-            number, category, proposed = register.CASES[0]
-            filing = group_register.file_renewal(owners, number, category, proposed)
-            _, reference, revision = hosted.committed_record(owners, host.hook["eventType"], 0)
-            assert revision == 2
-            admission = host.admitted(reference)
-            identity = group_runs.filing_identity(owners, filing)
-            held = claim(host, admission, owners, pins, identity["subject"], 3, "staff")
-            opening(held, number, pins)
-            wait_for(lambda: host.status(admission)["occurrences"]["byState"] ==
-                     {"accepted": 3, "confirmed": 2}, 60)
-            print("Two confirmed reads, file and both site checks accepted together", flush=True)
-            hosted.check_delivery(owners)
+        root = Path(private)
+        host, owners, pins = install(args, root, stack, channel)
+        ledger = stack.enter_context(psycopg.connect(
+            host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
+            autocommit=True, options="-c default_transaction_read_only=on"))
+        assert ledger.pgconn.ssl_in_use and ledger.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        running = stack.enter_context(ExitStack())
+
+        def start():
+            running.enter_context(hosted.serving(host.command, host.env, host.origin))
+
+        start()
+        filing = group_register.file_renewal(owners, number, category, proposed)
+        _, reference, revision = hosted.committed_record(owners, host.hook["eventType"], 0)
+        assert revision == 2
+        admission = host.admitted(reference)
+        identity = group_runs.filing_identity(owners, filing)
+        before = register.inspect_licence(owners, filing.record)
+        held = claim(host, admission, owners, pins, identity["subject"], 3, "staff")
+        questions = opening(held, number, pins)
+        observed(host, admission, accepted=3, confirmed=2)
+        print("Two confirmed reads, file and both site checks accepted together", flush=True)
+        hosted.check_delivery(owners)
+        if scenario == "initial":
+            return
+
+        order = ["file", "A", "B"] if scenario == "approve" else ["B", "A", "file"]
+        results, decision = [], None
+        ready = scenario not in ("blocked", "unavailable", "file-blocked", "file-unavailable")
+        for i, name in enumerate(order):
+            target = "file" if scenario.startswith("file-") else "A"
+            outcome = scenario.removeprefix("file-") if not ready and name == target else "clear"
+            answer(questions, name, outcome, results)
+            if i < 2:
+                observed(host, admission, accepted=2-i, confirmed=3+i)
+        if ready:
+            [review] = claim(host, admission, owners, pins, identity["subject"], 1, "relief")
+            display = dict(registrationNumber=number, currentExpiry=register.CURRENT, newExpiry=proposed)
+            check_review(review, filing, display, pins)
+            observed(host, admission, accepted=1, confirmed=5)
+            if changed:
+                running.close()
+            if scenario == "decline":
+                decision = review.settle(dict(type="reject", outcome="decline", reason=reviews.NOTES,
+                                              publicReason="Unresolved finding"))
+                assert decision["status"] == "rejected"
+            else:
+                decision = review.settle(dict(type="approve", outcome="renew"))
+                assert decision["status"] == "approved"
+            results.append(("decision", decision))
+            print("Casework decision", decision["outcome"], flush=True)
+            if changed:
+                group_register.add_site(owners, filing)
+                print("Clerk added site C after approval. Licence remains at revision two.", flush=True)
+                start()
+        if changed:
+            def refused():
+                status = host.status(admission)
+                assert status["state"] not in ("completed", "failed", "cancelled")
+                return status if status["state"] == "blocked" else None
+
+            final = wait_for(refused, 75)
+            assert final["reason"] == "condition-refused" and not final["receipt"], final["reason"]
+        else:
+            outcome = ("review_rejected" if scenario == "decline" else "done" if ready else
+                       "refer" if scenario.endswith("blocked") else "incomplete")
+            final = host.completed(admission, outcome, reference)
+            assert host.output(final) == {}
+            assert final["occurrences"]["byDisposition"] == {"committed": 2 + len(results) + int(outcome == "done")}
+        check_work(ledger, admission["run"], filing, identity, owners, results, decision, pins)
+        check_register(owners, ledger, admission["run"], filing, before, decision, channel, changed)
     print("Disposable services stopped.", flush=True)
 
 
@@ -208,7 +453,9 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
-    parser.add_argument("--scenario", choices=("initial",), required=True)
+    parser.add_argument("--scenario", choices=("initial", "approve", "reverse", "decline", "changed",
+                                                "blocked", "unavailable", "file-blocked", "file-unavailable"),
+                        required=True)
     args = parser.parse_args()
     args.flow_bin_dir = args.flow_bin_dir or args.bin_dir
     exercise(args)
