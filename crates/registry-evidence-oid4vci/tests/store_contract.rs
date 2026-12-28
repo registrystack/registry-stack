@@ -1561,7 +1561,7 @@ store:
         );
         assert_eq!(
             count(deployment.schema(), "oid4vci_schema_migrations").await,
-            1
+            2
         );
     }
 
@@ -1591,7 +1591,7 @@ store:
                 outcomes.iter().all(Result::is_ok),
                 "every first migration succeeds: {outcomes:?}"
             );
-            assert_eq!(count(&schema, "oid4vci_schema_migrations").await, 1);
+            assert_eq!(count(&schema, "oid4vci_schema_migrations").await, 2);
         }
     }
 

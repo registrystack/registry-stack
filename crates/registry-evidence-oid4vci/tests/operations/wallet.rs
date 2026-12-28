@@ -12,18 +12,16 @@ use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifier, Toke
 use store_support::{postgres, Keys};
 
 fn request(kind: Kind, key: &str) -> Request {
-    Request {
-        key: key.to_owned(),
-        kind,
-        subject_ref: "synthetic-private-reference".to_owned(),
-        filing_ref: "synthetic-filing-reference".to_owned(),
-        purpose: PURPOSE.to_owned(),
-        audience: PRESENTATION_AUDIENCE.to_owned(),
-        issuer: "https://provider.example.org".to_owned(),
-        requirement: CONFIGURATION_ID.to_owned(),
-        revision: CONFIGURATION_REVISION.to_owned(),
-        credential_ref: None,
+    let mut request: Request = serde_json::from_str(include_str!(
+        "../../../../products/evidence/fixtures/private-operations/presentation.json"
+    ))
+    .unwrap();
+    request.key = key.to_owned();
+    request.kind = kind;
+    if kind == Kind::Status {
+        request.credential_ref = Some("asset-1".to_owned());
     }
+    request
 }
 
 fn principal(who: &str) -> AuthorizedOffer {
@@ -82,12 +80,27 @@ impl Owner {
     }
 
     async fn start(&self) -> TestServer {
+        self.start_with(Vec::new(), 0).await
+    }
+
+    async fn start_with(&self, extra: Vec<Grant>, offset: i64) -> TestServer {
+        self.install(extra, offset, Keys::default(), store_support::bounds())
+            .await
+    }
+
+    async fn install(
+        &self,
+        extra: Vec<Grant>,
+        offset: i64,
+        keys: Keys,
+        bounds: registry_evidence_oid4vci::config::StoreConfig,
+    ) -> TestServer {
         let directory = canonical_tempdir();
         let store = postgres::unmigrated(
             postgres::pool(),
             &self.schema,
-            &store_support::bounds(),
-            Keys::default(),
+            &bounds,
+            keys,
             Duration::from_secs(15),
         );
         store.migrate().await.unwrap();
@@ -114,6 +127,7 @@ impl Owner {
             )
             .unwrap()
         })
+        .chain(extra)
         .collect();
         let service = DeliveryService::with_halves(
             write_config(directory.path()),
@@ -130,6 +144,7 @@ impl Owner {
                 .unwrap(),
             ),
         )
+        .with_clock(move || Utc::now().timestamp() + offset)
         .with_operations(
             Arc::new(store),
             store_support::generation("test-v1"),
@@ -145,7 +160,7 @@ impl Owner {
     fn client(&self, server: &TestServer, who: &str) -> EvidenceClient {
         EvidenceClient::new(EvidenceClientConfig::new(
             server.server_url("/").unwrap(),
-            Arc::new(StaticToken::new(&bearer(&self.auth, who)).unwrap()),
+            Arc::new(StaticToken::new(bearer(&self.auth, who)).unwrap()),
             self.issuer.trusted_jwks(),
             vec![],
             PeerPolicy::AcceptDevelopmentPeer,
@@ -154,16 +169,25 @@ impl Owner {
     }
 
     async fn interact(&self, server: &TestServer, handle: &str, action: Value) -> Value {
-        let response = server
+        let response = self.attempt(server, handle, action).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        response.json()
+    }
+
+    async fn attempt(
+        &self,
+        server: &TestServer,
+        handle: &str,
+        action: Value,
+    ) -> axum_test::TestResponse {
+        server
             .post(INTERACTIONS_PATH)
             .add_header(
                 "authorization",
                 format!("Bearer {}", bearer(&self.auth, "portal")),
             )
             .json(&json!({"handle":handle,"action":action}))
-            .await;
-        assert_eq!(response.status_code(), StatusCode::OK);
-        response.json()
+            .await
     }
 }
 
@@ -192,6 +216,21 @@ async fn withdrawal_serializes_with_creation_and_binds_the_original_request() {
         let (created, withdrawn) =
             tokio::join!(send(&a, Mode::Create, &req), send(&b, Mode::Prevent, &req));
         assert_eq!(created, withdrawn);
+        if kind == Kind::Offer {
+            assert!(matches!(
+                created.outcome,
+                Outcome::Offered | Outcome::Prevented
+            ));
+            assert_eq!(
+                postgres::count(&owner.schema, "offer_ledgers").await,
+                i64::from(created.outcome == Outcome::Offered)
+            );
+        } else {
+            assert!(matches!(
+                created.outcome,
+                Outcome::Pending | Outcome::Prevented
+            ));
+        }
         assert_eq!(send(&b, Mode::Create, &req).await, created);
         assert_eq!(send(&a, Mode::Observe, &req).await, created);
         let mut wrong = req.clone();
@@ -257,6 +296,13 @@ async fn lost_replies_recover_one_offer_one_issuance_and_one_consumed_presentati
         .as_str()
         .unwrap()
         .to_owned();
+    assert_eq!(
+        owner
+            .attempt(&server, &recovered.handle, json!({"type":"resume"}))
+            .await
+            .status_code(),
+        StatusCode::CONFLICT
+    );
     let challenge = nonce(&server, NONCE_PATH).await;
     let proof = inline_jwk_proof(
         &owner.holder,
@@ -299,9 +345,15 @@ async fn lost_replies_recover_one_offer_one_issuance_and_one_consumed_presentati
         "sd_hash":URL_SAFE_NO_PAD.encode(presentation_disclosure_hash(&credential))}),
     );
     let present = json!({"type":"present","presentation":format!("{credential}{kb}")});
-    let _lost = owner
-        .interact(&server, &pending.handle, present.clone())
-        .await;
+    let replica = owner.start().await;
+    let (left, right) = tokio::join!(
+        owner.attempt(&server, &pending.handle, present.clone()),
+        owner.attempt(&replica, &pending.handle, present.clone())
+    );
+    let mut answers = [left.status_code(), right.status_code()];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    drop((left, right, replica));
     drop(server);
     let last = owner.start().await;
     let c = owner.client(&last, "operator");
@@ -363,13 +415,16 @@ async fn lost_replies_recover_one_offer_one_issuance_and_one_consumed_presentati
 
 #[tokio::test]
 async fn status_uses_a_pinned_private_credential_and_the_current_signed_list() {
-    use registry_evidence_client::operations::{Limits, PrivateCredential, StatusLists};
+    use registry_evidence_client::operations::{
+        Limits, PrivateCredential, StatusLists, StatusSnapshot,
+    };
     use registry_evidence_verifier::{
         status_list::encode,
         verifier::{EvidenceVerificationPolicyDocument, VerificationPolicyApiVersion},
     };
-    let keys = FixtureIssuer::new(definitions());
-    let holder = FixtureKey::generate();
+    let owner = Owner::new();
+    let keys = &owner.issuer;
+    let holder = &owner.holder;
     let now = Utc::now();
     let nonce = registry_evidence_client::nonce::RequestNonce::generate()
         .unwrap()
@@ -429,6 +484,23 @@ async fn status_uses_a_pinned_private_credential_and_the_current_signed_list() {
         status.observe(now, limits).unwrap().outcome,
         Outcome::Unavailable
     );
+    let status_request = request(Kind::Status, "initial");
+    let grant = Grant::new(
+        &status_request,
+        principal("operator"),
+        None,
+        Capability::Status(Box::new(status)),
+        now.timestamp() + 600,
+        120,
+        180,
+    )
+    .unwrap();
+    let server = owner.start_with(vec![grant], 0).await;
+    let client = owner.client(&server, "operator");
+    let wait = request(Kind::Presentation, "pending-during-status-change");
+    let pending = send(&client, Mode::Create, &wait).await;
+    assert_eq!(pending.outcome, Outcome::Pending);
+    let mut current = None;
     for (bits, state) in [
         (0, Outcome::Current),
         (2, Outcome::Suspended),
@@ -441,14 +513,47 @@ async fn status_uses_a_pinned_private_credential_and_the_current_signed_list() {
             json!({"sub":list_uri,"iat":now.timestamp(),"exp":now.timestamp()+85,"ttl":60,
                 "status_list":{"bits":2,"lst":URL_SAFE_NO_PAD.encode(encode(2,&[0,bits,0,0]).unwrap())}}),
         );
-        writer.send_replace(Some(Arc::new(jwt.into_bytes())));
-        let answer = status.observe(now, limits).unwrap();
+        if bits == 0 {
+            writer.send_replace(Some(Arc::new(StatusSnapshot {
+                fetched_at: now - chrono::Duration::seconds(61),
+                token: jwt.as_bytes().to_vec(),
+            })));
+            let expired = send(
+                &client,
+                Mode::Create,
+                &request(Kind::Status, "expired-cache"),
+            )
+            .await;
+            assert_eq!(expired.outcome, Outcome::Unavailable);
+        }
+        writer.send_replace(Some(Arc::new(StatusSnapshot {
+            fetched_at: now,
+            token: jwt.into_bytes(),
+        })));
+        let op = request(Kind::Status, &format!("read-{bits}"));
+        let answer = send(&client, Mode::Create, &op).await;
         assert_eq!(answer.outcome, state);
-        assert!(answer.usable_until.unwrap() <= now.timestamp() + 85);
+        assert_eq!(answer.usable_until, Some(now.timestamp() + 60));
+        assert!(answer.usable_at(answer.verified_at.unwrap()));
+        assert!(!answer.usable_at(answer.usable_until.unwrap()));
+        if bits == 0 {
+            current = Some(answer);
+        }
     }
-    writer.send_replace(Some(Arc::new(b"unverifiable".to_vec())));
     assert_eq!(
-        status.observe(now, limits).unwrap().outcome,
+        current.unwrap(),
+        send(&client, Mode::Observe, &request(Kind::Status, "read-0")).await
+    );
+    assert_eq!(pending, send(&client, Mode::Observe, &wait).await);
+    let mut wrong_ref = status_request.clone();
+    wrong_ref.credential_ref = Some("wallet-original".into());
+    assert!(client.operation(Mode::Create, &wrong_ref).await.is_err());
+    writer.send_replace(Some(Arc::new(StatusSnapshot {
+        fetched_at: now,
+        token: b"unverifiable".to_vec(),
+    })));
+    assert_eq!(
+        send(&client, Mode::Create, &status_request).await.outcome,
         Outcome::Unavailable
     );
     let skipped = PrivateCredential::new(
@@ -486,9 +591,22 @@ async fn the_owner_distinguishes_decline_abandonment_and_unverified_receipt() {
         ] {
             let req = request(kind, &format!("{kind:?}-{event}"));
             let initial = send(&client, Mode::Create, &req).await;
+            let details = owner
+                .interact(&server, &initial.handle, json!({"type":"resume"}))
+                .await;
             owner
                 .interact(&server, &initial.handle, json!({"type":event}))
                 .await;
+            if kind == Kind::Offer {
+                assert_ne!(
+                    server
+                        .post(TOKEN_PATH)
+                        .form(&token_form(&offered_code(&details)))
+                        .await
+                        .status_code(),
+                    StatusCode::OK
+                );
+            }
             let terminal = send(&client, Mode::Observe, &req).await;
             assert_eq!(terminal.outcome, outcome);
             assert!(terminal.verified_at.is_none() && terminal.usable_until.is_none());
@@ -508,4 +626,319 @@ async fn the_default_service_registers_no_private_channels() {
         let response = server.post(path).json(&json!({})).await;
         assert_eq!(response.status_code(), StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test]
+async fn expiration_is_decided_by_the_owner_and_failed_proofs_never_issue() {
+    let owner = Owner::new();
+    let first = owner.start().await;
+    let client = owner.client(&first, "operator");
+    let bad = request(Kind::Offer, "bad-proof");
+    let handle = send(&client, Mode::Create, &bad).await.handle;
+    let offer = owner
+        .interact(&first, &handle, json!({"type":"resume"}))
+        .await;
+    let token = first
+        .post(TOKEN_PATH)
+        .form(&token_form(&offered_code(&offer)))
+        .await
+        .json::<Value>();
+    let token = token["access_token"].as_str().unwrap();
+    let refusal =
+        credential_request(&first, CREDENTIAL_PATH, token, vec!["malformed".into()]).await;
+    assert_ne!(refusal.status_code(), StatusCode::OK);
+    let result = send(&client, Mode::Observe, &bad).await;
+    assert_eq!(result.outcome, Outcome::Failed);
+    assert!(!result.usable_at(Utc::now().timestamp()));
+    let late = owner.start_with(vec![], store_support::LIFETIME + 1).await;
+    let later = owner.client(&late, "operator");
+    for kind in [Kind::Presentation, Kind::Offer] {
+        let req = request(kind, &format!("expiry-{kind:?}"));
+        let old = send(&client, Mode::Create, &req).await;
+        assert_eq!(send(&client, Mode::Prevent, &req).await, old);
+        assert_eq!(
+            send(&later, Mode::Observe, &req).await.outcome,
+            Outcome::Expired
+        );
+        assert_eq!(
+            send(&client, Mode::Create, &req).await.outcome,
+            Outcome::Expired
+        );
+        assert_eq!(
+            owner
+                .attempt(&first, &old.handle, json!({"type":"resume"}))
+                .await
+                .status_code(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(owner.issuer.call_count(), 0);
+}
+
+#[tokio::test]
+async fn losing_the_issuer_confirmation_never_permits_a_second_issuance() {
+    let owner = Owner::new();
+    let server = owner.start().await;
+    let client = owner.client(&server, "operator");
+    let operation = request(Kind::Offer, "uncertain");
+    let offer = send(&client, Mode::Create, &operation).await;
+    let details = owner
+        .interact(&server, &offer.handle, json!({"type":"resume"}))
+        .await;
+    let token = server
+        .post(TOKEN_PATH)
+        .form(&token_form(&offered_code(&details)))
+        .await
+        .json::<Value>();
+    let token = token["access_token"].as_str().unwrap();
+    let challenge = nonce(&server, NONCE_PATH).await;
+    let proof = inline_jwk_proof(
+        &owner.holder,
+        owner.holder.public.clone(),
+        "ES256",
+        &challenge,
+        Utc::now().timestamp(),
+    );
+    // Refuse the confirmation write after the issuer answers. A rollback of
+    // this write cannot reopen the preceding committed one-shot token claim.
+    let refuse = format!(
+        "ALTER TABLE {}.operations ADD CONSTRAINT refuse_confirmation CHECK (outcome <> 'issued')",
+        owner.schema,
+    );
+    postgres::admin()
+        .await
+        .batch_execute(&refuse)
+        .await
+        .unwrap();
+    let first = credential_request(&server, CREDENTIAL_PATH, token, vec![proof.clone()]).await;
+    assert_ne!(first.status_code(), StatusCode::OK);
+    let received = send(&client, Mode::Observe, &operation).await;
+    assert_eq!(received.outcome, Outcome::Received);
+    assert!(!received.usable_at(Utc::now().timestamp()));
+    assert_eq!(send(&client, Mode::Prevent, &operation).await, received);
+    let second = credential_request(&server, CREDENTIAL_PATH, token, vec![proof]).await;
+    assert_ne!(second.status_code(), StatusCode::OK);
+    assert_eq!(owner.issuer.call_count(), 1);
+}
+
+#[tokio::test]
+async fn a_valid_holder_signature_alone_does_not_establish_the_requested_finding() {
+    let owner = Owner::new();
+    let server = owner.start().await;
+    let client = owner.client(&server, "operator");
+    let other = FixtureKey::generate();
+    for case in ["holder", "issuer", "audience", "old-proof", "bare"] {
+        let request = request(Kind::Presentation, case);
+        let receipt = send(&client, Mode::Create, &request).await;
+        let detail = owner
+            .interact(&server, &receipt.handle, json!({"type":"resume"}))
+            .await;
+        let holder = if case == "holder" {
+            &other
+        } else {
+            &owner.holder
+        };
+        let signer = if case == "issuer" {
+            &owner.auth
+        } else {
+            owner.issuer.as_ref()
+        };
+        let credential = signer
+            .credentials_for(&[holder.holder_public_key()])
+            .await
+            .pop()
+            .unwrap();
+        let aud = if case == "audience" {
+            "urn:example:different"
+        } else {
+            PRESENTATION_AUDIENCE
+        };
+        let now = Utc::now().timestamp();
+        let iat = if case == "old-proof" { now - 600 } else { now };
+        let kb = signed_jwt(
+            &holder.private,
+            json!({"typ":"kb+jwt","alg":"ES256"}),
+            json!({"nonce":detail["nonce"],"aud":aud,"iat":iat,
+            "sd_hash":URL_SAFE_NO_PAD.encode(presentation_disclosure_hash(&credential))}),
+        );
+        let body = if case == "bare" {
+            credential
+        } else {
+            format!("{credential}{kb}")
+        };
+        owner
+            .interact(
+                &server,
+                &receipt.handle,
+                json!({"type":"present","presentation":body}),
+            )
+            .await;
+        let result = send(&client, Mode::Observe, &request).await;
+        assert_eq!(result.outcome, Outcome::NotEstablished);
+        assert!(!result.usable_at(now));
+    }
+}
+
+#[test]
+fn the_private_wire_rejects_missing_absence_and_unsolicited_evidence() {
+    use registry_evidence_client::operations::Reply;
+    assert!(serde_json::from_value::<Reply>(json!({"nonce":"n"})).is_err());
+    assert!(
+        serde_json::from_value::<Reply>(json!({"nonce":"n","receipt":null}))
+            .unwrap()
+            .receipt
+            .is_none()
+    );
+    let mut op = serde_json::to_value(request(Kind::Offer, "opaque")).unwrap();
+    op["proof"] = json!({"verified":true});
+    assert!(serde_json::from_value::<Request>(op).is_err());
+    let mut invalid = request(Kind::Presentation, "opaque");
+    invalid.revision = "latest".to_owned();
+    assert!(!invalid.valid());
+    invalid = request(Kind::Status, "opaque");
+    invalid.credential_ref = None;
+    assert!(!invalid.valid());
+}
+
+/// Count reads at the signed upstream boundary. The client suite independently
+/// runs both Boolean answers against the real Evidence source deployment.
+#[tokio::test]
+async fn the_check_receipt_is_recovered_without_a_second_signed_read() {
+    use registry_evidence_client::{
+        EvidenceRequestSpec, EvidenceResponseFormat, SelectorValue, SubjectExpectations,
+        SubjectRequest,
+    };
+    use registry_evidence_verifier::{EVIDENCE_JWS_CTY, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_JWS_TYP};
+    let owner = Owner::new();
+    let mut assertion = holder_bound_evidence(0, &owner.holder.holder_public_key());
+    assertion.subject_binding = SubjectBindingMode::AudienceScoped;
+    assertion.audience = Some(PRESENTATION_AUDIENCE.into());
+    assertion.supported_values[0].value = PublicValue::Boolean(false);
+    let question = EvidenceRequestSpec {
+        response_format: EvidenceResponseFormat::SignedJws,
+        requirement: CONFIGURATION_ID.into(),
+        purpose: PURPOSE.into(),
+        audience: PRESENTATION_AUDIENCE.into(),
+        evidence_type: EVIDENCE_TYPE.into(),
+        issued_by: assertion.issued_by.clone(),
+        provided_by: assertion.provided_by.clone(),
+        expected_assurance_profile: AssuranceProfile::Local,
+        configuration_revision: CONFIGURATION_REVISION.into(),
+        subjects: vec![SubjectRequest {
+            role: "primary".into(),
+            selector_profile: "record-lookup-v1".into(),
+            selector_values: Some(vec![(
+                "record_reference".into(),
+                SelectorValue::from("synthetic-fixture-value"),
+            )]),
+        }],
+        holder_keys: Vec::new(),
+        expected_outputs: vec![ExpectedOutputDocument {
+            handle: "outcome".into(),
+            concept: CONCEPT.into(),
+            required: true,
+            form: ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::Boolean),
+        }],
+        maximum_assertion_lifetime_seconds: 3600,
+        clock_skew_seconds: 0,
+        subject_expectations: SubjectExpectations::Pinned(vec![ExpectedSubjectDocument {
+            role: "primary".into(),
+            binding: assertion.subjects[0].binding.clone(),
+        }]),
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let keys = owner.issuer.clone();
+    let reply = move |Json(body): Json<Value>| {
+        let keys = keys.clone();
+        let mut assertion = assertion.clone();
+        observed.fetch_add(1, Ordering::SeqCst);
+        async move {
+            assertion.request_nonce = Some(body["requestNonce"].as_str().unwrap().into());
+            let jwt = signed_jwt(
+                &keys.signing_key,
+                json!({
+                    "alg":"ES256", "kid":keys.signing_public["kid"],
+                    "typ":EVIDENCE_JWS_TYP, "cty":EVIDENCE_JWS_CTY,
+                }),
+                serde_json::to_value(assertion).unwrap(),
+            );
+            let parts = jwt.split('.').collect::<Vec<_>>();
+            let headers = [
+                ("content-type", EVIDENCE_JWS_MEDIA_TYPE),
+                (
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                ),
+            ];
+            let payload = json!({"protected":parts[0], "payload":parts[1], "signature":parts[2]});
+            (headers, payload.to_string())
+        }
+    };
+    let source = TestServer::builder()
+        .http_transport()
+        .build(Router::new().route("/v1/evidence", post(reply)));
+    let reader = EvidenceClient::new(EvidenceClientConfig::new(
+        source.server_url("/").unwrap(),
+        Arc::new(StaticToken::new("synthetic-reader").unwrap()),
+        owner.issuer.trusted_jwks(),
+        vec![],
+        PeerPolicy::AcceptDevelopmentPeer,
+    ))
+    .unwrap();
+    let request = request(Kind::Check, "one-signed-read");
+    let grant = || {
+        Grant::new(
+            &request,
+            principal("operator"),
+            None,
+            Capability::Check {
+                client: Arc::new(reader.with_trace_context(None)),
+                question: Box::new(question.clone()),
+            },
+            Utc::now().timestamp() + 600,
+            120,
+            180,
+        )
+        .unwrap()
+    };
+    let instance = owner.start_with(vec![grant()], 0).await;
+    let client = owner.client(&instance, "operator");
+    let result = send(&client, Mode::Create, &request).await;
+    assert_eq!(result.outcome, Outcome::VerifiedFalse);
+    drop((source, instance));
+    let restarted = owner.start_with(vec![grant()], 0).await;
+    let retry = owner.client(&restarted, "operator");
+    assert_eq!(send(&retry, Mode::Create, &request).await, result);
+    assert_eq!(send(&retry, Mode::Observe, &request).await, result);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn saturated_or_rekeyed_owners_cannot_reopen_an_exchange() {
+    let owner = Owner::new();
+    let mut bounds = store_support::bounds();
+    bounds.maximum_offers = 1;
+    let first = owner.install(vec![], 0, Keys::default(), bounds).await;
+    let client = owner.client(&first, "operator");
+    let pending = request(Kind::Presentation, "pending");
+    let record = send(&client, Mode::Create, &pending).await;
+    let other = request(Kind::Presentation, "second");
+    assert!(client.operation(Mode::Create, &other).await.is_err());
+    assert_eq!(
+        send(&client, Mode::Prevent, &other).await.outcome,
+        Outcome::Prevented
+    );
+    let rotated = owner
+        .install(
+            vec![],
+            0,
+            Keys::tagged(store_support::Ring::of(store_support::TAG_TWO)),
+            store_support::bounds(),
+        )
+        .await;
+    let rotated = owner.client(&rotated, "operator");
+    assert!(rotated.operation(Mode::Create, &pending).await.is_err());
+    assert_eq!(send(&client, Mode::Observe, &pending).await, record);
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 2);
 }

@@ -1,0 +1,11 @@
+{
+  "key": "template",
+  "kind": "presentation",
+  "subjectRef": "synthetic-private-reference",
+  "filingRef": "synthetic-filing-reference",
+  "purpose": "urn:example:purpose:demonstration",
+  "audience": "urn:example:relying-party",
+  "issuer": "https://provider.example.org",
+  "requirement": "urn:example:requirement:holder-bound",
+  "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}
