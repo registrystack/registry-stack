@@ -125,7 +125,7 @@ pub enum ResolvedCallbackVerifier<'a> {
 /// their order in this list never changes the outcome. `path_token` is the
 /// token segment the route extracted from the callback path, when the route
 /// is configured for `path-token`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct CallbackRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,

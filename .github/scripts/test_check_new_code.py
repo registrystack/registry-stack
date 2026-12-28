@@ -102,6 +102,32 @@ class RuleTest(unittest.TestCase):
         # The deadline is an input here, not a wait.
         self.assertEqual([], names(TEST, "let until = Instant::now() + Duration::from_secs(2);\nlet table = map();\n"))
 
+    def test_a_usage_error_that_echoes_its_value_is_refused(self) -> None:
+        parse = "fn run() {\n    let cli = match Cli::try_parse_from(args) {\n        Err(error) => {\n            "
+        self.assertEqual(["echoed-usage-error"], names(SOURCE, parse + 'write!(stderr, "{error}");\n'))
+        self.assertEqual(["echoed-usage-error"], names(SOURCE, parse + "usage(error.to_string());\n"))
+        self.assertEqual([], names(SOURCE, parse + 'write!(stdout, "{error}");\n'))
+        self.assertEqual([], names(SOURCE, parse + "usage(error.kind());\n        }\n    }\n}\nfn other() { error.to_string() }\n"))
+        [finding] = gate.findings(SOURCE, parse + "usage(error.to_string());\n")
+        self.assertEqual(4, finding.line)
+
+    def test_a_secret_field_with_a_derived_debug_is_refused(self) -> None:
+        struct = "#[derive(Clone, Debug)]\n#[serde(tag = \"x\")]\npub struct Grant {\n    pub id: String,\n    pub %s,\n}\n"
+        for field in ("access_token: String", "client_secret: Option<String>", "bearer: Vec<u8>"):
+            with self.subTest(field=field):
+                self.assertEqual(["printable-secret"], names(SOURCE, struct % field))
+        for field in ("access_token: SecretString", "token_file: String", "token: TokenRef"):
+            with self.subTest(field=field):
+                self.assertEqual([], names(SOURCE, struct % field))
+        self.assertEqual([], names(SOURCE, (struct % "token: String").replace("Clone, Debug", "Clone")))
+        self.assertEqual([], names(SOURCE, "#[derive(Debug)]\nstruct A {\n    id: u8,\n}\nstruct B {\n    token: String,\n}\n"))
+
+    def test_an_empty_parent_is_refused(self) -> None:
+        self.assertEqual(["empty-parent-directory"], names(SOURCE, 'path.parent().unwrap_or_else(|| Path::new("."))'))
+        self.assertEqual(
+            [], names(SOURCE, 'path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))')
+        )
+
     def test_a_fixed_target_directory_is_refused(self) -> None:
         self.assertEqual(["fixed-target-directory"], names("products/x/scripts/a.sh", 'bin="$root/target/debug/breg"'))
         self.assertEqual([], names("products/x/scripts/a.sh", 'bin="$target_directory/debug/breg"'))

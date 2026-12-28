@@ -70,7 +70,7 @@ def client_rust(path: str) -> bool:
 class Rule:
     name: str
     applies: Callable[[str], bool]
-    # Matched against the whole file. The line of the match start is reported.
+    # Matched against the whole file. The line of the group `at`, or else of the match start, is reported.
     pattern: re.Pattern[str]
     advice: str
     # Whether the unit test modules of a source file are exempt.
@@ -97,6 +97,40 @@ RULES = (
         re.compile(r"^ *Err\(_\) =>", re.MULTILINE),
         "this arm answers every error alike and hides which one it was. Match the variants, carry the "
         "cause, or log it. If every error really is the same here, bind it as `Err(_reason)`",
+        skips_test_modules=True,
+    ),
+    Rule(
+        "echoed-usage-error",
+        shipped_rust,
+        re.compile(
+            r"\btry_parse(?:_from)?\((?:(?!\n\}|\bfn ).){0,700}?"
+            r"(?P<at>\b(?:e|err|error)\.to_string\(\)|(?<!stdout, \")\{(?:e|err|error)\})",
+            re.DOTALL,
+        ),
+        "Clap quotes the refused argument, which can be a secret. Describe the error by its kind and the "
+        "name of the argument. Only help and version text may be printed whole, to stdout",
+        skips_test_modules=True,
+    ),
+    Rule(
+        "printable-secret",
+        shipped_rust,
+        re.compile(
+            # A struct that derives Debug, up to a field that is named for a secret and holds plain text or bytes.
+            r"#\[derive\([^)]*\bDebug\b[^)]*\)\]\n(?: *(?:#\[|//)[^\n]*\n)*"
+            r" *(?:pub(?:\([^)]*\))? )?struct \w+[^{;()]*\{\n(?:(?! *\}\n)[^\n]*\n)*? *"
+            r"(?P<at>(?:pub(?:\([^)]*\))? )?\w*(?:token|secret|password|passphrase|credential|private_key|bearer"
+            r"|api_key|client_assertion|proof_jwt): (?:Option<|Vec<|&(?:'\w+ )?)*(?:String|str|u8|\[u8)\b)"
+        ),
+        "the derived `Debug` prints this field into logs and panics. Give it a type that redacts itself, or "
+        "write `Debug` by hand. If the value is public, say so",
+        skips_test_modules=True,
+    ),
+    Rule(
+        "empty-parent-directory",
+        shipped_rust,
+        re.compile(r"\.parent\(\)\s*\.unwrap_or(?:_else)?\((?:\|\| )?(?:std::path::)?Path::new\(\"\.\"\)\)"),
+        "the parent of a bare file name is the empty path, not None, so `.` is never used. Add "
+        "`.filter(|parent| !parent.as_os_str().is_empty())` before the fallback",
         skips_test_modules=True,
     ),
     Rule(
@@ -216,6 +250,8 @@ def findings(path: str, text: str) -> Iterator[Finding]:
     for rule in rules:
         for match in rule.pattern.finditer(text):
             start = match.start() + len(match[0]) - len(match[0].lstrip())
+            if "at" in rule.pattern.groupindex:
+                start = match.start("at")
             line = text.count("\n", 0, start) + 1
             comment = lines[line - 1].lstrip().startswith(("//", "#!", "# ", "* "))
             if comment or (rule.skips_test_modules and line in exempt):
