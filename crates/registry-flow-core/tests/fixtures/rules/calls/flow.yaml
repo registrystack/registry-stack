@@ -1,0 +1,18 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: schedules, version: "1"}
+processes:
+  quote:
+    file: processes/quote.bpmn
+    callers: {machine: {roles: [intake]}}
+  assess:
+    file: processes/assess.bpmn
+    callable:
+      inputs:
+        level: {type: integer, minimum: 0, maximum: 99, optional: true, basis: confirmed}
+      returns:
+        classified:
+          fields:
+            reason: {type: code, codes: [information_required, outside_schedule, concession, standard_rate], basis: derived, from: fee.reason}
+connections: {office: desk.incoming}
+decisions: [decisions/levels.dmn]

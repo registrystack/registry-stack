@@ -50,7 +50,12 @@ fn editor_default_hit_policy_is_unique_only_in_the_new_profile() {
             explicit.evaluate(&input).unwrap().id
         );
     }
-    for policy in ["", "FIRST", "ANY", "COLLECT", "unique"] {
+    for policy in ["FIRST", "ANY", "RULE ORDER"] {
+        let changed = FEE.replace("UNIQUE", policy);
+        assert!(table(&changed).is_ok());
+        assert!(decision::read("decisions/fee_band.dmn", &changed).is_err());
+    }
+    for policy in ["", "COLLECT", "unique"] {
         assert!(table(&FEE.replace("UNIQUE", policy)).is_err());
     }
 }

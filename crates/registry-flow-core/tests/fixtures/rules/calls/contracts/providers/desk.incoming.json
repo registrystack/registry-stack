@@ -1,0 +1,15 @@
+{
+  "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind":"FlowProvider",
+  "provider":"desk.incoming", "version":"1",
+  "requests":{"submit":{"version":"1","fields":{
+    "level":{"type":"integer","minimum":0,"maximum":99,"optional":true,"basis":"confirmed"},
+    "entries":{
+      "type":"collection","identity":"id","maximumItems":5,"maximumBytes":4096,"basis":"confirmed",
+      "items":{
+        "id":{"type":"reference","basis":"confirmed"},
+        "level":{"type":"integer","minimum":0,"maximum":99,"optional":true,"basis":"confirmed"}
+      }
+    }
+  }}}
+}
