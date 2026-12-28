@@ -127,21 +127,29 @@ def project(root, *, each=True):
     return target
 
 
-def verify_selection(inspection):
+def verify_selection(inspection, source, flow):
     objects = inspection["objects"]
-    for step, port, source in (
+    for step, port, origin in (
             ("select", "rows", "batch.slots"), ("select", "choice", "start.label"),
             ("classes", "$items", "select.matching"), ("total", "rows", "classes.items"),
             ("unrelated", "rows", "changes.proposals"), ("decide", "units", "total.amount"),
             ("search", "label", "select.label")):
-        assert objects["count." + step]["inputs"][port] == {"from": source}
+        assert objects["count." + step]["inputs"][port] == {"from": origin}
     assert "decision/availability" in objects["count.classes"]["dependencies"]
-    example = inspection["examples"]["examples/count.json"]
-    assert example["values"]["total.amount"] == example["values"]["unrelated.amount"] == 1
+    checked = report(flow, "test", source)
+    assert checked["digest"] == inspection["digest"] and checked["examples"] == inspection["examples"]
+    counts = checked["simulation"]
+    assert [counts[k] for k in ("discovered", "run", "passed", "failed", "skipped", "liveCalls")] == [1, 1, 1, 0, 0, 0]
+    file = "examples/count.json"
+    example = inspection["examples"][file]
     assert example["disclosures"]["search"] == dict(operation="register.read", recipient="inventory",
                                                      purpose="stocktaking", fields=["label"],
                                                      settings=dict(projection="search"), verifiedInitiator=False)
-    assert example["calls"][-1]["values"] == dict(label="East")
+    # The CLI checks the private values against the example before redacting its report.
+    expect = read(source / file)["expect"]
+    assert expect["values"]["total.amount"] == expect["values"]["unrelated.amount"] == 1
+    assert expect["calls"][-1]["values"] == dict(label="East")
+    return checked
 
 
 ROUTES = {
@@ -259,7 +267,7 @@ def exercise(root, binaries, postgres):
     source = project(root)
     flow = binaries / "flow"
     inspection = report(flow, "inspect", source)
-    verify_selection(inspection)
+    verify_selection(inspection, source, flow)
     build = report(flow, "build", source, "--output", root / "package")
     assert build["digest"] == inspection["digest"]
     report(flow, "verify", root / "package", "--digest", build["digest"])

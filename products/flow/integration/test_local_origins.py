@@ -11,6 +11,7 @@ from pathlib import Path
 import local_origins as journey
 from licensing import report
 from projects import PRODUCTS, read, write
+from test_currency_runs import check_example
 
 FLOW = Path(os.environ.get("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug")) / "flow"
 
@@ -31,7 +32,9 @@ class LocalOrigins(unittest.TestCase):
     def test_equal_counts_have_different_sources_and_package_digests(self):
         project = journey.project(self.root)
         base = report(FLOW, "inspect", project)
-        journey.verify_selection(base)
+        checked = journey.verify_selection(base, project, FLOW)
+        check_example(self, project, checked, "examples/count.json", 1, "counted", {
+            "total.amount": 2, "unrelated.amount": 2, "search.label": "West"})
         other = self.root / "other"
         shutil.copytree(project, other)
         process = other / "processes/count.bpmn"
@@ -43,7 +46,7 @@ class LocalOrigins(unittest.TestCase):
         review = report(FLOW, "review", other, "--against", project)["review"]["changes"]["count.decide"]
         self.assertEqual(review["before"]["inputs"]["units"]["from"], "total.amount")
         self.assertEqual(review["after"]["inputs"]["units"]["from"], "unrelated.amount")
-        self.assertRaises(AssertionError, journey.verify_selection, substitute)
+        self.assertRaises(AssertionError, journey.verify_selection, substitute, other, FLOW)
         package = self.root / "candidate"
         changed = report(FLOW, "build", other, "--output", package)
         self.assertEqual(changed["digest"], substitute["digest"])
