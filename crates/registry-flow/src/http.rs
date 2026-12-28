@@ -223,6 +223,12 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
             HookField::Revision => json!(e.subject.revision()),
         };
     }
+    // Keep correlation fields only from a signed submitted transition.
+    // Legacy envelopes lacking it retain their exact prior projection.
+    let submit = matches!(source.subject, HookSubject::Proposal { .. })
+        && e.event_type == "proposal.submitted"
+        && e.data["transition"] == "submitted"
+        && e.data["state"] == "submitted";
     let reference = Reference {
         source: e.source,
         object_type: source.object_type.clone(),
@@ -233,6 +239,19 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         input,
         producer: VerifiedEvent {
             predecessor,
+            submission_version: submit
+                .then(|| {
+                    e.data["submissionVersion"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok())
+                })
+                .flatten(),
+            action_revision: submit
+                .then(|| e.data["actionRevision"].as_str().map(str::to_owned))
+                .flatten(),
+            effect_digest: submit
+                .then(|| e.data["effectDigest"].as_str().map(str::to_owned))
+                .flatten(),
             source: reference.source.clone(),
             event_id: e.id.clone(),
             event_type: e.event_type,

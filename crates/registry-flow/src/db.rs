@@ -30,7 +30,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -382,6 +382,10 @@ impl Database {
         }
         if schema.applied.len() < 8 {
             tx.batch_execute(include_str!("../migrations/008.sql"))
+                .await?;
+        }
+        if schema.applied.len() < 9 {
+            tx.batch_execute(include_str!("../migrations/009.sql"))
                 .await?;
         }
         for migration in migrations {

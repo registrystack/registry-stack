@@ -45,6 +45,12 @@ pub struct VerifiedEvent {
     pub digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Predecessor::is_absent")]
     pub predecessor: Predecessor,
 }
