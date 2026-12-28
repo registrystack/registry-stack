@@ -176,3 +176,156 @@ fn byte_limit_counts_repeated_parent_values_and_rejection_is_atomic() {
         }
     }
 }
+
+fn items_project() -> Index<Vec<u8>> {
+    let mut files = fixture();
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        r#"  visitor:
+    file: processes/visitor.bpmn
+    callable:
+      inputs:
+        accessible: {type: boolean, basis: confirmed}
+      returns:
+        visited:
+          fields:
+            passed: {type: boolean, from: start.accessible}
+connections:"#,
+    );
+    files.insert("processes/visitor.bpmn".into(),br#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:example:visitor">
+  <process id="visitor" isExecutable="true">
+    <startEvent id="begin"/>
+    <intermediateCatchEvent id="wait"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+    <endEvent id="visited"/>
+    <sequenceFlow id="arrive" sourceRef="begin" targetRef="wait"/>
+    <sequenceFlow id="depart" sourceRef="wait" targetRef="visited"/>
+  </process>
+</definitions>"#.to_vec());
+    // Omit both identity columns. The remaining rows are indistinguishable as data.
+    replace(
+        &mut files,
+        XML,
+        r#"<flow:input name="buildingRef" from="parent.building"/>"#,
+        "",
+    );
+    replace(
+        &mut files,
+        XML,
+        r#"<flow:input name="exitRef" from="child.exit"/>"#,
+        "",
+    );
+    let xml = std::str::from_utf8(&files[XML]).unwrap();
+    let mut source = xml[..xml.find("<task id=\"groups\"").unwrap()].to_owned();
+    source
+        .push_str(&xml[xml.find("<task id=\"selected\"").unwrap()..xml.find("<endEvent").unwrap()]);
+    source.push_str(r#"<task id="forward"><extensionElements><flow:prepare>
+        <flow:input name="kept" from="selected.open"/>
+        <flow:project name="rows" from="kept"/>
+      </flow:prepare></extensionElements></task>
+      <parallelGateway id="fork"/>
+      <intermediateCatchEvent id="alarm"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+      <parallelGateway id="join"/>
+      <callActivity id="visit" calledElement="visitor">
+        <extensionElements>
+          <flow:items from="forward.rows" item="row" output="results" concurrency="2"/>
+          <flow:input name="accessible" from="row.accessible"/>
+        </extensionElements>
+        <multiInstanceLoopCharacteristics/>
+      </callActivity>
+      <endEvent id="done"/>
+      <sequenceFlow id="entered" sourceRef="start" targetRef="fork"/>
+      <sequenceFlow id="first" sourceRef="fork" targetRef="prep"/>
+      <sequenceFlow id="flat" sourceRef="prep" targetRef="selected"/>
+      <sequenceFlow id="filtered" sourceRef="selected" targetRef="forward"/>
+      <sequenceFlow id="copied" sourceRef="forward" targetRef="join"/>
+      <sequenceFlow id="second" sourceRef="fork" targetRef="alarm"/>
+      <sequenceFlow id="elapsed" sourceRef="alarm" targetRef="join"/>
+      <sequenceFlow id="joined" sourceRef="join" targetRef="visit"/>
+      <sequenceFlow id="finished" sourceRef="visit" targetRef="done"/>
+    </process></definitions>"#);
+    files.insert(XML.into(), source.into_bytes());
+    files
+}
+
+fn wake(
+    plan: &Plan,
+    state: &registry_flow_core::Execution,
+    now: i64,
+) -> registry_flow_core::Execution {
+    let checkpoint = serde_json::to_vec(state).unwrap();
+    let change = plan
+        .decide(
+            &serde_json::from_slice(&checkpoint).unwrap(),
+            now,
+            Stimulus::Wake,
+        )
+        .unwrap();
+    assert!(change.intents.is_empty() && !change.more);
+    change.state
+}
+
+#[test]
+fn same_exit_name_below_different_parents_retains_private_identity_after_join_and_restart() {
+    use registry_flow_core::Frame;
+    use registry_platform_canonical_json::canonicalize_json;
+    use registry_platform_config::sha256_uri;
+    let plan = load_sources(items_project()).unwrap().plan;
+    assert!(plan.processes["inspect"].steps["visit"]
+        .item_identity()
+        .is_none());
+    let keys = |value: Value| {
+        let start = plan.begin("visit-run", "inspect", &value, 0).unwrap();
+        let branch = wake(&plan, &start, 0);
+        let waiting = wake(&plan, &branch, 1000);
+        assert_eq!(json!(waiting), json!(wake(&plan, &waiting, 1000)));
+        let keys = waiting
+            .completed
+            .iter()
+            .filter(|(_, r)| r.occurrence.step == "begin")
+            .map(|(key, c)| {
+                let [Frame::Item { key: item, .. }, Frame::Call { .. }] = &c.occurrence.scope[..]
+                else {
+                    panic!("missing scoped key")
+                };
+                assert_eq!(key, &c.occurrence.key().unwrap());
+                (item.clone(), key.clone())
+            })
+            .collect::<Index<_>>();
+        let finished = wake(&plan, &waiting, 2000);
+        assert_eq!(finished.progress.end.as_deref(), Some("done"));
+        assert_eq!(
+            finished
+                .completed
+                .values()
+                .find(|c| c.occurrence.step == "visit")
+                .unwrap()
+                .output["count"],
+            keys.len()
+        );
+        assert!(!json!(finished.progress)
+            .to_string()
+            .contains("private-parent"));
+        keys
+    };
+    let mut value = json!({"buildings":[
+        {"building":"private-parent-A","exits":[{"exit":"2","accessible":false},{"exit":"1","accessible":true}]},
+        {"building":"private-parent-B","exits":[{"exit":"1","accessible":true}]}
+    ]});
+    let direct = keys(value.clone());
+    assert_eq!(direct.len(), 2);
+    for parent in ["private-parent-A", "private-parent-B"] {
+        let digest = sha256_uri(
+            &canonicalize_json(&json!(["flow.item/2", [["", parent], ["exits", "1"]]])).unwrap(),
+        );
+        assert!(direct.contains_key(&digest));
+    }
+    value["buildings"].as_array_mut().unwrap().reverse();
+    value["buildings"][1]["exits"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_eq!(keys(value), direct);
+    assert!(keys(json!({"buildings":[]})).is_empty());
+}
