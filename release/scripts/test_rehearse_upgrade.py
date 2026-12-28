@@ -1592,6 +1592,22 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertIn(str(work / "predecessor-project"), schema_test)
             self.assertEqual(live[-2:], ("--package", str(work / "baseline" / "package")))
 
+    def test_each_side_reads_a_runtime_file_its_release_accepts(self) -> None:
+        self.assertEqual(MODULE.BREG_LISTENER_PLACEMENT_FIRST_RELEASE, (0, 63, 0))
+        for from_version, candidate, stated in (("0.62.0", "0.63.0", False), ("0.63.0", "0.64.0", True)):
+            with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
+                    workspace_version=candidate, candidate_version=f"{candidate}-dev",
+                    from_version=from_version) as run:
+                self.assertEqual(run["status"], 0, run["stderr"])
+                read = {"from": set(), "to": set()}
+                for call in run["cli"].call_args_list:
+                    if "--runtime-config" in call.args:
+                        path = call.args[call.args.index("--runtime-config") + 1]
+                        listener = MODULE.load_yaml(Path(path))["listener"]
+                        read[call.args[0].label].add(listener.get("tlsTermination"))
+                self.assertEqual(read, {"from": {"loopback-plaintext" if stated else None},
+                                        "to": {"loopback-plaintext"}})
+
     def test_candidate_serves_the_untouched_predecessor_package_before_a_successor_exists(self) -> None:
         self.assertEqual(MODULE.BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR, (0, 63, 0))
         for from_version, candidate, serves in (
@@ -1620,7 +1636,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                                if call.args[2] == "doctor"]
                     self.assertEqual(
                         [args[3:] for args in checked],
-                        [("--runtime-config", str(run["work"] / "breg" / "runtime-from.yaml"))])
+                        [("--runtime-config", str(run["work"] / "breg" / "runtime-from-candidate.yaml"))])
 
     def test_the_answers_are_compared_from_the_floor_on_between_two_releases(self) -> None:
         for from_version, candidate, expected in (

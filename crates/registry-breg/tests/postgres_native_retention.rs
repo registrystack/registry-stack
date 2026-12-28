@@ -146,6 +146,7 @@ apiVersion: {api_version}
 kind: {kind}
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: registry-primary

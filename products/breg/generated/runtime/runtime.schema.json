@@ -1962,10 +1962,14 @@
     },
     "RawRegistryListener": {
       "additionalProperties": false,
-      "description": "The registry's listener: the shared listener block and an optional public\norigin.",
+      "description": "The registry's listener: the shared private listener block and an optional\npublic origin.",
       "properties": {
         "bind": {
           "$ref": "#/$defs/ListenerBind"
+        },
+        "networkExposure": {
+          "$ref": "#/$defs/ListenerNetworkExposure",
+          "default": "private-address"
         },
         "publicOrigin": {
           "$ref": "#/$defs/RawPublicOrigin",
@@ -1973,10 +1977,14 @@
           "x-registry-development-only": [
             "breg.posture.http-public-origin"
           ]
+        },
+        "tlsTermination": {
+          "$ref": "#/$defs/TlsTermination"
         }
       },
       "required": [
-        "bind"
+        "bind",
+        "tlsTermination"
       ],
       "type": "object"
     },
@@ -2441,6 +2449,23 @@
         "statusResource"
       ],
       "type": "object"
+    },
+    "TlsTermination": {
+      "description": "Declares the trusted transport boundary for a runtime's plaintext HTTP\nlistener. Production listeners require operator-controlled upstream TLS\ntermination; direct plaintext is limited to the explicit loopback-only\ndevelopment mode.",
+      "oneOf": [
+        {
+          "enum": [
+            "operator-controlled-upstream",
+            "development-loopback"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "loopback-plaintext",
+          "description": "Plaintext on a loopback bind, behind a proxy on the same host. Valid\nin every posture. It is placement only: it relaxes nothing a product\nrelaxes under `development-loopback`.",
+          "type": "string"
+        }
+      ]
     },
     "TrustProfile": {
       "additionalProperties": false,

@@ -15,7 +15,8 @@ deployment is refused rather than half rewritten, and each takes its new value
 from its own original value. Those members must be plain block YAML: a line
 there that is not a key with a one-line scalar or flow list of scalars, or a
 plain list item, is refused by its line number. When an origin changes, a configuration line outside those members that still names
-the old one is refused. The BReg copy also binds the chart's fixed paths.
+the old one is refused. The BReg copy also binds the chart's fixed paths and
+states the listener placement the chart needs.
 """
 
 import argparse
@@ -38,9 +39,11 @@ TOP_LEVEL = re.compile(r"[A-Za-z]")
 KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
 # A one-line flow list or quoted scalar with a comment after it.
 COMMENTED = re.compile(r"""(\[[^\[\]{}]*\]|"[^"\\]*"|'[^']*')[ \t]+#.*""")
-# The container paths the chart's BReg input contract fixes.
+# The listener placement and container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
+    ("listener", "tlsTermination"): "operator-controlled-upstream",
+    ("listener", "networkExposure"): "container-private",
     ("secretProviders", "file", "root"): "/etc/breg-secrets",
     ("package", "root"): "/var/lib/breg/package",
     ("audit", "path"): "/var/log/breg/audit.jsonl",

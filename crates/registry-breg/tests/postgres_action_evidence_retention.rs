@@ -1777,6 +1777,7 @@ async fn preview_from_runtime_config_enforces_package_pin_and_never_creates_comp
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: preview-test

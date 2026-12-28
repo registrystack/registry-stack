@@ -895,6 +895,7 @@ fn write_runtime_config(parent: &Path, package: &PublishedPackage) -> PathBuf {
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:1
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: {INSTANCE}

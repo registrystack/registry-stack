@@ -4166,6 +4166,7 @@ impl StartupFixture {
 kind: BRegRuntimeConfig
 listener:
   bind: {listener}
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: {INSTANCE}

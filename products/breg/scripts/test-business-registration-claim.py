@@ -556,7 +556,7 @@ def check_runtime(ctl, breg, project, scratch):
                 dict(
                     apiVersion="id.registrystack.org/formats/breg/runtime/v1",
                     kind="BRegRuntimeConfig",
-                    listener=dict(bind=f"127.0.0.1:{port}"),
+                    listener=dict(bind=f"127.0.0.1:{port}", tlsTermination="loopback-plaintext"),
                     identity=dict(environment="acceptance", instanceId=name, databaseId=name),
                     secretProviders=dict(file=dict(root=str(secret_dir))),
                     database=dict(

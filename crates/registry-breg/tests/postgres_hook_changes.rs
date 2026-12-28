@@ -3209,6 +3209,7 @@ impl DestinationFixture {
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: hook-proposal-instance

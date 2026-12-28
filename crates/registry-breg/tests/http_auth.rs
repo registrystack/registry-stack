@@ -5861,6 +5861,7 @@ kind: BRegRuntimeConfig
 logLevel: info
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: test-registry-1
@@ -6513,6 +6514,7 @@ kind: BRegRuntimeConfig
 logLevel: info
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: test-registry-1

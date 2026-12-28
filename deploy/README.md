@@ -194,7 +194,7 @@ Copy [the example values](examples/local-breg/values.json) into that directory a
 | Path inside the private input directory | Contents |
 | --- | --- |
 | `values.json` | Helm bindings with no credential values |
-| `runtime.yaml` | BReg runtime file with the [chart's fixed mount paths](helm/registry-stack/README.md#breg-input-contract), exact issuer, audience and clients, and stable database and instance IDs |
+| `runtime.yaml` | BReg runtime file with the [chart's fixed listener and mount paths](helm/registry-stack/README.md#breg-input-contract), exact issuer, audience and clients, and stable database and instance IDs |
 | `package/` | Closed package reported by the matching release of `bregctl package` |
 | `policy-roles.json` | Policy role names `bregctl provision` prints for that package |
 | `breg-runtime/` | `runtime-database-url`, `database-ca`, `audit-key`, `cursor-key`, and any other reviewed runtime files |

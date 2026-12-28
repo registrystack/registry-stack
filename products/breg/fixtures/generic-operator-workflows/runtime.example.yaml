@@ -12,9 +12,11 @@ logLevel: info
 
 # Where the server listens. Client addresses and TLS termination belong to
 # whatever sits in front of it: the runtime reads neither peer addresses nor
-# forwarded headers.
+# forwarded headers. `tlsTermination` states where TLS ends, and `bind` has to
+# fit it.
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 
 # The environment, instance, and database this file serves. A package names
 # none of them, so the same package directory is applied in every environment;

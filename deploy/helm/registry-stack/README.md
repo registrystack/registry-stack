@@ -424,9 +424,12 @@ Set these references when `breg.enabled` is true:
 | `breg.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/breg/package` read-only |
 | `breg.audit.existingClaim` | Retained audit PVC | `/var/log/breg` read-write |
 
-The runtime ConfigMap must bind exactly these container paths:
+The runtime ConfigMap must state exactly this listener and these container
+paths:
 
-- `listener.bind: 0.0.0.0:8080`
+- `listener.bind: 0.0.0.0:8080`, with
+  `listener.tlsTermination: operator-controlled-upstream` and
+  `listener.networkExposure: container-private`
 - `secretProviders.file.root: /etc/breg-secrets`
 - `package.root: /var/lib/breg/package`
 - `package.expectedDigest` equal to `breg.package.expectedDigest`
@@ -692,7 +695,9 @@ owns the audit file, so the Deployment runs one replica with `Recreate`.
 
 Configure the runtime file with the chart paths:
 
-- `listener.bind: 0.0.0.0:8095`.
+- `listener.bind: 0.0.0.0:8095`, with
+  `listener.tlsTermination: operator-controlled-upstream` and
+  `listener.networkExposure: container-private`.
 - `secretProviders.file.root: /run/secrets/evidence-oid4vp`.
 - `audit.destination: file` and `audit.path: /var/lib/registry-evidence-oid4vp/audit.jsonl` (or `audit.destination: stdout` if your cluster collects structured stdout. The crate accepts both through `registry-platform-audit`, and the chart follows the Evidence durable-PVC pattern).
 - `audit.hashKeyRef` and `clientIdentifiers[*].signingKeyRef` (plus `certificateChainRef` for X.509 identifiers) pointing to `secret:file/<key>` files in `evidenceOid4vp.runtimeSecrets.secretName`.
@@ -1066,7 +1071,9 @@ prove a directory is still current. Put both files in the one ConfigMap
 
 With `--breg-runtime`, the output also holds `breg-runtime.yaml`: the Compose
 BReg runtime file with the public and issuer origins you pass and the
-[BReg input contract](#breg-input-contract)'s fixed container paths. It is the
+[BReg input contract](#breg-input-contract)'s listener and fixed container
+paths. The source must state `listener.tlsTermination` and
+`listener.networkExposure`, which the generator rewrites. It is the
 source of the BReg runtime ConfigMap. Set the installation's identity and
 database role values in it as the
 [deployment guide](../../README.md#prepare-and-start-breg) shows. With

@@ -306,6 +306,7 @@ impl MaintenanceCliFixture {
 kind: BRegRuntimeConfig
 listener:
   bind: {listener_bind}
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: {label}-instance

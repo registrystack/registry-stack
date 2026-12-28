@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- BREAKING: `listener.tlsTermination` is now required in the BReg runtime file.
+  BReg and `bregctl` refuse a `listener.bind` that it and
+  `listener.networkExposure` do not allow, with `breg.runtime.public-bind`.
+  The file now states where the unencrypted listener sits. v0.62.0 refuses the
+  new members, so change the binaries and the runtime file together, including
+  on rollback.
+
+  1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
+  2. For a private address behind your TLS proxy, add
+     `tlsTermination: operator-controlled-upstream`.
+  3. For `0.0.0.0` or `[::]` in a private container network, as in the Helm
+     chart, add `tlsTermination: operator-controlled-upstream` and
+     `networkExposure: container-private`.
+  4. Move a public address to one of these layouts.
+  5. If you generate the chart's file with `deploy/one_host_config.py`, state
+     both `tlsTermination` and `networkExposure` in the source file. The tool
+     writes the values for the chart.
+
+  Confirm with `bregctl check PROJECT --runtime-config FILE` of the new
+  release.
+
+  On one host, before:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8080
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8080
+    tlsTermination: loopback-plaintext
+  ```
+
+  In a container, before:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8080
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8080
+    tlsTermination: operator-controlled-upstream
+    networkExposure: container-private
+  ```
+
 - Fixed: the Node.js client refuses a statistics release version or limit, a
   record revision, a Proposal submission version and a Proposal message limit
   that is not a whole number in range, as `invalid-request` before any request.

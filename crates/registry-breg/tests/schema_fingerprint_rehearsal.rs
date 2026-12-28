@@ -827,6 +827,7 @@ fn runtime_config_with_roles(
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: {environment}
   instanceId: {instance_id}

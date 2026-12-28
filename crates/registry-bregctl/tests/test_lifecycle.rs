@@ -948,7 +948,7 @@ fn runtime_source(
     format!(
         r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
-listener: {{bind: 127.0.0.1:0}}
+listener: {{bind: 127.0.0.1:0, tlsTermination: loopback-plaintext}}
 identity:
   environment: local
   instanceId: {INSTANCE_ID}

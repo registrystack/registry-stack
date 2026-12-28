@@ -1722,6 +1722,7 @@ impl PackageFixture {
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: {INSTANCE_ID}
@@ -1822,6 +1823,7 @@ operationalTimeouts:
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: {QUICKSTART_INSTANCE_ID}

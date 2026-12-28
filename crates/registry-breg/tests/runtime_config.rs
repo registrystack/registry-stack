@@ -176,6 +176,7 @@ apiVersion: {api_version}
 kind: {kind}
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: registry-primary
@@ -2990,6 +2991,218 @@ fn review_authority_completion_recipient_accepts_the_shared_byte_bound() {
     );
 }
 
+/// `base` with its listener block replaced by `bind` and the placement lines
+/// in `placement`.
+fn with_listener(base: &str, bind: &str, placement: &str) -> String {
+    let block = "listener:\n  bind: 127.0.0.1:8080\n  tlsTermination: loopback-plaintext\n";
+    assert!(base.contains(block), "the baseline states its placement");
+    base.replace(block, &format!("listener:\n  bind: {bind}\n{placement}"))
+}
+
+/// The errors of the offline check and the deciding refusal of startup for
+/// one runtime file, under `posture`.
+fn listener_answers(
+    fixture: &RuntimeFixture,
+    source: &str,
+    posture: registry_platform_config::DeclaredPosture,
+) -> (
+    Vec<registry_platform_yaml::Diagnostic>,
+    Result<registry_breg::runtime_config::RuntimeConfig, RuntimeConfigError>,
+) {
+    let path = fixture.path("runtime-listener.yaml");
+    fs::write(&path, source).expect("runtime fixture writes");
+    let errors = check_runtime_config(&path, false, None, posture)
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == registry_platform_yaml::Severity::Error)
+        .collect();
+    (errors, load_runtime_config(&path, posture))
+}
+
+#[test]
+fn a_listener_address_its_placement_does_not_allow_is_refused() {
+    const UPSTREAM: &str = "  tlsTermination: operator-controlled-upstream\n";
+    const CONTAINER: &str =
+        "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n";
+    const PLAINTEXT: &str = "  tlsTermination: loopback-plaintext\n";
+    const DEVELOPMENT: &str = "  tlsTermination: development-loopback\n";
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    for (bind, placement) in [
+        ("8.8.8.8:8080", UPSTREAM),
+        ("8.8.8.8:8080", CONTAINER),
+        ("0.0.0.0:8080", UPSTREAM),
+        ("\"[::]:8080\"", UPSTREAM),
+        ("10.0.0.8:8080", PLAINTEXT),
+        ("10.0.0.8:8080", DEVELOPMENT),
+        ("0.0.0.0:8080", PLAINTEXT),
+        ("0.0.0.0:8080", DEVELOPMENT),
+    ] {
+        let source = with_listener(&base, bind, placement);
+        for posture in [PRODUCTION_POSTURE, DEVELOPMENT_POSTURE] {
+            let (errors, loaded) = listener_answers(&fixture, &source, posture);
+            let [checked] = errors.as_slice() else {
+                panic!("one error for {bind} {placement:?} {posture:?}: {errors:?}");
+            };
+            assert_eq!(
+                (checked.code.as_str(), checked.path.as_str()),
+                ("breg.runtime.public-bind", "/listener/bind"),
+                "{bind} {placement:?} {posture:?}"
+            );
+            // The bind value sits on the third line of the block.
+            let position = checked.source.as_ref().expect("the finding has a source");
+            assert_eq!((position.line, position.column), (Some(5), Some(9)));
+            assert!(checked.message.contains("tlsTermination"));
+            assert!(checked.suggested_action.contains("container-private"));
+            assert!(!checked.message.contains(bind.trim_matches('"')));
+
+            let refused = loaded.expect_err("startup refuses the address");
+            assert_eq!(
+                (code_of(&refused), path_of(&refused)),
+                (checked.code.clone(), checked.path.clone()),
+                "{bind} {placement:?} {posture:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_listener_without_tls_termination_is_refused_at_the_listener() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    let source = with_listener(&base, "127.0.0.1:8080", "");
+    for posture in [PRODUCTION_POSTURE, DEVELOPMENT_POSTURE] {
+        let (errors, loaded) = listener_answers(&fixture, &source, posture);
+        let refused = loaded.expect_err("startup refuses the missing member");
+        assert_eq!(
+            reader_refusal(&refused),
+            ("config.missing-key", "/listener")
+        );
+        let checked = errors
+            .iter()
+            .find(|error| error.code == "config.missing-key")
+            .unwrap_or_else(|| panic!("the check reports the missing member: {errors:?}"));
+        assert_eq!(checked.path, "/listener");
+        assert!(checked.message.contains("`tlsTermination`"), "{checked:?}");
+        let position = checked.source.as_ref().expect("the finding has a source");
+        assert!(position.line.is_some(), "{checked:?}");
+    }
+}
+
+#[test]
+fn each_allowed_listener_placement_loads_and_passes_the_check() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    for (bind, placement) in [
+        ("127.0.0.1:8080", "  tlsTermination: loopback-plaintext\n"),
+        ("127.0.0.1:8080", "  tlsTermination: development-loopback\n"),
+        (
+            "10.0.0.8:8080",
+            "  tlsTermination: operator-controlled-upstream\n",
+        ),
+        (
+            "0.0.0.0:8080",
+            "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
+        ),
+    ] {
+        let source = with_listener(&base, bind, placement);
+        for posture in [PRODUCTION_POSTURE, DEVELOPMENT_POSTURE] {
+            let (errors, loaded) = listener_answers(&fixture, &source, posture);
+            assert!(errors.is_empty(), "{bind} {placement:?}: {errors:?}");
+            let config = loaded.unwrap_or_else(|error| panic!("{bind} {placement:?}: {error:?}"));
+            assert_eq!(config.listener().bind(), bind.parse().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_development_loopback_listener_relaxes_nothing_else() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    let source = with_listener(
+        &base,
+        "127.0.0.1:8080",
+        "  tlsTermination: development-loopback\n  publicOrigin: http://127.0.0.1:8080\n",
+    );
+    let (errors, loaded) = listener_answers(&fixture, &source, PRODUCTION_POSTURE);
+    let codes = errors
+        .iter()
+        .map(|error| error.code.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, ["breg.posture.http-public-origin"]);
+    assert_eq!(
+        code_of(&loaded.expect_err("production refuses the origin")),
+        "breg.posture.http-public-origin"
+    );
+}
+
+#[test]
+fn an_expression_in_a_listener_placement_member_defers_the_bind_refusal() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    // Each file is refused with the value the check stands in for the
+    // expression, which the environment may fill with another.
+    for (bind, placement) in [
+        (
+            "${LISTEN}",
+            "  tlsTermination: loopback-plaintext\n  networkExposure: container-private\n",
+        ),
+        ("0.0.0.0:8080", "  tlsTermination: ${TLS}\n"),
+        (
+            "0.0.0.0:8080",
+            "  tlsTermination: operator-controlled-upstream\n  networkExposure: ${EXPOSURE}\n",
+        ),
+    ] {
+        let (path, source) = (
+            fixture.path("runtime-deferred.yaml"),
+            with_listener(&base, bind, placement),
+        );
+        fs::write(&path, source).expect("runtime fixture writes");
+        let diagnostics = check_runtime_config(&path, false, None, PRODUCTION_POSTURE).diagnostics;
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity != registry_platform_yaml::Severity::Error),
+            "{bind} {placement:?}: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == registry_platform_config::INCOMPLETE_CODE
+                    && diagnostic.path == "/listener"
+            }),
+            "the check says it stopped for {bind} {placement:?}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn listener_expressions_do_not_stop_the_offline_check() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    for (bind, placement) in [
+        (
+            "${LISTEN}",
+            "  tlsTermination: ${TLS}\n  networkExposure: ${EXPOSURE}\n",
+        ),
+        ("${LISTEN}", "  tlsTermination: loopback-plaintext\n"),
+        ("10.0.0.8:8080", "  tlsTermination: ${TLS}\n"),
+        (
+            "0.0.0.0:8080",
+            "  tlsTermination: ${TLS}\n  networkExposure: container-private\n",
+        ),
+    ] {
+        let path = fixture.path("runtime-deferred.yaml");
+        fs::write(&path, with_listener(&base, bind, placement)).expect("runtime fixture writes");
+        let diagnostics = check_runtime_config(&path, false, None, PRODUCTION_POSTURE).diagnostics;
+        assert!(
+            diagnostics.iter().all(|diagnostic| diagnostic.severity
+                != registry_platform_yaml::Severity::Error
+                && diagnostic.code != registry_platform_config::INCOMPLETE_CODE),
+            "each member has a value that decodes for {bind} {placement:?}: {diagnostics:?}"
+        );
+    }
+}
+
 #[test]
 fn metrics_listener_is_absent_by_default_and_optional() {
     let fixture = RuntimeFixture::new();
@@ -3111,7 +3324,11 @@ fn metrics_listener_refuses_shared_registry_binding() {
     }
     // An IPv6 wildcard Registry listener also covers the IPv4 metrics port
     // on hosts that create dual-stack sockets.
-    let wildcard = base.replace("bind: 127.0.0.1:8080", "bind: \"[::]:8080\"");
+    let wildcard = with_listener(
+        &base,
+        "\"[::]:8080\"",
+        "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
+    );
     let configured = format!("{wildcard}metricsListener:\n  bind: 127.0.0.1:8080\n");
     assert_eq!(
         parse_runtime_config_with_env(&configured, env_lookup, PRODUCTION_POSTURE)
@@ -5385,6 +5602,7 @@ fn listener_trusted_proxy_is_refused_as_an_unknown_field() {
         "listener:\n  bind: 127.0.0.1:8080\n",
         "listener:\n  bind: 127.0.0.1:8080\n  trustedProxy: direct\n",
     );
+    assert_ne!(with_trusted_proxy, base);
 
     assert_eq!(
         refusal(

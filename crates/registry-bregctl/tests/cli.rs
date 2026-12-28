@@ -4236,7 +4236,7 @@ fn issuer_set_runtime(scratch: &TestProject, entries: &str) -> PathBuf {
         format!(
             "apiVersion: id.registrystack.org/formats/breg/runtime/v1\n\
              kind: BRegRuntimeConfig\n\
-             listener:\n  bind: 127.0.0.1:8080\n\
+             listener:\n  bind: 127.0.0.1:8080\n  tlsTermination: loopback-plaintext\n\
              identity:\n  environment: example\n  instanceId: local-directory\n  databaseId: local-directory-db\n\
              secretProviders:\n  file:\n    root: /var/lib/breg/secrets\n\
              database:\n  runtimeUrlRef: secret:file/runtime-database-url\n  migrationUrlRef: secret:file/migration-database-url\n  pool:\n    maximumConnections: 4\n  roles:\n    migration: breg_migration\n    runtime: breg_runtime\n\
@@ -13108,6 +13108,7 @@ fn write_runtime_config(parent: &Path, package: &Path, bind: SocketAddr) -> Path
 kind: BRegRuntimeConfig
 listener:
   bind: {bind}
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: {PACKAGE_INSTANCE}

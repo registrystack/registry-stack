@@ -444,6 +444,8 @@ pub enum RuntimeConfigError {
     InvalidInstanceId,
     #[error("runtime configuration contains an invalid listener binding")]
     InvalidListener,
+    #[error("listener.bind is not allowed for its tlsTermination and networkExposure")]
+    PublicBind,
     #[error("runtime configuration contains an invalid metrics listener binding: {0}")]
     InvalidMetricsListener(MetricsBindError),
     #[error("runtime configuration contains an invalid secret provider binding")]
@@ -574,6 +576,7 @@ impl RuntimeConfigError {
             Self::InvalidTaskGrantStatus => "breg.runtime.invalid-task-grant-status",
             Self::InvalidInstanceId => "breg.runtime.invalid-instance-id",
             Self::InvalidListener => "breg.runtime.invalid-listener",
+            Self::PublicBind => "breg.runtime.public-bind",
             Self::InvalidMetricsListener(_) => "breg.runtime.invalid-metrics-listener",
             Self::InvalidSecretProvider => "breg.runtime.invalid-secret-provider",
             Self::SecretProviderRootUnavailable => "breg.runtime.secret-provider-root-unavailable",
@@ -633,6 +636,7 @@ impl RuntimeConfigError {
             Self::InvalidTaskGrantStatus => "/taskGrantStatus",
             Self::InvalidInstanceId => "/identity/instanceId",
             Self::InvalidListener => "/listener",
+            Self::PublicBind => "/listener/bind",
             Self::InvalidMetricsListener(_) => "/metricsListener",
             Self::InvalidSecretProvider => "/secretProviders",
             Self::SecretProviderRootUnavailable | Self::UnsafeSecretProviderRoot => {
@@ -689,6 +693,9 @@ impl RuntimeConfigError {
             }
             Self::InvalidListener => {
                 "Set listener.bind to a numeric address and port, and listener.publicOrigin, when given, to an HTTPS origin with no query, fragment, or user information. Development also accepts an HTTP origin on loopback."
+            }
+            Self::PublicBind => {
+                "Bind a loopback address for loopback-plaintext or development-loopback, or a private address behind operator-controlled-upstream. A wildcard address also needs networkExposure: container-private."
             }
             // The remedy depends on the cause, which `diagnostics` states.
             Self::InvalidMetricsListener(_) => "",
@@ -1245,6 +1252,15 @@ pub fn check_runtime_config(
                     check_metrics_bind_address(metrics.bind.socket_addr(), metrics.network_exposure)
                         .is_ok()
                 });
+        // The bind refusal reads the three members that place the listener, so
+        // an expression in any of them defers it.
+        let public_bind_deferred = [
+            "/listener/bind",
+            "/listener/tlsTermination",
+            "/listener/networkExposure",
+        ]
+        .iter()
+        .any(|pointer| check.defers(pointer));
         match RuntimeConfig::from_raw(loaded) {
             Err(RuntimeConfigError::IssuerSet(problems)) => {
                 // `check_file` above reported the issuer set's problems. One
@@ -1256,6 +1272,9 @@ pub fn check_runtime_config(
                 }) {
                     diagnostics.push(check_stopped_at(&check, ISSUERS_POINTER));
                 }
+            }
+            Err(RuntimeConfigError::PublicBind) if public_bind_deferred => {
+                diagnostics.push(check_stopped_at(&check, "/listener"));
             }
             Err(error) => {
                 for refusal in error.diagnostics(None) {
@@ -1494,6 +1513,9 @@ fn runtime_stand_in(pointer: &str) -> &'static str {
     let segments: Vec<&str> = pointer.split('/').skip(1).collect();
     match segments.as_slice() {
         ["listener", "bind"] => "127.0.0.1:8080",
+        // Allows every address another placement allows, so the check goes on.
+        ["listener", "tlsTermination"] => "operator-controlled-upstream",
+        ["listener", "networkExposure"] => "private-address",
         ["metricsListener", "bind"] => "127.0.0.1:9100",
         ["metricsListener", "networkExposure"] => "private-address",
         ["listener", "publicOrigin"] => "https://registry.invalid",
@@ -2523,6 +2545,9 @@ impl ListenerConfig {
         raw: RawRegistryListener,
         development: Option<&DevelopmentWitness>,
     ) -> Result<Self> {
+        if !raw.listener.is_valid() {
+            return Err(RuntimeConfigError::PublicBind);
+        }
         let bind = raw.listener.bind.socket_addr();
         Ok(Self {
             bind,
@@ -4386,12 +4411,12 @@ struct RawRuntimeConfig {
 #[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-/// The registry's listener: the shared listener block and an optional public
-/// origin.
+/// The registry's listener: the shared private listener block and an optional
+/// public origin.
 struct RawRegistryListener {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/listener"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    listener: registry_platform_config::ListenerConfig,
+    listener: registry_platform_config::PrivateListenerConfig,
     /// Canonical public origin for QGIS discovery and pagination links, with
     /// an optional deployment path prefix such as
     /// `https://registry.example.org/breg`. Production requires `https`.

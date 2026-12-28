@@ -294,7 +294,7 @@ impl Deployment {
         let runtime = json!({
             "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
             "kind": "BRegRuntimeConfig",
-            "listener": {"bind": bind},
+            "listener": {"bind": bind, "tlsTermination": "loopback-plaintext"},
             "identity": {"environment": "test", "instanceId": "provision-proof",
                          "databaseId": "provision-proof"},
             "secretProviders": {"file": {"root": self.path("secrets")}},

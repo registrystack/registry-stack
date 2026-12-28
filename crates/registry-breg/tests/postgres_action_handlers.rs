@@ -1775,7 +1775,7 @@ fn event_destinations(
     let config = json!({
         "apiVersion":"id.registrystack.org/formats/breg/runtime/v1",
         "kind":"BRegRuntimeConfig",
-        "listener":{"bind":"127.0.0.1:8080"},
+        "listener":{"bind":"127.0.0.1:8080","tlsTermination":"loopback-plaintext"},
         "identity":{"environment":"local", "instanceId":"facility-test", "databaseId":"facility-test"},
         "secretProviders":{"file":{"root":root}},
         "database":{
