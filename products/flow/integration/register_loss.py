@@ -7,7 +7,6 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
-from urllib.parse import urlsplit
 
 
 def check_recovery(rows):
@@ -35,7 +34,7 @@ def _digest(data):
 @contextmanager
 def interrupt(service, order, *, observing=False, inspect_read=None):
     """No reply before first delivery, a lost second receipt and a restart after the transfer."""
-    from services import loopback
+    from services import loopback, owner_route
 
     owner = loopback(service.origins["breg"])
     seen = []
@@ -52,9 +51,8 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
             pass
 
         def forward(self):
-            path = urlsplit(self.path)
-            if (path.netloc or path.scheme or not self.path.startswith("/v1/") or
-                    self.command == "POST" and path.path not in allowed):
+            path = owner_route(self.path)
+            if path is None or self.command == "POST" and path.path not in allowed:
                 return self.send_error(403)
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 <= length <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
@@ -86,7 +84,7 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
             peer = HTTPConnection(owner.hostname, owner.port, timeout=15)
             try:
-                peer.request(self.command, self.path, raw or None, headers)
+                peer.request(self.command, path.geturl(), raw or None, headers)
                 reply = peer.getresponse()
                 data = reply.read(4 * 1024 * 1024 + 1)
                 assert len(data) <= 4 * 1024 * 1024

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from projects import project
+from projects import bind_hook, project
 
 
 class Projects(unittest.TestCase):
@@ -44,7 +44,22 @@ class Projects(unittest.TestCase):
         self.assertIn("street", {f["id"] for f in record["fields"] if f["classification"] == "restricted"})
         self.assertEqual(self.read(root, "dev.yaml")["externalBreg"]["hooks"]["change-notices"]["path"],
                          "/v1/triggers/notify/hooks")
-        self.assertEqual((root / "fixture/change-notices-key").stat().st_mode & 0o077, 0)
+
+    def test_hook_key_is_private_and_never_replaced(self):
+        root = self.make("move")
+        dev = self.read(root, "dev.yaml")
+        hook = dev["externalBreg"]["hooks"]["change-notices"]
+        key = root / "fixture/change-notices-key"
+        self.assertTrue(hook["keyRef"] == "secret:file/change-notices-key")
+        self.assertEqual(key.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        material = key.read_bytes()
+        self.assertEqual(len(material), 64)
+        for pattern in ("*.yaml", "*.json"):
+            self.assertFalse(any(material in path.read_bytes() for path in root.rglob(pattern)))
+        with self.assertRaises(FileExistsError):
+            bind_hook(root, dev, "change-notices", hook["origin"], "notify")
+        self.assertTrue(key.read_bytes() == material)
 
     def test_counter_alone_uses_the_installed_filing_purpose(self):
         root = self.make("permits")

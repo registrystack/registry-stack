@@ -7,7 +7,6 @@ import threading
 import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
 
 import psycopg
 
@@ -16,7 +15,7 @@ from permit_runs import check_issued, inspection, pending, review
 from permits import DAY, VENUE, counter_action, read_application
 from receiver import wait_for
 from reviews import staff_queue
-from services import exchange, loopback
+from services import exchange, loopback, owner_route
 
 
 def observed(key, command, reply):
@@ -46,8 +45,8 @@ def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=
             pass
 
         def relay(self):
-            path = urlsplit(self.path)
-            if (path.netloc or path.scheme or not self.path.startswith("/") or
+            path = owner_route(self.path)
+            if (path is None or
                     review_ack and not path.path.startswith("/v1/review-") or
                     not review_ack and self.command == "POST" and path.path not in (
                         "/v1/actions/issue_permit", "/v1/actions/issue_permit/target-conditions")):
@@ -63,7 +62,7 @@ def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=
                 version = review_delay.before(raw)
             connection = http.client.HTTPConnection(owner.hostname, owner.port, timeout=15)
             try:
-                connection.request(self.command, self.path, raw or None, headers)
+                connection.request(self.command, path.geturl(), raw or None, headers)
                 response = connection.getresponse()
                 data = response.read()
             finally:

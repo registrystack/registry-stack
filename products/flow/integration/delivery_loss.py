@@ -8,10 +8,9 @@ import threading
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
 
 from delivery import digest
-from services import loopback
+from services import loopback, owner_route
 
 DOCUMENTS = {
     ("POST", r"/v1/documents"): "reserve",
@@ -77,10 +76,12 @@ def transport(origin, routes, evidence):
             pass
 
         def forward(self):
-            path = urlsplit(self.path)
+            path = owner_route(self.path)
+            if path is None:
+                return self.send_error(403)
             tag = next((name for (method, route), name in routes.items()
                         if method == self.command and re.fullmatch(route, path.path)), None)
-            if not tag or path.scheme or path.netloc or path.fragment or not self.path.startswith("/v1/"):
+            if not tag:
                 return self.send_error(403)
             length = self.headers.get("Content-Length", "0")
             if (not length.isdecimal() or int(length) > 16_777_216
@@ -91,7 +92,7 @@ def transport(origin, routes, evidence):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}
             conn = http.client.HTTPConnection(owner.hostname, owner.port, timeout=30)
             try:
-                conn.request(self.command, self.path, data or None, headers)
+                conn.request(self.command, path.geturl(), data or None, headers)
                 result = conn.getresponse()
                 reply = result.read()
             finally:

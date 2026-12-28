@@ -133,7 +133,7 @@ class Observations(Evidence):
                 return self.loss and len(self.grants) == 1
         return False
 
-    def verify(self, record, issued_at, sent):
+    def verify_issuance(self, record, issued_at, sent):
         counts = Counter(tag for tag, *_ in self.events)
         # Reducing repeated receipts to lookups cannot hide a new invocation.
         invoked, = [(key, body) for tag, key, body, _ in self.events if tag == "commit"]

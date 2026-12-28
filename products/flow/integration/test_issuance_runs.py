@@ -16,6 +16,16 @@ PROJECT = PRODUCTS / "flow/examples/issuance"
 
 
 class IssuanceTests(unittest.TestCase):
+    def test_issuance_observer_preserves_delivery_checks(self):
+        from unittest.mock import MagicMock, patch
+        from issuance_evidence import Observations
+
+        providers = {name: dict(endpoint="local") for name in ("register", "press", "custody", "outbox")}
+        with patch("issuance_evidence.transport"):
+            trace = Observations(MagicMock(), dict(providers=providers), loss=False)
+        with self.assertRaises(AssertionError):
+            trace.verify("archive")
+
     def test_receipt_observation_is_separate_from_a_second_commit(self):
         from issuance_evidence import Observations
         body = b'{"input":{"name":"East"}}'

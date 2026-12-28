@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
@@ -49,18 +49,46 @@ def loopback(origin):
     return address
 
 
+def request_target(target):
+    """Build an origin-form target for the fixture's separately selected loopback listener."""
+    route, separator, query = target.partition("?")
+    if not route.startswith("/") or "#" in target or any(ord(char) < 32 for char in target):
+        raise ValueError("unexpected path")
+    segments = [] if route == "/" else route[1:].split("/")
+    encoded = []
+    for segment in segments:
+        part = unquote(segment, errors="strict")
+        if part in ("", ".", "..") or "/" in part or "\\" in part:
+            raise ValueError("unexpected path segment")
+        # A colon is part of the batch route, e.g. /v1/records/slots:get.
+        encoded.append(quote(part, safe=":"))
+    local = "/" + "/".join(encoded)
+    if separator:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, errors="strict")
+        local += "?" + urlencode(pairs)
+    return local
+
+
+def owner_route(target):
+    """Relays match and forward the same local owner route, including the query."""
+    try:
+        local = request_target(target)
+    except ValueError:
+        return None
+    return urlsplit(local) if local.startswith("/v1/") else None
+
+
 def exchange(origin, path, headers=None, method="GET", body=None, expected=(200,)):
     """HTTP test probe. Never redirect a credential or include a body in a failure."""
     address = loopback(origin)
-    if not path.startswith("/") or path.startswith("//"):
-        raise ValueError("unexpected path")
+    target = request_target(path)
     conn = http.client.HTTPConnection(address.hostname, address.port, timeout=30)
     headers = dict(headers or {})
     if body is not None and not isinstance(body, bytes):
         body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
         headers["Content-Type"] = "application/json"
     try:
-        conn.request(method, path, body=body, headers=headers)
+        conn.request(method, target, body=body, headers=headers)
         response = conn.getresponse()
         data = response.read(4 * 1024 * 1024 + 1)
         if len(data) > 4 * 1024 * 1024:
