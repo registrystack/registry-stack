@@ -67,6 +67,10 @@
   3. A project from `evidencectl init` without `--transport` or `--openapi`
      now lists `example-caller`. Add the client of each person you add to
      `dev.yaml`.
+  4. `evidencectl init` with `--transport` or `--openapi`, and
+     `evidencectl target new --local`, write `allowedClients: unrestricted`,
+     because they know no client yet. List your clients before you use such a
+     target outside local development.
 
   Confirm with `evidencectl check PROJECT --target FILE`.
 
