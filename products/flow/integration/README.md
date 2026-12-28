@@ -2,6 +2,8 @@
 
 Run as a regular user with Rust from the workspace toolchain, PostgreSQL 17
 with PostGIS, OpenSSL, Python 3.12 with PyYAML, PyJWT with its cryptography extra, psycopg 3, and pdftotext.
+Install Pillow in that Python environment for `inspection` and
+`inspection-report`. Both checks generate example JPEGs.
 Point FLOW_PG_BIN to the directory containing initdb and pg_ctl. The Registry
 runtime must be able to verify ownership of all parent directories.
 
@@ -239,7 +241,7 @@ Set `D` to that approved candidate folder, `APPROVED` to its reviewed
 package digest, `BIN` to the absolute directory produced by
 `products/flow/integration/build.sh`, and `CLOCK` to the absolute path
 of the local libfaketime shared object. The file journeys also need
-Docker, the pinned SeaweedFS image and working loopback ports. Check
+Docker, the pinned SeaweedFS image, Pillow and working loopback ports. Check
 free disk space for the object volumes. Keep Python assertions enabled.
 
 ```sh
