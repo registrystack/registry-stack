@@ -124,6 +124,9 @@ fn inspect_explains_the_preview_flag_and_rejects_an_ambiguous_clock() {
         "2027-01-04",
         "2027-01-04T08:00:00",
         "2027-02-29T08:00:00Z",
+        "2027-01-04T08:00:00+0800",
+        "2027-01-04T08:00:00 UTC",
+        "2027-1-4T08:00:00Z",
     ] {
         let body = report(&["inspect", CALENDAR, "--from", bad], 1);
         assert!(body.get("schedulePreviews").is_none());

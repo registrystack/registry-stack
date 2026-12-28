@@ -51,8 +51,21 @@ pub(super) fn comparison(
     }
 }
 
+// Chrono's FromStr also accepts variable-width dates, spaces, UTC and
+// compact offsets. Restrict spelling here and let it resolve the instant.
+fn rfc3339_shape(from: &str) -> bool {
+    let local = match from.as_bytes() {
+        [local @ .., b'Z' | b'z'] | [local @ .., b'+' | b'-', _, _, b':', _, _] => local,
+        _ => return false,
+    };
+    matches!(local,
+        [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', _, _, fraction @ ..]
+        if fraction.is_empty() || matches!(fraction, [b'.', _, ..])
+    ) && from.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn calendars(p: &Project, from: &str) -> Result<Value, Diagnostic> {
-    let start = from.parse().map_err(|_| {
+    let start = from.parse().ok().filter(|_| rfc3339_shape(from)).ok_or_else(|| {
         Diagnostic::from(Finding::error(
             "flow.schedule.from",
             "/from",
