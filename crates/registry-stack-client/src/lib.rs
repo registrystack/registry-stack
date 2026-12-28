@@ -113,15 +113,15 @@ pub mod casework {
 
 pub mod messaging {
     pub use registry_messaging_client::{
-        type_uri, AttemptOutcome, AttemptSummary, BearerToken, Channel, DirectContent,
-        MessageDispatch, MessageLinks, MessageReceipt, MessageReport, MessageStatus, MessageView,
-        MessagingClient, MessagingClientConfig, MessagingClientError, MessagingComplete,
-        MessagingProtocolFailure, PeerPolicy, ProblemCode, Recipient, RenderedParts, SegmentCount,
-        SmsEncoding, SubmitMessageRequest, TemplatePreview, TemplatePreviewRequest,
-        TemplateReference, TransportKind, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER,
-        MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_RETRY_AFTER_SECONDS, MESSAGES_PATH,
-        MESSAGE_CANCEL_PATH, MESSAGE_PATH, MESSAGE_RECEIPT_PATH, MESSAGING_PROBLEM_TYPE_BASE,
-        READY_PATH, TEMPLATE_PREVIEW_PATH,
+        settlement_binding, type_uri, AttemptOutcome, AttemptSummary, BearerToken, Channel,
+        DirectContent, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
+        MessageSettlement, MessageStatus, MessageView, MessagingClient, MessagingClientConfig,
+        MessagingClientError, MessagingComplete, MessagingProtocolFailure, PeerPolicy, ProblemCode,
+        Recipient, RenderedParts, SegmentCount, SmsEncoding, SubmitMessageRequest, TemplatePreview,
+        TemplatePreviewRequest, TemplateReference, TransportKind, HEALTH_PATH,
+        IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_RETRY_AFTER_SECONDS,
+        MESSAGES_PATH, MESSAGE_CANCEL_PATH, MESSAGE_PATH, MESSAGE_RECEIPT_PATH,
+        MESSAGE_SETTLEMENT_PATH, MESSAGING_PROBLEM_TYPE_BASE, READY_PATH, TEMPLATE_PREVIEW_PATH,
     };
 }
 
