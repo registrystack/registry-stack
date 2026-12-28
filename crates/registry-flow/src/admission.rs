@@ -86,11 +86,16 @@ pub(crate) enum Producer {
 }
 
 impl Producer {
-    pub(crate) fn protect(&self, input: &Value, target: &mut Value) -> Result<()> {
+    pub(crate) fn protect(
+        &self,
+        input: &Value,
+        target: &mut Value,
+        legacy_document_start: bool,
+    ) -> Result<()> {
         match self {
             Self::Machine { caller } => {
                 target["caller"] = serde_json::to_value(caller)?;
-                if target.get("roles").is_none()
+                if legacy_document_start
                     && ["application", "name", "recipient", "contact"]
                         .iter()
                         .all(|k| input.get(k).is_some())
@@ -129,6 +134,76 @@ pub(crate) fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Deployment, InstalledPlan, Plan};
+
+    fn machine_plan(versioned: bool) -> InstalledPlan {
+        let project = registry_flow_core::load("../../products/flow/examples/blank").unwrap();
+        let mut files = project.sources().clone();
+        if versioned {
+            files
+                .get_mut("flow.yaml")
+                .unwrap()
+                .extend_from_slice(b"\ncapabilityVersion: 2\n");
+        }
+        let schema = "contracts/requests/request.schema.json";
+        let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
+        for field in ["application", "name", "recipient", "contact"] {
+            contract["properties"][field] = json!({"type":"string","maxLength":80});
+        }
+        files.insert(schema.to_owned(), serde_json::to_vec(&contract).unwrap());
+        let project = registry_flow_core::load_sources(files).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("package");
+        let digest = project.build(&package).unwrap();
+        let deployment = Deployment {
+            institution: "office".into(),
+            policy_revision: "approved".into(),
+            roles: serde_json::from_value(json!({"intake":{
+                "actorKind":"service", "accessProfiles":{"flow":["intake"]}
+            }}))
+            .unwrap(),
+            bindings: Default::default(),
+            providers: Default::default(),
+            event_sources: Default::default(),
+        };
+        InstalledPlan::verify(&package, &digest, deployment).unwrap()
+    }
+
+    #[test]
+    fn only_legacy_machine_admission_interprets_document_fields() {
+        let producer = Producer::Machine {
+            caller: VerifiedCaller {
+                issuer: "https://issuer.example".into(),
+                subject: "clerk".into(),
+            },
+        };
+        let mut input = json!({"application":"record","name":"Example","recipient":"office","contact":"front desk"});
+        for versioned in [false, true] {
+            let plan = machine_plan(versioned);
+            plan.validate_admission("request", "intake", &input)
+                .unwrap();
+            let mut target = json!({});
+            let result = producer.protect(&input, &mut target, plan.uses_legacy_document_start());
+            if versioned {
+                result.unwrap();
+                assert_eq!(target["caller"]["subject"], "clerk");
+                assert!(target.get("start").is_none());
+            } else {
+                assert_eq!(result, Err(Error::Invalid));
+                let mut valid = input.clone();
+                valid["contact"] = json!("directory-entry");
+                producer
+                    .protect(&valid, &mut target, plan.uses_legacy_document_start())
+                    .unwrap();
+                assert_eq!(target["start"], valid);
+            }
+        }
+        input["contact"] = json!(false);
+        assert_eq!(
+            machine_plan(true).validate_admission("request", "intake", &input),
+            Err(Error::Invalid)
+        );
+    }
 
     #[test]
     fn restore_preserves_missing_and_verified_lineage_and_checks_the_original_digest() {
@@ -150,7 +225,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let mut target = json!({});
-            producer.protect(&input, &mut target).unwrap();
+            producer.protect(&input, &mut target, false).unwrap();
             assert_eq!(target["producer"], stored["event"]);
             let event: VerifiedEvent = serde_json::from_value(target["producer"].clone()).unwrap();
             assert_eq!(event.predecessor, expected);

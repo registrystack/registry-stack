@@ -192,6 +192,10 @@ pub trait Plan: Send + Sync {
     fn stores_document(&self, _trigger: &str, _step: &str) -> bool {
         false
     }
+    /// Only legacy plans interpret the document request fields as protected start evidence.
+    fn uses_legacy_document_start(&self) -> bool {
+        true
+    }
     fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
     fn advance(
