@@ -288,3 +288,89 @@ fn budget_exhaustion_stops_without_a_result() {
     limits.maximum_expression_depth = 1.try_into().unwrap();
     assert!(run(CREDIT, limits, input).is_err());
 }
+
+#[test]
+fn identify_mapped_fields_and_syntax_positions_without_scalar_values() {
+    let invalid = run(CREDIT, Limits::default(), json!({"attended": 1})).unwrap_err();
+    assert_eq!(invalid.field, "transform.excused");
+    let source = b"fn transform(days) { #{credited: days.attended + 1} }";
+    let invalid = run(
+        source,
+        Limits::default(),
+        json!({"attended": 31, "excused": 2}),
+    )
+    .unwrap_err();
+    assert_eq!(invalid.field, "transform.credited");
+    let invalid = run(
+        b"fn transform(days) {\n let MARKER = ;\n}",
+        Limits::default(),
+        json!({}),
+    )
+    .unwrap_err();
+    let location = invalid.source.as_ref().unwrap();
+    assert_eq!(location.line, Some(2));
+    assert!(location.column.is_some());
+    assert!(!serde_json::to_string(&invalid).unwrap().contains("MARKER"));
+}
+
+#[test]
+fn bound_collections_and_utf8_data_even_when_unused() {
+    let mut script = attendance();
+    script.inputs = serde_json::from_value(json!({
+        "rows":{"type":"collection","maximumItems":3,"maximumBytes":128,"basis":"confirmed",
+                "items":{"name":{"type":"string","maximumLength":8,"basis":"confirmed"}}}
+    }))
+    .unwrap();
+    let source = b"private fn size(rows) { rows.len() } fn transform(input) { #{credited: size(input.rows)} }";
+    let limits = Limits {
+        maximum_string_bytes: 3.try_into().unwrap(),
+        maximum_array_items: 2.try_into().unwrap(),
+        maximum_map_entries: 3.try_into().unwrap(),
+        ..Limits::default()
+    };
+    let run_rows = |rows, limits| {
+        script
+            .compile(source, &Pins::new(source, limits))?
+            .evaluate(&json!({"rows":rows}))
+    };
+    let at = json!([{"name":"é"},{"name":"a"}]);
+    assert_eq!(run_rows(at.clone(), limits).unwrap(), json!({"credited":2}));
+    for reduced in [
+        Limits {
+            maximum_string_bytes: 2.try_into().unwrap(),
+            ..limits
+        },
+        Limits {
+            maximum_array_items: 1.try_into().unwrap(),
+            ..limits
+        },
+        Limits {
+            maximum_map_entries: 2.try_into().unwrap(),
+            ..limits
+        },
+    ] {
+        assert_eq!(
+            run_rows(at.clone(), reduced).unwrap_err().code,
+            "flow.script.resource-limit"
+        );
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn closed_schemas_share_the_field_type_and_document_the_default() {
+    let script = serde_json::to_value(schemars::schema_for!(Script)).unwrap();
+    let pins = serde_json::to_value(schemars::schema_for!(Pins)).unwrap();
+    assert_eq!(script["additionalProperties"], false);
+    assert_eq!(script["properties"]["entry"]["default"], "transform");
+    assert_eq!(
+        script["properties"]["inputs"]["additionalProperties"]["$ref"],
+        "#/$defs/Field"
+    );
+    assert_eq!(
+        script["properties"]["outputs"]["additionalProperties"]["$ref"],
+        "#/$defs/Field"
+    );
+    assert_eq!(pins["additionalProperties"], false);
+    assert_eq!(pins["$defs"]["Limits"]["additionalProperties"], false);
+}
