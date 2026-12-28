@@ -53,9 +53,9 @@ receives the call, which decides it under its own authorization.
   BReg Actions, reads, starts, submits and cancels Proposals of one pinned
   Proposal Action, follows a Proposal by its current Proposal Get, never
   approves, decides or applies one, and is not a Review provider.
-- No product crate depends on a Coordinator crate. The only allowed dependent
-  is `registry-cli-docs`, on `registry-coordinator` for the published CLI
-  reference. Adding a dependent, or a Coordinator crate, means naming its rule
+- Only the Compact and service runtime hosts can embed Coordinator.
+  The unified client exposes its public client. The current CLI reference
+  has no Coordinator dependency. Adding a dependent, or a Coordinator crate, means naming its rule
   in the gate in the same change. The Casework, Scheduling, and Messaging
   gates also refuse the Coordinator from their side.
 - `registry-coordinator-client` reaches `registry-platform-*`, never the runtime,

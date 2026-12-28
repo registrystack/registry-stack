@@ -311,9 +311,9 @@ the runtime-free `registry-review-protocol` handoff contract and may reach
 not admit other protocol crates. It never depends on a product runtime,
 adopter tooling, a supporting service, or a binding; it reaches
 Casework through `registry-casework-client` alone; its client reaches
-`registry-platform-*` only. No product crate depends on a Coordinator crate
-(only `registry-cli-docs` may), and the Casework, Scheduling, and Messaging
-gates refuse the Coordinator from their side. A run may submit its own Review
+`registry-platform-*` only. Compact and the service runtime embed Coordinator.
+The unified client exposes the Coordinator client. The Casework, Scheduling,
+and Messaging gates refuse the Coordinator from their side. A run may submit its own Review
 request to Casework as a producer; Coordinator is not a Review provider.
 
 **Document Store** (`registry-documents`, `registry-documents-core`,

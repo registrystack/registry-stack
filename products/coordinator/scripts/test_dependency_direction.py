@@ -21,6 +21,7 @@ NAMES = {
     "client-py": "registry-coordinator-client-py",
     "stack-client": "registry-stack-client",
     "cli-docs": "registry-cli-docs",
+    "compact": "registry-compact",
     "cli-api": "registry-cli-api",
     "cli-report": "registry-cli-report",
     "identity-tooling": "registry-thunderid-tooling",
@@ -71,7 +72,8 @@ INTENDED = {
     "client-node": ["client", "serde"],
     "client-py": ["client", "serde"],
     "stack-client": ["breg-client", "messaging-client", "scheduling-client", "client"],
-    "cli-docs": ["runtime", "breg", "bregctl", "messaging", "scheduling", "schedulingctl"],
+    "cli-docs": ["breg", "bregctl", "messaging", "scheduling", "schedulingctl"],
+    "compact": ["runtime"],
     "cli-api": ["platform"],
     "cli-report": ["serde"],
     "rstack-dev": ["platform", "cli-report"],
@@ -381,7 +383,7 @@ class DependentTests(unittest.TestCase):
         )
 
     def test_reaching_the_coordinator_through_an_allowed_dependent_is_refused(self):
-        found = failures(evidence=["platform", "cli-docs"], bregctl=["breg", "cli-docs"])
+        found = failures(evidence=["platform", "compact"], bregctl=["breg", "compact"])
         self.assertIn(
             "registry-evidence depends on Coordinator package(s) it is not listed for: "
             "registry-coordinator",
@@ -407,19 +409,22 @@ class DependentTests(unittest.TestCase):
             MODULE.ALLOWED_DEPENDENTS,
             {"registry-compact": frozenset({"registry-coordinator"}),
              "registry-service-runtime": frozenset({"registry-coordinator"}),
-             "registry-cli-docs": frozenset({"registry-coordinator"}),
              "registry-stack-client": frozenset({"registry-coordinator-client"})},
         )
 
     def test_casework_tooling_cannot_reach_coordinator_through_any_dependency_kind(self):
         self.assertEqual(MODULE.violations(metadata()), [])
-        for dependency in ["client", "cli-docs", "runtime"]:
+        for dependency in ["client", "compact", "runtime"]:
             for kind in [None, "dev", "build"]:
                 with self.subTest(dependency=dependency, kind=kind):
                     self.assertIn(
                         "registry-caseworkctl depends on Coordinator",
                         failures(caseworkctl=["casework-core", (dependency, kind)]),
                     )
+
+
+    def test_catalogue_cannot_reintroduce_the_coordinator_runtime(self):
+        self.assertIn("registry-cli-docs depends on Coordinator", failures(cli_docs=["runtime"]))
 
 
 class CommandTests(unittest.TestCase):

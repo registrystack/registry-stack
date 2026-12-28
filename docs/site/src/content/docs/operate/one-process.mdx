@@ -219,9 +219,6 @@ That product is tried again while the others serve, so look for `is not serving`
 If `service.yaml` declares functions, start the Functions host yourself and add `--external-functions`.
 If a project is outside the directory of `service.yaml`, name their common directory with `--workspace-root`.
 
-For a complete production example with BReg, Casework, Coordinator and Messaging, follow the [Compose recipe](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#run-the-four-products-in-one-process).
-It also covers upgrades and the return to separate containers.
-
 {/* Evidence: crates/registry-compact/src/main.rs, inspect, assignments;
     crates/registry-compact/src/supervisor.rs, drain_bound, DRAIN_MARGIN;
     crates/registry-compact/src/packages.rs, TransferDeadline;
@@ -246,7 +243,7 @@ It stays held when `registry-compact` restarts it after a failure.
 | Evidence without `credentialStatus`, Discovery, Adapter | Not held, and refused by name, because they send nothing on their own. An Adapter with declared writes still erases the stored answers that have expired. |
 
 A product that you do not name starts as usual, so name every product whose database you restored.
-Stop every Coordinator that calls BReg or Casework before restoring that product, then [restart Coordinator with its restore hold](../coordinator/#back-up-and-restore) even if its own database is intact.
+Stop every Coordinator that calls BReg or Casework before restoring that product, then restart Coordinator with its restore hold even if its own database is intact.
 `registry-compact` cannot see that a database is old.
 Beside a hold, the log also warns `NOT HELD` with the names of the served products that still send on their own.
 `--inspect` lists them in `sendingBesideHold` before you start.
@@ -265,10 +262,10 @@ The other products are held by the option alone. Coordinator also has a restore 
 A hold that stands already stays as it is.
 
 A start without `--restore-hold` does not release the hold. Coordinator then runs and its log warns "The restore hold stands in the database", but no case goes on. A case whose time limit has passed ends as expired.
-A person releases it with `coordinatorctl`, after [the restore steps of Coordinator](../coordinator/#back-up-and-restore).
+A person releases it with `coordinatorctl`, after [reconciling the work that left after the backup](../advanced/back-up-and-restore/#stage-1-everything-is-held).
 Start without the option for Coordinator first, and release the hold then. Every start with the option places a released hold again, also an automatic restart after a failure, and every open case then needs its review again.
 
-Read what waits in the security pages of [BReg](../../security/breg/), [Casework](../../security/casework/), [Coordinator](../../security/coordinator/), [Messaging](../../security/messaging/), [Scheduling](../../security/scheduling/) and the [Document Store](../../security/documents/).
+Read what waits in the security pages of [BReg](../../security/breg/), [Casework](../../security/casework/), [Messaging](../../security/messaging/), [Scheduling](../../security/scheduling/) and the [Document Store](../../security/documents/).
 
 {/* Evidence: crates/registry-compact/src/main.rs, SENDING, inspect, next_start, remind_of_hold,
     a_hold_reaches_only_products_that_are_served_and_send;
@@ -356,7 +353,7 @@ An upgrade stops every product in the shared process.
 Take the new `registry-compact` and the tools you migrate with from the same release.
 Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#upgrade-in-this-order), with these differences:
 
-- Do the work that the old release can serve through first, such as building the new BReg package, asking `bregctl plan` about it, and [finishing the open Coordinator cases](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0630).
+- Do the work that the old release can serve through first, such as building the new BReg package, asking `bregctl plan` about it, and [finishing the open Coordinator cases](../advanced/upgrade-and-retire/#protect-open-coordinator-cases-before-upgrading).
   Create a BReg role only when `plan` names a missing one.
 - Stop `registry-compact` before you apply a change that needs one product to stop. This stops all of them.
 - Stop `registry-compact`, then take a backup of every product's database before you apply a change. PostgreSQL keeps running for it. The Compose recipe has [tested commands](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#back-up-without-a-stop).
@@ -377,7 +374,7 @@ Repeating the signal does not shorten this.
 | --- | --- |
 | BReg, Discovery | The shutdown grace in its `runtime.yaml` |
 | Casework | 30 seconds |
-| Coordinator | 15 seconds, or [longer with an outside service](../coordinator/#stop-the-service): 21 with the default time of a call, 131 with the longest |
+| Coordinator | 15 seconds, or longer with an outside service: 21 with the default time of a call, 131 with the longest |
 | Messaging, Adapter | 65 seconds |
 | Document Store | Its transfer deadline for the largest document it accepts |
 | Scheduling, Session | 35 seconds |

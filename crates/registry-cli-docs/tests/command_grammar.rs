@@ -3402,13 +3402,13 @@ fn item_5_rstack_positional_check_catches_project_flag_and_broken_dev_shapes() {
     }
 }
 
-/// Every product `*ctl` binary and `rstack`, as their real command trees.
+/// Every published `*ctl` binary, the offline `flow` checker and `rstack`.
 fn ctl_and_rstack_roots() -> [Command; 10] {
     [
         registry_adapterctl::command(),
         registry_bregctl::command(),
         registry_caseworkctl::command(),
-        registry_coordinator::cli::command(),
+        registry_flowctl::command(),
         registry_discoveryctl::command(),
         registry_documentsctl::command(),
         registry_evidencectl::command(),
@@ -3432,11 +3432,11 @@ fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
         .binaries
         .into_iter()
         .map(|binary| binary.name)
-        .filter(|name| name.ends_with("ctl") || name == "rstack")
+        .filter(|name| name.ends_with("ctl") || matches!(name.as_str(), "flow" | "rstack"))
         .collect::<BTreeSet<_>>();
     assert_eq!(
         covered, published,
-        "cover every *ctl binary and rstack the catalog publishes"
+        "cover every *ctl binary, flow and rstack in the catalog"
     );
 
     let violations = roots

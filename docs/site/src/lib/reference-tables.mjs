@@ -6,7 +6,6 @@ import breg_api from '../data/generated/breg-api.json' with { type: 'json' };
 import casework_api from '../data/generated/casework-api.json' with { type: 'json' };
 import scheduling_api from '../data/generated/scheduling-api.json' with { type: 'json' };
 import messaging_api from '../data/generated/messaging-api.json' with { type: 'json' };
-import coordinator_api from '../data/generated/coordinator-api.json' with { type: 'json' };
 import breg_events from '../data/generated/breg-events.json' with { type: 'json' };
 import { configurationFormatChecks } from './configuration-format-checks.mjs';
 
@@ -15,7 +14,6 @@ const generated = {
   'casework-api': casework_api,
   'scheduling-api': scheduling_api,
   'messaging-api': messaging_api,
-  'coordinator-api': coordinator_api,
   'breg-events': breg_events,
 };
 
@@ -46,7 +44,8 @@ const bounds = (groups) => groups.map((group) => group.map(code).join(' and ') |
 
 function formatChecksTable(page, tag) {
   const product = tag.match(/^<ConfigurationFormatChecks\s+product\s*=\s*(["'])([\w-]+)\1\s*\/>$/)?.[2];
-  if (!product || page !== `reference/${product}-configuration`) {
+  const expectedPage = product === 'flow' ? 'start/flow' : `reference/${product}-configuration`;
+  if (!product || page !== expectedPage) {
     throw new Error(`Invalid configuration format product on ${page}`);
   }
   const rows = configurationFormatChecks(product).map(({ title, files, check }) => [
@@ -77,7 +76,10 @@ function configurationTable(contract, compact) {
 
 /** @param {string} body @param {Record<string, Array<{id: string, columns: string[], rows: string[][]}>>} [sources] @param {string} [page] */
 export function expandReferenceTables(body, sources, page) {
-  const configuration = page === 'reference/evidence-configuration' || page === 'reference/breg-configuration';
+  const configuration = ['reference/evidence-configuration', 'reference/breg-configuration', 'start/flow'].includes(page);
+  if (page === 'start/flow') {
+    body = body.replace(/^import ConfigurationFormatChecks from '[^']+';\r?\n/m, '');
+  }
   const parts = configuration ? /([ \t]*<Configuration(?:Reference|FormatChecks)\b[\s\S]*?\/>|.*(?:\r?\n|$))/ : /(.*(?:\r?\n|$))/;
   let fence;
   return body.split(parts).map((line) => {
@@ -91,7 +93,7 @@ export function expandReferenceTables(body, sources, page) {
     if (configuration && line.trimStart().startsWith('<Configuration')) {
       const tag = line.trim();
       if (tag.startsWith('<ConfigurationFormatChecks')) return formatChecksTable(page, tag);
-      if (tag.startsWith('<ConfigurationReference')) {
+      if (page !== 'start/flow' && tag.startsWith('<ConfigurationReference')) {
         const compact = /\scompact\b/.test(tag);
         return configurationContracts(page, tag).map((contract) => configurationTable(contract, compact)).join('\n\n');
       }

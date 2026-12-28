@@ -61,16 +61,20 @@ test('the latest docset publishes Registry Messaging and the BReg citizen servic
   assert.throws(() => selectedDocset(manifest, { DOCS_DOCSET: 'missing' }), /"missing" not found/);
 });
 
-// Registry Coordinator is unreleased: no release manifest ships its
-// coordinator artifact. The latest docset publishes it from main source, and
-// no docset archived before v0.41.0 names it.
-test('the latest docset publishes Registry Coordinator', () => {
+test('the development docset replaces Coordinator with source-only Flow', () => {
   const manifest = parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8'));
-  const latest = manifest.docsets.find((docset) => docset.id === 'latest');
-  assert.deepEqual(
-    latest.products?.['registry-coordinator'],
-    { version: 'main source (unreleased)', ref: 'HEAD' },
-  );
+  const latest = selectedDocset(manifest, {});
+  assert.deepEqual(latest.products['registry-flow'], { version: UNRELEASED_PRODUCT_VERSION, ref: 'HEAD' });
+  assert.equal(latest.products['registry-coordinator'], undefined);
+  assert.equal(releaseProductVersion('registry-flow', 'v9.0.0', { artifacts: {} }, releaseArtifacts),
+    UNRELEASED_PRODUCT_VERSION);
+  const archive = selectedDocset(manifest, { DOCS_DOCSET: 'v0.62.0' });
+  for (const [docset, hasFlow] of [[latest, true], [archive, false]]) {
+    assert.equal(isEntryGatedOut('start/flow', docset), !hasFlow);
+    for (const id of [...PRODUCT_PAGES['registry-coordinator'], 'reference/cli/coordinatorctl/start']) {
+      assert.equal(isEntryGatedOut(id, docset), hasFlow, id);
+    }
+  }
 });
 
 // The Document Store ships its binaries from v0.57.0. The latest docset
@@ -225,7 +229,9 @@ test('no docset archived before v0.38.0 publishes Registry Messaging or the BReg
 });
 
 test('every gated page exists and maps to its route', () => {
+  const current = selectedDocset(parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8')), {});
   for (const id of Object.values(PRODUCT_PAGES).flat()) {
+    if (isEntryGatedOut(id, current)) continue;
     const candidates = ['.md', '.mdx'].map((extension) => resolve(docsRoot, `${id}${extension}`));
     assert.ok(
       candidates.some((path) => {
@@ -269,6 +275,7 @@ test('every gated page exists and maps to its route', () => {
   ]);
   assert.deepEqual(productRoutes('registry-coordinator'), [
     '/start/coordinator/',
+    '/tutorials/review-an-application-and-send-a-notice/',
     '/configure/coordinator/',
     '/operate/coordinator/',
     '/reference/coordinator-configuration/',
@@ -320,11 +327,11 @@ test('drops a gated product\'s pages and CLI references from the docs collection
   }
   assert.deepEqual(omittedCliBinaries(withoutMessaging), [
     'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render',
-    'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'documents', 'documentsctl',
+    'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
   assert.deepEqual(omittedCliBinaries(withMessaging), [
-    'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render', 'coordinator', 'coordinatorctl', 'documents', 'documentsctl',
+    'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -347,7 +354,7 @@ test('drops Registry Scheduling\'s and Registry Render\'s pages and CLI referenc
     assert.equal(isEntryGatedOut(id, withoutSchedulingAndRender), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withSchedulingAndRender), [
-    'breg-mcp', 'breg-review', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'documents', 'documentsctl',
+    'breg-mcp', 'breg-review', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -373,7 +380,7 @@ test('drops the citizen services\' pages and CLI references from the docs collec
     assert.equal(isEntryGatedOut(id, withoutBregServices), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withBregServices), [
-    'scheduling', 'schedulingctl', 'registry-render', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'documents', 'documentsctl',
+    'scheduling', 'schedulingctl', 'registry-render', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -393,7 +400,7 @@ test('drops Registry Coordinator\'s pages and CLI references from the docs colle
   }
   assert.deepEqual(omittedCliBinaries(withCoordinator), [
     'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render', 'messaging', 'messagingctl',
-    'documents', 'documentsctl', 'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
+    'flow', 'documents', 'documentsctl', 'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
 
@@ -593,15 +600,13 @@ for (const page of ['index.mdx', 'reference/index.mdx', 'reference/client-api.md
   });
 }
 
-// A docset that does not publish Registry Coordinator keeps no link to its
-// pages and no description of it on the shared pages.
+// Shared pages only link to Flow where the source preview is available.
 for (const page of ['index.mdx', 'reference/index.mdx', 'reference/configuration-files.mdx']) {
-  test(`${page} mentions Registry Coordinator only inside DocsetProduct regions`, () => {
+  test(page + ' links to Flow only in the matching docset', () => {
     const source = readFileSync(resolve(docsRoot, page), 'utf8');
-    assert.match(source, /<DocsetProduct product="registry-coordinator">/);
-    const resolved = resolveDocsetProductRegions(source, withoutCoordinator);
-    assert.doesNotMatch(resolved, /DocsetProduct product="registry-coordinator"/, 'every region must be closed and unnested');
-    assert.doesNotMatch(resolved, /coordinator/i);
-    assert.doesNotMatch(resolveDocsetProductRegions(source, withCoordinator), /DocsetProduct product="registry-coordinator"/);
+    const withFlow = { products: { 'registry-flow': { ref: 'HEAD' } } };
+    assert.match(resolveDocsetProductRegions(source, withFlow), /start\/flow\//);
+    assert.doesNotMatch(resolveDocsetProductRegions(source, withCoordinator), /start\/flow\/|Registry Flow/);
+    assert.doesNotMatch(source, /start\/coordinator\//);
   });
 }

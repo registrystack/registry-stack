@@ -28,9 +28,9 @@ Install the verified release assets as the
 [deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package)
 describes. To build the service, operator CLI, client, and bindings from source instead, follow the
 same guide and the client crate instructions.
-The [archive-based tutorial](https://docs.registrystack.org/dev/tutorials/review-an-application-and-send-a-notice/)
-runs from those release assets and the unified Python client, without a Rust toolchain. It also
-needs the matching source archive, extracted, for its helper scripts and example project.
+To [verify a published release with the reviewed notice workflow](examples/reviewed-notice/verify-release.md),
+use those release assets, the unified Python client and the matching source archive for the
+helper scripts and example project. You can run this check without a Rust toolchain.
 
 Coordinator is optional. A direct application can prepare a BReg Proposal, obtain Casework review
 of its exact version and effects, and ask BReg to apply it without running Coordinator. Every

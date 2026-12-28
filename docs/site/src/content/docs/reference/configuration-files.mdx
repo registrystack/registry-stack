@@ -14,15 +14,25 @@ wide: true
 ---
 
 import ConfigurationFormatsTable from '../../../components/ConfigurationFormatsTable.astro';
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
 import formats from '../../../data/generated/configuration-formats.json';
 
 Every Registry Stack product reads YAML configuration through one shared reader (`registry-platform-yaml`): authored project files written by a project author and runtime files written by an operator.
 This page is the shared contract for headers, YAML rules, environment substitution, diagnostics, warning acceptances, and offline checks.
 Find the [file header, schema and check command for your product](#formats-by-product).
 
+<DocsetProduct product="registry-flow">
+
+For [Registry Flow](../../start/flow/), build the checker from source.
+Run `flow check` in the directory containing `flow.yaml` to check the process files, decision tables and examples together.
+
+{/* Evidence: crates/registry-flowctl/src/lib.rs Action::Check and crates/registry-flowctl/src/main.rs and crates/registry-flow-core/src/native.rs load_sources. */}
+
+</DocsetProduct>
+
 ## How a runtime reads its file
 
-Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `casework`, `scheduling`, `registry-render`, `discovery`, `registry-session`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct><DocsetProduct product="registry-coordinator">, `coordinator`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
+Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `casework`, `scheduling`, `registry-render`, `discovery`, `registry-session`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
 
 - **Headers:** files carry plain-text top-level `apiVersion` and `kind` (never substituted from environment variables). Runtimes refuse unknown pairs before decoding.
 - **Paths and ownership:** runtimes require an absolute, lexically normalised path of at most 4096 bytes to a regular file that does not change while the runtime reads it, with no `.`, `..`, or symlink along the path (<DocsetProduct product="registry-adapter">`adapter-job check`</DocsetProduct><DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, and `registry-mcp` `check`</DocsetProduct> also accept relative paths with the same segment and symlink checks).
@@ -269,6 +279,12 @@ Generated outputs are omitted.
     Run npm run generate from docs/site. */}
 
 <ConfigurationFormatsTable products={formats.products} />
+
+<DocsetProduct product="registry-coordinator">
+
+<ConfigurationFormatChecks product="coordinator" />
+
+</DocsetProduct>
 
 {/* Evidence: products/platform/CONFIG-CONVENTIONS.md, Stability; products/platform/config-formats.yaml. */}
 

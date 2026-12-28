@@ -541,7 +541,7 @@ with status 1, so run it under a restarting supervisor and monitor workers via
 ### Operator references across BReg commands
 
 Use the identifier of a change or ticket in your own system, for example `CHG-1234`.
-BReg, Casework, Coordinator, Messaging and Scheduling use the same rule for `--operator-reference`.
+BReg, Casework, Messaging and Scheduling use the same rule for `--operator-reference`.
 Document Store uses this rule for job recovery.
 Start with an ASCII letter or digit. Use up to 64 characters in total.
 After the first character you can also use `.`, `_`, `:`, `/`, `#` and `-`.
@@ -597,7 +597,7 @@ Each `reason` accepts 1 to 1024 bytes of free text without control characters (s
 It is stored only as a keyed hash under `reasonReference` in audit, and under `reason_reference`
 in `registry_internal.registry_import_authorities` for `bregctl import-authority open`.
 
-{/* Evidence: crates/registry-coordinator/src/reason.rs and crates/registry-documents-core/src/wire.rs, OperatorReference;
+{/* Evidence: crates/registry-documents-core/src/wire.rs, OperatorReference;
     crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
     crates/registry-breg/src/migration.rs, operator_reference_is_well_formed(),

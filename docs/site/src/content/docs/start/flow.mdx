@@ -1,0 +1,198 @@
+---
+title: Registry Flow
+description: Simulate an event permit, check what happens after a refusal and fix a missing proof of approval.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: tutorial
+locale: en
+standards_referenced: []
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+
+Can the register issue a permit after an officer refuses it?
+Use [Registry Flow](../../reference/glossary/#registry-flow) to follow both decisions through the same procedure.
+Then break one connection to see how Flow stops an application reference from passing for proof of approval.
+
+This experimental checker runs locally with invented data.
+You need no database, service credentials or running products.
+The examples simulate the replies from each service, so even a successful run creates no permit.
+
+{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-flowctl/src/main.rs simulated */}
+
+## Install the checker from source
+
+Use a [Registry Stack source checkout](https://github.com/registrystack/registry-stack) that contains `products/flow`.
+Start at its root with Bash and [rustup](https://rustup.rs/).
+The checkout pins Rust 1.95.0.
+Allow time and network access for the first build to download the toolchain and dependencies.
+
+The installer builds only the checker with the locked dependencies.
+It links `flow` to the build in your checkout, so keep the checkout and its build directory.
+If the destination already contains a different `flow`, choose a fresh directory for `FLOW_BIN`.
+
+```bash
+export FLOW_BIN="$HOME/.local/registry-flow/bin"
+scripts/install-local.sh --only flow-checker --profile dev --install-dir "$FLOW_BIN"
+export PATH="$FLOW_BIN:$PATH"
+flow --help
+```
+
+Check that the help lists `init`, `inspect`, `check` and `test`.
+The change to your command path lasts for this shell.
+
+{/* Evidence: scripts/install-local.sh flow-checker and rust-toolchain.toml channel and crates/registry-flowctl/src/lib.rs Action */}
+
+## Follow an application through review
+
+In the same shell, move to a directory where you can create a folder called `permits`.
+If you already created the permit project, skip `init` and run the test again.
+
+```bash
+flow init permits --template permit
+flow test permits
+```
+
+Check the ending next to each simulated example.
+A refusal counts as a passing test when the procedure stops where the example expects it to.
+The `check` and `inspect` commands also simulate any examples the project contains.
+Use `flow test` when you need the command to fail if the project has no examples.
+
+| Example | Ending | What happened |
+| --- | --- | --- |
+| `approved.json` | `issued` | The officer approved the application and the register confirmed issuance. |
+| `refused.json` | `refused` | The officer rejected the application. The procedure returns a reason. |
+| `missing.json` | `needs_information` | The application lacks the level needed to set a fee. |
+| `unlisted.json` | `unlisted` | No rate applies to this level. |
+
+Open `permits/examples/approved.json` and `permits/examples/refused.json`.
+Both start with the same application.
+Compare the officer's reply under `responses.review` with the calls under `expect.calls`.
+Only the approval includes an `issue` call to the register.
+The refusal ends with the public reason "Venue unavailable".
+
+{/* Evidence: products/flow/examples/permit/examples/{approved,refused,missing,unlisted}.json and products/flow/examples/permit/processes/issue.bpmn */}
+
+## Fix the proof of approval
+
+Inspect the procedure before editing it.
+
+```bash
+flow inspect permits
+```
+
+Find `issue.approval`, the proof the register needs to issue a permit.
+Its source is `review.receipt`, the receipt from the officer's decision.
+The application itself identifies what the officer reviewed.
+
+In `permits/processes/issue.bpmn`, find the task named "Register permit".
+Replace only its `approval` input with this deliberately wrong mapping.
+
+```xml
+<flow:input name="approval" from="read.application"/>
+```
+
+Save the file and run the check.
+
+```bash
+flow check permits
+```
+
+Expect `flow.mapping.origin` at `/issue/approval`, the `issue.approval` input you changed.
+An application reference cannot prove that the officer approved it.
+Use the suggested source, `review.receipt`, to restore the mapping in the same file.
+
+```xml
+<flow:input name="approval" from="review.receipt"/>
+```
+
+```bash
+flow check permits
+flow test permits
+```
+
+Check that all four endings match the table again.
+If Flow reports an unreferenced file, move any editor backup outside `permits` and repeat the check.
+
+{/* Evidence: crates/registry-flowctl/tests/cli.rs inspect_exposes_checked_sources_by_consuming_port and crates/registry-flow-core/tests/native.rs reject_ambiguous_decisions_unsafe_sources_and_extensions and crates/registry-flowctl/tests/diagnostics.rs unused_project_files_remain_errors_at_their_own_paths */}
+
+## Check a licence renewal with the same tool
+
+Return to the checkout root in the same shell.
+The licensing office has its own procedure and review policy.
+You can test that project directly without rebuilding Flow.
+
+```bash
+flow test products/flow/examples/renewal
+```
+
+Check that `success.json` ends at `done` and `declined.json` ends at `review_rejected`.
+Open `products/flow/examples/renewal/processes/service.bpmn` and find `renew_licence`.
+It takes the same proof of approval from `review.receipt`.
+Only the approved example asks the register to change the expiry date.
+
+{/* Evidence: products/flow/examples/renewal/examples/{success,declined}.json and products/flow/examples/renewal/processes/service.bpmn */}
+
+## Check a real write
+
+Your `permits` project remains on disk.
+No service is running.
+To check actual issuance, follow the [local permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) in your checkout.
+It uses Registry Casework for the officer's decision and Base Registry Engine for the write.
+The exercise reads back the permits from the register to confirm what changed.
+
+For your own procedure, [check which operations the owners allow](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md) and [generate the provider files from their definitions](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md).
+Each product still decides whether to authorise a call.
+
+{/* Evidence: products/flow/integration/permit_runs.py exercise_permits and check_issued and products/flow/activities.md and products/flow/owner-exports.md */}
+
+## Check the files for your service
+
+The checker uses the local copies of provider descriptions.
+An operator also checks the runtime, the installation and the permissions at the target.
+The standalone `flow-runtime` runs procedures without external calls.
+Use `flow-host` for the installed products in the permit and renewal exercises.
+
+<ConfigurationFormatChecks product="flow" />
+
+{/* Evidence: crates/registry-flow/README.md Run a standalone project and products/platform/config-formats.yaml */}
+
+## Moving from Coordinator
+
+Keep serving current procedures on your installed version.
+Flow is a source preview for local evaluation. It has no production deployment or release package.
+Flow has its own project files, permissions, receipts and database.
+It cannot resume Coordinator runs or accept its event and completion calls.
+
+Use the version picker to open the documentation for your installed release.
+Find **Registry Coordinator** and **Deploy Coordinator** there for the operating guide, or use that version's CLI and API references.
+If the version is missing, find its [release archive](https://github.com/registrystack/registry-stack/releases) and read `docs/site/src/content/docs/operate/coordinator.mdx` in the matching source tree.
+
+To rehearse a change on a disposable installation, follow these steps.
+
+1. List your open runs and all callers, event sources and schedules that can start more work.
+   Check for requirements such as scheduled starts, custom commands and running inside Registry Compact.
+   Keep procedures that need these features on Coordinator.
+2. Configure and test a separate Flow project with invented submissions.
+   Verify each owner's permissions, approval, refusal and recovery before changing any routing.
+   If a required operation is missing, leave the original routing in place.
+3. Agree a cutover with each sender. At the agreed point, stop new submissions to the old procedure and route new work to one destination only.
+   Keep the old workers and callback addresses available for work already accepted.
+   Replaying the same work in Flow could repeat a register write or a notice.
+4. Keep the matching Coordinator binaries, package, configuration, state keys, admission key, audit key and backups.
+   Use that version's operator tools to check pending work, open handovers and unknown reminder receipts.
+   Settle uncertain deliveries with each owner.
+   Retire the old workers only after the owners have accounted for outstanding work and you can still meet your audit, retention and restore obligations.
+
+Keep the old database and its evidence separate.
+Never point a Flow migration at Coordinator state.
+
+In Flow, cancellation stops remaining work. A confirmed register write or sent notice still stands.
+For `delivery-unknown`, keep the original binding and reconcile the receipt with the owner.
+For `delivered-access-inactive`, the notice arrived but access ended. Ask the document owner to check the original grant.
+See the [Flow operator guide](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#delivery-after-document-access-ended).
+
+{/* Evidence: crates/registry-flow/README.md Upgrading an installation and Delivery after document access ended and products/flow/integration/README.md Hosted journeys. */}

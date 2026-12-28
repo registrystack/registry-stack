@@ -25,5 +25,6 @@ products:
   registry-messaging: messaging
   registry-breg-services: breg-mcp
   registry-coordinator: coordinator
+  registry-flow: flow
   registry-documents: documents
   registry-adapter: adapter

@@ -310,7 +310,7 @@ Expect omissions in these cases:
 - `runReference`, `runStep`, and `runAttempt` appear together only when a fitted stated request carried all three `Registry-Run-*` headers.
   A service can state an actor without identifying a run.
   BReg records run fields for audit only and ignores them for authorisation, deduplication, and idempotency.
-  A retried write can carry different run fields and still replay, and attempt numbers restart at `1` after a replay in Registry Coordinator (Coordinator).
+  A retried write can carry different run fields and still replay.
 - `sourceLabel` is recorded from the selected grant when the target is known, and can be omitted on single-Proposal refusals when no target Proposal is visible.
   When zero membership probes hold (`403 acting-for.not-held` before lookup), BReg records `sourceLabel` only if every probed grant shares one label.
   BReg omits `sourceLabel` when probed labels differ.
@@ -323,11 +323,10 @@ Use these fields when investigating stated traffic within one activation:
 - Filter `refusal` entries with `basis: service-stated` by `clientReference`, `selectedAccessProfile`, `actorReference`, and `actingForReference` to spot repeated mandate denials or concealed `404` probes.
 - Group `attempt`, `terminal`, and `refusal` entries by `requestId` to inspect one HTTP call.
   Group them by `runReference` with `runStep` and `runAttempt` to trace a run within one `activationId`.
-- Do not try to locate a leftover Proposal draft from a Coordinator run ID alone.
+- Do not try to locate a leftover Proposal draft from a run ID alone.
   BReg stores only the keyed `runReference`, with no supported conversion from a run ID.
-  Coordinator's own `runRef` uses a different key, class, and scope, and `runStep`, `runAttempt`, and timestamps are not unique across runs or replays.
-- To trace a draft left after a refused Submit, follow [recover a draft after a refused Submit](../coordinator/#recover-a-draft-after-a-refused-submit).
-  Look for `terminal` entries for `proposals.<action>.start` with `outcome` `committed` or `replayed`.
+  `runStep`, `runAttempt`, and timestamps are not unique across runs or replays.
+- To trace a draft left after a refused Submit, look for `terminal` entries for `proposals.<action>.start` with `outcome` `committed` or `replayed`.
   Match `runReference` only against a keyed reference you already hold independently, then read `applicationReference` (`proposal:<UUID>:<revision>`).
   If you lack that reference, cannot confirm the match, or find more than one matching entry, stop instead of guessing from time, step, or attempt.
 
@@ -358,8 +357,7 @@ Use these fields when investigating stated traffic within one activation:
     a_missing_proposal_records_only_the_held_grant,
     a_missing_proposal_records_the_shared_held_label,
     a_missing_proposal_with_two_held_labels_records_none,
-    a_second_attempt_with_other_run_headers_replays_the_stored_answer;
-    crates/registry-coordinator/src/store/recovery.rs, reference(). */}
+    a_second_attempt_with_other_run_headers_replays_the_stored_answer. */}
 
 ## Troubleshooting
 

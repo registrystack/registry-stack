@@ -44,7 +44,7 @@ Verify these controlled-run assumptions against your own KoboToolbox server and 
 - `_id` uniqueness, `_uuid` change on edit, `meta/rootUuid` stability, and `sort`/`$gt` keyset behaviour across concurrent writers and server upgrades remain unproved.
 - Edits to older submissions stay behind the keyset tail, so keep `edits: rescan` with a bounded reconciliation interval (deletions are not exposed as a change feed).
 - Large forms (30,000+ items or bulk caps) and `Token` auth against live servers were not exercised.
-- Direct ingestion jobs do not establish Coordinator workflows, automatic corrections, or approval authority.
+- Direct ingestion jobs do not grant approval authority or correct submitted records automatically.
   Never weaken a production Casework review policy (such as requiring a human initiator) to match a synthetic ingestion fixture.
 
 {/* TODO[evidence]: the limits above are observations from a run whose record is not published;

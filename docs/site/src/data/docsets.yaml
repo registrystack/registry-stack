@@ -38,7 +38,7 @@ docsets:
       registry-breg-services:
         version: main source (unreleased)
         ref: HEAD
-      registry-coordinator:
+      registry-flow:
         version: main source (unreleased)
         ref: HEAD
       registry-documents:

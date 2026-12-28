@@ -117,6 +117,9 @@ test('lists experimental Registry Flow files for operators and authors without g
   const { products } = await buildConfigurationFormats();
   const flow = products.find((product) => product.id === 'flow');
   assert.equal(flow.title, 'Registry Flow');
+  assert.equal(flow.docsetProduct, 'registry-flow');
+  assert.equal(flow.checkPage, 'start/flow');
+  assert.ok(flow.references.some((link) => link.page === 'start/flow'));
   assert.deepEqual(flow.formats.map(({ id, audience, stability }) => [id, audience, stability]), [
     ['flow/installation', 'operator', 'experimental'],
     ['flow/runtime', 'operator', 'experimental'],
@@ -130,12 +133,8 @@ test('lists experimental Registry Flow files for operators and authors without g
 test('publishes Coordinator formats with their stability and check commands', async () => {
   const document = await buildConfigurationFormats();
   const coordinator = document.products.find((product) => product.id === 'coordinator');
-  assert.equal(coordinator.checkPage, 'reference/coordinator-configuration');
-  assert.deepEqual(coordinator.references.map((reference) => reference.page), [
-    'configure/coordinator',
-    'operate/coordinator',
-    'reference/coordinator-configuration',
-  ]);
+  assert.equal(coordinator.checkPage, 'reference/configuration-files');
+  assert.deepEqual(coordinator.references, []);
   const checkProject = 'coordinatorctl check <project>';
   const author = 'coordinatorctl author <project>';
   assert.deepEqual(coordinator.formats.map(({ id, stability, check }) => [id, stability, check]), [

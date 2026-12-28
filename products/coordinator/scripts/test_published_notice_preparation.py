@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the reviewed-notice tutorial's published preparation block."""
+"""Exercise the release guide's reviewed-notice preparation block."""
 
 import hashlib
 import io
@@ -18,7 +18,7 @@ from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[3]
-PAGE = REPO / "docs/site/src/content/docs/tutorials/review-an-application-and-send-a-notice.mdx"
+GUIDE = REPO / "products/coordinator/examples/reviewed-notice/verify-release.md"
 VERSION = "0.53.0"
 TOOLS = ("rstack", "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl")
 FIPS_LIBRARY = "libaws_lc_fips_0_14_2_crypto.dylib"
@@ -52,9 +52,9 @@ class PublishedNoticePreparationTests(unittest.TestCase):
         }))
         block = re.search(
             r'^```sh test-skip="published archive preparation uses downloaded release assets"\n'
-            r"(.*?)\n^```$", PAGE.read_text(), re.DOTALL | re.MULTILINE,
+            r"(.*?)\n^```$", GUIDE.read_text(), re.DOTALL | re.MULTILINE,
         )
-        self.assertIsNotNone(block, "The tutorial's published preparation fence is missing")
+        self.assertIsNotNone(block, "The release guide's preparation fence is missing")
         self.preparation = block.group(1)
 
     def write_assets(self, target, wheel_suffix, *, missing_fips=None):

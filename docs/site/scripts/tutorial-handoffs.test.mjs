@@ -50,28 +50,32 @@ test('the first Adapter exercise checks the starter and then replays its recorde
   }
 });
 
-test('claim and decision each have a repeatable request with a saved key and revision', async () => {
-  const source = await page('tutorials/review-an-application-and-send-a-notice');
-  const blocks = readJourney(source).steps.filter((step) => step.kind === 'run').map((step) => step.code);
+test('the Casework tutorial pairs each repeatable request with its own key and saved revision', async () => {
+  const { steps } = readJourney(await page('tutorials/first-casework'));
   let start = 0;
   const keys = new Set();
-  for (const operation of ['claim', 'decisions']) {
-    const index = blocks.findIndex((body) => body.includes(`/$task_id/${operation}?`));
-    assert.ok(index > 0, operation);
-    const request = blocks[index];
-    const key = request.match(/--idempotency-key "\$(\w+)"/u)?.[1];
-    const revision = request.match(/--if-match .*?\$(\w+)/u)?.[1];
+  for (const [operation, taskFile] of [['claim', 'tasks.json'], ['decisions', 'claimed.json']]) {
+    const index = steps.findIndex((step) =>
+      step.kind === 'run' && step.code.includes(`/$task_id/${operation}"`));
+    assert.ok(index > start, operation);
+    const request = steps[index].code;
+    const key = request.match(/--header 'Idempotency-Key: ([\w-]+)'/u)?.[1];
+    const revision = request.match(/--header "If-Match: \\"\$(\w+)\\""/u)?.[1];
     assert.ok(key && revision, operation);
     keys.add(key);
-    const preparation = blocks.slice(start, index).join('\n').split('\n');
-    start = index + 1;
-    const assignment = (name) => preparation.findLast((line) => line.startsWith(name + '='));
-    assert.match(assignment(key), /="?\$\(openssl\s+rand\s+-hex\s+[1-9]\d*\)"?$/u);
-    const saved = assignment(revision);
-    const taskFile = operation === 'claim' ? 'tasks.json' : 'task.json';
-    assert.ok(saved?.includes('$(jq') && saved.includes('.revision') && saved.includes(`tutorial-work/${taskFile}`), operation);
-    assert.doesNotMatch(request, /openssl rand|jq |cat >|^\w+=/mu);
-    if (operation === 'decisions') assert.match(request, /--input tutorial-work\/decision\.json/u);
+    const preparation = steps.slice(start, index);
+    const lines = preparation.filter((step) => step.kind === 'run').flatMap((step) => step.code.split('\n'));
+    const saved = lines.findLastIndex((line) => line.startsWith(revision + '='));
+    assert.ok(saved > 0 && lines[saved].includes('$(jq') && lines[saved].includes('.revision') &&
+      lines[saved].includes(taskFile), operation);
+    assert.ok(lines.slice(0, saved).some((line) => line.includes(`--output ${taskFile}`)), operation);
+    assert.ok(!request.split('\n').some((line) => line.startsWith(revision + '=')), operation);
+    if (operation === 'decisions') {
+      assert.ok(preparation.some((step) => step.kind === 'file' && step.path === 'decision.json'));
+      assert.match(request, /--data @decision\.json/u);
+    }
+    // The claim block saves its returned revision for the decision.
+    start = index;
   }
   assert.equal(keys.size, 2);
 });

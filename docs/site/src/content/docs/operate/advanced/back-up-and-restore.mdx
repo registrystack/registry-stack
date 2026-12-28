@@ -159,7 +159,7 @@ You start three times: first nothing is sent, then everything except messages, t
 This needs `registry-compact` from v0.63.0 or later, which can [hold a product back](../../one-process/#start-after-a-restore).
 Products on their own servers, such as `breg`, have no such option.
 Keep each one stopped until you have done its checks, and start Messaging last.
-Only `coordinator` can run for its checks without sending, [with `--recovery-only`](../../coordinator/#back-up-and-restore).
+Only `coordinator` can run for its checks without sending, with `--recovery-only`.
 A hold covers one process, so also stop every other process that uses a restored database.
 
 ### Prepare one start command
@@ -171,7 +171,7 @@ A hold covers one process, so also stop every other process that uses a restored
 
    ```bash
    registry-compact /etc/registry/service.yaml \
-     --only breg --only casework --only coordinator \
+     --only breg --only casework \
      --only messaging --only scheduling --only documents \
      --restore-hold all
    ```
@@ -204,7 +204,7 @@ First repeat what the restore undid. Use the audit archive and your own records:
 - **Access.** Remove again the people, clients and roles that you removed after the backup, and change again the passwords and keys that you changed.
 - **Appointments.** Repeat cancellations and moves before Scheduling sends again. Otherwise people get a reminder for an appointment that they gave up.
 - **Messages.** Repeat cancellations.
-- **Erasures and removals.** Repeat them for [BReg](#repeat-what-the-backup-undid), [Coordinator](../../coordinator/#erase-ended-payloads), [Messaging](../../messaging/#erase-expired-data-on-demand) and the [Document Store](../../documents/#restore-from-a-backup).
+- **Erasures and removals.** Repeat them for [BReg](#repeat-what-the-backup-undid), Coordinator if installed, [Messaging](../../messaging/#erase-expired-data-on-demand) and the [Document Store](../../documents/#restore-from-a-backup).
 
 Then settle what waits:
 
@@ -212,11 +212,13 @@ Then settle what waits:
   If you cannot find out whether one left, leave it `unknown`. It stays in the list and is not sent. A second message cannot be taken back.
 - **BReg hooks.** [List the waiting deliveries](../../breg-webhooks/#inspect-and-recover-deliveries), compare them with each receiver by `webhook-id`, and discard those it already has.
 - **Casework, Scheduling and the Document Store.** You cannot discard a waiting result, reminder or hook. It goes out again in the next stage with the same `webhook-id`, so make sure that each receiver drops an identifier it already has.
-- **Coordinator.** This start placed the restore hold in its database. Do steps 4 and 5 of [its page](../../coordinator/#back-up-and-restore) now, and release the hold in stage 2. No stage releases it for you: until then Coordinator starts, but no case goes on.
-  If the backup was taken while a restore hold stood, this start places nothing, and cases whose review had ended get no new one. Then do step 3 first.
-  Step 5 asks for the complete history of what Coordinator sent, and step 8 for that of the cases it accepted. Without the first, no case goes on. Without the second, as is normal after a lost server, it takes no new cases. The other products go on without it.
-- **What Coordinator does by itself after step 6.** Most cases then wait for `retry-same`. A case that was repeating a read, or that waits for a correction, goes on by itself. After step 5, `coordinatorctl list --state running` shows these cases. Look at them before you release the hold.
-  A message about a correction can also go out a second time if nobody knows whether it left. `coordinatorctl list --unknown-reminders` shows these cases. Compare them with your mail provider, because a restored Messaging does not know what it sent after the backup.
+- **Existing Coordinator installations.** Keep both execution and admission on hold.
+  Check every held case against the receivers' receipts. An expired receipt cannot prove that a command never arrived.
+  If a hold already stood at backup time, renew the review with `coordinatorctl restore-hold` first.
+  Use `coordinatorctl complete-execution-recovery` only with a complete execution history and proof that the old deployment cannot run.
+  Check `coordinatorctl list --unknown-reminders` against the mail provider before allowing any more sends.
+
+{/* Evidence: crates/registry-coordinator/src/store/recovery.rs restore_hold, complete_execution_recovery and crates/registry-coordinator/src/cli.rs CompleteExecutionRecovery. */}
 
 Now decide whether you keep this backup.
 From the next stage on, work leaves the server again.
@@ -225,9 +227,12 @@ From the next stage on, work leaves the server again.
 
 Stop `registry-compact`. In the saved command, replace `--restore-hold all` with `--restore-hold messaging`, and start it.
 The other products send again, and can queue new messages.
-Coordinator starts as usual, but its hold still stops every case. If you did step 5 of [its page](../../coordinator/#back-up-and-restore), do steps 6 to 8 now.
-Until step 8, it refuses every new case, `/ready` answers `503`, and each start warns about it. If you cannot do step 8, this stays so for good. BReg repeats a refused event for 88 hours, and then keeps it as a dead letter that you can [replay](../../breg-webhooks/#inspect-and-recover-deliveries).
-Look at the queue a second time with `messagingctl messages list --status queued`, and [cancel](../../messaging/#operate-messages) what must not go. If Coordinator goes on, look once more right before stage 3.
+For an existing Coordinator installation, restarting leaves the database hold in place.
+Keep execution on hold until every uncertain command has been reconciled.
+Release admission only after you can account for every spent idempotency key and verify the old deployment cannot restart.
+Without that history, keep admission closed. Follow the [restore procedure for v0.62.0](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#back-up-and-restore) for installations on that release.
+
+Look at the queue a second time with `messagingctl messages list --status queued`, and [cancel](../../messaging/#operate-messages) what must not go. If another service can queue messages, check again just before stage 3.
 
 ### Stage 3: the normal start
 
@@ -247,7 +252,7 @@ Look at the queue a second time with `messagingctl messages list --status queued
 
 ## Restore Base Registry Engine
 
-Stop every Coordinator that calls BReg before restoring the registry, then [restart Coordinator with its restore hold](../../coordinator/#back-up-and-restore) even if its own database is intact.
+Stop every Coordinator that calls BReg before restoring the registry, then restart Coordinator with its [restore hold](../../one-process/#start-after-a-restore) even if its own database is intact.
 
 Stop every `breg` process that serves the registry before you restore. How you restore then
 depends on how the copy was taken, because BReg tells a logical copy from its original but cannot
@@ -494,7 +499,7 @@ Do this while [everything is held](#stage-1-everything-is-held), before hooks, R
 
 ## Restore Registry Casework
 
-Stop every Coordinator that calls Casework before restoring the service, then [restart Coordinator with its restore hold](../../coordinator/#back-up-and-restore) even if its own database is intact.
+Stop every Coordinator that calls Casework before restoring the service, then restart Coordinator with its [restore hold](../../one-process/#start-after-a-restore) even if its own database is intact.
 
 A logical restore returns review requests, task holdings, private drafts, decisions, results, clocks, Directory state, grants, and replay metadata to the backup point. Casework does not reconstruct lost reviews from the source. A producer may already have consumed a later result or applied its own business mutation, so keep the restored service isolated until you reconcile that window.
 

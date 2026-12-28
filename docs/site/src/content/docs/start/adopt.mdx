@@ -67,24 +67,26 @@ Add [Registry Messaging](../messaging/) when the application needs reviewed temp
 {/* Evidence: crates/registry-breg/src/idempotency.rs, DEFAULT_RECEIPT_RETENTION_DAYS;
     crates/registry-breg/src/problem.rs, IdempotencyExpired. */}
 
-### Choose a service function or a Coordinator flow
+### Choose how to handle a review
 
 Use a service function when the work finishes within one request.
 For signed-in users, each product checks the user's permissions.
 A public function runs under its own restricted service role.
 
-Use a [Registry Coordinator](../coordinator/) flow when the work must wait or someone must review the procedure's steps.
-Call a service function for a step the flow cannot express.
-Writing the whole procedure in code gives up the flow diagram and the per-step record.
-See [Choose a service function or a Coordinator flow](../../configure/run-a-project-with-rstack-dev/#choose-a-service-function-or-a-coordinator-flow).
-
-For a single review of a BReg change, submit a Proposal to BReg directly without Coordinator.
+For a single review of a BReg change, submit a Proposal to BReg directly.
 BReg freezes the planned change at submission and applies it only after approval.
 
-{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
-    crates/registry-coordinator/src/cli.rs, render_explain;
-    crates/registry-coordinator/src/store.rs, RunInspection;
-    crates/registry-breg/src/api/actions.rs, authorize_action_mode;
+<DocsetProduct product="registry-flow">
+
+For a procedure with several steps in one office, try [Registry Flow](../flow/).
+Build the checker from source and simulate both approval and refusal before connecting any services.
+The register still decides whether to apply a change.
+
+{/* Evidence: products/flow/examples/permit/examples/{approved,refused}.json and products/flow/activities.md and scripts/install-local.sh flow-checker. */}
+
+</DocsetProduct>
+
+{/* Evidence: crates/registry-breg/src/api/actions.rs, authorize_action_mode;
     products/breg/contracts/security-invariant-matrix.yaml. */}
 
 ## Run your own service
