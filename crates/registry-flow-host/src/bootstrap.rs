@@ -803,8 +803,20 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
             {
                 return Err(Error::Denied);
             }
-            if active.grant(&step.reference)?.variants.is_some() {
-                active.grant(&step.reference)?.selection(now)?;
+            let installed = active.grant(&step.reference)?;
+            let original = old.grant(&step.reference)?;
+            if installed.direct() || original.direct() {
+                // An earlier request keeps its mapping, but cannot recover
+                // through a superseded method, destination or file grant.
+                if !installed.direct()
+                    || !original.direct()
+                    || serde_json::to_value(&installed.selection(now)?.direct_http)?
+                        != serde_json::to_value(&original.selection(op)?.direct_http)?
+                {
+                    return Err(Error::Denied);
+                }
+            } else if installed.variants.is_some() {
+                installed.selection(now)?;
             }
         }
     }
