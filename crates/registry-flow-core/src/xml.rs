@@ -592,6 +592,23 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
         step.reference = "scheduled".into();
         return Ok(());
     }
+    if n.tag_name().name() == "scriptTask" {
+        shape(ext, &[], &["script"])?;
+        let script = one(ext, "script")?;
+        shape(script, &["ref"], &["input"])?;
+        let name = attr(script, "ref")?;
+        if !local(name) {
+            return Err(reject(script));
+        }
+        for input in children(script) {
+            if !input.has_attribute("from") {
+                return Err(reject(input));
+            }
+            mapping(input, step)?;
+        }
+        step.local = Some(crate::local::Local::Script(name.into()));
+        return Ok(());
+    }
     if step.kind == Kind::Local {
         return crate::local::parse(ext, step, profile != Profile::Legacy);
     }
@@ -756,6 +773,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     ];
     if profile != Profile::Legacy {
         elements.extend([
+            "scriptTask",
             "callActivity",
             "parallelGateway",
             "intermediateCatchEvent",
@@ -812,6 +830,17 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                         Kind::Request
                     }
                 }
+            }
+            "scriptTask" => {
+                profile.shape(
+                    n,
+                    &["id", "name", "scriptFormat"],
+                    &["extensionElements", "incoming", "outgoing"],
+                )?;
+                if attr(n, "scriptFormat")? != "rhai" {
+                    return Err(reject(n));
+                }
+                Kind::Local
             }
             "callActivity" => {
                 profile.shape(

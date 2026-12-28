@@ -505,6 +505,22 @@ pub(crate) fn manifest(
         }
         Some(name) if name == versions[1].name => {
             let value = document.decode::<crate::ProjectV2>().map_err(report)?;
+            let paths: Vec<_> = value
+                .scripts
+                .keys()
+                .map(|name| format!("/scripts/{name}"))
+                .collect();
+            let ids: Vec<_> = value
+                .scripts
+                .keys()
+                .zip(&paths)
+                .map(|(id, path)| AuthoredId::at_key(id, path))
+                .collect();
+            let collisions =
+                local_id_collision_diagnostics(&document, "flow.project.collision", &ids);
+            if !collisions.is_empty() {
+                return Err(collisions.into_iter().map(Diagnostic::from).collect());
+            }
             let (value, c) = value.split().map_err(|d| {
                 let mut d = d.at(ROOT);
                 if let Some(span) = document.span_of(&d.path) {
@@ -711,6 +727,19 @@ pub(crate) fn load_analyzed(
             return Err(vec![file_error(&name)]);
         }
     }
+    if let Some(c) = &mut plan.composition {
+        for (name, script) in &c.scripts {
+            let file = &script.file;
+            if !named(file, "scripts/", ".rhai") || !consumed.insert(file.clone()) {
+                return Err(vec![file_error(file)]);
+            }
+            let source = files.get(file).ok_or_else(|| unavailable(file))?;
+            let pins = crate::script::Pins::new(source, Default::default());
+            let checked = script.compile(source, &pins).map_err(|d| vec![d])?;
+            c.script_pins.insert(name.clone(), pins);
+            c.compiled_scripts.insert(name.clone(), checked);
+        }
+    }
     for (key, origin) in &plan.copies {
         if !plan.decisions.contains_key(key)
             || key == origin.source.as_str()
@@ -809,7 +838,40 @@ pub(crate) fn load_analyzed(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    if v2 {
+    if let Some(c) = &plan.composition {
+        // Resolve local names before expanding imports. An imported procedure
+        // does not expose its private script namespace to the calling project.
+        let mut called = BTreeSet::new();
+        for p in plan.processes.values() {
+            for step in p.steps.values() {
+                if let Some(crate::local::Local::Script(name)) = &step.local {
+                    if !c.scripts.contains_key(name) {
+                        let d = problem(
+                            "script.unavailable",
+                            &step.id,
+                            "This step does not select a packaged script.",
+                            "Select a reviewed Rhai declaration from scripts in flow.yaml.",
+                        )
+                        .at(&p.definition.file);
+                        return Err(vec![xml::locate(d, text(&files, &p.definition.file)?)]);
+                    }
+                    called.insert(name.as_str());
+                }
+            }
+        }
+        if let Some((name, script)) = c
+            .scripts
+            .iter()
+            .find(|(name, _)| !called.contains(name.as_str()))
+        {
+            return Err(vec![problem(
+                "script.unused",
+                name,
+                "No process uses this script.",
+                "Select the script in a scriptTask or remove its file and declaration.",
+            )
+            .at(&script.file)]);
+        }
         crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
         plan.prepare_composition(query).map_err(|d| {
             let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());

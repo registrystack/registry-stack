@@ -19,6 +19,8 @@ pub struct ProjectV2 {
     pub processes: BTreeMap<LocalId, ProcessV2>,
     #[serde(default)]
     pub decisions: UniqueList<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: BTreeMap<LocalId, crate::script::Script>,
     #[serde(default)]
     pub connections: BTreeMap<LocalId, String>,
     #[serde(default)]
@@ -188,6 +190,13 @@ impl ExampleV2 {
 #[serde(rename_all = "camelCase")]
 pub struct Composition {
     pub requirements: Index<crate::Requirements>,
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    pub scripts: Index<crate::script::Script>,
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    pub script_pins: Index<crate::script::Pins>,
+    // Rebuilt only from the reviewed package bytes, never from serialized code.
+    #[serde(skip)]
+    pub(crate) compiled_scripts: Index<crate::script::Compiled>,
     pub interfaces: Index<Callable>,
     pub imports: Index<Import>,
     pub deadlines_days: Index<u32>,
@@ -264,6 +273,10 @@ impl ProjectV2 {
                     as_service: p.as_service,
                 },
             );
+        }
+        for (name, mut script) in self.scripts {
+            script.infer_outputs();
+            c.scripts.insert(name.to_string(), script);
         }
         for (alias, import) in self.imports {
             if processes.contains_key(&alias) {

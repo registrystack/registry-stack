@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+mod task;
+pub use task::{ResultRecord, Run};
 #[cfg(test)]
 mod tests;
 
@@ -352,41 +354,66 @@ impl Script {
     }
 }
 
+impl Script {
+    fn bad_input(&self, field: &str) -> Diagnostic {
+        problem(
+            "script.input",
+            field,
+            "The input object does not match the script contract.",
+            "Map exactly the permitted fields with their declared types and bounds.",
+        )
+        .at(&self.file)
+    }
+
+    fn bad_output(&self, field: &str) -> Diagnostic {
+        problem(
+            "script.output",
+            field,
+            "The result does not match the script contract.",
+            "Return one object containing exactly the declared outputs within their bounds.",
+        )
+        .at(&self.file)
+    }
+
+    fn bounded_bytes(&self, value: &Value, limit: u32) -> Checked<Vec<u8>> {
+        registry_platform_canonical_json::canonicalize_json(value)
+            .ok()
+            .filter(|bytes| bytes.len() <= limit as usize)
+            .ok_or_else(|| self.exhausted(Position::NONE))
+    }
+
+    fn checked_input(&self, input: &Value, limits: Limits) -> Checked<Vec<u8>> {
+        fields::validate(&self.inputs, input, &self.entry).map_err(|e| self.bad_input(&e.field))?;
+        self.bounded_bytes(input, limits.maximum_input_bytes.get())
+    }
+
+    fn check_result(&self, output: &Value, limits: Limits) -> Checked<()> {
+        fields::validate(&self.outputs, output, &self.entry)
+            .map_err(|e| self.bad_output(&e.field))?;
+        self.bounded_bytes(output, limits.maximum_output_bytes.get())
+            .map(drop)
+    }
+}
+
 impl Compiled {
+    /// Keep a supplier diagnostic attached to the pinned file in its package.
+    pub(crate) fn imported(&self, file: &str) -> Self {
+        let mut compiled = self.clone();
+        compiled.script.file = file.into();
+        compiled
+    }
+
     /// One fresh scope per call. The monotonic deadline may stop work, but the
     /// program cannot observe it. A failure returns no partial or default result.
     pub fn evaluate(&self, input: &Value) -> Checked<Value> {
+        self.script.checked_input(input, self.limits)?;
+        self.evaluate_checked(input)
+    }
+
+    fn evaluate_checked(&self, input: &Value) -> Checked<Value> {
         let script = &self.script;
-        let bad_input = |field: &str| {
-            problem(
-                "script.input",
-                field,
-                "The input object does not match the script contract.",
-                "Map exactly the permitted fields with their declared types and bounds.",
-            )
-            .at(&script.file)
-        };
-        let bad_output = |field: &str| {
-            problem(
-                "script.output",
-                field,
-                "The result does not match the script contract.",
-                "Return one object containing exactly the declared outputs within their bounds.",
-            )
-            .at(&script.file)
-        };
-        let size = |v, limit: u32| {
-            if registry_platform_canonical_json::canonicalize_json(v)
-                .is_ok_and(|bytes| bytes.len() <= limit as usize)
-            {
-                Ok(())
-            } else {
-                Err(script.exhausted(Position::NONE))
-            }
-        };
-        fields::validate(&script.inputs, input, &script.entry).map_err(|e| bad_input(&e.field))?;
-        size(input, self.limits.maximum_input_bytes.get())?;
-        let argument = rhai::serde::to_dynamic(input).map_err(|_| bad_input(&script.entry))?;
+        let argument =
+            rhai::serde::to_dynamic(input).map_err(|_| script.bad_input(&script.entry))?;
         let deadline = Instant::now()
             + Duration::from_millis(self.limits.maximum_evaluation_milliseconds.get().into());
         let engine = self.limits.engine(Some(deadline));
@@ -399,10 +426,9 @@ impl Compiled {
         engine
             .ensure_data_size_within_limits(&result)
             .map_err(|e| script.evaluation_error(&e))?;
-        let output = rhai::serde::from_dynamic(&result).map_err(|_| bad_output(&script.entry))?;
-        fields::validate(&script.outputs, &output, &script.entry)
-            .map_err(|e| bad_output(&e.field))?;
-        size(&output, self.limits.maximum_output_bytes.get())?;
+        let output =
+            rhai::serde::from_dynamic(&result).map_err(|_| script.bad_output(&script.entry))?;
+        script.check_result(&output, self.limits)?;
         if Instant::now() >= deadline {
             return Err(script.exhausted(Position::NONE));
         }

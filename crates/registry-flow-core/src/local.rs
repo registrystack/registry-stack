@@ -22,6 +22,8 @@ const ITEMS_INPUT: &str = "$items";
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Local {
     Prepare(Index<Transform>),
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Script(String),
     Each {
         item: String,
         output: String,
@@ -474,6 +476,9 @@ pub(crate) fn check(
             Ok((key.clone(), field.clone()))
         })
         .collect::<Checked<Fields>>()?;
+    if let Some(Local::Script(name)) = &step.local {
+        return plan.script_outputs(name, step, &inputs);
+    }
     let Some(Local::Prepare(ops)) = &step.local else {
         // Keep the table's specific proof failure and witness, including when
         // only this per-item domain is invalid.
@@ -732,6 +737,10 @@ pub(crate) fn execute_with_paths(
         }
     }
     match local {
+        Local::Script(_) => {
+            let result = plan.script_result(step, observed, crate::script::Run::New)?;
+            outputs = serde_json::from_value(result.output).map_err(|_| error())?;
+        }
         Local::Prepare(ops) => {
             for (key, op) in ops {
                 let at = format!("{}.{key}", step.id);
