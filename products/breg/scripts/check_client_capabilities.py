@@ -11,6 +11,11 @@ import ast
 import re
 from pathlib import Path
 
+if __package__:
+    from .check_source_neutrality import rust_structure
+else:
+    from check_source_neutrality import rust_structure
+
 ROOT = Path(__file__).resolve().parents[3]
 INVENTORY = ROOT / "products/breg/contracts/client-capabilities.json"
 
@@ -134,6 +139,9 @@ def check_query_option_bindings(
     errors = require_accounted(options, set(bindings), "client query-option binding")
     errors += [f"unknown client query-option binding: {name}" for name in sorted(set(bindings) - options)]
     python = python_declarations(python_types)
+    # A JSON fragment can contain an unmatched brace. Only code delimits
+    # implementations and declares methods, regardless of source file order.
+    rust_source = rust_structure(rust_source)
     checkers = {
         "rust": lambda target: rust_declaration(rust_source, target),
         "node": lambda target: node_declaration(node_types, target),

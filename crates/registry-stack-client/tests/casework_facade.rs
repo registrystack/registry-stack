@@ -16,6 +16,7 @@ async fn every_casework_method_names_its_types(
     revision: i64,
     key: &str,
     admission: &ReviewCreateRequest,
+    timed_admission: &TimedReviewCreateRequest,
     digest: &SubmissionDigest,
     accepted: &ReviewRequestAccepted,
     cancel: &ReviewCancelRequest,
@@ -25,6 +26,12 @@ async fn every_casework_method_names_its_types(
     delegation: &DelegateRequest,
     draft: &ReviewTaskDraftInput,
     file: &ReviewResultFile,
+    slot: &ReviewFileSlot,
+    task: &ReviewTask,
+    question: &FollowUpRequest,
+    prompt: &ReviewFollowUp,
+    reply: &FollowUpReply,
+    correction: &ReviewCorrection,
     decision: &ReviewTaskDecisionRequest,
     move_request: &ReviewCaseloadMoveRequest,
     move_apply: &ReviewCaseloadApplyRequest,
@@ -37,6 +44,23 @@ async fn every_casework_method_names_its_types(
     let _: CaseworkComplete<Description> = client.description(auth()).await?;
     let _: CaseworkComplete<Vec<ReviewPolicyClosure>> = client.review_policies(auth()).await?;
     let _: CaseworkComplete<ReviewPolicyClosure> = client.review_policy(auth(), "review").await?;
+    let _: CaseworkComplete<ReviewPolicyClosure> =
+        client.timed_review_policy(auth(), "review").await?;
+    let _: CaseworkComplete<ReviewAcceptance> = client
+        .lookup_review_acceptance(auth(), key, admission, digest)
+        .await?;
+    let _: CaseworkComplete<ReviewAcceptance> = client.review_acceptance(auth(), accepted).await?;
+    let _: CaseworkComplete<ReviewAcceptance> = client
+        .lookup_timed_review_acceptance(auth(), key, timed_admission, digest)
+        .await?;
+    let timed: CaseworkComplete<TimedReviewRequestAccepted> = client
+        .create_or_recover_timed_review_request(auth(), key, timed_admission, digest)
+        .await?;
+    let _: TimedReviewResultResponse = client.timed_review_result(auth(), &timed.value).await?;
+    let _: TimedReviewResultResponse = client.settle_review_expiry(auth(), &timed.value).await?;
+    let _: CaseworkComplete<TimedReviewCancelResponse> = client
+        .cancel_timed_review_request(auth(), &timed.value, key, cancel)
+        .await?;
     let _: CaseworkComplete<ReviewRequestAccepted> = client
         .create_or_recover_review_request(auth(), key, admission, digest)
         .await?;
@@ -71,6 +95,20 @@ async fn every_casework_method_names_its_types(
     let _: CaseworkComplete<Option<ReviewTask>> = client.next_review_task(auth(), staffing).await?;
     let _: CaseworkComplete<ReviewTaskPage> = client.review_task_holdings(auth(), staffing).await?;
     let _: CaseworkComplete<ReviewTask> = client.review_task(auth(), task_id).await?;
+    let _: CaseworkComplete<ReviewFollowUp> =
+        client.request_followup(auth(), task, key, question).await?;
+    let _: CaseworkComplete<ReviewFollowUps> = client.task_followups(auth(), task).await?;
+    let _: CaseworkComplete<ReviewFollowUps> =
+        client.applicant_followups(auth(), request_id).await?;
+    let _: CaseworkComplete<ReviewFollowUp> =
+        client.reply_followup(auth(), prompt, key, reply).await?;
+    let _: CaseworkComplete<ReviewTaskFile> = client
+        .attach_supplement(auth(), prompt, "application/pdf", Vec::new())
+        .await?;
+    let _: CaseworkComplete<Vec<u8>> = client.open_supplement(auth(), task, prompt).await?;
+    let _: CaseworkComplete<ReviewSuccessor> = client
+        .create_or_recover_successor(auth(), request_id, key, correction, digest)
+        .await?;
     let _: CaseworkComplete<ReviewTaskContext> =
         client.review_task_context(auth(), task_id).await?;
     let _: CaseworkComplete<ReviewTaskPage> = client
@@ -103,6 +141,15 @@ async fn every_casework_method_names_its_types(
         .attach_review_task_file(auth(), task_id, "application/pdf", Vec::new())
         .await?;
     let _: CaseworkComplete<ReviewTaskFile> = client.review_task_file(auth(), task_id).await?;
+    let _: CaseworkComplete<ReviewTaskFile> = client
+        .attach_review_task_file_at(auth(), task_id, Some(slot), "application/pdf", Vec::new())
+        .await?;
+    let _: CaseworkComplete<ReviewTaskFile> = client
+        .review_task_file_at(auth(), task_id, Some(slot))
+        .await?;
+    let _: CaseworkComplete<()> = client
+        .remove_review_task_file_at(auth(), task_id, Some(slot))
+        .await?;
     let _: CaseworkComplete<()> = client.remove_review_task_file(auth(), task_id).await?;
     let _: CaseworkComplete<Vec<u8>> = client.open_review_task_file(auth(), task_id, file).await?;
     let _: CaseworkComplete<Vec<u8>> = client
@@ -212,7 +259,20 @@ fn the_facade_names_every_casework_method_signature() {
 
 #[test]
 fn the_facade_re_exports_every_public_client_name() {
-    let client = re_exported_names(CLIENT_SOURCE, "crates/registry-casework-client");
+    let mut client = re_exported_names(CLIENT_SOURCE, "crates/registry-casework-client");
+    // The client also declares its own result alias and transport contract.
+    for line in CLIENT_SOURCE.lines() {
+        if let Some(declaration) = line
+            .strip_prefix("pub type ")
+            .or_else(|| line.strip_prefix("pub const "))
+        {
+            let name = declaration.split([':', ' ', '=']).next().unwrap();
+            assert!(
+                client.insert(name.to_owned()),
+                "duplicate public name {name}"
+            );
+        }
+    }
     let facade = re_exported_names(facade_casework_module(), "the facade's casework module");
     for name in &client {
         assert!(
