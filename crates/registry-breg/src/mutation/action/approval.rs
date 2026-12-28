@@ -101,16 +101,26 @@ pub(super) struct ExpectedApproval {
     result_form: Option<Value>,
 }
 
-/// Casework signs the typed UTC instant. BReg reads can spell the very
-/// same instant with a numeric offset. Compare that one field losslessly
+/// ReviewWork permits an omitted first round. BReg reads can spell the
+/// same UTC instant with a numeric offset. Compare these two fields losslessly
 /// and require every other member to round-trip exactly. Neither the wire
 /// submission nor the typed envelope used for the digest is rewritten.
-fn check_envelope(raw: &Value, mut serialized: Value, filed_at: &str) -> Result<(), MutationError> {
+fn check_envelope(raw: &Value, mut serialized: Value, request: &str) -> Result<(), MutationError> {
+    let work = format!("{request}/work");
+    if let (Some(given), Some(typed)) = (
+        raw.pointer(&work).and_then(Value::as_object),
+        serialized.pointer_mut(&work).and_then(Value::as_object_mut),
+    ) {
+        if !given.contains_key("round") && typed.get("round").and_then(Value::as_u64) == Some(1) {
+            typed.remove("round");
+        }
+    }
     if *raw == serialized {
         return Ok(());
     }
+    let filed_at = format!("{request}/firstSubmittedAt");
     let wire = raw
-        .pointer(filed_at)
+        .pointer(&filed_at)
         .and_then(Value::as_str)
         .ok_or(MutationError::InvalidRequest)?;
     // Chrono truncates digits beyond nanoseconds. Do not equate distinct instants.
@@ -124,7 +134,7 @@ fn check_envelope(raw: &Value, mut serialized: Value, filed_at: &str) -> Result<
         .map_err(|_| MutationError::InvalidRequest)?
         .to_utc();
     let field = serialized
-        .pointer_mut(filed_at)
+        .pointer_mut(&filed_at)
         .ok_or(MutationError::InvalidRequest)?;
     if *field != serde_json::to_value(instant).map_err(|_| MutationError::InvalidRequest)? {
         return Err(MutationError::InvalidRequest);
@@ -151,7 +161,7 @@ fn submission(
         check_envelope(
             &raw,
             serde_json::to_value(&timed).map_err(|_| MutationError::InvalidRequest)?,
-            "/request/firstSubmittedAt",
+            "/request",
         )?;
         let digest = timed_submission_digest(producer, namespace, &timed)
             .map_err(|_| MutationError::InvalidRequest)?;
@@ -162,7 +172,7 @@ fn submission(
         check_envelope(
             &raw,
             serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)?,
-            "/firstSubmittedAt",
+            "",
         )?;
         let digest = submission_digest(producer, namespace, &request)
             .map_err(|_| MutationError::InvalidRequest)?;
@@ -426,15 +436,59 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn the_original_envelope_and_interval_determine_approval_identity() {
-        let original = json!({
+    fn approval_request() -> Value {
+        json!({
             "policy": {"id": "check", "version": "1", "digest": ContentDigest::for_bytes(b"check")},
             "subject": {"source": "source", "type": "item", "id": "one", "version": "9", "digest": ContentDigest::for_bytes(b"item")},
             "requesterReference": "case-4",
             "initiator": {"issuer": "https://issuer.example.test", "principalClaim": "sub", "subject": "clerk"},
             "context": {"mode": "submitted", "snapshot": {"field":"value"}}
-        });
+        })
+    }
+
+    #[test]
+    fn omitted_work_round_matches_only_the_first_approval() {
+        for timed in [false, true] {
+            let envelope = |request: &Value| {
+                if timed {
+                    json!({"request": request, "expiresAfterSeconds": 600})
+                } else {
+                    request.clone()
+                }
+            };
+            let parse = |request: &Value| {
+                let bytes = serde_json::to_vec(&envelope(request)).unwrap();
+                submission(&bytes, "sender", "source")
+            };
+            let mut request = approval_request();
+            request["work"] = json!({"procedure": "filing", "step": "review"});
+            for timestamp in [None, Some("2026-01-05T09:00:00.123400+01:00")] {
+                if let Some(value) = timestamp {
+                    request["firstSubmittedAt"] = json!(value);
+                }
+                let mut numbered = request.clone();
+                numbered["work"]["round"] = json!(1);
+                let first = parse(&numbered).unwrap();
+                assert_eq!(parse(&request).unwrap(), first);
+                numbered["work"]["round"] = json!(2);
+                assert_ne!(parse(&numbered).unwrap().1, first.1);
+                assert!(check_envelope(
+                    &envelope(&request),
+                    envelope(&numbered),
+                    if timed { "/request" } else { "" },
+                )
+                .is_err());
+                for bad in [Value::Null, json!(0), json!("1")] {
+                    numbered["work"]["round"] = bad;
+                    assert!(parse(&numbered).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_original_envelope_and_interval_determine_approval_identity() {
+        let original = approval_request();
         let parse =
             |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source");
         let filed = |timestamp: &str| {
