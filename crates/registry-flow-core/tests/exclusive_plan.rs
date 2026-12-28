@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Static review of command authority in checked BPMN. No installed owner is assumed.
-use registry_flow_core::{load_sources, Index};
+use registry_flow_core::{load_sources, Execution, Index, Plan, Stimulus};
 use serde_json::{json, Value};
 
 fn process(id: &str, body: &str) -> Vec<u8> {
@@ -240,4 +240,199 @@ fn item_authority_requires_both_the_original_member_identity_and_the_reviewed_gr
     refused(items("serial", "row.serial", false));
     refused(items("other", "row.other", true));
     load_sources(items("serial", "row.serial", true)).unwrap();
+}
+
+fn admitted(plan: &Plan, first: &str, second: &str) -> Execution {
+    plan.begin(
+        "run",
+        "put",
+        &json!({"first":first,"second":second,"which":"a"}),
+        0,
+    )
+    .unwrap()
+}
+
+fn restore(state: &Execution) -> Execution {
+    let saved = json!(state);
+    assert!(saved.get("claims").is_none());
+    serde_json::from_value(saved).unwrap()
+}
+
+#[test]
+fn different_inputs_with_the_same_key_refuse_before_either_command() {
+    let mut files = project(
+        &fork(&command("left", "first"), &command("right", "second")),
+        None,
+        false,
+    );
+    let secret = "private:duplicate-key";
+    let example = json!({
+        "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha2",
+        "kind":"FlowExample","process":"put","input":{"first":secret,"second":secret,"which":"a"},
+        "events":[{"step":"one/left","response":{"status":"committed"}},
+                  {"step":"two/right","response":{"status":"committed"}}],
+        "expect":{"calls":[
+          {"step":"one/left","operation":"book.action","values":{"key":secret}},
+          {"step":"two/right","operation":"book.action","values":{"key":secret}}
+        ],"end":"done","output":{}}
+    });
+    files.insert(
+        "examples/duplicate.json".into(),
+        serde_json::to_vec(&example).unwrap(),
+    );
+    let p = load_sources(files).unwrap();
+    let state = admitted(&p.plan, secret, secret);
+    for base in [&state, &restore(&state)] {
+        let d = p.plan.decide(base, 0, Stimulus::Wake).unwrap_err();
+        assert_eq!(d.code, "flow.exclusive.conflict");
+        assert_eq!(d.object_id, "fork");
+        assert!(!format!("{d:?}").contains(secret));
+        assert!(base.pending.is_empty() && base.progress.calls.is_empty());
+    }
+    let report = p.test();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "flow.exclusive.conflict");
+    assert!(!format!("{:?}", report.diagnostics).contains(secret));
+    assert!(report.examples.is_empty());
+}
+
+#[test]
+fn same_key_is_scoped_to_the_actual_owner_action() {
+    let mut files = project(
+        &fork(
+            &command("left", "first"),
+            &command("right", "second").replace("action=\"open\"", "action=\"lend\""),
+        ),
+        None,
+        false,
+    );
+    let book = files
+        .get_mut("contracts/providers/breg.stock.json")
+        .unwrap();
+    let mut d: Value = serde_json::from_slice(book).unwrap();
+    d["operations"]["action"][1]["settings"]["action"] = json!("lend");
+    *book = serde_json::to_vec(&d).unwrap();
+    let plan = load_sources(files).unwrap().plan;
+    let state = admitted(&plan, "same", "same");
+    let change = plan.decide(&state, 0, Stimulus::Wake).unwrap();
+    assert_eq!((change.claims.len(), change.intents.len()), (2, 2));
+    assert!(change.claims.iter().all(|(_, _, key)| key == "same"));
+}
+
+#[test]
+fn preflight_tracks_the_whole_fork_even_before_a_delayed_child() {
+    let right = r#"<callActivity id="right" calledElement="write"><extensionElements>
+      <flow:input name="first" from="start.first"/></extensionElements></callActivity>"#;
+    let mut files = project(
+        &fork(&command("left", "second"), right),
+        Some(("first", &command("open", "first"))),
+        false,
+    );
+    let child = files.get_mut("processes/write.bpmn").unwrap();
+    *child = std::str::from_utf8(child)
+        .unwrap()
+        .replace(
+            r#"targetRef="open"/>"#,
+            r#"targetRef="pause"/>
+      <intermediateCatchEvent id="pause"><timerEventDefinition>
+        <timeDuration>PT2S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+      <sequenceFlow id="later" sourceRef="pause" targetRef="open"/>"#,
+        )
+        .into_bytes();
+    let plan = load_sources(files).unwrap().plan;
+    let start = admitted(&plan, "late", "early");
+    let conflict = admitted(&plan, "late", "late");
+    assert_eq!(
+        plan.decide(&conflict, 0, Stimulus::Wake).unwrap_err().code,
+        "flow.exclusive.conflict"
+    );
+    let group = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    assert_eq!((group.claims.len(), group.intents.len()), (2, 1));
+    assert_eq!(
+        group.claims,
+        plan.decide(&restore(&start), 0, Stimulus::Wake)
+            .unwrap()
+            .claims
+    );
+    assert_eq!(group.intents[0].occurrence, group.claims[0].0);
+    assert_eq!(group.claims[0].0.example_path(), "one/left");
+    assert_eq!(group.claims[0].1, "put");
+    assert_eq!(group.claims[0].2, "early");
+    assert_eq!(group.claims[1].0.example_path(), "two/right/open");
+    assert_eq!(group.claims[1].1, "write");
+    assert_eq!(group.claims[1].2, "late");
+    let delayed = plan
+        .decide(&restore(&group.state), 2000, Stimulus::Wake)
+        .unwrap();
+    assert!(delayed.claims.is_empty());
+    assert_eq!(delayed.intents.len(), 1);
+    assert_eq!(delayed.intents[0].occurrence, group.claims[1].0);
+    for base in [&start, &group.state] {
+        let stopped = plan.decide(&restore(base), 0, Stimulus::Stop).unwrap();
+        let wake = plan
+            .decide(&restore(&stopped.state), 2000, Stimulus::Wake)
+            .unwrap();
+        let expired = plan
+            .decide(&restore(base), base.deadline, Stimulus::Wake)
+            .unwrap();
+        for change in [stopped, wake, expired] {
+            assert!(change.state.stopping && !change.more && change.due.is_none());
+            assert!(change.claims.is_empty() && change.intents.is_empty());
+        }
+    }
+}
+
+#[test]
+fn first_slot_preflights_every_confirmed_member_once_and_stop_blocks_the_next() {
+    let plan = load_sources(items("serial", "row.serial", true))
+        .unwrap()
+        .plan;
+    let state = admitted(&plan, "a", "b");
+    let read = plan.decide(&state, 0, Stimulus::Wake).unwrap();
+    assert!(read.claims.is_empty());
+    let seen = |keys: &[&str]| Stimulus::Verified {
+        key: read.intents[0].occurrence.key().unwrap(),
+        receipt: "read-1".into(),
+        output: json!({"status":"found","slots":keys.iter().map(|k|json!({"serial":k,"other":"x"})).collect::<Vec<_>>()}),
+    };
+    let empty = plan.decide(&read.state, 0, seen(&[])).unwrap();
+    assert!(empty.claims.is_empty() && empty.intents.is_empty());
+    assert!(plan.decide(&read.state, 0, seen(&["Z", "B", "Z"])).is_err());
+    let keys = ["Z", "B", "M"];
+    let group = plan.decide(&read.state, 0, seen(&keys)).unwrap();
+    assert_eq!(group.claims.len(), 3);
+    assert_eq!(group.intents.len(), 2);
+    for ((at, procedure, value), key) in group.claims.iter().zip(keys) {
+        assert_eq!(at.example_path(), format!("each[{key}]/open"));
+        assert_eq!(procedure, "write");
+        assert_eq!(value, key);
+    }
+    for intent in &group.intents {
+        assert!(group.claims[..2]
+            .iter()
+            .any(|(at, _, key)| *at == intent.occurrence && *key == intent.call.values["key"]));
+    }
+    let replayed = plan.decide(&restore(&read.state), 0, seen(&keys)).unwrap();
+    assert_eq!(group.claims, replayed.claims);
+    for event in [Stimulus::Wake, seen(&keys)] {
+        let duplicate = plan.decide(&restore(&group.state), 0, event).unwrap();
+        assert!(duplicate.claims.is_empty() && duplicate.intents.is_empty());
+    }
+    let released = Stimulus::Verified {
+        key: group.claims[1].0.key().unwrap(),
+        receipt: "committed-B".into(),
+        output: json!({"status":"committed"}),
+    };
+    let refill = plan
+        .decide(&restore(&group.state), 0, released.clone())
+        .unwrap();
+    assert!(refill.claims.is_empty());
+    assert_eq!(refill.intents.len(), 1);
+    assert_eq!(refill.intents[0].occurrence, group.claims[2].0);
+    for (from, answer) in [(&read.state, seen(&keys)), (&group.state, released)] {
+        let stopped = plan.decide(&restore(from), 0, Stimulus::Stop).unwrap();
+        let settled = plan.decide(&restore(&stopped.state), 0, answer).unwrap();
+        assert!(settled.state.stopping && !settled.more);
+        assert!(settled.claims.is_empty() && settled.intents.is_empty());
+    }
 }
