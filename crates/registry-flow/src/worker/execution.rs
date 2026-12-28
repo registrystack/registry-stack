@@ -143,11 +143,16 @@ async fn freeze(
             )
             .await?;
         let original = checked_request(&effect, run)?;
-        proofs[producer] = json!({"operation":original.operation,"operationKey":original.operation_key,
+        proofs[producer] = json!({"operation":original.operation,"operationKey":original.operation_key,"bindingRevision":original.binding_revision,
             "procedure":original.protected["procedure"],"occurrence":original.protected["occurrence"],
             "workId":original.protected["workId"],"round":original.protected["round"],
             "output":effect.get::<_,Value>("output"),"acceptance":effect.get::<_,Option<Value>>("acceptance"),
             "evidence":effect.get::<_,Value>("evidence")});
+        for name in ["requesterReference", "returnReview"] {
+            if let Some(value) = original.protected.get(name) {
+                proofs[producer][name] = value.clone();
+            }
+        }
     }
     let input: Value = row.get("input");
     let mut protected = json!({"steps":proofs,"roles":intent.roles,"occurrence":intent.occurrence,

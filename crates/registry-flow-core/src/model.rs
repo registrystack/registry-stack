@@ -121,6 +121,19 @@ pub enum Activity {
     CallExternal,
     #[cfg_attr(feature = "schema", schemars(skip))]
     HttpRequest,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CheckEvidence,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    RequestPresentation,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    OfferCredential,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CheckCredentialStatus,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ProposalOperation,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    AwaitProposal,
+
     AskAnOffice,
     RequestDecision,
     RunRegistryAction,
@@ -149,6 +162,15 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub function: Option<crate::external::Function>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub evidence: Option<crate::evidence::Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub proposal: Option<crate::proposal::Command>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub wait: Option<crate::proposal::Wait>,
     pub recipient: LocalId,
     pub purpose: LocalId,
     #[serde(default)]

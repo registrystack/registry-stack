@@ -211,6 +211,12 @@ fn effect(op: &Operation) -> String {
             "reads an external service with a fixed GET"
         }
         Activity::CallExternal => "calls a named external operation",
+        Activity::CheckEvidence => "checks an Evidence answer",
+        Activity::RequestPresentation => "requests a wallet presentation",
+        Activity::OfferCredential => "offers a credential",
+        Activity::CheckCredentialStatus => "checks credential status",
+        Activity::ProposalOperation => "sends a Proposal command",
+        Activity::AwaitProposal => "observes a Proposal",
         Activity::HttpRequest => "sends an HTTP request",
         Activity::AskAnOffice => {
             "asks eligible staff for a finding. An answer cannot approve a record update"

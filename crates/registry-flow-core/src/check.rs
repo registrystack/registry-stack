@@ -175,7 +175,25 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
             let r = &op.recovery;
             let external = matches!(op.activity, Activity::CallExternal | Activity::HttpRequest);
             let adapter = op.settings.contains_key("operationName");
-            let read = op.activity == Activity::ReadRecord || external && r.method == Method::Read;
+            crate::evidence::check(op, provider.capability_version.is_some())?;
+            if matches!(
+                op.activity,
+                Activity::ProposalOperation | Activity::AwaitProposal
+            ) || op.proposal.is_some()
+                || op.wait.is_some()
+            {
+                if provider.capability_version.is_none() {
+                    return Err(missing(name));
+                }
+                crate::proposal::validate(op, &provider.provider)?;
+            }
+            let read = matches!(
+                op.activity,
+                Activity::ReadRecord
+                    | Activity::AwaitProposal
+                    | Activity::CheckEvidence
+                    | Activity::CheckCredentialStatus
+            ) || external && r.method == Method::Read;
             if op.per_item
                 && (!v2
                     || op.activity != Activity::RunRegistryAction

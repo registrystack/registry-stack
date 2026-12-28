@@ -10,6 +10,7 @@ mod adapter;
 mod binding;
 mod components;
 mod delivery;
+pub mod evidence;
 pub mod external;
 mod function;
 mod human;

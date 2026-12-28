@@ -31,6 +31,11 @@ pub(crate) struct Variant {
     pub direct_http: Option<crate::external::direct::Config>,
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub adapter: Option<crate::adapter::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub commands: Option<crate::register::commands::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[serde(default, deserialize_with = "crate::evidence::present")]
+    pub evidence: Option<crate::evidence::Config>,
 }
 
 impl<'de> Deserialize<'de> for Variant {
@@ -66,7 +71,11 @@ pub(crate) struct Notification {}
 
 impl Variant {
     pub fn kind(&self) -> &'static str {
-        if self.register.is_some() {
+        if self.evidence.is_some() {
+            "evidence"
+        } else if self.commands.is_some() {
+            "commands"
+        } else if self.register.is_some() {
             "register"
         } else if self.human.is_some() {
             "human"
@@ -161,7 +170,15 @@ impl Variant {
         if let Some(method) = op.recovery.settlement {
             if method != registry_flow_core::Settlement::ByKey
                 || !(op.activity.human()
-                    || matches!(op.activity, RunRegistryAction | CallExternal | HttpRequest))
+                    || matches!(
+                        op.activity,
+                        RunRegistryAction
+                            | ProposalOperation
+                            | OfferCredential
+                            | RequestPresentation
+                            | CallExternal
+                            | HttpRequest
+                    ))
             {
                 return false;
             }
@@ -175,6 +192,8 @@ impl Variant {
             self.function.is_some(),
             self.direct_http.is_some(),
             self.adapter.is_some(),
+            self.evidence.is_some(),
+            self.commands.is_some(),
         ]
         .into_iter()
         .filter(|v| *v)
@@ -186,6 +205,10 @@ impl Variant {
         }
         match op.activity {
             ReadRecord | RunRegistryAction => self.register.is_some(),
+            ProposalOperation | AwaitProposal => self.commands.is_some(),
+            CheckEvidence | RequestPresentation | OfferCredential | CheckCredentialStatus => {
+                self.evidence.is_some() && op.evidence.is_some()
+            }
             HttpRequest => self.direct_http.is_some() && op.direct_http().is_some(),
             CallExternal => {
                 self.external.is_some() && op.fixed_read().is_some()
@@ -208,6 +231,12 @@ impl Variant {
     }
 
     pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+        if let Some(pin) = &self.evidence {
+            return crate::evidence::install(pin, ctx);
+        }
+        if let Some(pin) = &self.commands {
+            return crate::register::commands::install(pin, ctx);
+        }
         if let Some(pin) = &self.adapter {
             return crate::adapter::install(pin, ctx);
         }

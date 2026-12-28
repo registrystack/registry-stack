@@ -155,6 +155,12 @@ fn activity(kind: Activity) -> &'static str {
     match kind {
         Activity::ReadRecord => "reads a record",
         Activity::CallExternal => "calls a named external operation",
+        Activity::CheckEvidence => "checks an Evidence answer",
+        Activity::RequestPresentation => "requests a wallet presentation",
+        Activity::OfferCredential => "offers a credential",
+        Activity::CheckCredentialStatus => "checks credential status",
+        Activity::ProposalOperation => "sends a Proposal command",
+        Activity::AwaitProposal => "observes a Proposal",
         Activity::HttpRequest => "sends an HTTP request",
         Activity::AskAnOffice => "handles an office task",
         Activity::RequestDecision => "decides the request",

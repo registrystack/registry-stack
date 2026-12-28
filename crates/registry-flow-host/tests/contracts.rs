@@ -113,8 +113,15 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
         "id.registrystack.org/formats/flow/installation/v1alpha2"
     );
     let choices = doc["$defs"]["Variant"]["oneOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 8);
-    for kind in ["external", "function", "directHttp", "adapter"] {
+    assert_eq!(choices.len(), 10);
+    for kind in [
+        "external",
+        "function",
+        "directHttp",
+        "adapter",
+        "commands",
+        "evidence",
+    ] {
         assert!(v1["$defs"]["Variant"]["properties"].get(kind).is_none());
         assert!(choices.contains(&serde_json::json!({"required":[kind]})));
     }

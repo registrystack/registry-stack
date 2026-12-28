@@ -276,7 +276,10 @@ impl Provider {
             return Err(Error::Incompatible);
         }
         let kind = match operation.activity {
-            Activity::ReadRecord => Kind::Read,
+            Activity::ReadRecord
+            | Activity::CheckEvidence
+            | Activity::CheckCredentialStatus
+            | Activity::AwaitProposal => Kind::Read,
             Activity::CallExternal | Activity::HttpRequest
                 if recovery.method == registry_flow_core::Method::Read =>
             {
@@ -595,6 +598,10 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
             json!({"properties":{"code":{"const":"changes-requested"}}});
         doc["$defs"]["Variant"]["properties"]["directHttp"] =
             json!(generator.subschema_for::<crate::external::direct::Config>());
+        doc["$defs"]["Variant"]["properties"]["commands"] =
+            json!(generator.subschema_for::<crate::register::commands::Config>());
+        doc["$defs"]["Variant"]["properties"]["evidence"] =
+            json!(generator.subschema_for::<crate::evidence::Config>());
         doc["$defs"]["Variant"]["properties"]["adapter"] =
             json!(generator.subschema_for::<crate::adapter::Config>());
         doc["$defs"]["Variant"]["properties"]["function"] =
@@ -613,6 +620,8 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
                 json!({"required":["function"]}),
                 json!({"required":["directHttp"]}),
                 json!({"required":["adapter"]}),
+                json!({"required":["commands"]}),
+                json!({"required":["evidence"]}),
             ]);
         doc["required"]
             .as_array_mut()

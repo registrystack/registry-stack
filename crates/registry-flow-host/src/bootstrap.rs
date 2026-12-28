@@ -203,7 +203,9 @@ impl Site {
                 for variant in grant.variants.iter().flatten() {
                     if (variant.function.is_some()
                         || variant.direct_http.is_some()
-                        || variant.adapter.is_some())
+                        || variant.adapter.is_some()
+                        || variant.evidence.is_some()
+                        || variant.commands.is_some())
                         && envelope != ENVELOPE_V2
                     {
                         return Err(Error::Incompatible);

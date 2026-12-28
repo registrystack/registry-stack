@@ -286,6 +286,12 @@ pub(crate) fn recovery_issue(
                 "Use a v1alpha2 provider for owner-authorized per-item changes.",
             ));
         }
+        if op.evidence.is_some() || op.proposal.is_some() || op.wait.is_some() || op.per_item {
+            return Some((
+                "activity",
+                "Use the v1alpha2 provider format for this activity.",
+            ));
+        }
         if op.function.is_some() {
             return Some(("function", "Use a v1alpha2 provider for a named Function."));
         }
@@ -310,7 +316,19 @@ pub(crate) fn recovery_issue(
     }
     let waits = match op.activity {
         crate::Activity::CallExternal if recovery.method != crate::Method::Read => false,
-        crate::Activity::RequestDecision | crate::Activity::AskAnOffice => true,
+        crate::Activity::RequestPresentation
+        | crate::Activity::OfferCredential
+        | crate::Activity::RequestDecision
+        | crate::Activity::AskAnOffice => true,
+        crate::Activity::ProposalOperation => false,
+        crate::Activity::CheckEvidence
+        | crate::Activity::CheckCredentialStatus
+        | crate::Activity::AwaitProposal => {
+            return Some((
+                present?,
+                "Remove settlement and reconciliationIntervalSeconds from a read.",
+            ))
+        }
         crate::Activity::RunRegistryAction
         | crate::Activity::NotifyASystem
         | crate::Activity::RenderDocument
@@ -326,7 +344,12 @@ pub(crate) fn recovery_issue(
             ))
         }
     };
-    if recovery.settlement != Some(crate::Settlement::ByKey) {
+    let cutoff = matches!(
+        op.activity,
+        crate::Activity::RequestPresentation | crate::Activity::OfferCredential
+    ) && recovery.settlement == Some(crate::Settlement::AfterCutoff)
+        && recovery.protection == crate::Protection::AcceptanceDeadline;
+    if recovery.settlement != Some(crate::Settlement::ByKey) && !cutoff {
         return Some((
             settlement,
             "Use by-key settlement only if the owner supports reconciliation by request key.",

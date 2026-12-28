@@ -304,7 +304,19 @@ fn document<T: JsonSchema>(
             .extend([
                 json!(crate::Activity::CallExternal),
                 json!(crate::Activity::HttpRequest),
+                json!(crate::Activity::CheckEvidence),
+                json!(crate::Activity::RequestPresentation),
+                json!(crate::Activity::OfferCredential),
+                json!(crate::Activity::CheckCredentialStatus),
+                json!(crate::Activity::ProposalOperation),
+                json!(crate::Activity::AwaitProposal),
             ]);
+        v["$defs"]["Operation"]["properties"]["proposal"] =
+            json!(generator.subschema_for::<crate::proposal::Command>());
+        v["$defs"]["Operation"]["properties"]["wait"] =
+            json!(generator.subschema_for::<crate::proposal::Wait>());
+        v["$defs"]["Operation"]["properties"]["evidence"] =
+            json!(generator.subschema_for::<crate::evidence::Evidence>());
         let mut roles = json!(generator.subschema_for::<Index<crate::export::AnswerRole>>());
         roles["minProperties"] = json!(1);
         roles["maxProperties"] = json!(16);
@@ -391,6 +403,11 @@ fn document<T: JsonSchema>(
         operation["then"] = json!({"required":["settings"], "properties":{"settings":{"required":["version"]}},
             "oneOf":bindings});
         operation["else"] = json!({"not":{"anyOf":bindings}});
+        operation["allOf"] = json!([
+            {"if":{"properties":{"activity":{"const":"proposal-operation"}}},"then":{"required":["proposal"]},"else":{"not":{"required":["proposal"]}}},
+            {"if":{"properties":{"activity":{"const":"await-proposal"}}},"then":{"required":["wait"]},"else":{"not":{"required":["wait"]}}},
+            {"if":{"properties":{"activity":{"enum":["check-evidence","request-presentation","offer-credential","check-credential-status"]}}},"then":{"required":["evidence"]},"else":{"not":{"required":["evidence"]}}}
+        ]);
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
         recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
         recovery["reconciliationIntervalSeconds"] =

@@ -25,6 +25,7 @@ mod collection;
 #[cfg(test)]
 mod group_tests;
 mod proposal;
+pub(crate) mod commands;
 mod read;
 pub(crate) use read::subject_digest;
 #[cfg(test)]

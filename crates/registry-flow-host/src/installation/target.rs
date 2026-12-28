@@ -229,7 +229,7 @@ fn project(
             if unknown {
                 unresolved.push(json!({"requirement":"owner-profile", "scope":"operation","provider":alias,"operation":name}));
             }
-            if p.endpoint.is_none() {
+            if p.endpoint.is_none() && !grant.direct() {
                 unresolved.push(json!({"requirement":"handler","scope":"operation","provider":alias,"operation":name}));
             }
             grants[name.as_str()] = json!({"role":grant.role,"attemptTimeoutMilliseconds":grant.attempt_timeout_milliseconds,"variants":variants});
@@ -330,6 +330,13 @@ fn component(
         } else {
             Err(Error::Incompatible)
         };
+    }
+    if let Some(evidence) = &choice.evidence {
+        return crate::evidence::target(evidence, op, provider.provider.as_str());
+    }
+    if let Some(commands) = &choice.commands {
+        crate::register::commands::check_contract(commands, op, provider.provider.as_str())?;
+        return Ok(Handler::Independent);
     }
     if let Some(adapter) = &choice.adapter {
         return crate::adapter::target(adapter, op);
