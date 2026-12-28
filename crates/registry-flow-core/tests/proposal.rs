@@ -132,3 +132,43 @@ fn rejects_broadened_authority_or_incomplete_projection() {
         assert!(!accepts(&provider), "{verb} {path}");
     }
 }
+
+#[test]
+fn settlement_and_automatic_modes_do_not_export_ready_or_invent_approval() {
+    for until in ["resolution", "settlement", "ask-or-resolution"] {
+        for mode in ["manual", "automatic"] {
+            let mut export = descriptor("wait");
+            let op = &mut export["operations"]["step"][0];
+            op["wait"]["until"] = json!(until);
+            op["wait"]["applicationMode"] = json!(mode);
+            if until != "ask-or-resolution" {
+                op["outputs"].as_object_mut().unwrap().remove("askId");
+            }
+            op["outputs"]["status"]["codes"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|status| {
+                    (status != "ask-open" || until == "ask-or-resolution")
+                        && (status != "ready-to-apply" || until != "settlement" && mode == "manual")
+                });
+            assert!(accepts(&export), "{mode} {until}");
+            export["operations"]["step"][0]["outputs"]["status"]["codes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("approved"));
+            assert!(!accepts(&export));
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn both_provider_blocks_are_closed_with_bounded_waits() {
+    use registry_flow_core::proposal::{Command, Wait};
+    let wait = json!(schemars::schema_for!(Wait));
+    assert_eq!(wait["additionalProperties"], false);
+    assert_eq!(wait["required"].as_array().unwrap().len(), 4);
+    let command = json!(schemars::schema_for!(Command));
+    assert_eq!(command["additionalProperties"], false);
+    assert_eq!(command["required"], json!(["command"]));
+}
