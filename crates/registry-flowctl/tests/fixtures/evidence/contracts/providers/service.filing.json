@@ -1,0 +1,15 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "service.filing",
+  "version": "1",
+  "requests": {
+    "request": {
+      "version": "1",
+      "fields": {
+        "recordId": {"type": "reference", "basis": "confirmed"},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"}
+      }
+    }
+  }
+}

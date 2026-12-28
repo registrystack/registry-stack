@@ -1,0 +1,38 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:address"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submitted" name="Address change submitted"/>
+  <process id="address_change" isExecutable="true">
+    <startEvent id="start" name="Address change submitted"><extensionElements><flow:event ref="register.submitted" version="1"/></extensionElements><messageEventDefinition messageRef="submitted"/></startEvent>
+    <serviceTask id="current" name="current"><extensionElements><flow:call ref="register.current" projection="current"><flow:input name="proposalId" from="start.proposalId"/><flow:input name="revision" from="start.revision"/></flow:call></extensionElements></serviceTask>
+    <serviceTask id="eligible" name="eligible"><extensionElements><flow:call ref="register.eligible" action="change-address" version="R2"><flow:input name="proposalId" from="current.proposalId"/><flow:input name="revision" from="current.revision"/><flow:input name="submissionVersion" from="current.submissionVersion"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="eligible_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="eligible_applied" name="eligible_applied"></endEvent>
+    <endEvent id="eligible_rejected" name="eligible_rejected"></endEvent>
+    <endEvent id="eligible_cancelled" name="eligible_cancelled"></endEvent>
+    <endEvent id="eligible_changes_requested" name="eligible_changes_requested"></endEvent>
+    <endEvent id="eligible_needs_resubmission" name="eligible_needs_resubmission"></endEvent>
+    <endEvent id="eligible_superseded" name="eligible_superseded"></endEvent>
+    <serviceTask id="apply" name="apply"><extensionElements><flow:call ref="register.apply" action="change-address" version="R2"><flow:input name="proposalId" from="eligible.proposalId"/><flow:input name="revision" from="eligible.revision"/><flow:input name="submissionVersion" from="eligible.submissionVersion"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="apply_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="apply_refused" name="apply_refused"></endEvent>
+    <endEvent id="apply_conflict" name="apply_conflict"></endEvent>
+    <endEvent id="done" name="done"></endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="current"/>
+    <sequenceFlow id="s1" sourceRef="current" targetRef="eligible"/>
+    <sequenceFlow id="s2" sourceRef="eligible" targetRef="eligible_outcome"/>
+    <sequenceFlow id="s3" sourceRef="eligible_outcome" targetRef="eligible_applied"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "applied"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="eligible_outcome" targetRef="eligible_rejected"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "rejected"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s5" sourceRef="eligible_outcome" targetRef="eligible_cancelled"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "cancelled"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s6" sourceRef="eligible_outcome" targetRef="eligible_changes_requested"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "changes-requested"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s7" sourceRef="eligible_outcome" targetRef="eligible_needs_resubmission"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "needs-resubmission"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s8" sourceRef="eligible_outcome" targetRef="eligible_superseded"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "superseded"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s9" sourceRef="eligible_outcome" targetRef="apply"><conditionExpression xsi:type="bpmn:tFormalExpression">eligible.status = "ready-to-apply"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s10" sourceRef="apply" targetRef="apply_outcome"/>
+    <sequenceFlow id="s11" sourceRef="apply_outcome" targetRef="apply_refused"><conditionExpression xsi:type="bpmn:tFormalExpression">apply.status = "refused"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s12" sourceRef="apply_outcome" targetRef="apply_conflict"><conditionExpression xsi:type="bpmn:tFormalExpression">apply.status = "conflict"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s13" sourceRef="apply_outcome" targetRef="done"><conditionExpression xsi:type="bpmn:tFormalExpression">apply.status = "committed"</conditionExpression></sequenceFlow>
+  </process>
+</definitions>

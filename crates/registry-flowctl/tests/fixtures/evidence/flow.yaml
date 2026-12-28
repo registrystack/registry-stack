@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project:
+  id: filings
+  version: '1'
+processes:
+  check_evidence:
+    file: processes/check_evidence.bpmn
+    callers:
+      machine:
+        roles:
+        - counter-intake
+    asService:
+      role: filing-worker
+      products:
+      - register
+      - authority
+connections:
+  intake: service.filing
+  register: breg.licensing
+  authority: evidence.authority

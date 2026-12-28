@@ -1,0 +1,39 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:filing" expressionLanguage="urn:registry:flow:condition:1">
+<process id="check_evidence" isExecutable="true">
+<startEvent id="start" name="Request received"><extensionElements><flow:request ref="intake.request"/></extensionElements></startEvent>
+    <serviceTask id="load" name="load"><extensionElements><flow:call ref="register.read" projection="filing"><flow:input name="recordId" from="start.recordId"/><flow:input name="revision" from="start.revision"/></flow:call></extensionElements></serviceTask>
+    <serviceTask id="check" name="check"><extensionElements><flow:call ref="authority.check" evidence="check"><flow:source role="record" step="load"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="check_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="check_not_established" name="check_not_established"></endEvent>
+    <serviceTask id="present" name="present"><extensionElements><flow:call ref="authority.present" evidence="present"><flow:source role="record" step="load"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="present_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="present_declined" name="present_declined"></endEvent>
+    <endEvent id="present_not_verified" name="present_not_verified"></endEvent>
+    <endEvent id="present_presentation_expired" name="present_presentation_expired"></endEvent>
+    <serviceTask id="offer" name="offer"><extensionElements><flow:call ref="authority.offer" evidence="offer"><flow:source role="record" step="load"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="offer_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="offer_offer_expired" name="offer_offer_expired"></endEvent>
+    <serviceTask id="status" name="status"><extensionElements><flow:call ref="authority.status" evidence="status"><flow:source role="record" step="load"/></flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="status_outcome" gatewayDirection="Diverging"/>
+    <endEvent id="status_suspended" name="status_suspended"></endEvent>
+    <endEvent id="status_revoked" name="status_revoked"></endEvent>
+    <endEvent id="done" name="done"></endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="load"/>
+    <sequenceFlow id="s1" sourceRef="load" targetRef="check"/>
+    <sequenceFlow id="s2" sourceRef="check" targetRef="check_outcome"/>
+    <sequenceFlow id="s3" sourceRef="check_outcome" targetRef="check_not_established"><conditionExpression xsi:type="bpmn:tFormalExpression">check.status = "not-established"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="check_outcome" targetRef="present"><conditionExpression xsi:type="bpmn:tFormalExpression">check.status = "verified"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s5" sourceRef="present" targetRef="present_outcome"/>
+    <sequenceFlow id="s6" sourceRef="present_outcome" targetRef="present_declined"><conditionExpression xsi:type="bpmn:tFormalExpression">present.status = "declined"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s7" sourceRef="present_outcome" targetRef="present_not_verified"><conditionExpression xsi:type="bpmn:tFormalExpression">present.status = "not-verified"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s8" sourceRef="present_outcome" targetRef="present_presentation_expired"><conditionExpression xsi:type="bpmn:tFormalExpression">present.status = "presentation-expired"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s9" sourceRef="present_outcome" targetRef="offer"><conditionExpression xsi:type="bpmn:tFormalExpression">present.status = "verified"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s10" sourceRef="offer" targetRef="offer_outcome"/>
+    <sequenceFlow id="s11" sourceRef="offer_outcome" targetRef="offer_offer_expired"><conditionExpression xsi:type="bpmn:tFormalExpression">offer.status = "offer-expired"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s12" sourceRef="offer_outcome" targetRef="status"><conditionExpression xsi:type="bpmn:tFormalExpression">offer.status = "issued"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s13" sourceRef="status" targetRef="status_outcome"/>
+    <sequenceFlow id="s14" sourceRef="status_outcome" targetRef="status_suspended"><conditionExpression xsi:type="bpmn:tFormalExpression">status.status = "suspended"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s15" sourceRef="status_outcome" targetRef="status_revoked"><conditionExpression xsi:type="bpmn:tFormalExpression">status.status = "revoked"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="s16" sourceRef="status_outcome" targetRef="done"><conditionExpression xsi:type="bpmn:tFormalExpression">status.status = "current"</conditionExpression></sequenceFlow>
+  </process>
+</definitions>

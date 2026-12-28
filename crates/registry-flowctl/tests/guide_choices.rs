@@ -160,6 +160,22 @@ fn exercise(project: &Path, report: &Value, seen: &mut BTreeSet<String>) {
                     continue;
                 }
                 "callable" => continue,
+                "fork" | "join" => {
+                    // A parallel gateway is structural. Its paired endpoint
+                    // and all outgoing edges must survive discovery.
+                    let peer = &definition["steps"][reference.as_str().unwrap()];
+                    assert_eq!(peer["reference"], id.as_str());
+                    assert_eq!(peer["kind"], if kind == "fork" { "join" } else { "fork" });
+                    let direction = if kind == "fork" {
+                        "Diverging"
+                    } else {
+                        "Converging"
+                    };
+                    assert!(bpmn.contains(&format!(
+                        r#"<parallelGateway id="{id}" gatewayDirection="{direction}""#
+                    )));
+                    continue;
+                }
                 "call" | "decide" => {
                     let named = choices
                         .iter()
@@ -232,6 +248,14 @@ fn all_advertised_call_tuples_pass_the_native_checker_with_their_reviewed_inputs
         .map(|d| d.unwrap().path())
         .filter(|p| p.join("flow.yaml").is_file())
         .collect::<Vec<_>>();
+    // Some owner operations ship in integration projects instead of
+    // standalone examples. Include their reviewed inputs in the same check.
+    examples.extend([
+        Path::new("tests/fixtures/evidence").to_owned(),
+        Path::new("tests/fixtures/proposal").to_owned(),
+        Path::new("../../products/flow/integration/http_requests/search").to_owned(),
+        Path::new("../../products/flow/integration/http_requests/submit").to_owned(),
+    ]);
     examples.sort();
     for source in examples {
         let name = source.file_name().unwrap().to_str().unwrap();
