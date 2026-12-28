@@ -118,13 +118,14 @@ Run these from the repository root. In managed worktrees set
 `CARGO_PROFILE_TEST_DEBUG=0`, as the root guidance requires.
 
 Any Rust change. CI builds these packages in the default dev and test profiles
-without `--all-features`, per `.github/scripts/run_cargo_packages.py`. It runs
-the `registry-breg` library tests in the `schema` lane of `breg-contracts`:
+without `--all-features`, per `.github/scripts/run_cargo_packages.py`. Its Rust
+test job adds the `runtime`, `tooling` and `schema` features of `registry-breg`:
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -p registry-breg -p registry-bregctl -- -D warnings
-cargo test --locked -p registry-breg -p registry-bregctl
+cargo test --locked -p registry-breg -p registry-bregctl \
+  --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema
 ```
 
 Add the `registry-breg-client*` packages when the change reaches the clients.
@@ -152,11 +153,11 @@ BREG_TEST_DATABASE_URL=postgresql://breg:breg_test@localhost:5432/breg \
 
 CI integration events run the same journeys as parallel `--lane postgres:I/N`
 shard jobs that split the owned target list by the measured seconds beside each
-target, and the server targets as `--lane runtime`; a plain local run keeps the
-full suite. Give a new target in that list a rough figure in seconds.
+target. The Rust test job runs the server targets, which `--lane runtime` selects
+here; a plain local run keeps the full suite. Give a new target in that list a rough figure in seconds.
 
 `products/breg/scripts/test-postgres-tls.sh` proves the TLS behavior and needs
-the `BREG_TEST_TLS_*` variables the `breg-contracts` job exports. The adopter
+the `BREG_TEST_TLS_*` variables that the `breg-postgres-18` job exports. The adopter
 workflow needs the same TLS PostgreSQL: without it `bregctl test` refuses with
 only `test.database.unavailable`. Locally, one command starts a disposable
 TLS-only PostGIS container for the checkout and prints the exports both scripts

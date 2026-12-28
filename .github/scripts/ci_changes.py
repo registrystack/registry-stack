@@ -172,23 +172,15 @@ class RustTestPart:
     skip: tuple[str, ...] = ()
 
 
-# The breg-contracts lane that runs every registry-breg library test.
-BREG_LIBRARY_LANE = "schema"
+# Features that a shard's packages need for their tests, by shard. A run turns
+# on the ones of the packages it selects. registry-breg takes minutes to build
+# for each feature set, so one build runs its schema tests with all the others.
+RUST_TEST_FEATURES: dict[str, tuple[str, ...]] = {
+    "breg": ("registry-breg/runtime", "registry-breg/tooling", "registry-breg/schema"),
+}
 # A shard that takes too long for one job runs as several parts. Together they
-# run every target of the shard once, except the registry-breg library, which
-# BREG_LIBRARY_LANE runs with one more feature. rust_test_matrix keeps the
-# library in its part when that lane is not selected.
+# run every target of the shard once.
 RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
-    "breg": {
-        "breg": RustTestPart(
-            ("registry-breg",),
-            features=("registry-breg/runtime", "registry-breg/tooling"),
-            skip=("lib",),
-        ),
-        "breg-tools": RustTestPart(
-            tuple(package for package in SHARDS["breg"] if package != "registry-breg")
-        ),
-    },
     "coordinator": {
         "coordinator": RustTestPart(("registry-coordinator",), skip=("test:procedure_draft",)),
         "coordinator-drafts": RustTestPart(
@@ -202,21 +194,20 @@ RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
 RUST_TEST_PARTS: dict[str, RustTestPart] = {
     name: part
     for shard, packages in SHARDS.items()
-    for name, part in RUST_TEST_SPLITS.get(shard, {shard: RustTestPart(packages)}).items()
+    for name, part in RUST_TEST_SPLITS.get(
+        shard, {shard: RustTestPart(packages, features=RUST_TEST_FEATURES.get(shard, ()))}
+    ).items()
 }
-# The rust-tests jobs, longest first. Short shards share a job, so that a run
-# does not wait for a runner per shard, and each job stays near ten minutes.
+# The rust-tests jobs, longest first. Each job pays for its own checkout,
+# caches and shared crates, so short shards share one, up to about ten minutes.
 RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
-    ("developer-tools",),
-    ("casework",),
-    ("breg-tools",),
     ("breg",),
-    ("coordinator-drafts", "coordinator-clients"),
+    ("evidence", "platform", "discovery", "mcp", "stack-client"),
+    ("adapter", "render", "scheduling", "messaging", "documents", "manifest"),
+    ("developer-tools",),
     ("coordinator",),
-    ("evidence", "discovery"),
-    ("platform", "mcp", "stack-client"),
-    ("adapter", "messaging", "scheduling"),
-    ("render", "documents", "manifest"),
+    ("casework",),
+    ("coordinator-drafts", "coordinator-clients"),
 )
 
 EVIDENCE_PACKAGES = frozenset(SHARDS["evidence"])
@@ -959,11 +950,11 @@ NATIVE_BINDING_PACKAGES = (
 )
 
 # The breg-contracts matrix lanes, each sized for about ten minutes. Review runs
-# validation, schema and client checks, adopter journeys and provisioning in
-# parallel. The merge queue, the nightly sweep and a `ci:full` pull request add
-# the PostgreSQL journeys as `postgres:i/N` shard lanes. test-postgres.sh
-# spreads its targets for any N from their measured time. The workflow pins its
-# own single-copy steps to a shard by name.
+# validation and client checks, adopter journeys and provisioning in parallel.
+# The merge queue, the nightly sweep and a `ci:full` pull request add the
+# PostgreSQL journeys as `postgres:i/N` shard lanes. test-postgres.sh spreads
+# its targets for any N from their measured time. The workflow pins its own
+# single-copy steps to a shard by name.
 BREG_POSTGRES_SHARDS = 7
 # The packages whose provisioning journey runs against the provisioning
 # lane's TLS-only PostgreSQL service, and the inputs that select that lane.
@@ -1029,11 +1020,8 @@ PROVISION_JOURNEY_INPUTS = (
 
 BREG_REVIEW_LANES = (
     "contracts",
-    "schema",
-    "clients",
     "contracts-journeys",
     "provisioning",
-    "provisioning-registries",
 )
 BREG_CONTRACTS_LANES = (
     *BREG_REVIEW_LANES,
@@ -2068,33 +2056,26 @@ def is_root_workflow(path: str) -> bool:
     )
 
 
-def rust_test_matrix(
-    packages: Iterable[str], breg_lanes: Iterable[str]
-) -> list[dict[str, Any]]:
-    """Build the rust-tests jobs that run the selected packages, and only those.
-
-    `breg_lanes` holds the breg-contracts lanes this run starts. Without the
-    lane that owns the registry-breg library, its part runs the library too,
-    with that lane's feature, so no selection leaves those tests out.
-    """
+def rust_test_matrix(packages: Iterable[str]) -> list[dict[str, Any]]:
+    """Build the rust-tests jobs that run the selected packages, and only those."""
     selected = frozenset(packages)
-    library_runs_in_its_lane = BREG_LIBRARY_LANE in frozenset(breg_lanes)
     matrix = []
     for parts in RUST_TEST_JOBS:
         runs = []
         for name in parts:
             part = RUST_TEST_PARTS[name]
-            if name == "breg" and not library_runs_in_its_lane:
-                part = RustTestPart(
-                    part.packages, features=(*part.features, "registry-breg/schema")
-                )
             part_packages = sorted(selected.intersection(part.packages))
             if part_packages:
                 runs.append(
                     {
                         "name": name,
                         "packages": part_packages,
-                        "features": list(part.features),
+                        # Cargo refuses a feature of a package it is not given.
+                        "features": [
+                            feature
+                            for feature in part.features
+                            if feature.split("/", 1)[0] in part_packages
+                        ],
                         "only": list(part.only),
                         "skip": list(part.skip),
                     }
@@ -2625,9 +2606,7 @@ def classify(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
     breg_contracts_lanes = BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
-    matrix = rust_test_matrix(
-        rust_packages, breg_contracts_lanes if breg_contracts or provision_postgres else ()
-    )
+    matrix = rust_test_matrix(rust_packages)
     adapter_contracts = bool(
         affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES)
     ) or any(matches(path, *ADAPTER_CONTRACT_INPUTS) for path in paths)

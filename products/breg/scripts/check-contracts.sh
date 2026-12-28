@@ -8,12 +8,16 @@ python3 "$script_dir/check_source_neutrality.py"
 python3 "$script_dir/check_postgres_session_isolation.py"
 "$script_dir/check-generated.sh"
 "$script_dir/check-tool-schemas.sh"
-# The packages and features match the generators above, so the tests reuse their build.
-cargo test --locked -p registry-breg -p registry-bregctl \
-  --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema,registry-bregctl/schema \
-  --test native_source_conventions --test refactor_contract --test access_log \
-  --test membership_authoring --test problem_code_catalogues \
-  --test explain_contract --test refactor_cli_contract
+# CI sets this when its Rust test job for both packages runs in the same
+# selection, because that job runs these targets.
+if [[ "${BREG_CONTRACT_TARGETS_RUN_SEPARATELY:-false}" != true ]]; then
+  # The packages and features match the generators above, so the tests reuse their build.
+  cargo test --locked -p registry-breg -p registry-bregctl \
+    --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema,registry-bregctl/schema \
+    --test native_source_conventions --test refactor_contract --test access_log \
+    --test membership_authoring --test problem_code_catalogues \
+    --test explain_contract --test refactor_cli_contract
+fi
 python3 -m unittest \
   "$script_dir/test_validate_product.py" \
   "$script_dir/test_check_source_neutrality.py" \
