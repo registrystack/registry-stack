@@ -21,9 +21,10 @@ from socketserver import TCPServer
 import sqlite3
 import ssl
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 
 from python_service import interface
+from receiver import unique_fields, wait_for
 
 SOURCE = Path(__file__).resolve().with_suffix("")
 PROVIDER = SOURCE / "contracts/providers/partner.inspection.json"
@@ -56,9 +57,14 @@ class Partner:
         self.path = path
         self.events = defaultdict(list)
         self.rejected = 0
+        self.drop, self.miss, self.defer = set(), set(), set()
+        self.deferred = {}
+        self.handed, self.release = Event(), Event()
+        self.release.set()
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS bookings (k TEXT PRIMARY KEY, digest TEXT NOT NULL, "
                        "application TEXT UNIQUE NOT NULL, visit TEXT UNIQUE NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS retired (k TEXT PRIMARY KEY, digest TEXT NOT NULL)")
 
     def record(self, key):
         with closing(sqlite3.connect(self.path)) as db:
@@ -69,6 +75,11 @@ class Partner:
             raise ValueError("Expected the original owner binding")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            closed = db.execute("SELECT digest FROM retired WHERE k=?", (key,)).fetchone()
+            if closed:
+                if closed != (digest,):
+                    raise ValueError("Changed retired request")
+                return 410, dict(requestKey=key, requestDigest=digest, code="key_retired")
             prior = db.execute("SELECT digest, application FROM bookings WHERE k=?", (key,)).fetchone()
             if prior and prior != (digest, application):
                 raise ValueError("Changed original request")
@@ -77,6 +88,61 @@ class Partner:
             visit = "visit-" + str(db.execute("SELECT count(*)+1 FROM bookings").fetchone()[0])
             db.execute("INSERT INTO bookings VALUES (?,?,?,?)", (key, digest, application, visit))
             return 201, dict(requestKey=key, id=visit)
+
+    def settle(self, key, digest):
+        # Serialize settlement and delivery on the same independent owner ledger.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT digest, visit FROM bookings WHERE k=?", (key,)).fetchone()
+            if prior:
+                if prior[0] != digest:
+                    raise ValueError("Changed booking proof")
+                return 200, dict(requestKey=key, id=prior[1])
+            db.execute("INSERT OR IGNORE INTO retired VALUES (?,?)", (key, digest))
+            if db.execute("SELECT digest FROM retired WHERE k=?", (key,)).fetchone() != (digest,):
+                raise ValueError("Changed retirement proof")
+            return 410, dict(requestKey=key, requestDigest=digest, code="key_retired")
+
+    def exchange(self, method, path, body, digest=None):
+        if method == "POST" and path == "/visits":
+            if set(body) != {"application", "requestKey"}:
+                raise ValueError("Unexpected disclosure")
+            action, key, application = "send", body["requestKey"], body["application"]
+            if not (isinstance(key, str) and DIGEST.fullmatch(key)
+                    and isinstance(digest, str) and DIGEST.fullmatch(digest)
+                    and isinstance(application, str) and 1 <= len(application) <= 48):
+                raise ValueError("Missing request correlation")
+            # A delayed envelope has reached the office but has not booked anything.
+            if application in self.defer:
+                self.deferred[key] = (key, digest, application)
+                result = None
+            else:
+                result = self.send(key, digest, application)
+            if application in self.drop:
+                self.drop.remove(application)
+                result = None
+        else:
+            match = re.fullmatch(r"/visits/by-request/(sha256:[a-f0-9]{64})(/settle)?", path)
+            if not match:
+                raise ValueError("Unknown request")
+            key = match[1]
+            if method == "GET" and not match[2] and body is None:
+                action, result = "lookup", (404, dict(requestKey=key))
+                prior = self.record(key)
+                if prior:
+                    digest, application, visit = prior
+                    if application in self.miss:
+                        self.miss.remove(application)
+                    else:
+                        result = 200, dict(requestKey=key, id=visit)
+            elif (method == "POST" and match[2] and set(body) == {"requestKey", "requestDigest"}
+                  and body["requestKey"] == key and DIGEST.fullmatch(body["requestDigest"])):
+                action, digest = "settle", body["requestDigest"]
+                result = self.settle(key, digest)
+            else:
+                raise ValueError("Wrong method or request correlation")
+        self.events[key].append((action, digest, result[0] if result else None))
+        return result
 
 
 @contextmanager
@@ -107,23 +173,28 @@ def listener(ip, tls, token, office):
                 office.rejected += 1
                 return self.send_error(403)
             length = int(headers.get("Content-Length", "0"))
-            if (headers["Content-Type"] != "application/json" or not 1 <= length <= 8192
-                    or "Transfer-Encoding" in headers or self.path != "/visits"):
+            if ("Transfer-Encoding" in headers or (self.command == "GET" and length)
+                    or self.command == "POST" and (headers["Content-Type"] != "application/json"
+                                                   or not 1 <= length <= 8192)):
                 office.rejected += 1
                 return self.send_error(400)
-            data = json.loads(self.rfile.read(length))
-            if set(data) != {"application", "requestKey"}:
-                office.rejected += 1
-                return self.send_error(400)
-            key, digest = data["requestKey"], headers["X-Flow-Request-Digest"]
-            status, result = office.send(key, digest, data["application"])
-            office.events[key].append(("send", digest, status))
+            data = json.loads(self.rfile.read(length), object_pairs_hook=unique_fields) if length else None
+            reply = office.exchange(self.command, self.path, data, headers["X-Flow-Request-Digest"])
+            if reply is None:
+                office.handed.set()
+                if not office.release.wait(15):
+                    office.rejected += 1
+                self.close_connection = True
+                return
+            status, result = reply
             body = json.dumps(result, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        do_GET = do_POST
 
     with Server((ip, 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -183,7 +254,19 @@ def admit(host, name, application):
 
 
 def verify(host, ledger, office, admission, application, outcome, statuses):
-    final = host.completed(admission, outcome, None)
+    terminal = "cancelled" if outcome == "withdrawn" else "completed"
+    if statuses[0] == ("send", None):
+        # A recoverable unknown may be visible as blocked until its pinned lookup.
+        def settled():
+            status = host.status(admission)
+            if status["state"] == "blocked":
+                assert status["reason"] == "unknown", status["reason"]
+            if status["state"] in ("failed", "completed", "cancelled"):
+                assert status["state"] == terminal, status["state"]
+                return True
+            return False
+        wait_for(settled, 100)
+    final = host.completed(admission, outcome, None, terminal=terminal)
     row, = ledger.execute(
         "SELECT operation_key, attempts, request->'call', request #>> '{protected,prepared,requestDigest}', "
         "disposition, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s AND kind='other'",
@@ -192,16 +275,51 @@ def verify(host, ledger, office, admission, application, outcome, statuses):
     assert call["operation"] == "inspection.book" and call["version"] == "1"
     assert call["values"] == {"applicationRef": application}
     assert evidence["key"] == key and evidence["requestDigest"] == digest and evidence["responseDigest"]
-    assert attempts == 1 and office.events[key] == [(action, digest, code) for action, code in statuses]
-    assert disposition == "committed" and final["occurrences"]["byDisposition"] == {disposition: 1}
-    if outcome == "booked":
+    assert attempts == sum(action == "send" for action, _ in statuses)
+    assert office.events[key] == [(action, digest, code) for action, code in statuses], office.events[key]
+    prevented = statuses[-1] == ("settle", 410)
+    assert disposition == ("prevented" if prevented else "committed")
+    assert final["occurrences"]["byDisposition"] == {disposition: 1}
+    published = {}
+    if prevented:
+        assert evidence["prevented"] is True and output == {} and office.record(key) is None
+        # Release only the original delayed delivery, after reopening the office.
+        assert office.deferred[key] == (key, digest, application)
+        assert Partner(office.path).send(*office.deferred[key]) == (
+            410, dict(requestKey=key, requestDigest=digest, code="key_retired"))
+        assert office.record(key) is None
+    elif outcome == "unavailable":
+        assert office.record(key) is None and output == {"status": "unavailable"}
+    else:
         stored, released, visit = office.record(key)
         assert (stored, released) == (digest, application)
-        assert output == {"status": "booked", "visit": visit} and host.output(final) == {"visit": visit}
-    else:
-        assert office.record(key) is None and output == {"status": "unavailable"}
-    print(outcome, key, statuses, "terminal receipt", final["receipt"], flush=True)
+        assert output == {"status": "booked", "visit": visit}
+        if outcome == "booked":
+            published = {"visit": visit}
+    assert host.output(final) == published
+    print(outcome, key, "attempts", attempts, statuses, disposition, "terminal receipt", final["receipt"], flush=True)
     return final["receipt"]
+
+
+def stop(host, ledger, office, name, committed):
+    from permit_loss import withdraw
+
+    office.drop.add(name)
+    if not committed:
+        office.defer.add(name)
+    office.handed.clear()
+    office.release.clear()
+    try:
+        admission = admit(host, name, name)
+        assert office.handed.wait(30)
+        # This helper also proves refusal for an inspector without withdrawal rights.
+        pending = withdraw(host, admission)
+        assert pending["reason"] == "withdrawal-pending" and pending["receipt"] is None
+        print("Inspector refused 403, authorized withdrawal pending", admission["run"], flush=True)
+    finally:
+        office.release.set()
+    verify(host, ledger, office, admission, name, "withdrawn",
+           [("send", None), ("settle", 200 if committed else 410)])
 
 
 def exercise(args):
@@ -224,10 +342,38 @@ def exercise(args):
                 second = admit(host, "second", "case")
                 assert first["run"] != second["run"]
                 verify(host, ledger, office, second, "case", "unavailable", [("send", 409)])
+                office.drop.add("lost")
+                lost = admit(host, "lost", "lost")
+                key, digest = wait_for(lambda: ledger.execute(
+                    "SELECT operation_key, request #>> '{protected,prepared,requestDigest}' "
+                    "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='other' AND phase='unknown' "
+                    "AND attempts=1 AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL",
+                    (lost["run"],)).fetchone(), 30)
+        if not args.booked_only:
+            assert office.events[key] == [("send", digest, None)]
+            assert Partner(office.path).record(key)[:2] == (digest, "lost")
+            print("Unknown at shutdown, owner committed", key, flush=True)
         with upgrade.worker(host, plan):
             assert admit(host, "first", "case") == first
             assert host.status(first)["receipt"] == receipt
-        assert office.rejected == 0 and len(office.events) == (1 if args.booked_only else 2)
+            if not args.booked_only:
+                assert admit(host, "lost", "lost") == lost
+                verify(host, ledger, office, lost, "lost", "booked", [("send", None), ("lookup", 200)])
+                office.drop.add("miss")
+                office.miss.add("miss")
+                missed = admit(host, "miss", "miss")
+                verify(host, ledger, office, missed, "miss", "booked",
+                       [("send", None), ("lookup", 404), ("send", 409), ("lookup", 200)])
+                stop(host, ledger, office, "before", False)
+                stop(host, ledger, office, "after", True)
+        assert office.rejected == 0 and len(office.events) == (1 if args.booked_only else 6)
+        counts = [sum(action == name for events in office.events.values() for action, _, _ in events)
+                  for name in ("send", "lookup", "settle")]
+        assert counts == ([1, 0, 0] if args.booked_only else [7, 3, 2])
+        with closing(sqlite3.connect(office.path)) as db:
+            totals = db.execute("SELECT (SELECT count(*) FROM bookings), (SELECT count(*) FROM retired)").fetchone()
+        assert totals == ((1, 0) if args.booked_only else (4, 1))
+        print("Sends, lookups, settlements", counts, "booked, retired", totals, "invalid", office.rejected, flush=True)
 
 
 if __name__ == "__main__":
