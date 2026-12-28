@@ -600,6 +600,30 @@
       "description": "Registry Coordinator service contract JSON Schema."
     },
     {
+      "glob": "products/flow/generated/authoring/*.schema.json",
+      "sourcePath": "crates/registry-flow-core/src/schema.rs",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Registry Flow authoring and checker report JSON Schema."
+    },
+    {
+      "glob": "products/flow/generated/installation/*.schema.json",
+      "sourcePath": "crates/registry-flow-host/src/installation.rs",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Registry Flow host installation JSON Schema."
+    },
+    {
+      "glob": "products/flow/generated/runtime/*.schema.json",
+      "sourcePath": "crates/registry-flow/src/schema.rs",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Registry Flow runtime configuration JSON Schema."
+    },
+    {
       "glob": "products/identifiers/contracts/*.schema.json",
       "owner": "identifiers",
       "status": "active",
@@ -1120,6 +1144,154 @@
       "title": "Registry Coordinator procedure v1 namespace",
       "description": "XML namespace for Registry Coordinator extensions in BPMN 2.0 procedures.",
       "sourcePath": "crates/registry-coordinator/src/authoring/procedure/xml.rs"
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/flow/",
+      "kind": "namespace",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "title": "Registry Flow schemas",
+      "description": "Namespace for Registry Flow JSON Schemas.",
+      "sourcePath": "crates/registry-flow-core/src/schema.rs"
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/",
+      "kind": "namespace",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Registry Flow problem types",
+      "description": "Namespace for Registry Flow HTTP problem types. Each URI ends with the dotted error code.",
+      "sourcePath": "crates/registry-flow/src/http.rs"
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.access.denied",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Forbidden",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.access.denied",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.access.unauthenticated",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Unauthorized",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.access.unauthenticated",
+        "httpStatuses": [
+          401
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.deployment.incompatible",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Service Unavailable",
+      "description": "Retry with the same request identity.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.deployment.incompatible",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.request.conflict",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.request.conflict",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.request.invalid",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Unprocessable Entity",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.request.invalid",
+        "httpStatuses": [
+          422
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.request.malformed",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Bad Request",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.request.malformed",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.run.not-visible",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Not Found",
+      "description": "Check current authority, the request contract and the expected revision.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.run.not-visible",
+        "httpStatuses": [
+          404
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.runtime.unavailable",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Service Unavailable",
+      "description": "Retry with the same request identity.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.runtime.unavailable",
+        "httpStatuses": [
+          503
+        ]
+      }
     },
     {
       "uri": "https://id.registrystack.org/ns/registry-manifest/v1#",

@@ -39,6 +39,82 @@ class FunctionProblemCatalogTest(unittest.TestCase):
         self.assertEqual(sorted(codes - active), [])
 
 
+class FlowCatalogTest(unittest.TestCase):
+    def test_schemas_bind_their_generators_and_artifacts(self) -> None:
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        schemas = {
+            entry["uri"]: entry
+            for entry in entries
+            if entry["kind"] == "schema" and entry["owner"] == "flow"
+        }
+        sources = {
+            "authoring": "crates/registry-flow-core/src/schema.rs",
+            "installation": "crates/registry-flow-host/src/installation.rs",
+            "runtime": "crates/registry-flow/src/schema.rs",
+        }
+        artifacts = generate.REPO_ROOT / "products/flow/generated"
+        paths = [
+            path
+            for path in generate.repository_files(generate.REPO_ROOT)
+            if artifacts in path.parents and path.name.endswith(".schema.json")
+        ]
+        self.assertCountEqual(
+            [path.name for path in paths],
+            [
+                "example.schema.json",
+                "mapping.schema.json",
+                "project.schema.json",
+                "provider.schema.json",
+                "report.schema.json",
+                "installation.v1alpha1.schema.json",
+                "runtime.v1alpha1.schema.json",
+            ],
+        )
+        for path in paths:
+            with self.subTest(path=path.name):
+                uri = generate.read_schema_header(path)["$id"]
+                self.assertIn(uri, schemas)
+                entry = schemas[uri]
+                self.assertEqual(entry["compatibilityLine"], "v1alpha1")
+                self.assertEqual(entry["source"]["path"], sources[path.parent.name])
+                self.assertEqual(
+                    entry["artifact"]["path"],
+                    generate.relative_path(generate.REPO_ROOT, path),
+                )
+                self.assertEqual(entry["artifact"]["sha256"], generate.sha256(path))
+
+    def test_problem_types_preserve_runtime_codes_and_statuses(self) -> None:
+        model = "crates/registry-flow/src/model.rs"
+        source = (generate.REPO_ROOT / model).read_text(encoding="utf-8")
+        codes = re.findall(r'#\[error\("(flow\.[^"]+)"\)\]', source)
+        statuses = {
+            "flow.request.malformed": 400,
+            "flow.request.invalid": 422,
+            "flow.access.unauthenticated": 401,
+            "flow.access.denied": 403,
+            "flow.run.not-visible": 404,
+            "flow.request.conflict": 409,
+            "flow.deployment.incompatible": 503,
+            "flow.runtime.unavailable": 503,
+        }
+        self.assertCountEqual(codes, statuses)
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        problems = {
+            entry["uri"]: entry
+            for entry in entries
+            if entry["kind"] == "problem" and entry["owner"] == "flow"
+        }
+        self.assertEqual(len(problems), len(codes))
+        for code, status in statuses.items():
+            with self.subTest(code=code):
+                uri = f"{generate.BASE_URL}/problems/flow/{code}"
+                self.assertIn(uri, problems)
+                self.assertEqual(problems[uri]["source"]["path"], model)
+                self.assertEqual(
+                    problems[uri]["problem"], {"code": code, "httpStatuses": [status]}
+                )
+
+
 class ProvisionReportCatalogTest(unittest.TestCase):
     def test_function_and_product_reports_have_distinct_sources(self) -> None:
         crate = "crates/registry-platform-provision"
