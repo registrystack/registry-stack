@@ -39,9 +39,9 @@ pub(super) struct Projection {
 }
 
 impl Read {
-    pub(super) fn valid(&self) -> bool {
+    pub(super) fn valid(&self, selection: &Evidence) -> bool {
         let mut fields = BTreeSet::new();
-        let mut outputs = BTreeSet::new();
+        let mut outputs = BTreeSet::from([&selection.filing, &selection.applicant]);
         (1..=registry_evidence_client::MAXIMUM_SELECTOR_VALUES).contains(&self.selectors.len())
             && self
                 .selectors

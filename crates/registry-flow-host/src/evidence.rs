@@ -70,7 +70,7 @@ pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result
     evidence::check(op, true).map_err(|_| Error::Incompatible)?;
     if config.provider.as_str() != provider
         || op.evidence.as_ref() != Some(&config.selection)
-        || !config.read.valid()
+        || !config.read.valid(&config.selection)
         || op.activity != Activity::CheckEvidence
         || config.selection.status_policy != StatusPolicy::NotChecked
     {
