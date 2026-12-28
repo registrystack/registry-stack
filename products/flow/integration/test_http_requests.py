@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 import uuid
 
@@ -74,6 +76,44 @@ class Fixtures(unittest.TestCase):
                         {opaque: dict(detail, step="read")}, {opaque: dict(detail, disposition="committed")}):
             with self.assertRaises((AssertionError, ValueError)):
                 journey.unverified_command(dict(status, occurrences=dict(details=invalid)))
+
+    def test_only_a_stale_reconcile_for_the_same_held_write_can_be_renewed(self):
+        run = str(uuid.uuid4())
+        admission = dict(run=run, statusLink="/v1/runs/" + run)
+        detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z")
+        blocked = dict(run=run, state="blocked", reason="unknown", revision=7, receipt=None, outcome=None,
+                       nextAction="operator-reconcile", checkExpectedAt=None,
+                       occurrences=dict(details={"opaque": detail}, byState={"unknown": 1}, byDisposition={}))
+        conflict = (409, dict(code="flow.request.conflict"), {})
+        accepted = (200, dict(run=run, reason="reconciling", receipt=None), {})
+        denied = (403, {}, {})
+        current = dict(blocked, revision=8)
+        host = SimpleNamespace(origin="unused", env=dict(RECONCILER="officer"), headers=dict(view="only"),
+                               status=Mock(side_effect=[blocked, current, current]))
+        replies = iter([denied, conflict, denied, accepted, accepted])
+
+        def respond(*args, expected=(200,), **kwargs):
+            reply = next(replies)
+            self.assertIn(reply[0], expected)
+            return reply
+
+        with patch.object(journey, "exchange", side_effect=respond) as send:
+            self.assertEqual(journey.reconcile(host, admission), current)
+        calls = send.call_args_list
+        commands = [call.kwargs["body"] for call in calls]
+        self.assertEqual([body["expectedRevision"] for body in commands], [7, 7, 8, 8, 8])
+        self.assertNotEqual(commands[1]["commandId"], commands[3]["commandId"])
+        self.assertEqual(commands[3], commands[4])
+        for index in (0, 2):
+            self.assertEqual(calls[index].kwargs["expected"], (403,))
+            self.assertEqual(calls[index + 1].kwargs["expected"], (200, 409))
+        other = dict(current, occurrences=dict(current["occurrences"], details={"other": detail}))
+        for fresh in (blocked, other):
+            host.status = Mock(side_effect=[blocked, fresh])
+            with patch.object(journey, "exchange", side_effect=[denied, conflict]) as send:
+                with self.assertRaises(AssertionError):
+                    journey.reconcile(host, admission)
+                self.assertEqual(send.call_count, 2)
 
     def test_private_interface_only(self):
         for address in ("", "127.0.0.1", "0.0.0.0", "::1", "fc00::1", "169.254.1.1", "192.0.2.1"):
