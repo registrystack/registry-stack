@@ -473,11 +473,7 @@ async fn customer_fixture(
             destination: "record".into(),
             audience: "desk".into(),
             role: "worker".into(),
-            kind: if review {
-                Kind::Review
-            } else {
-                Kind::Read
-            },
+            kind: if review { Kind::Review } else { Kind::Read },
             owner_expiry: false,
             maximum_attempts: 2,
             retry_delay_seconds: 2,

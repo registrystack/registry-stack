@@ -229,7 +229,7 @@ async fn open(
     owner: Arc<Receiver>,
 ) -> Flow {
     let journal = AuditWriter::open(
-        AuditDestination::File(FileDestination::new(&path).unwrap()),
+        AuditDestination::File(FileDestination::new(path).unwrap()),
         Posture::Development,
     )
     .await

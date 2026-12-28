@@ -469,7 +469,7 @@ async fn calendar_ledger() {
             "calendar",
             Some(e),
             "operator",
-            &[folded.clone()],
+            &[folded.clone() as Arc<dyn Plan>],
         )
         .await
         .unwrap();
