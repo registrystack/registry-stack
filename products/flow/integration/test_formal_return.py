@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check the real return journey's contracts before starting any owner process."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+import formal_return as journey
+import register_runs as register
+from group_runs import digest_of
+from projects import read
+
+
+class FormalReturn(unittest.TestCase):
+    def test_only_the_record_owner_sets_the_reference_to_the_previous_filing(self):
+        model = journey.registry("sha256:" + "0" * 64)
+        licence = model["recordTypes"]["licence"]
+        self.assertEqual(licence["hooks"][0]["projection"], ["replaces-revision"])
+        actions = model["actions"]
+        amend = actions["amend_renewal"]
+        self.assertEqual({f["id"] for f in amend["inputs"]}, {"licence", "category", "proposed-expiry"})
+        writes = amend["plan"]["effects"][0]["set"]
+        self.assertEqual(writes["replaces-revision"], {"fromSystem": "previous-revision"})
+        self.assertNotIn("first-submitted-at", writes)
+        self.assertNotIn("replaces-revision", actions["file_renewal"]["plan"]["effects"][0]["set"])
+        for field in ("issuer", "claim", "subject"):
+            key = "submitter-" + field
+            self.assertEqual(writes[key], actions["file_renewal"]["plan"]["effects"][0]["set"][key])
+        profiles = model["accessProfiles"]
+        for role in ("licensing_membership", "licensing_read"):
+            [grant] = profiles[role]["permissions"]["records"]
+            self.assertEqual(grant["operations"], ["get"])
+            self.assertIn("replaces-revision", grant["readableFields"])
+        self.assertEqual([p["action"] for p in profiles["licensing_write"]["permissions"]["actions"]],
+                         ["renew_licence"])
+
+    def test_notice_is_exactly_the_approved_list_for_one_initiator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = journey.office_policy(Path(tmp))["displaySchema"]["x-registry-office"]["formalReturn"]
+        self.assertEqual(rules["recipient"], "initiator")
+        self.assertEqual(rules["replacementField"], "replacesRevision")
+        self.assertEqual(rules["limit"], {"maximumReturns": 2, "escalationQueue": "escalation"})
+        self.assertEqual({item["input"] for item in rules["codes"].values()}, {"proposedExpiry", "category"})
+        selected = journey.changes(rules, ("expiry", "category"))
+        self.assertEqual(journey.notice(selected),
+                         "Please correct your filing. Correct the expiry date. 2029-01-31 Confirm the category.")
+        self.assertNotIn(selected["reason"], journey.notice(selected))
+        for change in ("instruction", "example", "code", "private"):
+            altered = copy.deepcopy(selected)
+            altered["result"]["corrections"][0][change] = "unapproved"
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                journey.check_release(selected, altered)
+        with self.assertRaises(AssertionError):
+            journey.check_release(selected, dict(selected, result=None))
+
+    def test_the_checked_return_ends_without_an_action_and_never_publishes_corrections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = journey.sources(root)
+            casework = read(root / "mappings/renewal/casework.json")
+            [review] = casework["operations"]["review"]
+            outputs = review["contract"]["outputs"]
+            self.assertIn("changes-requested", outputs["status"]["codes"])
+            self.assertEqual(outputs["receipt"]["on"], ["approved"])
+            self.assertNotIn("corrections", outputs)
+            self.assertNotIn("result", outputs)
+            self.assertEqual(review["inputs"]["newExpiry"], "proposedExpiry")
+            cases = {p.stem: read(p) for p in (project / "examples").glob("*.json")}
+            returned = cases["returned"]
+            self.assertEqual(returned["expect"]["end"], "changes-requested")
+            self.assertEqual(returned["expect"]["output"], {})
+            self.assertEqual([c["operation"] for c in returned["expect"]["calls"]],
+                             ["register.read", "offices.review", "outbox.deliver"])
+            self.assertEqual([c["operation"] for c in cases["success"]["expect"]["calls"]],
+                             ["register.read", "offices.review", "register.action"])
+            self.assertEqual([c["operation"] for c in cases["declined"]["expect"]["calls"]],
+                             ["register.read", "offices.review"])
+            self.assertNotIn("corrections", returned["events"][1]["response"])
+            self.assertNotIn("receipt", returned["events"][1]["response"])
+
+    def test_replacement_and_identity_require_exact_owner_evidence(self):
+        data = dict(registrationNumber=register.CASES[0][0], currentExpiry=register.CURRENT,
+                    category="retail", proposedExpiry="2028-01-31", replacesRevision=None,
+                    submitterSubject="licensing-clerk", submitterClaim="sub",
+                    firstSubmittedAt="2026-01-01T10:00:00Z", submitterIssuer=journey.signed_runs.ISSUER)
+        def row(revision, fields):
+            return dict(recordId="licence", revisionId=str(revision), domainData=fields)
+
+        first = journey.identity(row(2, data), 2)
+        newer = dict(data, proposedExpiry="2029-01-31", replacesRevision=2)
+        identity = journey.identity(row(3, newer), 3, first)
+        facts = {k: newer[k] for k in register.FILED}
+        self.assertEqual(identity["subject"]["digest"], digest_of(dict(facts, recordId="licence", revision=3)))
+        for delta in [dict(submitterSubject="another"), dict(replacesRevision=None), dict(replacesRevision=1),
+                      dict(firstSubmittedAt="2026-01-01T10:00:01Z")]:
+            with self.subTest(delta=delta), self.assertRaises(AssertionError):
+                journey.identity(row(3, dict(newer, **delta)), 3, first)
+        del data["replacesRevision"]
+        with self.assertRaises(AssertionError):
+            journey.identity(row(2, data), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
