@@ -749,7 +749,13 @@ impl PostgresRecordReadService {
                     request.context.selected_profile(),
                 )
                 .await?;
-                let parts = list_query_parts(&plan.entity, &relations, query, &within_filters)?;
+                let parts = list_query_parts(
+                    &plan.entity,
+                    &relations,
+                    query,
+                    &within_filters,
+                    field_conditions.is_empty() && request.include_actions.is_none(),
+                )?;
                 let extra_params = if let Some(action_ids) = request.include_actions.as_deref() {
                     let (columns, extra) = append_action_availability_columns(
                         &self.registry,
@@ -788,14 +794,7 @@ impl PostgresRecordReadService {
                     );
                 }
                 let limit_parameter = parts.values.len() + extra_params.len() + 1;
-                let sql = relations.with_cte(format!(
-                    "SELECT {projection}
-                     FROM {}
-                     WHERE {}
-                     ORDER BY {}
-                     LIMIT ${limit_parameter}::bigint",
-                    relations.from_sql, parts.where_sql, parts.order_sql,
-                ));
+                let sql = parts.page_sql(&relations, &projection, limit_parameter);
                 let mut params = parts
                     .values
                     .iter()
@@ -3530,9 +3529,82 @@ async fn load_within_reach_filters(
 struct ListQueryParts {
     where_sql: String,
     order_sql: String,
+    null_tail: Option<NullTail>,
     count_sql: String,
     count_parameters: usize,
     values: Vec<BoundValue>,
+}
+
+struct NullTail {
+    columns: String,
+    where_sql: String,
+}
+
+impl ListQueryParts {
+    fn page_sql(
+        &self,
+        relations: &ReadRelations,
+        projection: &str,
+        limit_parameter: usize,
+    ) -> String {
+        let from = &relations.from_sql;
+        let predicates = &self.where_sql;
+        let order = &self.order_sql;
+        if let Some(tail) = &self.null_tail {
+            // The tuple comparison excludes NULL. Both disjoint ranges see the same
+            // authorized source, predicates and snapshot. Each can contribute at
+            // most one page including lookahead. Merge on the native types before
+            // applying the original projection (including the hidden cursor key).
+            let columns = &tail.columns;
+            let nulls = &tail.where_sql;
+            let alias = relations.source_alias;
+            return format!(
+                "SELECT {projection}
+                 FROM (
+                     (SELECT {columns} FROM {from} WHERE {predicates}
+                      ORDER BY {order} LIMIT ${limit_parameter}::bigint)
+                     UNION ALL
+                     (SELECT {columns} FROM {from} WHERE {nulls}
+                      ORDER BY {order} LIMIT ${limit_parameter}::bigint)
+                 ) AS {alias}
+                 ORDER BY {order}
+                 LIMIT ${limit_parameter}::bigint"
+            );
+        }
+        relations.with_cte(format!(
+            "SELECT {projection}
+                     FROM {from}
+                     WHERE {predicates}
+                     ORDER BY {order}
+                     LIMIT ${limit_parameter}::bigint"
+        ))
+    }
+}
+
+/// Only split a plain source-view list whose equality and sort fields lead
+/// the same index. Other shapes could turn one scan into two unbounded scans.
+fn supports_null_tail(
+    entity: &CompiledEntity,
+    relations: &ReadRelations,
+    query: &crate::api::CompiledReadQuery,
+    order: &ReadOrderClause,
+) -> bool {
+    let Some(ReadFilterExpr::Predicate(filter)) = &query.filter else {
+        return false;
+    };
+    query.kind == CompiledQueryKind::List
+        && query.adapter == CursorAdapter::Native
+        && query.temporal_instant.is_none()
+        && query.spatial.is_none()
+        && query.cursor_query.included_actions.is_empty()
+        && !relations.has_base_table
+        && relations.cte_sql.is_none()
+        && relations.derived_aliases.is_empty()
+        && filter.operator == ReadFilterOperator::Eq
+        && entity.stored_fields.iter().any(|field| field.logical.id == order.field_id)
+        && entity.indexes.values().any(|fields| {
+            matches!(fields.as_slice(), [prefix, sort] if prefix == &filter.field_id && sort == &order.field_id)
+        })
 }
 
 fn list_query_parts(
@@ -3540,6 +3612,7 @@ fn list_query_parts(
     relations: &ReadRelations,
     query: &crate::api::CompiledReadQuery,
     within_filters: &[(Vec<String>, Vec<Uuid>)],
+    plain_projection: bool,
 ) -> Result<ListQueryParts, ReadServiceError> {
     if query.temporal_instant.is_none()
         && matches!(
@@ -3578,6 +3651,7 @@ fn list_query_parts(
     let count_where_sql = where_clause(&base_predicates);
     let count_parameters = values.len();
     let mut predicates = vec![count_where_sql.clone()];
+    let mut null_tail = None;
     if let Some(continuation) = &query.continuation {
         if !valid_canonical_uuid(&continuation.last_record_id) {
             return Err(ReadServiceError::CursorInvalid);
@@ -3591,13 +3665,33 @@ fn list_query_parts(
                     validate_field_value(value, &field.field_type)
                         .map_err(|_| ReadServiceError::CursorInvalid)?;
                     let sort_parameter = push_value(&mut values, value);
-                    if field.never_null {
-                        // Without NULL in the sort column the page order is
-                        // exactly the row order of (sort, id), so the
-                        // continuation is one row comparison, which
-                        // PostgreSQL turns into a seek on an index that ends
-                        // with those two columns. The general form below
-                        // admits NULLS LAST and cannot be an index bound.
+                    if !field.never_null
+                        && plain_projection
+                        && within_filters.is_empty()
+                        && supports_null_tail(entity, relations, query, order)
+                    {
+                        let mut columns = BTreeSet::from([
+                            relations.id_expression.clone(),
+                            format!(
+                                "{}.\"{}\"",
+                                relations.source_alias,
+                                crate::generated_ddl::SOURCE_VIEW_REVISION_COLUMN
+                            ),
+                            field.sql.clone(),
+                        ]);
+                        for selected in &query.projection {
+                            columns.insert(
+                                relations.field_expression(entity, &selected.field_id)?.sql,
+                            );
+                        }
+                        null_tail = Some(NullTail {
+                            columns: columns.into_iter().collect::<Vec<_>>().join(", "),
+                            where_sql: format!("{count_where_sql} AND {} IS NULL", field.sql),
+                        });
+                    }
+                    if field.never_null || null_tail.is_some() {
+                        // Non-null rows follow the tuple order, so PostgreSQL
+                        // can seek to the cursor on (sort, id).
                         predicates.push(format!(
                             "({column}, {id}) > (${sort_parameter}::text::{cast}, ${record_parameter}::text::uuid)",
                             column = field.sql,
@@ -3648,6 +3742,7 @@ fn list_query_parts(
     Ok(ListQueryParts {
         where_sql,
         order_sql,
+        null_tail,
         count_sql: relations.with_cte(format!(
             "SELECT count(*)::bigint
              FROM {}
@@ -3667,17 +3762,10 @@ fn list_sql(
     projection: &str,
     within_filters: &[(Vec<String>, Vec<Uuid>)],
 ) -> Result<ListStatements, ReadServiceError> {
-    let parts = list_query_parts(entity, relations, query, within_filters)?;
+    let parts = list_query_parts(entity, relations, query, within_filters, true)?;
     let limit_parameter = parts.values.len() + 1;
     Ok(ListStatements {
-        page_sql: relations.with_cte(format!(
-            "SELECT {projection}
-             FROM {}
-             WHERE {}
-             ORDER BY {}
-             LIMIT ${limit_parameter}::bigint",
-            relations.from_sql, parts.where_sql, parts.order_sql,
-        )),
+        page_sql: parts.page_sql(relations, projection, limit_parameter),
         count_sql: parts.count_sql,
         count_parameters: parts.count_parameters,
         values: parts.values,
