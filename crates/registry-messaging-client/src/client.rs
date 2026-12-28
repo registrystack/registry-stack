@@ -4,10 +4,11 @@ use crate::PeerPolicy;
 use std::fmt;
 
 use registry_messaging_core::{
-    type_uri, valid_identifier, valid_template_version, MessageReceipt, MessageView, ProblemCode,
+    settlement_binding, type_uri, valid_identifier, valid_template_version, MessageLinks,
+    MessageReceipt, MessageSettlement, MessageStatus, MessageView, ProblemCode,
     SubmitMessageRequest, TemplatePreview, TemplatePreviewRequest, HEALTH_PATH,
     IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MESSAGES_PATH, MESSAGE_CANCEL_PATH,
-    MESSAGE_PATH, MESSAGE_RECEIPT_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
+    MESSAGE_PATH, MESSAGE_RECEIPT_PATH, MESSAGE_SETTLEMENT_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
@@ -179,6 +180,47 @@ impl MessagingClient {
             .header(IDEMPOTENCY_KEY_HEADER, idempotency_key)
             .json(request);
         self.json_answer(request, StatusCode::OK).await
+    }
+
+    /// Ask the owner once to preserve the original acceptance or permanently
+    /// prevent this key. An unresolved answer never triggers a submission.
+    pub async fn settle_message(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        request: &SubmitMessageRequest,
+    ) -> Result<MessagingComplete<MessageSettlement>, MessagingClientError> {
+        validate_submission(idempotency_key, request)?;
+        let body = serde_json::to_vec(request).map_err(|_| {
+            MessagingClientError::invalid_request("the submission could not be encoded")
+        })?;
+        let expected = settlement_binding(idempotency_key, &body);
+        let request = self
+            .http
+            .post(self.url_from_constant(MESSAGE_SETTLEMENT_PATH)?)
+            .header(AUTHORIZATION, token.authorization_header_value())
+            .header(ACCEPT, JSON_MEDIA_TYPE)
+            .header(CONTENT_TYPE, JSON_MEDIA_TYPE)
+            .header(IDEMPOTENCY_KEY_HEADER, idempotency_key)
+            .body(body);
+        let answer = self.json_answer(request, StatusCode::OK).await?;
+        let valid = match &answer.value {
+            MessageSettlement::Accepted { binding, receipt } => {
+                binding == &expected
+                    && is_message_id(&receipt.id)
+                    && receipt.status == MessageStatus::Queued
+                    && receipt.links == MessageLinks::for_message(&receipt.id)
+            }
+            MessageSettlement::Prevented { binding } => binding == &expected,
+        };
+        if !valid {
+            return Err(protocol(
+                StatusCode::OK,
+                MessagingProtocolFailure::Body,
+                Some(answer.trace_id),
+            ));
+        }
+        Ok(answer)
     }
 
     /// One message as the caller may see it: its derived status, the

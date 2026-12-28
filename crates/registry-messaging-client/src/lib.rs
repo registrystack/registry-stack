@@ -39,6 +39,8 @@
 //! `message_receipt` observes a retained original success by caller, key, and exact request
 //! without replaying the mutation. The single read is never retried, and a
 //! typed `receipt.unresolved` preserves uncertainty about the original effect.
+//! `settle_message` closes the original key on explicit request. Only an
+//! affirmative, correlated owner response establishes permanent prevention.
 
 #![deny(unsafe_code)]
 
@@ -50,12 +52,13 @@ pub use client::{MessagingClient, MessagingComplete, MAXIMUM_RETRY_AFTER_SECONDS
 pub use config::MessagingClientConfig;
 pub use error::{MessagingClientError, MessagingProtocolFailure};
 pub use registry_messaging_core::{
-    type_uri, AttemptOutcome, AttemptSummary, Channel, DirectContent, MessageDispatch,
-    MessageLinks, MessageReceipt, MessageReport, MessageStatus, MessageView, ProblemCode,
-    Recipient, RenderedParts, SegmentCount, SmsEncoding, SubmitMessageRequest, TemplatePreview,
-    TemplatePreviewRequest, TemplateReference, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER,
-    MAXIMUM_IDEMPOTENCY_KEY_BYTES, MESSAGES_PATH, MESSAGE_CANCEL_PATH, MESSAGE_PATH,
-    MESSAGE_RECEIPT_PATH, MESSAGING_PROBLEM_TYPE_BASE, READY_PATH, TEMPLATE_PREVIEW_PATH,
+    settlement_binding, type_uri, AttemptOutcome, AttemptSummary, Channel, DirectContent,
+    MessageDispatch, MessageLinks, MessageReceipt, MessageReport, MessageSettlement, MessageStatus,
+    MessageView, ProblemCode, Recipient, RenderedParts, SegmentCount, SmsEncoding,
+    SubmitMessageRequest, TemplatePreview, TemplatePreviewRequest, TemplateReference, HEALTH_PATH,
+    IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MESSAGES_PATH, MESSAGE_CANCEL_PATH,
+    MESSAGE_PATH, MESSAGE_RECEIPT_PATH, MESSAGE_SETTLEMENT_PATH, MESSAGING_PROBLEM_TYPE_BASE,
+    READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};
 pub use registry_platform_httputil::PeerPolicy;
