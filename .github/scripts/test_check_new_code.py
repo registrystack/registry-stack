@@ -7,8 +7,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 import check_new_code as gate
 
@@ -179,7 +179,7 @@ class AddedLinesTest(unittest.TestCase):
             file.write_text("new().map_err(|_| Y)?;\nold().map_err(|_| X)?;\n")
             (root / TEST).parent.mkdir()
             (root / TEST).write_text("std::env::temp_dir();\n")
-            with mock.patch.object(gate, "ROOT", root):
+            with unittest.mock.patch.object(gate, "ROOT", root):
                 added = gate.changed("main")
                 found = gate.check(sorted(added), added)
         self.assertEqual([(SOURCE, 1), (TEST, 1)], [(f.path, f.line) for f in found])
