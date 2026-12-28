@@ -232,6 +232,70 @@
       },
       "type": "object"
     },
+    "BregGroupBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "$ref": "#/$defs/Url"
+        },
+        "claimField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "firstSubmittedAt": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "issuerField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "registryRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "subjectField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "subjectFields": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "tokenRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
+        "baseUrl",
+        "tokenRef",
+        "profile",
+        "source",
+        "registryRevision",
+        "recordType",
+        "procedure",
+        "step",
+        "issuerField",
+        "claimField",
+        "subjectField",
+        "firstSubmittedAt",
+        "subjectFields"
+      ],
+      "type": "object"
+    },
     "CallContextVerifierConfig": {
       "additionalProperties": false,
       "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
@@ -1318,6 +1382,17 @@
               }
             }
           },
+          "groupSources": {
+            "additionalProperties": {
+              "properties": {
+                "tokenRef": {
+                  "not": {
+                    "pattern": "^secret:env/"
+                  }
+                }
+              }
+            }
+          },
           "taskAuthority": {
             "properties": {
               "signingKeyRef": {
@@ -1461,6 +1536,17 @@
               }
             }
           },
+          "groupSources": {
+            "additionalProperties": {
+              "properties": {
+                "tokenRef": {
+                  "not": {
+                    "pattern": "^secret:file/"
+                  }
+                }
+              }
+            }
+          },
           "taskAuthority": {
             "properties": {
               "signingKeyRef": {
@@ -1506,6 +1592,16 @@
     "documentStore": {
       "$ref": "#/$defs/DocumentStoreConfig",
       "description": "The Document Store that keeps the files of review results. Required\nonly when a review policy's `resultSchema` asks for a file."
+    },
+    "groupSources": {
+      "additionalProperties": {
+        "$ref": "#/$defs/BregGroupBinding"
+      },
+      "description": "Operator-approved filing and membership reader for each grouped decision policy.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "identity": {
       "$ref": "#/$defs/IdentityConfig"
