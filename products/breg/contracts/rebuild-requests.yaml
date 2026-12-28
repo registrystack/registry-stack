@@ -3562,7 +3562,7 @@ projects:
         exercises: []
 
   - id: reviewed-notice
-    path: products/coordinator/examples/reviewed-notice-service/breg
+    path: products/breg/acceptance/reviewed-notice
     requests:
       # State from before the upgrade.
       - id: intake-files-ada

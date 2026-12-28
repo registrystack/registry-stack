@@ -183,7 +183,9 @@ class DiscoveryInstallerTests(unittest.TestCase):
             with self.subTest(platform=platform), InstallerFixture(
                 os_name=os_name, architecture=architecture
             ) as fixture:
-                fixture.write_assets(version="0.44.0", marker="v0.44.0")
+                version = "0.63.0"
+                tag = f"v{version}"
+                fixture.write_assets(version=version, marker=tag)
                 package = fixture.root / "package"
                 packaged = subprocess.run(
                     [
@@ -192,9 +194,9 @@ class DiscoveryInstallerTests(unittest.TestCase):
                         "--package",
                         str(package),
                         "--version",
-                        "0.44.0",
+                        version,
                         "--tag",
-                        "v0.44.0",
+                        tag,
                     ],
                     cwd=ROOT,
                     capture_output=True,
@@ -204,26 +206,26 @@ class DiscoveryInstallerTests(unittest.TestCase):
                 self.assertEqual(0, packaged.returncode, packaged.stderr)
 
                 result = fixture.run_path(
-                    package / "discovery-v0.44.0-install.sh",
+                    package / f"discovery-{tag}-install.sh",
                     use_local_assets=False,
                 )
 
                 self.assertEqual(0, result.returncode, result.stderr)
                 base = (
                     "https://github.com/registrystack/registry-stack/releases/"
-                    "download/v0.44.0"
+                    f"download/{tag}"
                 )
                 suffix = ".tar.gz" if platform == "macos-arm64" else ""
                 self.assertEqual(
                     [
-                        f"{base}/discovery-v0.44.0-{platform}{suffix}",
-                        f"{base}/discoveryctl-v0.44.0-{platform}{suffix}",
+                        f"{base}/discovery-{tag}-{platform}{suffix}",
+                        f"{base}/discoveryctl-{tag}-{platform}{suffix}",
                         f"{base}/SHA256SUMS",
                     ],
                     fixture.requests(),
                 )
                 help_result = fixture.run_path(
-                    package / "discovery-v0.44.0-install.sh", "--help"
+                    package / f"discovery-{tag}-install.sh", "--help"
                 )
                 self.assertEqual(0, help_result.returncode, help_result.stderr)
                 self.assertIn(

@@ -690,7 +690,7 @@ impl Database {
             derived_prefixes: derived_policy_role_prefixes(&names.runtime_role),
         });
         let plan = plan_with_policy_roles(
-            &product_database(&names, label, breg, requires_postgis),
+            &product_database(&names, breg, requires_postgis),
             &target,
             policy_plan.as_ref(),
         )
@@ -1310,18 +1310,11 @@ impl Names {
     }
 }
 
-fn product_database(
-    names: &Names,
-    label: &str,
-    breg: bool,
-    requires_postgis: bool,
-) -> ProductDatabase {
+fn product_database(names: &Names, breg: bool, requires_postgis: bool) -> ProductDatabase {
     ProductDatabase {
         product: "rstack-dev",
         layout: if breg {
             SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec())
-        } else if label == "coordinator" || project_database_label(label, b'c') {
-            SchemaLayout::CreatedByApply
         } else {
             SchemaLayout::PublicForMigration
         },
@@ -1354,13 +1347,12 @@ impl Batches {
     #[cfg(test)]
     fn new(
         names: &Names,
-        label: &str,
         breg: bool,
         requires_postgis: bool,
         migration_password: &str,
         runtime_password: &str,
     ) -> Result<Self> {
-        let product = product_database(names, label, breg, requires_postgis);
+        let product = product_database(names, breg, requires_postgis);
         let target = ProvisionTarget {
             database: names.database.clone(),
             migration: RoleCredential::new(&names.migration_role, migration_password),
@@ -1574,10 +1566,9 @@ fn validate_label(label: &str) -> Result<()> {
             | "messaging"
             | "scheduling"
             | "documents"
-            | "coordinator"
             | "adapter"
             | SESSION_LABEL
-    ) || [b'p', b't', b'c']
+    ) || [b'p', b't']
         .into_iter()
         .any(|kind| project_database_label(label, kind))
     {
@@ -1821,7 +1812,14 @@ mod tests {
         for label in ["breg", "breg_test", "casework", "messaging", "session"] {
             assert!(validate_label(label).is_ok(), "refused {label}");
         }
-        for invalid in ["", "breg-test", "casework_test", "postgres"] {
+        for invalid in [
+            "",
+            "breg-test",
+            "casework_test",
+            "postgres",
+            "coordinator",
+            "c0123456789ab",
+        ] {
             assert!(validate_label(invalid).is_err(), "accepted {invalid}");
         }
     }
@@ -2545,15 +2543,8 @@ mod tests {
             assert_eq!(spatial_bbox_role(&names), expected);
             assert!(expected.starts_with("breg_bbox_"));
             assert!(expected.len() <= 63);
-            let batches = Batches::new(
-                &names,
-                "breg",
-                true,
-                true,
-                "migration-secret",
-                "runtime-secret",
-            )
-            .unwrap();
+            let batches =
+                Batches::new(&names, true, true, "migration-secret", "runtime-secret").unwrap();
             let statement = batches.bbox_role.unwrap();
             assert_eq!(
                 statement,
@@ -2639,7 +2630,7 @@ mod tests {
             runtime: RoleCredential::new(&names.runtime_role, "secret"),
         };
         let planned = plan_with_policy_roles(
-            &product_database(&names, "breg", true, true),
+            &product_database(&names, true, true),
             &target,
             Some(&policy),
         )
@@ -2741,35 +2732,10 @@ mod tests {
         );
         assert!(format!("{prefix}_migration").len() <= 63);
         let names = Names::new(RUN_ID, SESSION_LABEL);
-        let session = product_database(&names, SESSION_LABEL, false, false);
+        let session = product_database(&names, false, false);
         assert!(matches!(session.layout, SchemaLayout::PublicForMigration));
         assert!(!session.btree_gist);
         assert!(session.spatial.is_none());
-    }
-
-    #[test]
-    fn coordinator_apply_can_create_its_own_schema() {
-        let names = Names::new(RUN_ID, "coordinator");
-        let batches = Batches::new(
-            &names,
-            "coordinator",
-            false,
-            false,
-            "migration-secret",
-            "runtime-secret",
-        )
-        .unwrap();
-        let grant = registry_platform_provision::sql::grant_create_sql(
-            &names.database,
-            &names.migration_role,
-        );
-        assert!(batches.access.contains(&grant));
-        assert!(!batches
-            .access
-            .contains(&registry_platform_provision::sql::grant_create_sql(
-                &names.database,
-                &names.runtime_role
-            )));
     }
 
     /// The statements `rstack dev` issued before it used the shared plan,
@@ -2784,15 +2750,8 @@ mod tests {
             ("messaging", false, false),
         ] {
             let names = Names::new(RUN_ID, label);
-            let batches = Batches::new(
-                &names,
-                label,
-                breg,
-                postgis,
-                "migration-secret",
-                "runtime-secret",
-            )
-            .unwrap();
+            let batches =
+                Batches::new(&names, breg, postgis, "migration-secret", "runtime-secret").unwrap();
             let (database, migration, runtime) = (
                 quote_identifier(&names.database),
                 quote_identifier(&names.migration_role),
@@ -2872,16 +2831,9 @@ mod tests {
     fn casework_setup_gives_the_runtime_role_usage_on_public_and_only_the_migration_role_creation()
     {
         let names = Names::new(RUN_ID, "casework");
-        let sql = Batches::new(
-            &names,
-            "casework",
-            false,
-            false,
-            "migration-secret",
-            "runtime-secret",
-        )
-        .unwrap()
-        .setup;
+        let sql = Batches::new(&names, false, false, "migration-secret", "runtime-secret")
+            .unwrap()
+            .setup;
         assert!(
             sql.starts_with("REVOKE CREATE ON SCHEMA public FROM PUBLIC;"),
             "{sql}"
@@ -2900,16 +2852,9 @@ mod tests {
     #[test]
     fn messaging_setup_gives_the_runtime_role_no_public_schema_creation() {
         let names = Names::new(RUN_ID, "messaging");
-        let sql = Batches::new(
-            &names,
-            "messaging",
-            false,
-            false,
-            "migration-secret",
-            "runtime-secret",
-        )
-        .unwrap()
-        .setup;
+        let sql = Batches::new(&names, false, false, "migration-secret", "runtime-secret")
+            .unwrap()
+            .setup;
         assert!(
             sql.starts_with("REVOKE CREATE ON SCHEMA public FROM PUBLIC;"),
             "{sql}"

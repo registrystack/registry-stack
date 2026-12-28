@@ -405,7 +405,7 @@ impl<G: Grants> Checker<G> {
             call_id,
             caller,
             timeout_milliseconds: remaining,
-            machine: None,
+            machine: false,
             webhook: Some(WebhookHeaders { event, received_at }),
             public: false,
         }))

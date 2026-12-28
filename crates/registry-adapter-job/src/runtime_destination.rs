@@ -4,32 +4,19 @@
 //! Product clients and signing material stay here, outside the route engine.
 
 use std::collections::BTreeMap;
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 use std::sync::Arc;
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 use std::time::Duration;
 
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 use registry_adapter_core::AdapterEndpointBindings;
 #[cfg(feature = "direct-breg")]
 use registry_adapter_core::DirectBregMode;
-#[cfg(feature = "signed-coordinator-event")]
-use registry_adapter_core::EndpointBinding;
 use registry_adapter_core::{AdapterJob, JobDestination};
 use registry_adapter_engine::job::JobProgram;
 use registry_adapter_engine::job_sources::JobRuntimeConfig;
-use registry_platform_config::{SecretReference as DeliveryKeyReference, SecretResolver};
-#[cfg(feature = "signed-coordinator-event")]
-use registry_platform_crypto::delivery_signature::DeliveryKeys;
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
-use registry_platform_crypto::delivery_signature::{distinct_delivery_keys, DeliveryKey};
-#[cfg(feature = "signed-coordinator-event")]
-use registry_platform_httputil::{
-    destination::{DestinationPolicyError, EventDestinationPolicy},
-    select::{select_destination, DestinationSelectionError, TransportClass},
-};
-#[cfg(feature = "signed-coordinator-event")]
-use registry_platform_yaml::ExternalId;
+use registry_platform_config::SecretResolver;
 use registry_platform_yaml::{BoundedU64, LocalId, SecretReference, Url};
 use serde::Deserialize;
 
@@ -42,18 +29,13 @@ pub fn require_compiled_destination(destination: &JobDestination) -> Result<(), 
         JobDestination::DirectBreg { .. } if !cfg!(feature = "direct-breg") => {
             Err("adapter.job.destination-direct-breg-not-compiled")
         }
-        JobDestination::SignedCoordinatorEvent { .. }
-            if !cfg!(feature = "signed-coordinator-event") =>
-        {
-            Err("adapter.job.destination-signed-coordinator-event-not-compiled")
-        }
         _ => Ok(()),
     }
 }
 
 /// Runtime-only connection and credential bindings, keyed by the authored
-/// destination's `binding` id. Authored workflow and BReg operation authority
-/// never move into this environment document.
+/// destination's `binding` id. Authored BReg operation authority
+/// never moves into this environment document.
 #[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 #[serde(
@@ -79,26 +61,6 @@ enum RuntimeDestinationBinding {
         #[serde(default)]
         token_tls_trust_profile: Option<LocalId>,
     },
-    SignedCoordinatorEvent {
-        base_url: Url,
-        hmac_sha256_key_ref: DeliveryKeyReference,
-        #[serde(default)]
-        previous_hmac_sha256_key_ref: Option<DeliveryKeyReference>,
-        #[serde(default)]
-        revised_receiver: Option<RevisedReceiverBinding>,
-        attempt_timeout_milliseconds: BoundedU64<1, 10_000>,
-        #[serde(default)]
-        tls_trust_profile: Option<LocalId>,
-    },
-}
-
-#[cfg_attr(not(feature = "signed-coordinator-event"), allow(dead_code))]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RevisedReceiverBinding {
-    hmac_sha256_key_ref: DeliveryKeyReference,
-    #[serde(default)]
-    previous_hmac_sha256_key_ref: Option<DeliveryKeyReference>,
 }
 
 /// Activate the one authored destination from its exact runtime binding.
@@ -111,55 +73,29 @@ pub async fn activate_destination<'a>(
 ) -> Result<Box<dyn DestinationSeam + 'a>, String> {
     require_compiled_destination(&program.job.destination).map_err(not_compiled_message)?;
     let bindings = load_runtime_bindings(runtime)?;
-    match &program.job.destination {
-        JobDestination::DirectBreg { binding, .. } => {
-            #[cfg(feature = "direct-breg")]
-            drop(resolve_destination_keys(resolver, &bindings)?);
-            let configured = bindings
-                .get(binding)
-                .ok_or_else(|| missing_binding(binding))?;
-            #[cfg(feature = "direct-breg")]
-            {
-                activate_direct(
-                    program,
-                    configured,
-                    &runtime.core,
-                    resolver,
-                    runtime.posture.posture(),
-                )
-                .await
-            }
-            #[cfg(not(feature = "direct-breg"))]
-            {
-                let _ = (configured, &runtime.core, resolver);
-                unreachable!("the feature guard returned before activation")
-            }
-        }
-        JobDestination::SignedCoordinatorEvent { binding, .. } => {
-            let configured = bindings
-                .get(binding)
-                .ok_or_else(|| missing_binding(binding))?;
-            #[cfg(feature = "signed-coordinator-event")]
-            {
-                activate_signed(
-                    program,
-                    configured,
-                    &runtime.core,
-                    resolver,
-                    &bindings,
-                    runtime.posture.posture(),
-                )
-            }
-            #[cfg(not(feature = "signed-coordinator-event"))]
-            {
-                let _ = (configured, &runtime.core, resolver);
-                unreachable!("the feature guard returned before activation")
-            }
-        }
+    let JobDestination::DirectBreg { binding, .. } = &program.job.destination;
+    let configured = bindings
+        .get(binding)
+        .ok_or_else(|| missing_binding(binding))?;
+    #[cfg(feature = "direct-breg")]
+    {
+        activate_direct(
+            program,
+            configured,
+            &runtime.core,
+            resolver,
+            runtime.posture.posture(),
+        )
+        .await
+    }
+    #[cfg(not(feature = "direct-breg"))]
+    {
+        let _ = (configured, &runtime.core, resolver);
+        unreachable!("the feature guard returned before activation")
     }
 }
 
-/// Check the destination feature, runtime binding and signed event transport
+/// Check the destination feature and runtime binding
 /// without resolving a secret or opening a network connection.
 pub fn check_destination_runtime(
     job: &AdapterJob,
@@ -167,60 +103,11 @@ pub fn check_destination_runtime(
 ) -> Result<(), String> {
     require_compiled_destination(&job.destination).map_err(not_compiled_message)?;
     let bindings = load_runtime_bindings(runtime)?;
-    let binding = match &job.destination {
-        JobDestination::DirectBreg { binding, .. }
-        | JobDestination::SignedCoordinatorEvent { binding, .. } => binding,
-    };
-    let configured = bindings
+    let JobDestination::DirectBreg { binding, .. } = &job.destination;
+    bindings
         .get(binding)
         .ok_or_else(|| missing_binding(binding))?;
-    match (&job.destination, configured) {
-        (JobDestination::DirectBreg { .. }, RuntimeDestinationBinding::DirectBreg { .. }) => Ok(()),
-        (
-            JobDestination::SignedCoordinatorEvent {
-                revised_receiver, ..
-            },
-            RuntimeDestinationBinding::SignedCoordinatorEvent {
-                #[cfg(feature = "signed-coordinator-event")]
-                base_url,
-                revised_receiver: configured_revised,
-                #[cfg(feature = "signed-coordinator-event")]
-                tls_trust_profile,
-                ..
-            },
-        ) => {
-            check_revised_receiver(
-                binding,
-                revised_receiver.is_some(),
-                configured_revised.is_some(),
-            )?;
-            #[cfg(feature = "signed-coordinator-event")]
-            signed_destination_policy(
-                binding,
-                base_url,
-                &runtime.core,
-                tls_trust_profile.is_some(),
-            )?;
-            Ok(())
-        }
-        _ => Err("the runtime destination kind does not match the job destination".to_string()),
-    }
-}
-
-fn check_revised_receiver(
-    binding: &LocalId,
-    authored: bool,
-    configured: bool,
-) -> Result<(), String> {
-    match (authored, configured) {
-        (true, false) => Err(format!(
-            "add `destinations.{binding}.revisedReceiver.hmacSha256KeyRef` for the authored revised receiver"
-        )),
-        (false, true) => Err(format!(
-            "remove `destinations.{binding}.revisedReceiver` because the job declares no revised receiver"
-        )),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 fn load_runtime_bindings(
@@ -236,28 +123,6 @@ fn load_runtime_bindings(
 fn parse_runtime_bindings(
     bindings: &serde_json::Value,
 ) -> Result<BTreeMap<LocalId, RuntimeDestinationBinding>, String> {
-    if let Some(destinations) = bindings.as_object() {
-        for (id, binding) in destinations {
-            if binding.get("type").and_then(serde_json::Value::as_str)
-                != Some("signed-coordinator-event")
-            {
-                continue;
-            }
-            for (path, entry) in [
-                (format!("destinations.{id}"), Some(binding)),
-                (
-                    format!("destinations.{id}.revisedReceiver"),
-                    binding.get("revisedReceiver"),
-                ),
-            ] {
-                if entry.is_some_and(|entry| entry.get("signingKeyRef").is_some()) {
-                    return Err(format!(
-                        "replace `{path}.signingKeyRef` with `{path}.hmacSha256KeyRef`"
-                    ));
-                }
-            }
-        }
-    }
     serde_json::from_value(bindings.clone()).map_err(|error| {
         // A missing member is named, because its name is the fix.
         // Other serde diagnostics can echo refused values.
@@ -265,65 +130,10 @@ fn parse_runtime_bindings(
         if text.starts_with("missing field ") {
             format!("the runtime destinations block was refused: {text}")
         } else {
-            signed_destination_url_refusal(bindings)
-                .unwrap_or_else(|| "the runtime destinations block was refused".to_string())
+            "the runtime destinations block was refused".to_string()
         }
     })
 }
-
-// The shared URL type rejects invalid URLs before transport selection can
-// explain the rule. Diagnose only refused signed-event URLs here.
-fn signed_destination_url_refusal(bindings: &serde_json::Value) -> Option<String> {
-    bindings.as_object()?.iter().find_map(|(id, entry)| {
-        if entry.get("type")?.as_str()? != "signed-coordinator-event" {
-            return None;
-        }
-        let binding = LocalId::new(id).ok()?;
-        let url = entry.get("baseUrl")?.as_str()?;
-        if Url::new(url).is_ok() {
-            return None;
-        }
-        if url.split_once(':').is_some_and(|(scheme, _)| {
-            scheme.starts_with(|character: char| character.is_ascii_alphabetic())
-                && scheme.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
-                })
-                && !scheme.eq_ignore_ascii_case("https")
-                && !scheme.eq_ignore_ascii_case("http")
-        }) {
-            return Some(signed_origin_scheme_refusal(&binding));
-        }
-        Some(signed_destination_refusal(
-            "origin",
-            &format!("/destinations/{binding}/baseUrl"),
-            "the signed-event destination URL is invalid",
-            "Use an HTTPS origin or an explicit loopback HTTP origin with a valid host and port. Remove any user information.",
-        ))
-    })
-}
-
-fn signed_destination_refusal(rule: &str, pointer: &str, reason: &str, remedy: &str) -> String {
-    registry_platform_yaml::Diagnostic::error(
-        format!("adapter.job.destination-{rule}"),
-        pointer,
-        format!(
-            "{}: {reason}",
-            registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND
-        ),
-        remedy,
-    )
-    .render_human()
-}
-
-fn signed_origin_scheme_refusal(binding: &LocalId) -> String {
-    signed_destination_refusal(
-        "origin-scheme",
-        &format!("/destinations/{binding}/baseUrl"),
-        "signed-event destinations require HTTPS or explicit loopback HTTP",
-        "Use HTTPS for the destination or use HTTP with an explicit loopback host.",
-    )
-}
-
 fn missing_binding(binding: &LocalId) -> String {
     format!(
         "the job's destination binding `{binding}` is not in the runtime `destinations` block; add `destinations.{binding}` or change the job's `destination.binding`"
@@ -333,12 +143,7 @@ fn missing_binding(binding: &LocalId) -> String {
 /// The refusal text for a destination whose release feature is absent: the
 /// code stays first for scripts, the sentence names the fix.
 fn not_compiled_message(code: &str) -> String {
-    let feature = if code.contains("signed-coordinator-event") {
-        "signed-coordinator-event"
-    } else {
-        "direct-breg"
-    };
-    format!("{code}: this adapter-job build lacks the `{feature}` feature; use a build that includes it or change the job's destination type")
+    format!("{code}: this adapter-job build lacks the `direct-breg` feature. Use a build that includes it.")
 }
 
 #[cfg(feature = "direct-breg")]
@@ -365,10 +170,7 @@ async fn activate_direct<'a>(
         mode,
         mapping,
         ..
-    } = &program.job.destination
-    else {
-        unreachable!("the authored destination selects direct BReg")
-    };
+    } = &program.job.destination;
     let RuntimeDestinationBinding::DirectBreg {
         base_url,
         token_endpoint,
@@ -380,10 +182,7 @@ async fn activate_direct<'a>(
         attempt_timeout_milliseconds,
         data_tls_trust_profile,
         token_tls_trust_profile,
-    } = configured
-    else {
-        return Err("the runtime destination kind does not match the job destination".to_string());
-    };
+    } = configured;
     let key = resolver
         .resolve(private_key_ref.as_str())
         .map_err(|_| "the direct BReg private key could not be resolved".to_string())?;
@@ -527,7 +326,7 @@ fn direct_breg_bind_refusal(
 #[cfg(feature = "direct-breg")]
 fn direct_breg_guarded_action_refusal(action: &str) -> String {
     format!(
-        "adapter.job.breg-action-guarded: Action `{action}` declares target-condition keys, so a lost response cannot be recovered on the direct path; use the signed-coordinator-event destination, which resolves the target, or an Action without target-condition keys"
+        "adapter.job.breg-action-guarded: Action `{action}` declares target-condition keys, so a lost response cannot be recovered on the direct path; use an Action without target-condition keys"
     )
 }
 
@@ -538,338 +337,6 @@ fn direct_breg_proposal_get_refusal(action: &str, profile: &str) -> String {
     format!(
         "adapter.job.breg-proposal-get-not-granted: BReg does not grant Proposal get for Action `{action}` to access profile `{profile}`; grant Proposal get and submit to that profile in BReg"
     )
-}
-
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
-fn resolve_delivery_key(
-    resolver: &SecretResolver,
-    path: &str,
-    reference: &DeliveryKeyReference,
-) -> Result<DeliveryKey, String> {
-    let secret = resolver
-        .resolve_binary_reference(reference)
-        .map_err(|error| {
-            format!(
-                "could not resolve {path}: {error}. {}",
-                error.suggested_action()
-            )
-        })?;
-    let bytes = secret.expose_secret();
-    DeliveryKey::new(bytes).map_err(|error| {
-        let newline = if bytes.ends_with(b"\n") {
-            ", ending in a newline"
-        } else {
-            ""
-        };
-        format!(
-            "invalid delivery key at `{path}` ({} bytes{newline}): {error}",
-            bytes.len()
-        )
-    })
-}
-
-#[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
-fn resolve_destination_keys(
-    resolver: &SecretResolver,
-    bindings: &BTreeMap<LocalId, RuntimeDestinationBinding>,
-) -> Result<BTreeMap<String, DeliveryKey>, String> {
-    let mut keys = BTreeMap::new();
-    for (id, binding) in bindings {
-        let RuntimeDestinationBinding::SignedCoordinatorEvent {
-            hmac_sha256_key_ref,
-            previous_hmac_sha256_key_ref,
-            revised_receiver,
-            ..
-        } = binding
-        else {
-            continue;
-        };
-        let path = format!("destinations.{id}");
-        let primary = (
-            path.clone(),
-            hmac_sha256_key_ref,
-            previous_hmac_sha256_key_ref,
-        );
-        let revised = revised_receiver.as_ref().map(|receiver| {
-            (
-                format!("{path}.revisedReceiver"),
-                &receiver.hmac_sha256_key_ref,
-                &receiver.previous_hmac_sha256_key_ref,
-            )
-        });
-        for (path, current, previous) in std::iter::once(primary).chain(revised) {
-            for (member, reference) in [
-                ("hmacSha256KeyRef", Some(current)),
-                ("previousHmacSha256KeyRef", previous.as_ref()),
-            ] {
-                if let Some(reference) = reference {
-                    let path = format!("{path}.{member}");
-                    let key = resolve_delivery_key(resolver, &path, reference)?;
-                    keys.insert(path, key);
-                }
-            }
-        }
-    }
-    distinct_delivery_keys(keys.iter().map(|(path, key)| (path.as_str(), key))).map_err(|error| {
-        let (first, second) = (error.first(), error.second());
-        if second
-            .strip_suffix(".previousHmacSha256KeyRef")
-            .is_some_and(|receiver| first.strip_suffix(".hmacSha256KeyRef") == Some(receiver))
-        {
-            return format!("{second} holds the same bytes as {first}. To rotate, write 32 new random bytes to the secret {first} references and keep the old bytes behind {second}.");
-        }
-        format!("{first} and {second} resolve to the same key bytes. Give {second} its own key by writing 32 new random bytes to another secret and referencing it there.")
-    })?;
-    Ok(keys)
-}
-
-#[cfg(feature = "signed-coordinator-event")]
-fn take_receiver_keys(keys: &mut BTreeMap<String, DeliveryKey>, path: &str) -> DeliveryKeys {
-    let current = keys
-        .remove(&format!("{path}.hmacSha256KeyRef"))
-        .expect("the inventory resolved the configured current key");
-    let previous = keys.remove(&format!("{path}.previousHmacSha256KeyRef"));
-    DeliveryKeys::new(current, previous).expect("the inventory validated distinct key bytes")
-}
-
-#[cfg(feature = "signed-coordinator-event")]
-fn signed_destination_policy(
-    binding: &LocalId,
-    base_url: &Url,
-    core: &AdapterEndpointBindings,
-    configured_tls: bool,
-) -> Result<EventDestinationPolicy, String> {
-    let pointer = format!("/destinations/{binding}/baseUrl");
-    // Transport inference admits HTTPS and loopback HTTP. Source CIDRs keep
-    // their existing role in the fixed event policy's address checks.
-    let selected =
-        select_destination(&base_url.to_url(), None, &[]).map_err(|error| match error {
-            DestinationSelectionError::UnsupportedScheme
-            | DestinationSelectionError::PrivateNetworkNotDeclared => {
-                signed_origin_scheme_refusal(binding)
-            }
-            _ => signed_destination_refusal(
-                "origin",
-                &pointer,
-                &error.to_string(),
-                "Use an HTTPS origin or an explicit loopback HTTP origin without user information.",
-            ),
-        })?;
-    let private_cidrs = core
-        .allowed_private_cidrs
-        .iter()
-        .map(registry_adapter_core::Cidr::network)
-        .collect::<Vec<_>>();
-    // The original URL must be a bare origin, and HTTPS retains its existing
-    // profile and DNS policy.
-    let policy = EventDestinationPolicy::new(
-        binding.as_str(),
-        base_url.as_str(),
-        selected.profile(),
-        &private_cidrs,
-    )
-    .map_err(|error| {
-        if error == DestinationPolicyError::InvalidOriginId {
-            return signed_destination_refusal(
-                "origin-id",
-                &format!("/destinations/{binding}"),
-                &error.to_string(),
-                "Use a binding key ending in a letter or digit and update destination.binding in the job.",
-            );
-        }
-        let (rule, path, remedy) = match error {
-            DestinationPolicyError::OriginHasResourceComponents => (
-                "origin-path",
-                pointer.as_str(),
-                "Drop the path, query and fragment. Keep only the origin.",
-            ),
-            DestinationPolicyError::PrivateCidrDenied
-            | DestinationPolicyError::PrivateCidrNotCanonical
-            | DestinationPolicyError::TooManyPrivateCidrs => (
-                "private-range",
-                "/allowedPrivateCidrs",
-                "Remove ineligible ranges and use only eligible, canonical private networks, with at most 16 entries.",
-            ),
-            DestinationPolicyError::LocalhostNamespaceDenied => (
-                "private-range",
-                pointer.as_str(),
-                "Use a public or explicitly allowed private HTTPS origin. Use HTTP for an explicit loopback host.",
-            ),
-            DestinationPolicyError::ProductionRequiresHttps
-            | DestinationPolicyError::DevelopmentRequiresHttp
-            | DestinationPolicyError::DevelopmentRequiresLoopbackHost => {
-                return signed_origin_scheme_refusal(binding);
-            }
-            DestinationPolicyError::OriginUrlTooLong => (
-                "origin",
-                pointer.as_str(),
-                "Shorten the origin URL to at most 2048 bytes.",
-            ),
-            _ => (
-                "origin",
-                pointer.as_str(),
-                "Use an HTTPS origin or an explicit loopback HTTP origin with a valid host and nonzero port.",
-            ),
-        };
-        signed_destination_refusal(rule, path, &error.to_string(), remedy)
-    })?;
-    if configured_tls && selected.transport() != TransportClass::VerifiedTls {
-        return Err(signed_destination_refusal(
-            "tls-transport",
-            &format!("/destinations/{binding}/tlsTrustProfile"),
-            "a signed-event TLS trust profile requires verified HTTPS",
-            "Use HTTPS for the destination. For a loopback HTTP receiver, remove tlsTrustProfile.",
-        ));
-    }
-    Ok(policy)
-}
-
-#[cfg(feature = "signed-coordinator-event")]
-fn activate_signed<'a>(
-    program: &'a JobProgram,
-    configured: &RuntimeDestinationBinding,
-    core: &AdapterEndpointBindings,
-    resolver: &SecretResolver,
-    bindings: &BTreeMap<LocalId, RuntimeDestinationBinding>,
-    posture: registry_platform_config::Posture,
-) -> Result<Box<dyn DestinationSeam + 'a>, String> {
-    use registry_adapter_connectors::coordinator_event::{
-        CoordinatorEventConnector, CoordinatorEventReceiver,
-    };
-
-    let JobDestination::SignedCoordinatorEvent {
-        binding,
-        workflow,
-        trigger,
-        source,
-        event_type,
-        data_schema,
-        revised_receiver,
-    } = &program.job.destination
-    else {
-        unreachable!("the authored destination selects signed events")
-    };
-    let RuntimeDestinationBinding::SignedCoordinatorEvent {
-        base_url,
-        revised_receiver: configured_revised,
-        attempt_timeout_milliseconds,
-        tls_trust_profile,
-        ..
-    } = configured
-    else {
-        return Err("the runtime destination kind does not match the job destination".to_string());
-    };
-    check_revised_receiver(
-        binding,
-        revised_receiver.is_some(),
-        configured_revised.is_some(),
-    )?;
-    let mut policy =
-        signed_destination_policy(binding, base_url, core, tls_trust_profile.is_some())?
-            .with_peer_policy(registry_platform_httputil::PeerPolicy::from_posture(
-                posture,
-            ));
-    let mut keys = resolve_destination_keys(resolver, bindings)?;
-    let path = format!("destinations.{binding}");
-    let primary_keys = take_receiver_keys(&mut keys, &path);
-    let revised_keys = configured_revised
-        .as_ref()
-        .map(|_| take_receiver_keys(&mut keys, &format!("{path}.revisedReceiver")));
-    drop(keys);
-    if tls_trust_profile.is_some() {
-        let endpoint = tls_endpoint(binding, base_url, tls_trust_profile.clone())?;
-        let materials =
-            registry_adapter_engine::auth::EndpointTls::resolve(&endpoint, core, resolver)
-                .map_err(|_| "the signed-event destination TLS material was refused".to_string())?
-                .into_materials();
-        let material = materials.data.ok_or_else(|| {
-            "the signed-event destination TLS profile produced no material".to_string()
-        })?;
-        policy = policy.require_configured_tls();
-        policy
-            .install_configured_tls(material)
-            .map_err(|_| "the signed-event destination TLS material was refused".to_string())?;
-    }
-    let connector = Arc::new(
-        CoordinatorEventConnector::new(
-            Arc::new(policy),
-            source,
-            Duration::from_millis(attempt_timeout_milliseconds.get()),
-        )
-        .map_err(|_| "the signed-event destination configuration was refused".to_string())?,
-    );
-    let selected = |selected_trigger: &str,
-                    selected_type: &str,
-                    selected_schema: &str,
-                    keys: DeliveryKeys|
-     -> Result<
-        crate::signed_coordinator_event::SignedCoordinatorEventReceiver,
-        String,
-    > {
-        let receiver = CoordinatorEventReceiver::new(
-            workflow.as_str(),
-            selected_trigger,
-            selected_type,
-            selected_schema,
-            keys,
-        )
-        .map_err(|_| "the signed-event receiver configuration was refused".to_string())?;
-        let identity = crate::signed_coordinator_event::receiver_identity(
-            &crate::signed_coordinator_event::CoordinatorReceiverDigestContext {
-                binding: binding.as_str(),
-                base_url: base_url.as_str(),
-                tls_trust_profile: tls_trust_profile.as_ref().map(LocalId::as_str),
-                workflow: workflow.as_str(),
-                trigger: selected_trigger,
-                source,
-                event_type: selected_type,
-                data_schema: selected_schema,
-            },
-        );
-        Ok(
-            crate::signed_coordinator_event::SignedCoordinatorEventReceiver::new(
-                receiver, identity,
-            ),
-        )
-    };
-    let primary = selected(trigger.as_str(), event_type, data_schema, primary_keys)?;
-    let revised = revised_receiver
-        .as_ref()
-        .zip(revised_keys)
-        .map(|(receiver, keys)| {
-            selected(
-                receiver.trigger.as_str(),
-                &receiver.event_type,
-                &receiver.data_schema,
-                keys,
-            )
-        })
-        .transpose()?;
-    Ok(Box::new(
-        crate::signed_coordinator_event::SignedCoordinatorEventDestination::new(
-            connector, primary, revised,
-        ),
-    ))
-}
-
-#[cfg(feature = "signed-coordinator-event")]
-fn tls_endpoint(
-    binding: &LocalId,
-    base_url: &Url,
-    tls_trust_profile: Option<LocalId>,
-) -> Result<EndpointBinding, String> {
-    Ok(EndpointBinding {
-        endpoint: ExternalId::new(binding.as_str())
-            .map_err(|_| "the destination id was refused")?,
-        base_url: base_url.clone(),
-        credential: None,
-        anonymous_https: None,
-        attempt_timeout_milliseconds: None,
-        maximum_response_bytes: None,
-        maximum_concurrency: BoundedU64::new(8).expect("8 is inside the bound"),
-        tls_trust_profile,
-        mtls_identity: None,
-    })
 }
 
 #[cfg(test)]
@@ -923,7 +390,10 @@ mod tests {
             ),
             "{guarded}"
         );
-        assert!(guarded.contains("signed-coordinator-event"), "{guarded}");
+        assert!(
+            guarded.contains("an Action without target-condition keys"),
+            "{guarded}"
+        );
         assert!(
             direct_breg_proposal_get_refusal("register-household", "writer").starts_with(
                 "adapter.job.breg-proposal-get-not-granted: BReg does not grant Proposal get for Action `register-household` to access profile `writer`"
@@ -933,21 +403,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    #[cfg(any(
-        not(feature = "direct-breg"),
-        not(feature = "signed-coordinator-event")
-    ))]
+    #[cfg(not(feature = "direct-breg"))]
     fn destination(value: serde_json::Value) -> JobDestination {
         serde_json::from_value(value).expect("a destination")
     }
 
-    #[cfg(any(
-        not(feature = "direct-breg"),
-        not(feature = "signed-coordinator-event")
-    ))]
+    #[cfg(not(feature = "direct-breg"))]
     #[test]
     fn an_uncompiled_destination_refuses_without_fallback() {
-        #[cfg(not(feature = "direct-breg"))]
         assert_eq!(
             require_compiled_destination(&destination(serde_json::json!({
                 "type": "direct-breg",
@@ -959,19 +422,6 @@ mod tests {
                 "receiptRetentionDays": 7
             }))),
             Err("adapter.job.destination-direct-breg-not-compiled")
-        );
-        #[cfg(not(feature = "signed-coordinator-event"))]
-        assert_eq!(
-            require_compiled_destination(&destination(serde_json::json!({
-                "type": "signed-coordinator-event",
-                "binding": "coordinator-main",
-                "workflow": "case-ingestion",
-                "trigger": "submitted",
-                "source": "urn:registry-adapter:job:case-daily",
-                "eventType": "org.example.case-submitted.v1",
-                "dataSchema": "urn:example:schema:case-submitted:v1"
-            }))),
-            Err("adapter.job.destination-signed-coordinator-event-not-compiled")
         );
     }
 
@@ -995,12 +445,6 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("`direct-breg` feature"), "{message}");
-        let message =
-            not_compiled_message("adapter.job.destination-signed-coordinator-event-not-compiled");
-        assert!(
-            message.contains("`signed-coordinator-event` feature"),
-            "{message}"
-        );
     }
 
     #[cfg(feature = "direct-breg")]
@@ -1040,337 +484,19 @@ mod tests {
     }
 
     #[test]
-    fn runtime_destination_bindings_are_explicit_and_closed() {
-        let signed = serde_json::json!({
-            "coordinator-main": {
+    fn retired_destination_binding_is_refused_without_echoing_its_values() {
+        let retired = serde_json::json!({
+            "events": {
                 "type": "signed-coordinator-event",
-                "baseUrl": "https://coordinator.example/",
-                "hmacSha256KeyRef": "secret:env/COORDINATOR_EVENT_KEY",
-                "attemptTimeoutMilliseconds": 3000,
-                "tlsTrustProfile": "institution-ca"
-            }
-        });
-        let parsed = serde_json::from_value::<BTreeMap<LocalId, RuntimeDestinationBinding>>(signed);
-        assert!(parsed.is_ok(), "a complete signed binding parses");
-
-        let missing_timeout = serde_json::json!({
-            "coordinator-main": {
-                "type": "signed-coordinator-event",
-                "baseUrl": "https://coordinator.example/",
-                "hmacSha256KeyRef": "secret:env/COORDINATOR_EVENT_KEY"
-            }
-        });
-        assert!(
-            serde_json::from_value::<BTreeMap<LocalId, RuntimeDestinationBinding>>(missing_timeout)
-                .is_err(),
-            "timeout never receives a silent default"
-        );
-
-        let unknown = serde_json::json!({
-            "coordinator-main": {
-                "type": "signed-coordinator-event",
-                "baseUrl": "https://coordinator.example/",
-                "hmacSha256KeyRef": "secret:env/COORDINATOR_EVENT_KEY",
-                "attemptTimeoutMilliseconds": 3000,
-                "fallbackUrl": "https://other.example/"
-            }
-        });
-        assert!(
-            serde_json::from_value::<BTreeMap<LocalId, RuntimeDestinationBinding>>(unknown)
-                .is_err(),
-            "unknown and fallback fields are refused"
-        );
-    }
-
-    #[test]
-    fn a_removed_signing_key_member_names_its_replacement() {
-        let value = serde_json::json!({
-            "type": "signed-coordinator-event",
-            "baseUrl": "https://coordinator.example/",
-            "signingKeyRef": "secret:file/old-key",
-            "attemptTimeoutMilliseconds": 1000
-        });
-        for id in ["coordinator-main", "INVALID"] {
-            let message = parse_runtime_bindings(&serde_json::json!({(id): value}))
-                .expect_err("the retired member is refused");
-            assert_eq!(
-                message,
-                format!("replace `destinations.{id}.signingKeyRef` with `destinations.{id}.hmacSha256KeyRef`")
-            );
-        }
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[test]
-    fn key_resolution_reports_missing_and_empty_files() {
-        use registry_platform_config::{SecretError, SecretProvider};
-        let directory = tempfile::tempdir().unwrap();
-        let empty = directory.path().join("empty-key");
-        std::fs::write(&empty, []).unwrap();
-        std::fs::set_permissions(empty, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let resolver = SecretResolver::new([SecretProvider::File], directory.path()).unwrap();
-        let path = "destinations.coordinator-main";
-        for (name, error) in [
-            ("missing-key", SecretError::Unavailable),
-            ("empty-key", SecretError::InvalidValue),
-        ] {
-            let reference =
-                serde_json::from_value(serde_json::json!(format!("secret:file/{name}"))).unwrap();
-            assert_eq!(
-                resolve_delivery_key(&resolver, &format!("{path}.hmacSha256KeyRef"), &reference)
-                    .err()
-                    .unwrap(),
-                format!(
-                    "could not resolve {path}.hmacSha256KeyRef: {error}. {}",
-                    error.suggested_action()
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn signed_destination_url_parse_refusals_are_value_free() {
-        for (url, rule, remedy) in [
-            ("ftp://origin-canary.invalid", "origin-scheme", "Use HTTPS"),
-            (
-                "https://userinfo-canary@origin-canary.invalid",
-                "origin",
-                "Remove any user information",
-            ),
-        ] {
-            let bindings = serde_json::json!({
-                "coordinator-test": {
-                    "type": "signed-coordinator-event",
-                    "baseUrl": url,
-                    "hmacSha256KeyRef": "secret:file/key-canary",
-                    "attemptTimeoutMilliseconds": 1000,
-                }
-            });
-            let refusal = parse_runtime_bindings(&bindings).unwrap_err();
-            assert!(refusal.contains(&format!("error[adapter.job.destination-{rule}]")));
-            assert!(refusal.contains("/destinations/coordinator-test/baseUrl"));
-            assert!(refusal.contains("AdapterJobRuntimeConfig"));
-            assert!(refusal.contains(remedy));
-            for canary in ["origin-canary", "userinfo-canary", "key-canary"] {
-                assert!(!refusal.contains(canary));
-            }
-        }
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[test]
-    fn signed_destination_origin_id_refusal_names_the_binding_key() {
-        let binding = LocalId::new("coordinator-").unwrap();
-        let base_url = Url::new("https://origin-canary.invalid").unwrap();
-        let core = serde_json::from_value(serde_json::json!({
-            "id": "test-runtime",
-            "endpoints": [],
-        }))
-        .unwrap();
-        let Err(refusal) = signed_destination_policy(&binding, &base_url, &core, false) else {
-            panic!("the origin id policy refuses a trailing separator");
-        };
-        assert!(refusal.contains("error[adapter.job.destination-origin-id]"));
-        assert!(refusal.contains("/destinations/coordinator-"));
-        assert!(refusal.contains("update destination.binding"));
-        assert!(!refusal.contains("origin-canary"));
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[tokio::test]
-    async fn duplicate_keys_refuse_every_job_using_the_runtime() {
-        let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
-        let example = adapter.join("examples/kobotoolbox-job");
-        let runtime_path = example.join("job-runtime.coordinator.example.yaml");
-        let mut runtime = JobRuntimeConfig::load(&runtime_path).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        for (name, value) in [
-            ("active", 1),
-            ("previous", 2),
-            ("revised", 3),
-            ("duplicate", 2),
-            ("second-revised", 4),
-            ("kobo-token", b'x'),
-        ] {
-            let path = directory.path().join(name);
-            std::fs::write(&path, [value; 32]).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let resolver = Arc::new(
-            SecretResolver::new(
-                [registry_platform_config::SecretProvider::File],
-                directory.path(),
-            )
-            .unwrap(),
-        );
-        runtime.core.endpoints = serde_json::from_value(serde_json::json!([{
-            "endpoint": "kobo-api",
-            "baseUrl": "https://kobo.example.invalid/api/v2/assets/aFixtureUid0000000000000000000001/data",
-            "credential": {"type": "static-authorization", "tokenRef": "secret:file/kobo-token"},
-        }]))
-        .unwrap();
-        let mut program = registry_adapter_engine::job::compile_job_with_runtime(
-            &adapter.join("packs/kobotoolbox/pack.yaml"),
-            &example.join("job.coordinator.yaml"),
-            &runtime,
-            Arc::clone(&resolver),
-            &example.join("profile.yaml"),
-            &example.join("project.yaml"),
-        )
-        .expect("compile the signed job example");
-        let destination = |key, previous| {
-            serde_json::json!({
-                "type": "signed-coordinator-event",
-                "baseUrl": "http://127.0.0.1:41001",
-                "hmacSha256KeyRef": format!("secret:file/{key}"),
-                "previousHmacSha256KeyRef": previous,
-                "revisedReceiver": {"hmacSha256KeyRef": "secret:file/revised"},
-                "attemptTimeoutMilliseconds": 1000,
-            })
-        };
-        let mut second = destination("duplicate", None);
-        second["revisedReceiver"]["hmacSha256KeyRef"] =
-            serde_json::json!("secret:file/second-revised");
-        runtime.destinations = Some(serde_json::json!({
-            "coordinator-first": destination("active", Some("secret:file/previous")),
-            "coordinator-second": second,
-        }));
-        let expected = "destinations.coordinator-first.previousHmacSha256KeyRef and destinations.coordinator-second.hmacSha256KeyRef resolve to the same key bytes. Give destinations.coordinator-second.hmacSha256KeyRef its own key by writing 32 new random bytes to another secret and referencing it there.";
-        for id in ["coordinator-first", "coordinator-second"] {
-            let JobDestination::SignedCoordinatorEvent { binding, .. } =
-                &mut program.job.destination
-            else {
-                panic!("the example selects a signed destination");
-            };
-            *binding = LocalId::new(id).unwrap();
-            assert_eq!(
-                activate_destination(&program, &runtime, &resolver)
-                    .await
-                    .err()
-                    .as_deref(),
-                Some(expected)
-            );
-        }
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[test]
-    fn revised_receiver_configuration_matches_the_authored_job() {
-        let binding = LocalId::new("coordinator-main").unwrap();
-        let missing = check_revised_receiver(&binding, true, false).unwrap_err();
-        assert!(missing
-            .contains("add `destinations.coordinator-main.revisedReceiver.hmacSha256KeyRef`"));
-        let unexpected = check_revised_receiver(&binding, false, true).unwrap_err();
-        assert!(unexpected.contains("remove `destinations.coordinator-main.revisedReceiver`"));
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[test]
-    fn trigger_keys_use_exact_bytes_and_name_invalid_or_reused_key_paths() {
-        let directory = tempfile::tempdir().unwrap();
-        let resolver = SecretResolver::new(
-            [registry_platform_config::SecretProvider::File],
-            directory.path(),
-        )
-        .unwrap();
-        let path = "destinations.coordinator-main";
-        let reference = |name: &str, bytes: &[u8]| {
-            let file = directory.path().join(name);
-            std::fs::write(&file, bytes).unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
-            serde_json::from_value::<DeliveryKeyReference>(serde_json::json!(format!(
-                "secret:file/{name}"
-            )))
-            .unwrap()
-        };
-        let binary = reference("binary", &[0; 32]);
-        assert!(
-            resolve_delivery_key(&resolver, &format!("{path}.hmacSha256KeyRef"), &binary).is_ok()
-        );
-        let bindings = parse_runtime_bindings(&serde_json::json!({
-            "coordinator-main": {
-                "type": "signed-coordinator-event",
-                "baseUrl": "http://127.0.0.1:41001",
-                "hmacSha256KeyRef": "secret:file/binary",
-                "revisedReceiver": {"hmacSha256KeyRef": "secret:file/same-bytes"},
+                "baseUrl": "https://events.example/",
+                "hmacSha256KeyRef": "secret:env/PRIVATE_KEY_REFERENCE",
                 "attemptTimeoutMilliseconds": 1000
             }
-        }))
-        .unwrap();
-        reference("same-bytes", &[0; 32]);
-        let message = resolve_destination_keys(&resolver, &bindings)
-            .err()
-            .unwrap();
-        assert!(message.contains("destinations.coordinator-main.hmacSha256KeyRef"));
-        assert!(message.contains("destinations.coordinator-main.revisedReceiver.hmacSha256KeyRef"));
-
-        let mut with_newline = vec![b'a'; 64];
-        with_newline.push(b'\n');
-        let revised_path = "destinations.coordinator-main.revisedReceiver";
-        let too_long = reference("newline", &with_newline);
-        let message = resolve_delivery_key(
-            &resolver,
-            &format!("{revised_path}.hmacSha256KeyRef"),
-            &too_long,
-        )
-        .err()
-        .unwrap();
-        assert!(message.contains("destinations.coordinator-main.revisedReceiver.hmacSha256KeyRef"));
-        assert!(message.contains("65 bytes") && message.contains("newline"));
-        let secret_text = reference("secret-text", b"whsec_synthetic-canary-not-key-bytes");
-        let message = resolve_delivery_key(
-            &resolver,
-            &format!("{path}.previousHmacSha256KeyRef"),
-            &secret_text,
-        )
-        .err()
-        .unwrap();
-        assert!(message.contains("destinations.coordinator-main.previousHmacSha256KeyRef"));
-        assert!(message.contains("whsec_") && message.contains("bytes"));
-        assert!(!message.contains("synthetic-canary"));
-    }
-
-    #[cfg(feature = "signed-coordinator-event")]
-    #[test]
-    fn a_previous_key_equal_to_its_current_key_explains_rotation() {
-        let directory = tempfile::tempdir().unwrap();
-        let resolver = SecretResolver::new(
-            [registry_platform_config::SecretProvider::File],
-            directory.path(),
-        )
-        .unwrap();
-        for (name, value) in [("primary", 1), ("revised", 2)] {
-            let file = directory.path().join(name);
-            std::fs::write(&file, [value; 32]).unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        for receiver in ["primary", "revised"] {
-            let mut destination = serde_json::json!({
-                "type": "signed-coordinator-event",
-                "baseUrl": "http://127.0.0.1:41001",
-                "hmacSha256KeyRef": "secret:file/primary",
-                "revisedReceiver": {"hmacSha256KeyRef": "secret:file/revised"},
-                "attemptTimeoutMilliseconds": 1000
-            });
-            let mut path = "destinations.coordinator-main".to_owned();
-            let binding = if receiver == "primary" {
-                &mut destination
-            } else {
-                path.push_str(".revisedReceiver");
-                &mut destination["revisedReceiver"]
-            };
-            binding["previousHmacSha256KeyRef"] =
-                serde_json::json!(format!("secret:file/{receiver}"));
-            let bindings =
-                parse_runtime_bindings(&serde_json::json!({"coordinator-main": destination}))
-                    .unwrap();
-            let previous = format!("{path}.previousHmacSha256KeyRef");
-            let current = format!("{path}.hmacSha256KeyRef");
-            assert_eq!(
-                resolve_destination_keys(&resolver, &bindings).unwrap_err(),
-                format!("{previous} holds the same bytes as {current}. To rotate, write 32 new random bytes to the secret {current} references and keep the old bytes behind {previous}.")
-            );
-        }
+        });
+        assert_eq!(
+            parse_runtime_bindings(&retired).unwrap_err(),
+            "the runtime destinations block was refused"
+        );
     }
 
     /// A direct BReg binding states its client assertion audience, the
@@ -1434,10 +560,15 @@ mod tests {
                 "secretProviders": {"file": {"root": root}},
                 "endpoints": [],
                 "destinations": {
-                    "coordinator-main": {
-                        "type": "signed-coordinator-event",
+                    "registry": {
+                        "type": "direct-breg",
                         "baseUrl": base_url,
-                        "hmacSha256KeyRef": format!("secret:file/{key}"),
+                        "tokenEndpoint":"https://identity.example/token",
+                        "clientId":"adapter-job",
+                        "clientAssertionAudience":"https://identity.example/",
+                        "privateKeyRef":format!("secret:file/{key}"),
+                        "scopes":["registry.write"],
+                        "resource":"https://breg.example/",
                         "attemptTimeoutMilliseconds": 1000
                     }
                 }
@@ -1467,20 +598,17 @@ mod tests {
 
         let bindings = load_runtime_bindings(&runtime).expect("read only the parsed snapshot");
         let configured = bindings
-            .get(&LocalId::new("coordinator-main").expect("a local id"))
+            .get(&LocalId::new("registry").expect("a local id"))
             .expect("the snapshot destination binding");
-        let RuntimeDestinationBinding::SignedCoordinatorEvent {
+        let RuntimeDestinationBinding::DirectBreg {
             base_url,
-            hmac_sha256_key_ref,
+            private_key_ref,
             ..
-        } = configured
-        else {
-            panic!("the snapshot selects signed coordinator events")
-        };
+        } = configured;
         assert_eq!(base_url.as_str(), "http://127.0.0.1:41001");
-        assert_eq!(hmac_sha256_key_ref.as_str(), "secret:file/old-key");
+        assert_eq!(private_key_ref.as_str(), "secret:file/old-key");
         let secret = resolver
-            .resolve_binary_reference(hmac_sha256_key_ref)
+            .resolve(private_key_ref.as_str())
             .expect("snapshot A resolves its own key");
         assert_eq!(secret.expose_secret(), b"old-snapshot-secret");
     }

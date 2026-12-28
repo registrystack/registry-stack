@@ -131,37 +131,6 @@ tests = [
 ]
 
 [[manual]]
-file = "crates/registry-coordinator/tests/deployment_postgres.rs"
-reason = "Gap: test-generated-clients.py runs it, and no job provides the Node.js and Python bindings with both type checkers."
-tests = [
-    "generated_external_job_clients_read_a_successful_terminal_outcome",
-    "generated_typed_clients_start_get_and_cancel_real_runs",
-]
-
-[[manual]]
-file = "crates/registry-coordinator/tests/evidence_service.rs"
-reason = "Gap: no Coordinator job builds the Evidence binaries it needs."
-tests = [
-    "independent_enrollment_precedes_signed_two_role_acquisition",
-    "two_households_require_the_exact_checked_roster_even_when_both_contain_the_candidate",
-]
-
-[[manual]]
-file = "crates/registry-coordinator/tests/run_find_postgres.rs"
-reason = "By design: a workload of about 200,000 runs, for a person to run alone."
-tests = [
-    "reads_of_a_large_installation_follow_the_runs_that_they_need",
-]
-
-[[manual]]
-file = "crates/registry-coordinator/tests/sdk_generation.rs"
-reason = "Gap: test-generated-clients.py runs it, and no job provides the TypeScript compiler it names."
-tests = [
-    "typescript_closed_empty_object_rejects_primitives_and_members",
-    "typescript_intersection_rejects_invalid_union_members",
-]
-
-[[manual]]
 file = "crates/registry-discovery/tests/query_capacity_bench.rs"
 reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
 tests = [
@@ -403,7 +372,6 @@ tests = [
     "casework_alone_runs_end_to_end",
     "casework_run_issuer_binding_needs_no_run_source_command",
     "casework_run_issuer_mismatch_names_the_dev_yaml_pointer",
-    "coordinator_starter_starts_with_run_owned_keys",
     "managed_clean_accepts_stopped_and_expired_runs_and_blocks_a_racing_start",
     "managed_restart_adds_a_first_encrypted_field_and_keeps_records",
     "managed_restart_says_which_tests_and_journeys_prove_the_current_project",

@@ -20,16 +20,16 @@ products:
   breg:
     projects:
       permits: {path: register}
-  coordinator:
+  evidence:
     projects:
-      notices: {path: workflow}
+      checks: {path: checks}
 roles:
   clerk:
     actorKind: human
     accessProfiles: {breg: [read]}
   reader:
     actorKind: service
-    accessProfiles: {breg: [read, renew], coordinator: [run]}
+    accessProfiles: {breg: [read, renew], evidence: [run]}
   scheduler:
     actorKind: service
     accessProfiles: {breg: [read]}
@@ -40,7 +40,6 @@ functions:
     callers:
       page: {roles: [clerk]}
       machine: {roles: [scheduler]}
-      coordinator: {}
     asCaller: [permits]
     asService: {role: reader, products: [permits]}
   visit: {}
@@ -116,7 +115,6 @@ fn receipt(service: &str) -> Value {
             "permits-functions-reader": {"kind": "machine", "sub": "test-machine", "signingKeyRef": "secret:file/reader-key"},
             "scheduled-a": {"kind": "machine", "sub": "test-machine", "roles": ["scheduler"]},
             "scheduled-b": {"kind": "machine", "sub": "test-machine", "roles": ["scheduler"]},
-            "notices-worker": {"kind": "machine", "sub": "test-machine", "coordinatorProject": "notices"}
         }
     })
 }
@@ -138,7 +136,7 @@ fn run_with_inputs(
     for file in [
         "manifest.yaml",
         "register/registry.yaml",
-        "workflow/workflow.yaml",
+        "checks/evidence.yaml",
         "calendar/scheduling.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
@@ -199,9 +197,9 @@ fn generated_functions(service: &str, session: &Value, receipt: &Value) -> Value
 #[test]
 fn projects_a_public_function_without_signed_caller_authority() {
     let service = SERVICE
-        .replace("breg: [read, renew], coordinator: [run]", "breg: [read]")
+        .replace("breg: [read, renew], evidence: [run]", "breg: [read]")
         .replace(
-            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n      coordinator: {}\n    asCaller: [permits]\n",
+            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n    asCaller: [permits]\n",
             "    callers: {public: {}}\n",
         );
     let mut identity = receipt(&service);
@@ -262,7 +260,7 @@ fn projects_a_public_function_without_signed_caller_authority() {
     for file in [
         "manifest.yaml",
         "register/registry.yaml",
-        "workflow/workflow.yaml",
+        "checks/evidence.yaml",
         "calendar/scheduling.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
@@ -365,10 +363,10 @@ fn projects_a_public_function_without_signed_caller_authority() {
 #[test]
 fn public_session_functions_check_rebinds_exact_scheduling_facts_and_scopes() {
     let service = SERVICE
-        .replace("  coordinator:\n", "  scheduling: {path: calendar}\n  coordinator:\n")
-        .replace("breg: [read, renew], coordinator: [run]", "scheduling: [availability]")
+        .replace("  evidence:\n", "  scheduling: {path: calendar}\n  evidence:\n")
+        .replace("breg: [read, renew], evidence: [run]", "scheduling: [availability]")
         .replace(
-            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n      coordinator: {}\n    asCaller: [permits]\n    asService: {role: reader, products: [permits]}",
+            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n    asCaller: [permits]\n    asService: {role: reader, products: [permits]}",
             "    callers: {public: {}}\n    asService: {role: reader, products: [scheduling]}",
         );
     let facts = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
@@ -483,10 +481,7 @@ fn refuses_missing_or_stale_service_role_bindings() {
             Some(json!("scheduled-a")),
         ),
         (PRODUCT_BINDING, None),
-        (
-            &format!("{PRODUCT_BINDING}/kind"),
-            Some(json!("coordinator")),
-        ),
+        (&format!("{PRODUCT_BINDING}/kind"), Some(json!("evidence"))),
         (&format!("{PRODUCT_BINDING}/project"), Some(json!("other"))),
         (&format!("{PRODUCT_BINDING}/project"), None),
         (
@@ -548,39 +543,39 @@ fn refuses_missing_or_stale_service_role_bindings() {
 fn checks_each_product_on_a_shared_role_and_keeps_its_scopes_separate() {
     let service = SERVICE.replace(
         "  visit: {}\n",
-        "  visit:\n    callers: {page: {}}\n    asService: {role: reader, products: [coordinator]}\n",
+        "  visit:\n    callers: {page: {}}\n    asService: {role: reader, products: [evidence]}\n",
     );
     let mut receipt = receipt(&service);
     let mut session = session();
     session["modules"].as_array_mut().unwrap().push(json!({
-        "id": "workflow", "product": "coordinator", "prefix": "/api/workflow",
+        "id": "checks", "product": "evidence", "prefix": "/api/checks",
         "audience": "urn:breg:permits"
     }));
-    let coordinator = "/functionBindings/serviceRoles/reader/products/coordinator";
+    let evidence = "/functionBindings/serviceRoles/reader/products/evidence";
     assert_refusal(
         run(&service, &session, &receipt, false),
         "function-service-binding",
-        coordinator,
+        evidence,
     );
 
-    receipt["inputs"]["facts"]["coordinator"] = receipt["inputs"]["facts"]["breg"].clone();
-    receipt.pointer_mut(ROLE_BINDING).unwrap()["products"]["coordinator"] = json!({
-        "kind": "coordinator", "project": "notices", "accessProfiles": ["run"],
-        "audience": "urn:breg:permits", "scopes": ["workflows:run"]
+    receipt["inputs"]["facts"]["evidence"] = receipt["inputs"]["facts"]["breg"].clone();
+    receipt.pointer_mut(ROLE_BINDING).unwrap()["products"]["evidence"] = json!({
+        "kind": "evidence", "project": "checks", "accessProfiles": ["run"],
+        "audience": "urn:breg:permits", "scopes": ["assertions:run"]
     });
     let functions = generated_functions(&service, &session, &receipt);
     assert_eq!(
         functions["serviceIdentities"][0]["requiredScopes"],
-        json!({"permits": ["permits:read", "permits:renew"], "coordinator": ["workflows:run"]})
+        json!({"permits": ["permits:read", "permits:renew"], "evidence": ["assertions:run"]})
     );
     assert_eq!(functions["serviceIdentities"].as_array().unwrap().len(), 1);
     assert_eq!(
         functions["entries"]["visit"]["asService"]["products"],
-        json!([{"product": "coordinator", "module": "workflow"}])
+        json!([{"product": "evidence", "module": "checks"}])
     );
 
     let mut unscoped = receipt.clone();
-    unscoped.pointer_mut(coordinator).unwrap()["scopes"] = json!([]);
+    unscoped.pointer_mut(evidence).unwrap()["scopes"] = json!([]);
     assert_eq!(
         generated_functions(&service, &session, &unscoped)["serviceIdentities"][0]
             ["requiredScopes"],
@@ -593,14 +588,14 @@ fn checks_each_product_on_a_shared_role_and_keeps_its_scopes_separate() {
     assert_refusal(
         run(SERVICE, &session, &stale, false),
         "function-service-binding",
-        coordinator,
+        evidence,
     );
 
-    session["modules"][1]["audience"] = json!("urn:workflow:other");
+    session["modules"][1]["audience"] = json!("urn:checks:other");
     assert_refusal(
         run(&service, &session, &receipt, false),
         "function-service-binding",
-        &format!("{coordinator}/audience"),
+        &format!("{evidence}/audience"),
     );
 }
 
@@ -896,6 +891,36 @@ fn hosted_functions_accept_an_exact_root_page_and_refuse_conflicts() {
 }
 
 #[test]
+fn rejects_a_retired_product_even_in_an_unused_session_module() {
+    let mut runtime = session();
+    runtime["modules"].as_array_mut().unwrap().push(json!({
+        "id": "other", "product": "coordinator", "prefix": "/api/other", "audience": "urn:other"
+    }));
+    let receipt = receipt(SERVICE);
+    for check in [false, true] {
+        assert_refusal(
+            run(SERVICE, &runtime, &receipt, check),
+            "config.invalid-value",
+            "/modules/1/product",
+        );
+    }
+}
+
+#[test]
+fn refuses_retired_session_callers_before_projecting_the_runtime() {
+    let mut session = session();
+    session["functions"]["entries"]["renewal"]["callers"]["coordinator"] = json!([]);
+    let receipt = receipt(SERVICE);
+    for check in [false, true] {
+        assert_refusal(
+            run(SERVICE, &session, &receipt, check),
+            "config.removed-key",
+            "/functions/entries/renewal/callers/coordinator",
+        );
+    }
+}
+
+#[test]
 fn refuses_retired_sender_keys_with_the_session_remedies() {
     let receipt = receipt(SERVICE);
     let cases = [
@@ -1027,23 +1052,6 @@ fn refuses_unresolved_or_overlapping_bindings() {
             },
             "function-signing-key",
             "/functions/serviceIdentities",
-        ),
-        (
-            |_, receipt| {
-                receipt["clients"]["notices-worker"]["roles"] = json!(["scheduler"]);
-            },
-            "function-caller-overlap",
-            "/functions/renewal/callers",
-        ),
-        (
-            |_, receipt| {
-                receipt["clients"]["notices-worker"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("coordinatorProject");
-            },
-            "function-coordinator-client",
-            "/functions/renewal/callers/coordinator",
         ),
         (
             |session, _| {
@@ -1575,24 +1583,6 @@ functions:
   daily:
     callers: {machine: {}}
 ";
-    let coordinator_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
-kind: RStackService
-service: {manifest: manifest.yaml, publicService: permits}
-products:
-  breg:
-    projects:
-      permits: {path: register}
-  coordinator:
-    projects:
-      notices: {path: workflow}
-roles:
-  clerk:
-    actorKind: human
-    accessProfiles: {breg: [read]}
-functions:
-  renewal:
-    callers: {coordinator: {}}
-";
     let public_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 service: {manifest: manifest.yaml, publicService: permits}
@@ -1630,12 +1620,6 @@ functions:
             machine_only,
             session(),
             receipt_without_service_roles(machine_only, true),
-        ),
-        (
-            "coordinator-only",
-            coordinator_only,
-            session(),
-            receipt_without_service_roles(coordinator_only, true),
         ),
         (
             "mixed-public-and-page",

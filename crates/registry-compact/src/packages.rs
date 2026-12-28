@@ -28,7 +28,6 @@ use tracing_subscriber::filter::LevelFilter;
 pub(super) enum Member {
     Register(Box<registry_breg::startup::StartupInputs>),
     Casework(Box<registry_casework::StartupInputs>),
-    Coordinator(Box<registry_coordinator::service::StartupInputs>),
     Messaging(Box<registry_messaging::runtime::StartupInputs>),
     Evidence(Box<registry_evidence::bundle::DeploymentInputs>),
     Scheduling(Box<registry_scheduling::runtime::StartupInputs>),
@@ -44,7 +43,6 @@ impl Member {
         Ok(match self {
             Self::Register(inputs) => Self::Register(Box::new(inputs.without_sending())),
             Self::Casework(inputs) => Self::Casework(Box::new(inputs.without_sending())),
-            Self::Coordinator(inputs) => Self::Coordinator(Box::new(inputs.without_sending())),
             Self::Messaging(inputs) => Self::Messaging(Box::new(inputs.without_sending())),
             Self::Scheduling(inputs) => Self::Scheduling(Box::new(inputs.without_sending())),
             Self::Documents(inputs) => Self::Documents(Box::new(inputs.without_sending())),
@@ -871,10 +869,6 @@ mod tests {
 
         fn verify_as(&self, product: &'static str, posture: &str) -> Result<Verified, String> {
             let posture = registry_platform_config::declared_from(Some(posture), None).unwrap();
-            if product == "coordinator" {
-                let workflows = std::slice::from_ref(&self.project);
-                return crate::verify_coordinator(&self.runtime, workflows, posture);
-            }
             verify(product, &self.project, &self.runtime, posture)
         }
 
@@ -883,7 +877,6 @@ mod tests {
             crate::Placement {
                 runtimes: BTreeMap::from([(product, self.runtime.clone())]),
                 projects: BTreeMap::from([(product, project)]),
-                workflows: vec![self.project.clone()],
                 ..Default::default()
             }
         }
@@ -1093,127 +1086,6 @@ mod tests {
         );
     }
 
-    /// The example workflow with a runtime file that names no package yet.
-    fn delayed_follow_up() -> Prepared {
-        let examples = "coordinator/examples";
-        let runtime = product_file(&format!("{examples}/single-flow-runtime.yaml"))
-            .replace("/opt/registry-coordinator/package", "/srv/package");
-        Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime)
-    }
-
-    /// The digest of a package that a runtime file does not name yet.
-    fn no_package() -> String {
-        format!("sha256:{}", "0".repeat(64))
-    }
-
-    #[test]
-    fn coordinator_serves_only_the_declared_workflow() {
-        let prepared = delayed_follow_up();
-        let digest = registry_coordinator::deployment::package(
-            &prepared.project,
-            &prepared.runtime.with_file_name("package"),
-        )
-        .unwrap();
-        prepared.edit_runtime(&no_package(), &digest);
-        let verified = prepared.verify("coordinator").unwrap();
-        assert_eq!(ports(&verified), [8108]);
-        assert!(matches!(verified.member, Member::Coordinator(_)));
-        assert_eq!(verified.stop_within, Some(Duration::from_secs(15)));
-        // An outside service may answer later, so the process waits longer.
-        let text = std::fs::read_to_string(&prepared.runtime).unwrap();
-        let outside = "\nconnections:\n  directory:\n    type: external-http\n    \
-             baseUrl: https://directory.example.org\n    paths: [offices]\n    \
-             responseSchema: {type: object}\n    authorization:\n      \
-             tokenEndpoint: https://issuer.example.org/oauth/token\n      \
-             clientAssertionAudience: https://issuer.example.org\n      \
-             clientId: coordinator-directory\n      signingKeyRef: secret:file/directory-jwk\n      \
-             resource: urn:example:directory\n      scopes: [directory:read]\n";
-        std::fs::write(
-            &prepared.runtime,
-            text.replacen("\nconnections:\n", outside, 1),
-        )
-        .unwrap();
-        let verified = prepared.verify("coordinator").unwrap();
-        assert_eq!(verified.stop_within, Some(Duration::from_secs(21)));
-        prepared.edit(
-            "workflow.yaml",
-            "deadlineSeconds: 2592000",
-            "deadlineSeconds: 2591999",
-        );
-        assert_eq!(
-            prepared.verify("coordinator").err().unwrap(),
-            "workflows differ from service.yaml: delayed-follow-up"
-        );
-        let twice = [prepared.project.clone(), prepared.project.clone()];
-        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
-        assert_eq!(
-            crate::verify_coordinator(&prepared.runtime, &twice, posture)
-                .err()
-                .unwrap(),
-            "workflows differ from service.yaml: delayed-follow-up"
-        );
-    }
-
-    /// A rule for new packages must not stop the service of an installed one,
-    /// because its cases are open.
-    #[test]
-    fn an_installed_workflow_is_served_although_a_new_package_of_it_is_refused() {
-        let prepared = delayed_follow_up();
-        prepared.edit(
-            "workflow.yaml",
-            "  input:\n    typeRef: workflow-input\n  deadline",
-            "  input:\n    type: object\n    additionalProperties: false\n    \
-             required: [applicationId, sendAfter]\n    properties:\n      \
-             applicationId: {type: string, format: uuid, pattern: '^[0-9a-f]'}\n      \
-             sendAfter: {type: string, format: date-time}\n  deadline",
-        );
-        let accepted = prepared.runtime.with_file_name("accepted");
-        registry_coordinator::deployment::package(&prepared.project, &accepted).unwrap();
-        let slow = ("^[0-9a-f]", r"^\b");
-        prepared.edit("workflow.yaml", slow.0, slow.1);
-        let refused = registry_coordinator::deployment::package(
-            &prepared.project,
-            &prepared.runtime.with_file_name("refused"),
-        );
-        assert_eq!(
-            refused.unwrap_err().code,
-            "coordinator.definition.slow-check"
-        );
-
-        // The same workflow, installed before the rule.
-        let definition = std::fs::read_to_string(accepted.join("definition.json")).unwrap();
-        assert_eq!(definition.matches(slow.0).count(), 1);
-        let definition = definition.replace(slow.0, &slow.1.replace('\\', r"\\"));
-        let limits = registry_platform_config::package::PackageLimits {
-            max_files: 3,
-            max_file_bytes: 1 << 20,
-            max_total_bytes: 1 << 20,
-            max_depth: 1,
-            max_path_bytes: 64,
-        };
-        let package = registry_platform_config::package::write_package(
-            &prepared.runtime.with_file_name("package"),
-            &BTreeMap::from([("definition.json".to_owned(), definition.into_bytes())]),
-            None,
-            &limits,
-            "test",
-        )
-        .unwrap();
-        prepared.edit_runtime(&no_package(), package.digest());
-        assert_eq!(ports(&prepared.verify("coordinator").unwrap()), [8108]);
-
-        // It is still the installed package that has to match.
-        for (from, to) in [
-            ("deadlineSeconds: 2592000", "deadlineSeconds: 2591999"),
-            ("deadlineSeconds: 2591999", "deadlineSeconds: 2592000"),
-        ] {
-            prepared.edit("workflow.yaml", from, to);
-            let differs = "workflows differ from service.yaml: delayed-follow-up";
-            let expected = to.ends_with("99").then_some(differs);
-            assert_eq!(prepared.verify("coordinator").err().as_deref(), expected);
-        }
-    }
-
     /// The authored files of a register, and the package made of them.
     fn breg_project() -> (
         [(&'static str, Vec<u8>); 3],
@@ -1410,14 +1282,6 @@ mod tests {
             ),
             ("casework", with_casework_database, database),
             (
-                "coordinator",
-                example(
-                    "coordinator/examples/delayed-follow-up",
-                    "coordinator/examples/single-flow-runtime.yaml",
-                ),
-                database,
-            ),
-            (
                 "messaging",
                 example(
                     "messaging/examples/starter",
@@ -1500,7 +1364,6 @@ mod tests {
         match member {
             Member::Register(inputs) => inputs.sending_held(),
             Member::Casework(inputs) => inputs.sending_held(),
-            Member::Coordinator(inputs) => inputs.sending_held(),
             Member::Messaging(inputs) => inputs.sending_held(),
             Member::Scheduling(inputs) => inputs.sending_held(),
             Member::Documents(inputs) => inputs.sending_held(),
@@ -1550,7 +1413,6 @@ mod tests {
         for (product, prepared) in [
             ("breg", breg()),
             ("casework", casework),
-            ("coordinator", coordinator()),
             ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
             ("scheduling", scheduling()),
             ("documents", documents()),
@@ -1580,7 +1442,6 @@ mod tests {
         let members = [
             ("breg", breg()),
             ("casework", casework),
-            ("coordinator", coordinator()),
             ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
             ("scheduling", scheduling()),
             ("documents", documents()),
@@ -1589,24 +1450,6 @@ mod tests {
         for (product, prepared) in members {
             let member = prepared.verify(product).unwrap().member;
             assert!(is_held(&member.without_sending().unwrap()), "{product}");
-        }
-    }
-
-    #[test]
-    fn an_inspection_reports_a_coordinator_that_starts_held() {
-        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
-        let prepared = coordinator();
-        let journal = prepared.runtime.with_file_name("audit.jsonl");
-        prepared.edit_runtime(
-            "/var/lib/registry-coordinator/audit.jsonl",
-            journal.to_str().unwrap(),
-        );
-        for held in [&[][..], &["coordinator"]] {
-            let mut placement = prepared.placement("coordinator");
-            placement.held.extend(held);
-            let (report, ..) = crate::inspect(&placement, posture).unwrap();
-            assert_eq!(report["restoreHold"], serde_json::json!(held));
-            assert_eq!(report["sendingBesideHold"], serde_json::json!([]));
         }
     }
 
@@ -1732,23 +1575,6 @@ mod tests {
         prepared
     }
 
-    /// A Coordinator that takes its issuer's keys from a secret that is not
-    /// there, so that it asks no issuer.
-    fn coordinator() -> Prepared {
-        let prepared = delayed_follow_up();
-        prepared.edit_runtime(
-            "type: discovery",
-            "type: static\n          documentRef: secret:file/issuer-jwks.json",
-        );
-        let digest = registry_coordinator::deployment::package(
-            &prepared.project,
-            &prepared.runtime.with_file_name("package"),
-        )
-        .unwrap();
-        prepared.edit_runtime(&no_package(), &digest);
-        prepared
-    }
-
     /// Each of these fails on a secret that is not there, or on a port that is
     /// taken, which comes after its runtime file and package. Both are gone by
     /// then.
@@ -1771,7 +1597,6 @@ mod tests {
             ("adapter", adapter()),
             ("breg", breg()),
             ("evidence", activated(evidence()).await),
-            ("coordinator", coordinator()),
         ] {
             let placement = std::sync::Arc::new(prepared.placement(product));
             let mut checked = crate::check(product, &placement, posture).unwrap();

@@ -95,7 +95,6 @@ test('gates formats by the docset product that publishes them', async () => {
   const document = await buildConfigurationFormats();
   const product = (id) => document.products.find((entry) => entry.id === id);
   assert.equal(product('messaging').docsetProduct, 'registry-messaging');
-  assert.equal(product('coordinator').docsetProduct, 'registry-coordinator');
   assert.equal(product('breg').docsetProduct, null);
   const formats = rows(document);
   assert.equal(formats.get('breg/mcp-runtime').docsetProduct, 'registry-breg-services');
@@ -155,26 +154,9 @@ test('lists experimental Registry Flow files for operators and authors without g
   }
 });
 
-test('keeps Coordinator checks available without promising its formats at 1.0', async () => {
-  const document = await buildConfigurationFormats();
-  const coordinator = document.products.find((product) => product.id === 'coordinator');
-  assert.equal(coordinator.checkPage, 'reference/configuration-files');
-  assert.deepEqual(coordinator.references, []);
-  const checkProject = 'coordinatorctl check <project>';
-  const author = 'coordinatorctl author <project>';
-  assert.deepEqual(coordinator.formats.map(({ id, stability, check }) => [id, stability, check]), [
-    ['coordinator/project', 'unpromised', checkProject],
-    ['coordinator/runtime', 'unpromised', 'coordinatorctl check --runtime-config <file>'],
-    ['coordinator/dependencies', 'experimental', author],
-    ['coordinator/pack', 'experimental', author],
-    ['coordinator/service', 'experimental', author],
-    ['coordinator/fixture', 'unpromised', checkProject],
-  ]);
-  for (const format of coordinator.formats) {
-    const name = format.id.split('/')[1];
-    assert.equal(format.apiVersion, `id.registrystack.org/formats/coordinator/${name}/v1`);
-    assert.ok(format.schemaId);
-  }
+test('current configuration checks exclude retired Coordinator files', async () => {
+  const { products } = await buildConfigurationFormats();
+  assert.ok(!products.some(({ id }) => id === 'coordinator'));
 });
 
 test('links each product to pages that exist', () => {

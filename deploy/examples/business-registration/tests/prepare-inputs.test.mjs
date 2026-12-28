@@ -113,7 +113,7 @@ test('each reference run keeps a dedicated ES256 call-context key in Session sec
 }, async t => {
   const keys = []
   for (const [profile, options] of [
-    ['breg'], ['breg', { claim: true }], ['coordinator'], ['casework'], ['casework', { chartReview: true }],
+    ['breg'], ['breg', { claim: true }], ['casework'], ['casework', { chartReview: true }],
   ]) {
     const read = await stage(t, profile, options)
     const session = read('session.yaml')
@@ -146,7 +146,7 @@ test('each reference run stages fresh Session database inputs for the shared ini
   const seen = []
   const blocks = []
   for (const [profile, options] of [
-    ['breg'], ['breg', { claim: true }], ['coordinator'], ['casework'], ['casework', { chartReview: true }],
+    ['breg'], ['breg', { claim: true }], ['casework'], ['casework', { chartReview: true }],
   ]) {
     const root = inputRoot(t, profile)
     const read = await stage(t, profile, { ...options, root })
@@ -231,7 +231,7 @@ test('the issuer roles come from the preview service, never a recipe copy', { sk
     ['casework-administrator', 'casework-requester', 'casework-staff'])
 })
 
-test('the BReg and Coordinator variants stage only the registrar declaration', {
+test('the BReg variant stages only the registrar declaration', {
   skip: !yamlModule,
 }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))
@@ -239,10 +239,8 @@ test('the BReg and Coordinator variants stage only the registrar declaration', {
   assert.equal(original.connections, undefined)
   assert.equal(original.functions['register-business'].connections, undefined)
   registrarOnly(original)
-  for (const profile of ['breg', 'coordinator']) {
-    const read = await stage(t, profile)
-    assert.deepEqual(read('service.yaml'), original, profile)
-  }
+  const read = await stage(t, 'breg')
+  assert.deepEqual(read('service.yaml'), original)
 })
 
 test('the staged stream fixtures use the registrar and only late calls reach businesses', {
@@ -460,11 +458,11 @@ test('the BReg proof checks Session against the declaration used for export and 
   assert.ok(rollout > firstExport && rollout < runner.indexOf('node "$fixture" "$profile"'))
   // The runner regenerates the functions block after identity generation.
   const command = 'service session-functions --service "$preview/service.yaml" --session "$session_file"'
-  const generate = runner.indexOf('session_file="$REFERENCE_CONFIG/session.yaml"\n  "$rstack" ' + command)
+  const generate = runner.indexOf('session_file="$REFERENCE_CONFIG/session.yaml"\n"$rstack" ' + command)
   const install = runner.indexOf("runtime.functions = parse(readFileSync(functions, 'utf8')).functions", generate)
   const check = runner.indexOf(command, install)
   assert.ok(generate >= 0 && install > generate && check > install)
-  assert.ok(runner.slice(check, runner.indexOf('\nfi', check)).includes('--check'))
+  assert.ok(runner.slice(check, runner.indexOf('\nif ', check)).includes('--check'))
 })
 
 test('the chart checks the enriched declaration before rendering the Session gateway', {
@@ -583,18 +581,16 @@ test('no profile sends the function host a staff or reviewer product token', { s
   const profiles = {
     breg: (await stage(t, 'breg'))('session.yaml'),
     casework: (await stage(t, 'casework'))('session.yaml'),
-    coordinator: (await stage(t, 'coordinator'))('session.yaml'),
     chart: (await stage(t, 'casework', { chartReview: true }))('session.yaml'),
-    'reviewed-notice': shipped('reviewed-notice/session.yaml'),
     'reviewed-source': shipped('reviewed-source/session.yaml'),
   }
   // BReg starts with the shipped file before regenerating its functions block.
-  // Casework, Coordinator and the chart use staged files.
+  // Casework and the chart use staged files.
   assert.deepEqual(profiles.breg, shipped('session.yaml'))
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
   assert.ok(runner.includes([
     'session_file="$recipe/session.yaml"',
-    'if [[ "$profile" == casework || "$profile" == coordinator ]]; then',
+    'if [[ "$profile" == casework ]]; then',
     '  session_file="$REFERENCE_CONFIG/session.yaml"',
     'fi',
   ].join('\n')))
@@ -606,14 +602,6 @@ test('no profile sends the function host a staff or reviewer product token', { s
   // Every profile's findings at once, so one failing profile hides no other.
   const findings = Object.entries(profiles).map(([profile, session]) => [profile, staffTokensToFunctionHost(session)])
   assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))
-})
-
-test('the Coordinator proof uses the installed issuer resources', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  const install = runner.indexOf('install -m 0600 "$generated/resources/resources.yaml"')
-  const proof = runner.indexOf('node "$recipe/tests/stage-unlisted-coordinator.mjs"')
-  const bootstrap = runner.indexOf('"${run[@]}" thunderid-setup\n')
-  assert.ok(install >= 0 && proof > install && bootstrap > proof)
 })
 
 test('claim staging gives the comparison client only its own scoped Lookup', { skip: !yamlModule }, async t => {

@@ -139,7 +139,7 @@ pub(super) fn route_matches(pattern: &str, path: &str) -> bool {
     let path = path.split('/');
     pattern.clone().count() == path.clone().count()
         && pattern.zip(path).all(|(expected, actual)| match expected {
-            "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}" => {
+            "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}" => {
                 actual.len() == 36 && uuid::Uuid::try_parse(actual).is_ok()
             }
             "{revision}" | "{version}" => revision_number(actual),
@@ -370,8 +370,6 @@ pub(super) struct ActorRoutes {
     breg: Routes,
     #[serde(default, skip_serializing_if = "Routes::is_empty")]
     casework: Routes,
-    #[serde(default, skip_serializing_if = "Routes::is_empty")]
-    coordinator: Routes,
 }
 
 impl ActorRoutes {
@@ -379,11 +377,10 @@ impl ActorRoutes {
         !self.casework.is_empty()
     }
 
-    fn by_product(&self) -> [(Product, &Routes); 3] {
+    fn by_product(&self) -> [(Product, &Routes); 2] {
         [
             (Product::Breg, &self.breg),
             (Product::Casework, &self.casework),
-            (Product::Coordinator, &self.coordinator),
         ]
     }
 }
@@ -424,7 +421,7 @@ pub(super) struct BuildPlan {
     /// The gateway policy: the authored preview, with each function's
     /// callers and actors from service.yaml.
     pub preview: Value,
-    /// Served functions a Coordinator machine client may call.
+    /// Served functions with a machine caller.
     machine_functions: BTreeSet<LocalId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) machine_callers: BTreeMap<LocalId, BTreeMap<String, MachineCaller>>,
@@ -545,10 +542,6 @@ pub(super) struct MachineCaller {
 pub(super) struct FunctionServiceProducts {
     pub(super) role: LocalId,
     pub(super) products: Vec<LocalId>,
-}
-
-pub(super) fn coordinator_client(project: &str) -> String {
-    format!("coordinator-{project}")
 }
 
 impl BuildPlan {
@@ -796,7 +789,7 @@ impl BuildPlan {
                 } else {
                     json!({})
                 };
-                // A machine or Coordinator caller stays with the host. The
+                // A machine caller stays with the host. The
                 // webhook secret is the file staged at the first start.
                 if let (Some(scheme), Some(secret)) = (
                     self.webhook_schemes.get(&function.id),
@@ -957,7 +950,7 @@ impl BuildPlan {
         !self.functions.is_empty()
     }
 
-    /// Whether Coordinator may call this served function.
+    #[cfg(test)]
     pub(super) fn machine_callable(&self, name: &str) -> bool {
         self.machine_functions.iter().any(|id| id.as_str() == name)
     }
@@ -966,7 +959,7 @@ impl BuildPlan {
 #[cfg(test)]
 impl BuildPlan {
     /// A plan that serves `page` functions to the page and `machine`
-    /// functions to Coordinator alone.
+    /// functions only to machine callers.
     pub(super) fn serving(page: &[&str], machine: &[&str]) -> Self {
         let entry = |name: &&str| {
             (
@@ -980,38 +973,13 @@ impl BuildPlan {
             "ui": {"project": "/tmp/project/web", "output": "/tmp/project/web/dist"},
             "functions": page.iter().chain(machine).map(entry).collect::<BTreeMap<_, _>>(),
             "functionProducts": page.iter().chain(machine).map(|name| (name.to_string(), Vec::<String>::new())).collect::<BTreeMap<_, _>>(),
-            "preview": {"actor": "tester", "page": "/", "breg": {}, "functions": page, "coordinatorFunctions": machine},
+            "preview": {"actor": "tester", "page": "/", "breg": {}, "functions": page, "machineOnlyFunctions": machine},
             "machineFunctions": machine,
             "product": {"id": "registry", "member": "registry", "project": "/tmp/project",
                 "audience": "registry", "profile": "reader"},
             "declarationDigest": "0".repeat(64),
         }))
         .unwrap()
-    }
-
-    /// The same plan, where the Coordinator project `project` calls each
-    /// function served to Coordinator through the preview's gateway.
-    pub(super) fn called_by_coordinator(mut self, project: &str) -> Self {
-        self.service_id = Some(LocalId::new("permits").unwrap());
-        self.route_products.push(RouteProduct {
-            id: LocalId::new(project).unwrap(),
-            kind: "coordinator".to_owned(),
-            function_reference: None,
-            audience: "urn:example:local".to_owned(),
-        });
-        for function in &self.machine_functions {
-            self.machine_callers
-                .entry(function.clone())
-                .or_default()
-                .insert(
-                    coordinator_client(project),
-                    MachineCaller {
-                        kind: "coordinator".to_owned(),
-                        role: None,
-                    },
-                );
-        }
-        self
     }
 
     /// The same plan, with `function` declaring `secrets`.
@@ -1041,7 +1009,7 @@ struct ServedFunctions {
     entries: BTreeMap<LocalId, PathBuf>,
     page: Vec<LocalId>,
     public: Vec<LocalId>,
-    coordinator_only: Vec<LocalId>,
+    machine_only: Vec<LocalId>,
     machine: BTreeSet<LocalId>,
     actors: BTreeMap<LocalId, Vec<String>>,
     products: BTreeMap<LocalId, Vec<LocalId>>,
@@ -1052,7 +1020,7 @@ struct ServedFunctions {
     manifest: Vec<ManifestFunction>,
 }
 
-/// Serve every function with a public, page, machine or Coordinator caller. A
+/// Serve every function with a public, page, machine or webhook caller. A
 /// function the preview cannot serve, or one that reaches a product the
 /// preview does not route, is refused in service.yaml, with every finding at
 /// once.
@@ -1078,7 +1046,7 @@ fn serve_functions(
         entries: BTreeMap::new(),
         page: Vec::new(),
         public: Vec::new(),
-        coordinator_only: Vec::new(),
+        machine_only: Vec::new(),
         machine: BTreeSet::new(),
         actors: BTreeMap::new(),
         products: BTreeMap::new(),
@@ -1186,11 +1154,9 @@ fn serve_functions(
             }
             served.actors.insert(id.clone(), admitted);
         }
-        // The preview's Coordinator plays every machine caller. A webhook
-        // caller is Session's and grants none.
-        if function.callers.machine.is_some() || function.callers.coordinator {
+        if function.callers.machine.is_some() {
             if !served.page.contains(id) {
-                served.coordinator_only.push(id.clone());
+                served.machine_only.push(id.clone());
             }
             served.machine.insert(id.clone());
         }
@@ -1232,7 +1198,7 @@ fn serve_functions(
             "/functions",
             "rstack.dev.preview-functions",
             "The preview serves at most 64 functions.",
-            "Declare at most 64 functions with a page, machine or Coordinator caller.",
+            "Declare at most 64 functions with a page or machine caller.",
         ));
     }
     if findings.is_empty() {
@@ -1609,12 +1575,11 @@ impl Preview {
                     project: product.project.clone(),
                 });
             }
-            let function_reference = (entry.id.is_none()
-                && matches!(entry.product, Product::Coordinator | Product::Evidence))
-            .then(|| {
-                LocalId::new(entry.product.name()).expect("product kind is a local identifier")
-            })
-            .filter(|reference| reference != &product.id);
+            let function_reference = (entry.id.is_none() && entry.product == Product::Evidence)
+                .then(|| {
+                    LocalId::new(entry.product.name()).expect("product kind is a local identifier")
+                })
+                .filter(|reference| reference != &product.id);
             route_products.push(RouteProduct {
                 id: product.id.clone(),
                 kind: entry.product.name().to_owned(),
@@ -1639,10 +1604,7 @@ impl Preview {
         if !served.public.is_empty() {
             policy.insert("publicFunctions".into(), json!(served.public));
         }
-        policy.insert(
-            "coordinatorFunctions".into(),
-            json!(served.coordinator_only),
-        );
+        policy.insert("machineOnlyFunctions".into(), json!(served.machine_only));
         if !served.webhook_schemes.is_empty() {
             policy.insert(
                 "webhookFunctions".into(),
@@ -1670,21 +1632,6 @@ impl Preview {
                             MachineCaller {
                                 kind: "machine".to_owned(),
                                 role: Some(role.clone()),
-                            },
-                        );
-                    }
-                }
-                if function.callers.coordinator {
-                    for product in service
-                        .products
-                        .iter()
-                        .filter(|product| product.product == "coordinator")
-                    {
-                        callers.insert(
-                            coordinator_client(product.id.as_str()),
-                            MachineCaller {
-                                kind: "coordinator".to_owned(),
-                                role: None,
                             },
                         );
                     }
@@ -1853,7 +1800,7 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
             return plan::refuse(
                 &format!("{field}/{method}"),
                 "Preview routes need bounded literal product paths.",
-                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} segment, at most one each of {revision}, {period} and {version}, and at most one custom method such as :live on the last segment, without query strings.",
+                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId} or {requestId} segment, at most one each of {revision}, {period} and {version}, and at most one custom method such as :live on the last segment, without query strings.",
             );
         }
     }
@@ -1893,19 +1840,6 @@ fn check_actors(
         }
         for (product, routes) in routes.by_product() {
             let field = format!("{field}/{}", product.name());
-            if product == Product::Coordinator
-                && !routes.is_empty()
-                && native
-                    .products
-                    .iter()
-                    .any(|entry| entry.product == product && entry.id.is_some())
-            {
-                return plan::refuse(
-                    &field,
-                    "Direct Coordinator routes require one project.",
-                    "Call named Coordinator projects through a function, or declare one Coordinator project.",
-                );
-            }
             if !routes.is_empty() {
                 let Some(entry) = native
                     .products
@@ -1960,7 +1894,7 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let placeholder = |part: &str| {
         matches!(
             part,
-            "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}"
+            "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}"
         )
     };
     let mut identifier = false;
@@ -2323,9 +2257,9 @@ products:
     projects:
       permits: {path: project}
   casework: {path: casework}
-  coordinator:
+  evidence:
     projects:
-      permit-flow: {path: coordinator}
+      permit-check: {path: evidence}
 ui: {project: web, output: dist}
 roles:
   applicant:
@@ -2342,13 +2276,13 @@ functions:
     asCaller: [permits]
 ";
 
-    /// A service with BReg, Casework and the Coordinator, a UI and one
+    /// A service with BReg, Casework and Evidence, a UI and one
     /// function, with stub native manifests.
     fn project(root: &Path) {
         for (directory, file) in [
             ("project", "registry.yaml"),
             ("casework", "casework.yaml"),
-            ("coordinator", "workflow.yaml"),
+            ("evidence", "evidence.yaml"),
             ("web/src", "page.ts"),
             ("functions/assess-permit", "index.ts"),
             (".", "manifest.yaml"),
@@ -2375,12 +2309,12 @@ functions:
             "products": [
                 {"product": "breg", "project": "project", "audience": "urn:permits"},
                 {"product": "casework", "project": "casework", "audience": "urn:review"},
-                {"product": "coordinator", "project": "coordinator", "audience": "urn:flow"}
+                {"product": "evidence", "project": "evidence", "audience": "urn:checks"}
             ],
             "people": {
                 "applicant": {"subject": "applicant", "client": "applicant-client", "grants": {
                     "breg": grant("permit-applicant"), "casework": grant("permit-requester"),
-                    "coordinator": grant("permit-starter")
+                    "evidence": grant("permit-reader")
                 }},
                 "officer": {"subject": "officer", "client": "officer-client", "grants": {
                     "breg": grant("permit-reader"), "casework": grant("permit-officer")
@@ -2400,7 +2334,6 @@ functions:
                 "applicant": {
                     "breg": {"post": ["/v1/actions/submit-application"]},
                     "casework": {"post": ["/v1/review-tasks/{taskId}/decisions"]},
-                    "coordinator": {"get": ["/v1/workflows/permit-flow", "/v1/runs/{runId}"], "post": ["/v1/runs"]}
                 },
                 "officer": {
                     "breg": {"get": ["/v1/records/permits/{recordId}"]},
@@ -3052,7 +2985,7 @@ functions:
     }
 
     #[test]
-    fn the_preview_serves_each_page_machine_and_coordinator_function_service_yaml_declares() {
+    fn the_preview_serves_each_page_and_machine_function_service_yaml_declares() {
         let built = build_with(actors(), |root| {
             declare(
                 root,
@@ -3068,7 +3001,7 @@ functions:
     limits: {timeoutSeconds: 120}
   digest:
     callers:
-      coordinator: {}
+      machine: {}
   lookup: {}
   review-and-notify:
     asCaller: [permits, casework]
@@ -3096,13 +3029,13 @@ functions:
             ]
         );
         // A function with a page caller is the page's. One with only a
-        // machine or Coordinator caller is Coordinator's alone.
+        // machine caller stays out of the page function list.
         assert_eq!(
             built.preview["functions"],
             json!(["assess-permit", "lookup", "review-and-notify"])
         );
         assert_eq!(
-            built.preview["coordinatorFunctions"],
+            built.preview["machineOnlyFunctions"],
             json!(["digest", "notify-applicant"])
         );
         assert!(built.preview.get("webhookFunctions").is_none());
@@ -3128,8 +3061,6 @@ functions:
                 "review-and-notify": ["permits", "casework"]
             })
         );
-        // Coordinator calls every function with a machine or Coordinator
-        // caller.
         assert_eq!(
             input["machineFunctions"],
             json!(["digest", "notify-applicant", "review-and-notify"])
@@ -3260,7 +3191,7 @@ functions:
         .unwrap();
         assert_eq!(built.preview["publicFunctions"], json!(["search"]));
         assert_eq!(built.preview["functions"], json!(["search", "staff"]));
-        assert_eq!(built.preview["coordinatorFunctions"], json!([]));
+        assert_eq!(built.preview["machineOnlyFunctions"], json!([]));
         assert!(built.preview["functionActors"].get("search").is_none());
         assert_eq!(
             built.preview["functionActors"]["staff"],
@@ -3303,7 +3234,6 @@ functions:
             (Product::Messaging, "messaging.yaml"),
             (Product::Scheduling, "scheduling.yaml"),
             (Product::Documents, "documents.yaml"),
-            (Product::Evidence, "evidence.yaml"),
         ];
         let mut projects = String::new();
         let mut plan = native(actors());
@@ -3311,11 +3241,7 @@ functions:
             let name = kind.name();
             fs::create_dir(root.path().join(name)).unwrap();
             fs::write(root.path().join(name).join(manifest), "{}\n").unwrap();
-            if kind == Product::Evidence {
-                projects.push_str("  evidence:\n    projects:\n      claims: {path: evidence}\n");
-            } else {
-                projects.push_str(&format!("  {name}: {{path: {name}}}\n"));
-            }
+            projects.push_str(&format!("  {name}: {{path: {name}}}\n"));
             plan.products.push(
                 serde_json::from_value(json!({
                     "product": name, "project": name, "audience": format!("urn:{name}"),
@@ -3324,7 +3250,7 @@ functions:
             );
         }
         let officer = plan.people.get_mut("officer").unwrap();
-        for (kind, _) in extra.into_iter().chain([(Product::Coordinator, "")]) {
+        for (kind, _) in extra.into_iter().chain([(Product::Evidence, "")]) {
             officer
                 .grants
                 .insert(kind, serde_json::from_value(grant(kind.name())).unwrap());
@@ -3332,7 +3258,7 @@ functions:
         declare(
             root.path(),
             &projects,
-            "functions:\n  inspect:\n    asCaller: [permits, adapter, render, messaging, scheduling, documents, evidence, coordinator, casework]\n    callers: {page: {roles: [officer]}}\n",
+            "functions:\n  inspect:\n    asCaller: [permits, adapter, render, messaging, scheduling, documents, evidence, casework]\n    callers: {page: {roles: [officer]}}\n",
             &["inspect"],
         );
         let build = plan
@@ -3351,18 +3277,17 @@ functions:
                 "scheduling",
                 "documents",
                 "evidence",
-                "coordinator",
                 "casework"
             ]),
         );
-        assert_eq!(build.route_products.len(), 8);
+        assert_eq!(build.route_products.len(), 7);
     }
 
     #[test]
-    fn machine_roles_bound_default_named_and_coordinator_clients() {
+    fn machine_roles_bound_default_and_named_clients() {
         let built = build_with(actors(), |root| {
-            declare(root, "", "functions:\n  common:\n    callers: {machine: {}}\n  restricted:\n    callers: {machine: {roles: [flow]}}\n  workflow:\n    callers: {coordinator: {}}\n",
-                &["common", "restricted", "workflow"]);
+            declare(root, "", "functions:\n  common:\n    callers: {machine: {}}\n  restricted:\n    callers: {machine: {roles: [flow]}}\n",
+                &["common", "restricted"]);
         }).unwrap();
         let service = built.service_id().unwrap();
         assert_eq!(
@@ -3373,36 +3298,6 @@ functions:
             built.functions_scopes(&format!("{service}-functions-caller-flow")),
             ["function:restricted".to_owned()].into_iter().collect()
         );
-        let caller = built.machine_callers[&LocalId::new("workflow").unwrap()]
-            .keys()
-            .next()
-            .unwrap();
-        assert_eq!(
-            built.functions_scopes(caller),
-            ["function:workflow".to_owned()].into_iter().collect()
-        );
-    }
-
-    #[test]
-    fn named_coordinators_refuse_kind_based_page_routes() {
-        let mut plan = native(actors());
-        let east = LocalId::new("flow-east").unwrap();
-        let west = LocalId::new("flow-west").unwrap();
-        plan.products.last_mut().unwrap().id = Some(east.clone());
-        plan.products.push(plan::ProductPlan {
-            id: Some(west),
-            product: Product::Coordinator,
-            project: PathBuf::from("coordinator-west"),
-            audience: "urn:flow:west".to_owned(),
-        });
-        let applicant = plan.people.get_mut("applicant").unwrap();
-        let coordinator = applicant.grants.remove(&Product::Coordinator).unwrap();
-        applicant.project_grants.insert(east, coordinator);
-        let routes = plan.preview.as_ref().unwrap().actors.as_ref().unwrap();
-        let error = check_actors(&plan, routes, false).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Direct Coordinator routes require one project."));
     }
 
     #[test]
@@ -3411,7 +3306,7 @@ functions:
             declare(
                 root,
                 "",
-                "functions:\n  inspect:\n    asCaller: [coordinator]\n    callers: {page: {roles: [officer]}}\n",
+                "functions:\n  inspect:\n    asCaller: [evidence]\n    callers: {page: {roles: [officer]}}\n",
                 &["inspect"],
             );
         })
@@ -3424,7 +3319,7 @@ functions:
             .session_modules(&native(actors()))
             .unwrap()
             .iter()
-            .any(|module| module.product == "coordinator"));
+            .any(|module| module.product == "evidence"));
     }
 
     fn secondary_breg_session_products(
@@ -3718,7 +3613,7 @@ functions:
         assert!(built.functions.is_empty());
         assert!(!built.serves_functions());
         assert_eq!(built.preview["functions"], json!([]));
-        assert_eq!(built.preview["coordinatorFunctions"], json!([]));
+        assert_eq!(built.preview["machineOnlyFunctions"], json!([]));
         assert_eq!(built.preview["functionActors"], json!({}));
         assert!(built.manifest_functions.is_empty());
     }
@@ -3733,7 +3628,7 @@ functions:
   assess-permit:
     callers:
       page: {}
-      coordinator: {}
+      machine: {}
     limits: {timeoutSeconds: 120}
 ",
                 &["assess-permit"],
@@ -3761,7 +3656,7 @@ functions:
                 "",
                 "functions:
   notify:
-    callers: {coordinator: {}}
+    callers: {machine: {}}
     secrets: [smskey]
   unserved:
     asService: {role: flow, products: [permits]}
@@ -3850,7 +3745,7 @@ functions:
                 "functions:
   receive:
     callers:
-      coordinator: {}
+      machine: {}
       webhook: {scheme: standard-webhooks, secret: hookkey, delivery: inline}
 ",
                 &["receive"],
@@ -3961,10 +3856,9 @@ functions:
             },
         )
         .unwrap();
-        // A webhook caller is not a Coordinator caller: only the explicit
-        // machine caller is. Every webhook function is listed once.
+        // Only explicit machine callers grant machine access.
         assert_eq!(
-            built.preview["coordinatorFunctions"],
+            built.preview["machineOnlyFunctions"],
             json!(["machine-hook"])
         );
         assert_eq!(built.preview["functions"], json!(["page-hook"]));
@@ -4050,7 +3944,7 @@ functions:
     }
 
     #[test]
-    fn an_actors_preview_reaches_casework_and_the_coordinator_as_route_products() {
+    fn an_actors_preview_reaches_casework_and_evidence_as_route_products() {
         let build = build(actors()).unwrap();
         assert_eq!(build.product.id.as_str(), "permits");
         // Each actor carries its own BReg grant, and the build takes the
@@ -4060,7 +3954,7 @@ functions:
             serde_json::to_value(&build.route_products).unwrap(),
             json!([
                 {"id": "casework", "kind": "casework", "audience": "urn:review"},
-                {"id": "permit-flow", "kind": "coordinator", "functionReference": "coordinator", "audience": "urn:flow"}
+                {"id": "permit-check", "kind": "evidence", "functionReference": "evidence", "audience": "urn:checks"}
             ])
         );
     }
@@ -4080,7 +3974,8 @@ functions:
         assert!(pointer(route).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
 
         let mut two = actors();
-        two["actors"]["officer"]["casework"]["get"] = json!(["/v1/review-tasks/{taskId}/{runId}"]);
+        two["actors"]["officer"]["casework"]["get"] =
+            json!(["/v1/review-tasks/{taskId}/{requestId}"]);
         assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
     }
 
@@ -4135,10 +4030,8 @@ functions:
     }
 
     #[test]
-    fn preview_sign_in_admits_declared_actors_without_breg_or_coordinator_grants() {
-        let mut routes = actors();
-        routes["actors"]["officer"]["coordinator"] = json!({"get": ["/v1/runs/{runId}"]});
-        let mut plan = native(routes);
+    fn preview_sign_in_admits_declared_actors_without_breg_grants() {
+        let mut plan = native(actors());
         plan.people
             .get_mut("officer")
             .unwrap()
@@ -4155,8 +4048,8 @@ functions:
             ["applicant", "officer"]
         );
         assert_eq!(
-            built.preview["actors"]["officer"]["coordinator"]["get"],
-            json!(["/v1/runs/{runId}"])
+            built.preview["actors"]["officer"]["casework"]["get"],
+            json!(["/v1/review-tasks"])
         );
         assert_eq!(
             check_actors(&plan, preview.actors.as_ref().unwrap(), true)
@@ -4184,12 +4077,12 @@ functions:
     fn an_actors_preview_refuses_two_projects_of_one_routed_product() {
         let two = build_with(actors(), |root| {
             fs::create_dir_all(root.join("second")).unwrap();
-            fs::write(root.join("second/workflow.yaml"), "{}\n").unwrap();
+            fs::write(root.join("second/evidence.yaml"), "{}\n").unwrap();
             fs::write(
                 root.join("service.yaml"),
                 SERVICE.replace(
-                    "      permit-flow: {path: coordinator}\n",
-                    "      permit-flow: {path: coordinator}\n      second-flow: {path: second}\n",
+                    "      permit-check: {path: evidence}\n",
+                    "      permit-check: {path: evidence}\n      second-check: {path: second}\n",
                 ),
             )
             .unwrap();
@@ -4363,7 +4256,7 @@ functions:
             "actor": "applicant", "page": "/",
             "breg": {"get": ["/v1/records/permits"]}
         });
-        // Casework and the Coordinator are reachable only through actors.
+        // Casework is reachable only through actors.
         assert!(pointer(single.clone()).starts_with("dev.yaml /preview: "));
         single["breg"] = json!({});
         single.as_object_mut().unwrap().remove("actor");

@@ -19,15 +19,15 @@ use serde_json::json;
 use tokio::time::{timeout_at, Instant};
 
 use super::{
-    clean_path, has_forbidden_call_context_header, header_value, healthy, random_call_id,
-    random_hex, readiness, single_header, CallHeaders, Checker, Decision, MintedPass,
+    clean_path, has_forbidden_call_context_header, healthy, random_call_id, random_hex, readiness,
+    single_header, CallHeaders, Checker, Decision, MintedPass,
 };
 use crate::config::{FunctionConfig, RuntimeConfig, MACHINE_FUNCTIONS_PREFIX};
 use crate::grants::Grants;
 use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
 use crate::journal::{Action, CallFacts, Outcome};
-use crate::pass::{CallTimes, MintError, PassGrant, PassHolder, RunCorrelation};
-use crate::wire::{ProblemKind, CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
+use crate::pass::{CallTimes, MintError, PassGrant, PassHolder};
+use crate::wire::{ProblemKind, IDEMPOTENCY_KEY_HEADER};
 
 pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
 
@@ -214,78 +214,15 @@ impl VerifiedMachine {
             return Ok(Caller {
                 client: entry.client_id.as_str(),
                 role: entry.role.as_ref().map(|role| role.as_str()),
-                via: "machine",
             });
         }
-        function
-            .callers
-            .coordinator
-            .iter()
-            .find(|entry| entry.client_id.as_str() == client)
-            .map(|entry| Caller {
-                client: entry.client_id.as_str(),
-                role: None,
-                via: "coordinator",
-            })
-            .ok_or(FailedCheck::RequesterClient)
+        Err(FailedCheck::RequesterClient)
     }
 }
 
 struct Caller<'a> {
     client: &'a str,
     role: Option<&'a str>,
-    via: &'static str,
-}
-
-pub(super) enum MachineHeaders {
-    Caller,
-    Coordinator(RunHeaders),
-}
-
-pub(super) struct RunHeaders {
-    correlation: RunCorrelation,
-    milliseconds: u64,
-}
-
-impl RunHeaders {
-    fn read(headers: &HeaderMap) -> Option<Self> {
-        let value = |name| single_header(headers, name).ok().flatten();
-        let identifier = |name| {
-            value(name).filter(|text| {
-                (1..=128).contains(&text.len())
-                    && text
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
-        };
-        let number =
-            |name| value(name).filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()));
-        let id = identifier(RUN_HEADERS[0])?.to_owned();
-        let step = identifier(RUN_HEADERS[1])?.to_owned();
-        let attempt = number(RUN_HEADERS[2])?
-            .parse::<u32>()
-            .ok()
-            .filter(|value| *value > 0)?;
-        let milliseconds = number(RUN_HEADERS[3])?.parse::<u64>().ok()?;
-        Some(Self {
-            correlation: RunCorrelation { id, step, attempt },
-            milliseconds,
-        })
-    }
-}
-
-impl MachineHeaders {
-    pub(super) fn attach(&self, headers: &mut HeaderMap) {
-        if let Self::Coordinator(run) = self {
-            for (name, value) in CALL_RUN_HEADERS.into_iter().zip([
-                run.correlation.id.as_str(),
-                run.correlation.step.as_str(),
-                &run.correlation.attempt.to_string(),
-            ]) {
-                headers.insert(name, header_value(value));
-            }
-        }
-    }
 }
 
 impl<G: Grants> Checker<G> {
@@ -293,7 +230,6 @@ impl<G: Grants> Checker<G> {
         &self,
         function: &FunctionConfig,
         caller: Caller<'_>,
-        machine: Option<MachineHeaders>,
         started: std::time::Instant,
     ) -> Decision {
         let destination = &self.inner;
@@ -315,32 +251,12 @@ impl<G: Grants> Checker<G> {
             client,
             client_id: caller.client.to_owned(),
             role: caller.role.map(str::to_owned),
-            run: match &machine {
-                Some(MachineHeaders::Coordinator(run)) => Some(run.correlation.clone()),
-                _ => None,
-            },
         };
         let Some(declaration) = destination.config.declaration_digest() else {
             return Decision::Unavailable;
         };
-        let mut facts =
-            CallFacts::machine_admission(function.id.as_str(), &call_id, caller.via, declaration);
-        let Some(machine) = machine else {
-            return machine_run_refusal(
-                journal,
-                &holder,
-                facts,
-                call_id,
-                ProblemKind::CoordinatorRunHeaders,
-            )
-            .await;
-        };
-        let mut times = CallTimes::of(function, started);
-        if let MachineHeaders::Coordinator(run) = &machine {
-            times =
-                times.capped(started + Duration::from_millis(run.milliseconds.saturating_sub(200)));
-            facts = facts.run(&run.correlation);
-        }
+        let facts = CallFacts::machine_admission(function.id.as_str(), &call_id, declaration);
+        let times = CallTimes::of(function, started);
         let has_time = || {
             times
                 .first_byte
@@ -349,14 +265,7 @@ impl<G: Grants> Checker<G> {
                 > 0
         };
         if !has_time() {
-            return machine_run_refusal(
-                journal,
-                &holder,
-                facts,
-                call_id,
-                ProblemKind::CoordinatorTimeout,
-            )
-            .await;
+            return machine_timeout(journal, &holder, facts, call_id).await;
         }
         let pass = destination.passes.reserve_machine(PassGrant {
             holder: holder.clone(),
@@ -383,14 +292,7 @@ impl<G: Grants> Checker<G> {
             }
         };
         if !has_time() {
-            return machine_run_refusal(
-                journal,
-                &holder,
-                facts,
-                call_id,
-                ProblemKind::CoordinatorTimeout,
-            )
-            .await;
+            return machine_timeout(journal, &holder, facts, call_id).await;
         }
         if let Err(error) = journal
             .record_holder(Action::FunctionAdmit, &holder, facts, outcome, reason)
@@ -408,7 +310,7 @@ impl<G: Grants> Checker<G> {
         let caller = URL_SAFE_NO_PAD.encode(
             json!({
                 "kind": "service",
-                "via": caller.via,
+                "via": "machine",
                 "role": caller.role,
                 "clientId": caller.client
             })
@@ -418,7 +320,7 @@ impl<G: Grants> Checker<G> {
         let Some(remaining) = destination.passes.finish_admission(&pass, times.first_byte) else {
             return Decision::CallRefused {
                 call_id,
-                answer: Box::new(Decision::CoordinatorTimeout),
+                answer: Box::new(Decision::FunctionTimeout),
             };
         };
         Decision::Call(Box::new(CallHeaders {
@@ -427,19 +329,18 @@ impl<G: Grants> Checker<G> {
             call_id,
             caller,
             timeout_milliseconds: remaining,
-            machine: Some(machine),
+            machine: true,
             webhook: None,
             public: false,
         }))
     }
 }
 
-async fn machine_run_refusal(
+async fn machine_timeout(
     journal: &crate::journal::Journal,
     holder: &PassHolder,
     facts: CallFacts,
     call_id: String,
-    kind: ProblemKind,
 ) -> Decision {
     if let Err(error) = journal
         .record_holder(
@@ -447,21 +348,16 @@ async fn machine_run_refusal(
             holder,
             facts,
             Outcome::Refused,
-            Some(kind.suffix()),
+            Some(ProblemKind::FunctionTimeout.suffix()),
         )
         .await
     {
         tracing::error!(%error, "machine refusal could not be audited");
         return Decision::Unavailable;
     }
-    let answer = if kind == ProblemKind::CoordinatorTimeout {
-        Decision::CoordinatorTimeout
-    } else {
-        Decision::CoordinatorRunHeaders
-    };
     Decision::CallRefused {
         call_id,
-        answer: Box::new(answer),
+        answer: Box::new(Decision::FunctionTimeout),
     }
 }
 
@@ -531,13 +427,8 @@ impl<G: Grants> Door<G> {
         {
             return Decision::MissingMachineKey;
         }
-        let machine = if caller.via == "coordinator" {
-            RunHeaders::read(headers).map(MachineHeaders::Coordinator)
-        } else {
-            Some(MachineHeaders::Caller)
-        };
         self.checker
-            .machine_admission(function, caller, machine, started)
+            .machine_admission(function, caller, started)
             .await
     }
 }
@@ -568,7 +459,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use axum::http::{HeaderMap, HeaderName, HeaderValue};
     use registry_platform_audit::AuditWriter;
     use registry_platform_oidc::call_context::CallContextCallerKind;
 
@@ -580,8 +470,7 @@ mod tests {
     use crate::store::Store;
 
     #[tokio::test]
-    async fn machine_and_coordinator_admissions_store_verified_client_id_distinct_from_journal_pseudonym(
-    ) {
+    async fn machine_admissions_store_verified_client_id_distinct_from_journal_pseudonym() {
         let lines = AuditLines::default();
         let config = Arc::new(
             crate::config::tests::load(include_str!("../../tests/gateway/runtime-machine.yaml"))
@@ -601,59 +490,24 @@ mod tests {
         )
         .with_journal(journal.clone());
 
-        let expected_run = RunCorrelation {
-            id: "00000000-0000-4000-8000-000000000001".to_owned(),
-            step: "review".to_owned(),
-            attempt: 2,
-        };
-        let run_headers: HeaderMap = [
-            expected_run.id.as_str(),
-            expected_run.step.as_str(),
-            "2",
-            "5000",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| {
-            (
-                HeaderName::from_static(RUN_HEADERS[i]),
-                HeaderValue::from_str(v).expect("header"),
-            )
-        })
-        .collect();
-
         let cases = [
             (
                 "machine-named",
                 "renew",
                 "scheduler-client",
                 Some("scheduler"),
-                None,
             ),
             (
                 "machine-default",
                 "preview",
                 "permits-functions-caller",
                 None,
-                None,
-            ),
-            (
-                "coordinator",
-                "renew",
-                "coordinator-client",
-                None,
-                Some(expected_run),
             ),
         ];
 
         let mut admitted = Vec::with_capacity(cases.len());
         let mut seen = HashSet::new();
-        for (label, function_id, raw_client, expected_role, expected_run) in &cases {
-            let expected_via = if expected_run.is_some() {
-                "coordinator"
-            } else {
-                "machine"
-            };
+        for (label, function_id, raw_client, expected_role) in &cases {
             let function = config.function(function_id).expect("configured function");
             let caller = VerifiedMachine {
                 client: (*raw_client).to_owned(),
@@ -661,12 +515,8 @@ mod tests {
             }
             .caller(&config, function)
             .expect("admitted caller");
-            assert_eq!(caller.via, expected_via, "{label}: caller via");
-            let headers = expected_run.as_ref().map_or(MachineHeaders::Caller, |_| {
-                MachineHeaders::Coordinator(RunHeaders::read(&run_headers).expect("run headers"))
-            });
             let Decision::Call(call) = checker
-                .machine_admission(function, caller, Some(headers), checker.passes().now())
+                .machine_admission(function, caller, checker.passes().now())
                 .await
             else {
                 panic!("{label}: expected admitted call decision");
@@ -690,7 +540,6 @@ mod tests {
                 client,
                 client_id,
                 role,
-                run,
             } = &grant.holder
             else {
                 panic!("{label}: expected PassHolder::Service");
@@ -699,11 +548,8 @@ mod tests {
                 client_id == *raw_client && client == &pseudonym && client != client_id,
                 "{label}: verified client_id and keyed journal pseudonym mismatch"
             );
-            assert!(
-                role.as_deref() == *expected_role && *run == *expected_run,
-                "{label}: role or run correlation mismatch"
-            );
-            admitted.push((*label, call.call_id, pseudonym, expected_via));
+            assert!(role.as_deref() == *expected_role, "{label}: role mismatch");
+            admitted.push((*label, call.call_id, pseudonym, "machine"));
         }
 
         checker.live_calls().end_all(Duration::from_secs(5)).await;

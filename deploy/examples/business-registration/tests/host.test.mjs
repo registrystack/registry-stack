@@ -23,7 +23,7 @@ import { storeCollection } from '../../../../clients/typescript/functions/store.
 import { assertRawBytesEqual, deterministicBytes, rawHttpRequest } from './raw-http.mjs'
 
 const route = '/api/functions/register-business'
-const coordinatorHeader = Buffer.from(JSON.stringify({ kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator' })).toString('base64url')
+const machineHeader = Buffer.from(JSON.stringify({ kind: 'service', via: 'machine', role: 'test-service', clientId: 'test-machine' })).toString('base64url')
 const submission = { legalName: 'Harbour Bicycle Cooperative', registrationNumber: 'BR-2026-001' }
 const publicOrigin = 'https://apply.example.test'
 // The gateway's internal door for functions, as an address.
@@ -249,7 +249,7 @@ test('a pinned listener declines admitted calls during startup without dispatchi
   t.after(async () => { gate.resolve(); await (await starting).close() })
   await Promise.race([entered.promise, starting])
   const origin = 'http://127.0.0.1:8300'
-  const platform = { ...callHeaders, 'registry-call-caller': coordinatorHeader }
+  const platform = { ...callHeaders, 'registry-call-caller': machineHeader }
   const answer = await post(origin, { platform })
   assert.equal(answer.status, 503)
   assert.equal(answer.headers.get('retry-after'), '1')
@@ -276,7 +276,7 @@ test('a pinned listener declines admitted calls during startup without dispatchi
     assert.equal(await refused.text(), '')
   }
   assert.equal(calls, 0)
-  const outcome = { function: 'register-business', caller: 'coordinator', status: 503 }
+  const outcome = { function: 'register-business', caller: 'machine', status: 503 }
   assert.deepEqual(lines.map(line => JSON.parse(line)), [outcome, outcome])
   gate.resolve()
   await starting
@@ -759,7 +759,7 @@ test('the reference host limits concurrency by caller and by function', async t 
   assert.equal((await send('registrar-1')).status, 200)
 })
 
-test('each machine or Coordinator client gets its own per-caller slot', async t => {
+test('each machine client gets its own per-caller slot', async t => {
   const manifest = manifestFor(['register-business'])
   manifest.functions[0].concurrency = { perCaller: 1, total: 3 }
   const module = functionModule(`async request => {
@@ -786,7 +786,6 @@ test('each machine or Coordinator client gets its own per-caller slot', async t 
     assert.equal(sameClient.status, 503)
     assert.equal(sameClient.headers.get('retry-after'), '1')
     assert.equal((await machineCall('machine', 'different-client', 'second')).status, 200)
-    assert.equal((await machineCall('coordinator', 'coordinator-client', 'second')).status, 200)
   } finally {
     hold.resolve()
     await pending
@@ -1533,7 +1532,7 @@ test('encoded answer timeouts return unencoded problems and release slots', { ti
   assert.equal(JSON.parse(pageTimeout.body.toString('utf8')).code, 'function.timeout')
 
   const coordTimeout = await rawRequest(host.functionsOrigin, {
-    headers: { 'x-test-mode': 'timeout', 'registry-call-caller': coordinatorHeader },
+    headers: { 'x-test-mode': 'timeout', 'registry-call-caller': machineHeader },
     body: '',
   })
   assert.equal(coordTimeout.status, 503)
@@ -1708,12 +1707,12 @@ test('a function answering Response.error() gets 500 function.failed and the out
   t.mock.method(console, 'error', line => faults.push(line))
   const module = functionModule('() => Response.error()')
   const { host, outcomes } = await start(t, await fixture(t, { module }))
-  for (const platform of [{}, { 'registry-call-caller': coordinatorHeader }]) {
+  for (const platform of [{}, { 'registry-call-caller': machineHeader }]) {
     await assertProblem(await post(host.functionsOrigin, { platform }), 500, 'function.failed')
   }
   assert.deepEqual(outcomes, [
     { function: 'register-business', caller: 'page', status: 500 },
-    { function: 'register-business', caller: 'coordinator', status: 500 },
+    { function: 'register-business', caller: 'machine', status: 500 },
   ])
   assert.deepEqual(faults, [])
 })
@@ -1759,13 +1758,13 @@ test('the outcome log carries no submitted value and no credential', async t => 
   t.after(host.close)
   await post(host.functionsOrigin)
   await post(host.functionsOrigin, { authorization: null })
-  await post(host.functionsOrigin, { authorization: null, platform: { 'registry-call-caller': coordinatorHeader } })
+  await post(host.functionsOrigin, { authorization: null, platform: { 'registry-call-caller': machineHeader } })
   assert.deepEqual(lines.map(line => JSON.parse(line)), [
     { function: 'register-business', caller: 'page', status: 200 },
     { function: 'register-business', caller: 'page', status: 200 },
-    { function: 'register-business', caller: 'coordinator', status: 200 },
+    { function: 'register-business', caller: 'machine', status: 200 },
   ])
-  for (const value of ['synthetic.caller.token', coordinatorHeader, 'Harbour', 'BR-2026-001']) {
+  for (const value of ['synthetic.caller.token', machineHeader, 'Harbour', 'BR-2026-001']) {
     assert.ok(!lines.join('\n').includes(value), value)
   }
 })
@@ -2387,7 +2386,7 @@ test('refuses a symbolic link anywhere in the bundle, whatever it names', async 
   }
 })
 
-test('the reference host refuses a legacy Coordinator key setting at startup', async t => {
+test('the reference host refuses a legacy host key setting at startup', async t => {
   const root = await fixture(t)
   const cli = fileURLToPath(new URL('../host.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [cli], {
@@ -4071,7 +4070,7 @@ async function invokeDriverProbe(probeModule, deployedHostCall, relayPort, drive
     headers: {
       'registry-call-id': 'b'.repeat(32),
       'registry-call-timeout': '15000',
-      'registry-call-caller': coordinatorHeader,
+      'registry-call-caller': machineHeader,
     },
   })
   const response = await probeModule.handle(request, relayHostCall)

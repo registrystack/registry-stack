@@ -11,13 +11,12 @@ use std::{ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
 use tracing_subscriber::filter::LevelFilter;
 
 const USAGE: &str = "Usage: registry-service-runtime <product> --runtime-config /absolute/path
-Serve one production product: breg, casework, coordinator, messaging, or evidence.";
+Serve one production product: breg, casework, messaging, or evidence.";
 
 #[derive(Clone, Copy)]
 enum Product {
     Breg,
     Casework,
-    Coordinator,
     Messaging,
     Evidence,
 }
@@ -37,13 +36,17 @@ async fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        [name, ..] if name == "coordinator" => {
+            let reason =
+                "Coordinator is retired. Keep existing cases on their original installation.";
+            return usage_error(&format!("{reason}\n{USAGE}"));
+        }
         [name, flag, file]
             if flag == "--runtime-config" && std::path::Path::new(file).is_absolute() =>
         {
             let product = match name.to_str() {
                 Some("breg") => Product::Breg,
                 Some("casework") => Product::Casework,
-                Some("coordinator") => Product::Coordinator,
                 Some("messaging") => Product::Messaging,
                 Some("evidence") => Product::Evidence,
                 _ => return usage_error(USAGE),
@@ -111,12 +114,6 @@ async fn serve(product: Product, path: PathBuf, declared: DeclaredPosture) -> Re
                     }
                     exit
                 })
-        }
-        Product::Coordinator => {
-            logging::initialize(product, LevelFilter::INFO);
-            registry_coordinator::service::serve_from_path_until(path, declared, shutdown()?)
-                .await
-                .map_err(|error| failure("coordinator", error))
         }
         Product::Messaging => {
             let level =

@@ -4,10 +4,10 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomInt, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { removeClaimAssets } from '../../../deploy/examples/business-registration/tests/claim-config.mjs'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 import {
-  checkGuardianMachineRefusal, checkGuardianReads, guardianStep, prepareGuardianDocument, stageGuardianPreview,
+  checkGuardianReads, guardianStep, prepareGuardianDocument, stageGuardianPreview,
 } from './service-preview-guardian.mjs'
 
 const execute = promisify(execFile)
@@ -349,63 +349,11 @@ async function signInPage(page, origin, alias, subjects) {
   else assert.equal(Object.hasOwn(me.body?.claims ?? {}, 'email_verified'), false)
 }
 
-export async function generateGuardianActionContract(bregctl, env, project, scratch, run = command) {
-  const destinationDir = join(project, 'coordinator', 'generated')
-  const destination = join(destinationDir, 'action-contracts.json')
-  await rm(destination, { force: true })
-  const outside = relative(resolve(project), resolve(scratch))
-  assert.ok(
-    outside === '..' || outside.startsWith('..' + sep) || isAbsolute(outside),
-    'Guardian action contract output directory must stay outside the staged project.',
-  )
-  const exportRoot = await mkdtemp(join(scratch, 'guardian-actions-'))
-  const exportDir = join(exportRoot, 'actions')
-  try {
-    await run(bregctl, ['generate', 'actions', join(project, 'registry'), '--output', exportDir], { env })
-    const exported = join(exportDir, 'generated', 'action-contracts.json')
-    let info
-    try {
-      info = await lstat(exported)
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error
-    }
-    assert.ok(info?.isFile(), 'Guardian action contract export did not write generated/action-contracts.json.')
-    await mkdir(destinationDir, { recursive: true })
-    await copyFile(exported, destination)
-  } catch (error) {
-    await rm(destination, { force: true })
-    throw error
-  } finally {
-    await rm(exportRoot, { recursive: true, force: true })
-  }
-}
-
 export function startGuardian(rstack, globalFlags, env, project) {
   return command(rstack, [...globalFlags, 'dev', 'start', project, '--ttl', '5m', '--format', 'json'], { env, failure: true })
 }
 
-export async function callGuardianFunction(rstack, globalFlags, env, project, scratch, { name, role, key, body }) {
-  assert.ok(typeof scratch === 'string' && scratch, 'Guardian function scratch directory is required.')
-  const outside = relative(resolve(project), resolve(scratch))
-  assert.ok(
-    outside === '..' || outside.startsWith('..' + sep) || isAbsolute(outside),
-    'Guardian function scratch directory must stay outside the staged project.',
-  )
-  const dir = await mkdtemp(join(scratch, 'guardian-function-'))
-  const bodyFile = join(dir, 'body.json')
-  try {
-    await writeFile(bodyFile, JSON.stringify(body), { mode: 0o600 })
-    return await command(
-      rstack,
-      [...globalFlags, 'function', 'call', name, '--as', role, '--key', key, '--body', bodyFile],
-      { env, cwd: project, failure: true },
-    )
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}
-
-export async function browserGuardianProbe(browser, start, dev, callMachine, delay = wait) {
+export async function browserGuardianProbe(browser, start, dev, delay = wait) {
   let runId
   try {
     const run = await guardianStep('startup', async () => {
@@ -421,14 +369,13 @@ export async function browserGuardianProbe(browser, start, dev, callMachine, del
       return report
     })
     const document = await prepareGuardianDocument(dev, run, loopback)
-    const operator = await checkGuardianMachineRefusal(dev, run, loopback, document.party, callMachine)
     const page = await guardianStep('page creation', () => browser.newPage())
     try {
       await guardianStep('guardian sign-in', async () => {
         assert.deepEqual(run.signInAs, ['guardian'])
         await signInPage(page, loopback(run.application), 'guardian', { guardian: 'synthetic-guardian' })
       })
-      await checkGuardianReads(page, document, delay, operator)
+      await checkGuardianReads(page, document, delay)
     } finally {
       await guardianStep('page close', () => page.close())
     }
@@ -1205,14 +1152,12 @@ exec ${shellQuote(session)} "$@"
       const project = join(scratch, 'guardian')
       await guardianStep('fixture setup', async () => {
         await stageGuardianPreview(project, archive)
-        await generateGuardianActionContract(bregctlLauncher, env, project, scratch)
         await installPreviewClient(project)
       })
       await browserGuardianProbe(
         browser,
         () => startGuardian(rstack, globalFlags, env, project),
         dev,
-        request => callGuardianFunction(rstack, globalFlags, env, project, scratch, request),
       )
     })
   } finally {

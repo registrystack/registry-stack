@@ -9,9 +9,6 @@
         },
         "casework": {
           "$ref": "#/$defs/Routes"
-        },
-        "coordinator": {
-          "$ref": "#/$defs/Routes"
         }
       },
       "type": "object"
@@ -144,14 +141,6 @@
               "type": "object",
               "x-registry-passthrough": "Claim values are written into the development token as given."
             },
-            "coordinator": {
-              "additionalProperties": true,
-              "propertyNames": {
-                "$ref": "#/$defs/ExternalId"
-              },
-              "type": "object",
-              "x-registry-passthrough": "Claim values are written into the development token as given."
-            },
             "discovery": {
               "additionalProperties": true,
               "propertyNames": {
@@ -239,9 +228,6 @@
             "casework": {
               "type": "string"
             },
-            "coordinator": {
-              "type": "string"
-            },
             "discovery": {
               "type": "string"
             },
@@ -288,9 +274,6 @@
             "casework": {
               "$ref": "#/$defs/TokenFixture"
             },
-            "coordinator": {
-              "$ref": "#/$defs/TokenFixture"
-            },
             "discovery": {
               "$ref": "#/$defs/TokenFixture"
             },
@@ -322,7 +305,7 @@
     },
     "Bindings": {
       "additionalProperties": false,
-      "description": "Run-local connections between products. The BReg and Casework bindings require both products; the Coordinator review producer requires Coordinator and Casework.",
+      "description": "Run-local connections between products. BReg and Casework review bindings require both products.",
       "properties": {
         "bregReviewAuthority": {
           "$ref": "#/$defs/BregReviewAuthority",
@@ -331,14 +314,6 @@
         "caseworkContextProvider": {
           "$ref": "#/$defs/CaseworkContextProvider",
           "description": "Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity."
-        },
-        "coordinatorBregClient": {
-          "$ref": "#/$defs/CoordinatorBregClient",
-          "description": "Gives one Coordinator BReg connection a machine identity on the run's token endpoint, with exactly one test person's BReg grant. BReg's own access profile and Action rules decide every call. Development runs only."
-        },
-        "coordinatorReviewProducer": {
-          "$ref": "#/$defs/CoordinatorReviewProducer",
-          "description": "Connects the Coordinator to Casework as one trusted review producer. The Coordinator authenticates to Casework as a machine identity, and Casework wakes its waiting run through a completion hook. Development runs only."
         },
         "evidenceSource": {
           "$ref": "#/$defs/EvidenceSource",
@@ -393,59 +368,6 @@
       },
       "required": [
         "identity"
-      ],
-      "type": "object"
-    },
-    "CoordinatorBregClient": {
-      "additionalProperties": false,
-      "description": "One Coordinator `breg` connection the run authenticates as one test\nperson. The person's BReg grant is the only source of the connection's\nprofile and scopes; nothing in dev.yaml adds to them.",
-      "properties": {
-        "connection": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The Coordinator `runtime.yaml` connection of type `breg`, without task authority."
-        },
-        "identity": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Name of the test person, in `people`, whose BReg grant the Coordinator uses."
-        }
-      },
-      "required": [
-        "connection",
-        "identity"
-      ],
-      "type": "object"
-    },
-    "CoordinatorReviewProducer": {
-      "additionalProperties": false,
-      "description": "The Coordinator's Casework review producer connection that the run binds\nto Casework. Casework trusts exactly the producer the connection names, for\nthe run issuer, only when its pinned issuer, profile and subject match the\nguards; nothing here widens what Casework trusts.",
-      "properties": {
-        "completionDestination": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The completion `destinationId` the producer names in `casework.yaml`. The run binds it to the Coordinator's completion endpoint with a per-run key."
-        },
-        "connection": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The Coordinator `runtime.yaml` connection of type `casework-review-producer`. Its `producer` names the Casework trusted producer."
-        },
-        "identity": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Name of the test person, in `people`, whose Casework grant the Coordinator uses to authenticate. Its profile and subject are the producer's."
-        },
-        "producer": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The Casework trusted producer in `casework.yaml`. It must be the producer the connection names."
-        },
-        "runIssuerBinding": {
-          "$ref": "#/$defs/ProducerIssuerBinding",
-          "description": "The exact source guards for binding this producer to the synthetic run issuer. It has no initiator guard."
-        }
-      },
-      "required": [
-        "connection",
-        "producer",
-        "identity",
-        "completionDestination",
-        "runIssuerBinding"
       ],
       "type": "object"
     },
@@ -618,19 +540,6 @@
       ],
       "type": "object"
     },
-    "ProducerIssuerBinding": {
-      "additionalProperties": false,
-      "description": "The run issuer guards of a binding that rebinds a producer only, never an\ninitiator.",
-      "properties": {
-        "producer": {
-          "$ref": "#/$defs/RunProducer"
-        }
-      },
-      "required": [
-        "producer"
-      ],
-      "type": "object"
-    },
     "Product": {
       "description": "A product the development run can start.",
       "enum": [
@@ -640,7 +549,6 @@
         "messaging",
         "scheduling",
         "documents",
-        "coordinator",
         "adapter",
         "render",
         "discovery"
@@ -659,9 +567,6 @@
         },
         "casework": {
           "$ref": "#/$defs/ProjectReference"
-        },
-        "coordinator": {
-          "$ref": "#/$defs/NamedProjects"
         },
         "discovery": {
           "$ref": "#/$defs/ProjectReference"

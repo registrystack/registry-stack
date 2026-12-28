@@ -111,7 +111,7 @@ test('keeps Flow authoring draft and source-only without listing retired Coordin
   }
   assert.doesNotMatch(pages.get('index.mdx'), /\.\/(?:flow|coordinator(?:ctl)?)\//u);
   for (const name of ['coordinator', 'coordinatorctl']) {
-    assert.ok(catalog.binaries.some((binary) => binary.name === name), name);
+    assert.ok(!catalog.binaries.some((binary) => binary.name === name), name);
     assert.ok(!pages.has(`${name}.mdx`));
     assert.ok(![...pages.keys()].some((path) => path.startsWith(`${name}/`)));
   }

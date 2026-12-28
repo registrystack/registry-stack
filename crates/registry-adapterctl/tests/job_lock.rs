@@ -368,17 +368,6 @@ fn lock_refuses_a_pack_whose_identity_differs_from_the_job_pin() {
 }
 
 #[test]
-fn lock_of_a_job_with_no_job_owned_pin_reports_no_mapping() {
-    let root = workspace();
-    let job = path(&root, "job.coordinator.yaml");
-    let before = std::fs::read(&job).unwrap();
-    let (exit, report) = run_json(&["job", "lock", &job]);
-    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
-    assert!(report.get("mapping").is_none(), "{report}");
-    assert_eq!(std::fs::read(&job).unwrap(), before);
-}
-
-#[test]
 fn lock_refuses_a_missing_pinned_file_and_leaves_the_job_untouched() {
     let root = workspace();
     let job = stale_job(&root);

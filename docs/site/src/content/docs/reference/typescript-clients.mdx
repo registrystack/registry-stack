@@ -23,7 +23,7 @@ For Node.js backend services and CLIs, start with the [native Node.js client](..
 
 Each generated module exports one `Client` class and its types (no factory) built on a shared `Transport`:
 
-- **Fixed-API products:** `casework`, `coordinator`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `messaging`, `render`, and `scheduling`.
+- **Fixed-API products:** `casework`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `messaging`, `render`, and `scheduling`.
 - **Sample generated registers and adapters:** `breg-minimal`, `breg-facility`, and `adapter-dhis2-tracker` (examples only: generate a client for your own Base Registry Engine (BReg) projects).
 
 Construct Discovery, Evidence OpenID4VP, and Render clients with a `Transport` for their own origin.
@@ -103,7 +103,7 @@ export function serverClient(token: () => Promise<string>) {
 | `Authorization` header | Never sent | `Bearer <token>` on every protected call |
 | Cookies | `credentials: 'same-origin'` | `credentials: 'omit'` |
 | `Registry-Client: page` | Sent on every call | Not sent |
-| Coordinator, Messaging, OID4VCI | Omitted in types and at runtime | Included when installed |
+| Messaging, OID4VCI | Omitted in types and at runtime | Included when installed |
 | Browser document check | Same-origin protected calls only | Refuses construction with a `TypeError` |
 
 Both factories accept `registers.<member>.routePrefix` and `registers.<member>.profile` (default `accessProfile`, overridden per call).
@@ -325,7 +325,6 @@ When passing `cursor` for the next page, omit `where`, `orderBy`, `select`, `cou
 - **Preconditions:** fetch `ifMatch` tokens with `conditions(action, input)` and pass `{ preconditions }` to `invoke`. `invoke` never fetches conditions automatically.
 - **Idempotency keys:** keyed operations generate a fresh UUID if you omit `idempotencyKey` and return it on both the answer and `RegistryError`. To retry safely (or survive a restart), store and pass the original `idempotencyKey`. Receipt lookups (`readMessageReceipt`, `readAppointmentReceipt`) require an explicit key and throw `TypeError` without one.
 - **OID4VCI offers:** with `evidence-oid4vci` installed, server clients expose `registry.oid4vci.call('createCredentialOffer', ...)` and `createDraft13CredentialOffer` (omitted from page clients).
-- **Signature-authenticated routes:** operations such as Coordinator `admitEvent` and `receiveReviewCompletion` take exact `Uint8Array` body bytes and send no `Authorization` header.
 
 {/* Evidence: clients/typescript/core.ts pages, allPages, listQuery, listPage, Filter, FieldValue,
     RequiredFilterAlternative, scalarLength, Transport, requiresExistingKey, signed;

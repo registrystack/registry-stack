@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check Adapter dependency direction from Cargo's resolved graph.
 
-The Adapter's core and shared engine stay source-neutral, and no Adapter
-crate links a Coordinator crate. The one product-surface exception for
+The Adapter's core and shared engine stay source-neutral.
+The one product-surface exception for
 ingestion is the direct BReg connector crate:
 `registry-adapter-connectors` reaches exactly `registry-breg-client`
 behind the job host's exact off-by-default `direct-breg` feature, is linked
@@ -149,7 +149,7 @@ DATABASE_DEPENDENCIES = frozenset({
 # exactly one maintained product client, `registry-breg-client`, behind its
 # off-by-default Cargo feature, is reached only through the job host's exact
 # feature path, and never reaches a product runtime, adopter tooling,
-# supporting service, binding, database crate, or any Coordinator crate.
+# supporting service, binding or database crate.
 CONNECTOR = "registry-adapter-connectors"
 PAYMENT_HOST = "registry-adapter"
 PAYMENT_PROTOCOL = "registry-payment-protocol"
@@ -163,14 +163,12 @@ CONNECTOR_CLIENTS = frozenset(
 )
 
 # Features that stay off by default on the job host and the connector, so a
-# plain build never links the BReg client or the Coordinator event path.
+# plain build never links the BReg client.
 DEFAULT_OFF_FEATURES = frozenset(
     {
         "breg",
-        "coordinator-event",
         "direct-breg",
         "native-test-support",
-        "signed-coordinator-event",
     }
 )
 
@@ -187,8 +185,7 @@ SHARED_SUPPORT = frozenset(
 )
 
 # Workspace crates the connector's product clients carry into its
-# closure, each with the client that carries it (Coordinator's
-# CLIENT_SUPPORT precedent).
+# closure, each with the client that carries it.
 CLIENT_SUPPORT = {
     "registry-record": "registry-breg-client carries the neutral Record v1 DTOs",
     "registry-review-protocol": "the review handoff contract registry-breg-client carries",
@@ -437,17 +434,6 @@ def job_feature_violations(metadata: dict) -> list[str]:
             f"{JOB_HOST} feature native-test-support must contain exactly: "
             + ", ".join(sorted(expected_native))
         )
-    signed = set(features.get("signed-coordinator-event", []))
-    expected_signed = {
-        f"dep:{CONNECTOR}",
-        "dep:registry-platform-httputil",
-        f"{CONNECTOR}/coordinator-event",
-    }
-    if signed != expected_signed:
-        failures.append(
-            f"{JOB_HOST} feature signed-coordinator-event must contain exactly: "
-            + ", ".join(sorted(expected_signed))
-        )
 
     connector_package = next(
         (item for item in metadata["packages"] if item["name"] == CONNECTOR),
@@ -464,21 +450,6 @@ def job_feature_violations(metadata: dict) -> list[str]:
         failures.append(
             f"{CONNECTOR} enables default-off feature(s) by default: "
             + ", ".join(connector_default)
-        )
-    coordinator_event = set(
-        connector_package.get("features", {}).get("coordinator-event", [])
-    )
-    expected_coordinator_event = {
-        "dep:registry-platform-crypto",
-        "dep:registry-platform-hooks",
-        "dep:registry-platform-httputil",
-        "dep:time",
-        "dep:tokio",
-    }
-    if coordinator_event != expected_coordinator_event:
-        failures.append(
-            f"{CONNECTOR} feature coordinator-event must contain exactly: "
-            + ", ".join(sorted(expected_coordinator_event))
         )
     return failures
 
@@ -740,10 +711,8 @@ def main() -> int:
     print("the engine crate names no facade module or facade-only dependency;")
     print("fixed GovStack wire behavior stays in the facade host;")
     print("the job's off-by-default direct-BReg path reaches the connector,")
-    print("the signed-event path reaches platform primitives only, the connector")
-    print("reaches registry-breg-client alone; the scoped payment host reaches its")
-    print("protocol, standalone provider and public BReg client. No Adapter crate links a")
-    print("Coordinator crate.")
+    print("which reaches registry-breg-client alone. The payment host reaches")
+    print("its protocol, standalone provider and public BReg client.")
     return 0
 
 

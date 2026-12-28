@@ -233,8 +233,9 @@ jq -e --arg tag "${tag}" '
    elif $version.minor >= 21 then ["evidence", "mint", "relay"]
    else ["relay"] end) as $roster |
   ([.distribution_components[]?.images[].name]) as $carried |
-  (if ($version.major > 0 or $version.minor >= 52)
-   then ["coordinator", "registry-session"] else [] end) as $host_images |
+  (if ($version.major > 0 or $version.minor >= 63) then ["registry-session"]
+   elif $version.minor >= 52 then ["coordinator", "registry-session"]
+   else [] end) as $host_images |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
    then ["functions-host"] else [] end) as $functions_host |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
@@ -300,7 +301,10 @@ omit it from the image and payload rosters. Registry Coordinator binaries join
 in `v0.44.0`, as set by `COORDINATOR_BINARY_FIRST_RELEASE`. Its unified Node.js
 and Python client namespace also joins in `v0.44.0`, under
 `COORDINATOR_CLIENT_FIRST_RELEASE`. Its image, `ghcr.io/registrystack/coordinator`, joins the numbered roster in
-`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
+`v0.52.0` under `COORDINATOR_FIRST_RELEASE`. From `v0.63.0`,
+`COORDINATOR_RETIREMENT_RELEASE` excludes its binaries, installer, component,
+client namespaces, image and image evidence. Earlier releases keep their
+original inventory.
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
@@ -323,7 +327,7 @@ binary (Linux amd64, Linux arm64, and macOS arm64) and
 nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
-the three Coordinator release constants in `release/scripts/release_roster.py`
+the Coordinator release constants in `release/scripts/release_roster.py`
 own these boundaries. v0.38.0 also adds the
 Linux amd64 Scheduling runtime and `discoveryctl` assets
 beside the existing Discovery runtime asset. Earlier releases require a source
@@ -391,8 +395,8 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
 `v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
 from `v0.57.0`. From `v0.61.0`, expect the SPDX, Syft and Grype reports for
-`registry-service-runtime` and `registry-compact` too. Coordinator reports join when its runtime publication is enabled in the
-release roster. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
+`registry-service-runtime` and `registry-compact` too. Coordinator reports apply from
+`v0.52.0` until retirement in `v0.63.0`. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
 only. For a Stack release that carries a unit forward, the archive holds reports
 only for the images in `.images`; the carried-forward unit's reports (for
@@ -433,12 +437,8 @@ Discovery release currently ships its two binaries and installer pair for
 Linux amd64 only. A Stack release that selects that release carries its exact
 published platform inventory forward through the distribution lock and does
 not rebuild or relabel Discovery assets for other platforms. The Coordinator
-runtime `coordinator` and
-operator tool `coordinatorctl` join that verified binary payload under
-`COORDINATOR_BINARY_FIRST_RELEASE`. Its separately governed image joins from
-`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
-From `v0.44.0`, the unified Node.js and Python client packages carry the
-`coordinator` namespace under `COORDINATOR_CLIENT_FIRST_RELEASE`.
+runtime `coordinator`, operator tool `coordinatorctl` and unified Node.js and
+Python `coordinator` namespace apply from v0.44.0 until retirement in v0.63.0.
 From `v0.46.0`, the Adapter runtime `adapter` and author tool `adapterctl`
 join that payload on all three platforms with their installer pair, under
 `ADAPTER_FIRST_RELEASE`. The ingestion-job host `adapter-job` is not

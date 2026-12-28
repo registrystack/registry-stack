@@ -1281,8 +1281,8 @@ mod tests {
     #[test]
     fn grant_create_is_on_the_database_for_the_migration_role() {
         assert_eq!(
-            grant_create_sql("coordinator", "coordinator_migration"),
-            "GRANT CREATE ON DATABASE \"coordinator\" TO \"coordinator_migration\""
+            grant_create_sql("example", "example_migration"),
+            "GRANT CREATE ON DATABASE \"example\" TO \"example_migration\""
         );
     }
 

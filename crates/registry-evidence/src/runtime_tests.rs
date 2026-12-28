@@ -3252,6 +3252,15 @@ fn assert_invalid_call_context(bearer: &str, headers: &[(&str, &str)]) {
 }
 
 #[test]
+fn call_context_rejects_retired_coordinator_before_source_access() {
+    let bearer = access_token(None);
+    let mut claims = service_call_context_claims(&bearer, "coordinator");
+    claims["tctx"]["run"] = json!({"id": "run-1", "step": "issue", "attempt": 2});
+    let token = signed_access_token_with_type(claims, CALL_CONTEXT_TOKEN_TYPE);
+    assert_invalid_call_context(&bearer, &[(TXN_TOKEN_HEADER, &token)]);
+}
+
+#[test]
 fn call_context_invalid_token_precedes_party_refusal() {
     assert_invalid_call_context(
         &access_token(None),
@@ -3672,7 +3681,7 @@ async fn holder_batch_records_call_context_only_on_the_shared_access() {
 
 #[tokio::test]
 async fn response_and_unfinished_omit_call_context() {
-    let routes = ["machine", "coordinator", "schedule", "webhook"];
+    let routes = ["machine", "schedule", "webhook"];
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
     let fixture = acceptance_with_call_context(prepared).await;
     let http = TestServer::new(build_app(fixture.runtime));
@@ -3683,13 +3692,10 @@ async fn response_and_unfinished_omit_call_context() {
         .mount(&fixture.server)
         .await;
     let bearer = access_token(None);
-    let run = json!({"id": "run-1", "step": "issue", "attempt": 2});
     for via in routes {
         let mut claims = service_call_context_claims(&bearer, via);
-        if matches!(via, "coordinator" | "schedule") {
-            claims["tctx"]["run"] = run.clone();
-        }
         if via == "schedule" {
+            claims["tctx"]["run"] = json!({"id": "run-1", "step": "issue", "attempt": 2});
             claims["tctx"]["schedule"] = json!({"occurrence": "2026-01-01T12:00:00Z"});
         }
         if via == "webhook" {
@@ -3716,10 +3722,7 @@ async fn response_and_unfinished_omit_call_context() {
         let context = &access["record"]["callContext"];
         assert_eq!(context["via"], via);
         assert_eq!(context["clientPseudonym"], CLIENT_PSEUDONYM);
-        assert_eq!(
-            context.get("runId").is_some(),
-            matches!(via, "coordinator" | "schedule")
-        );
+        assert_eq!(context.get("runId").is_some(), via == "schedule");
         assert_eq!(context.get("webhookEventId").is_some(), via == "webhook");
         let failure = entries.next().unwrap();
         assert_eq!(failure["phase"], "response");

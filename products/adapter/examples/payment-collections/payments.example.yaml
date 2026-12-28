@@ -5,7 +5,7 @@ connections:
   - id: licence-fees
     institutionId: institution-a
     serviceId: licence-issuance
-    allowedClients: [coordinator-payments]
+    allowedClients: [direct-service]
     requiredScope: payments:collect
     binding:
       simulation: true

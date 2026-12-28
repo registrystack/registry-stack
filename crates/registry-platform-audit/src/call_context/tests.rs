@@ -128,7 +128,7 @@ const KEYED_ONLY_FIELDS: [&str; 4] = [
     "actingForRegister",
 ];
 
-fn all_seven_shapes(hasher: Option<&AuditKeyHasher>) -> [CallContextAudit; 7] {
+fn all_shapes(hasher: Option<&AuditKeyHasher>) -> [CallContextAudit; 6] {
     let both_roles = ServiceCallRoles {
         caller_role: Some("sync-role"),
         service_role: Some("lookup"),
@@ -156,14 +156,6 @@ fn all_seven_shapes(hasher: Option<&AuditKeyHasher>) -> [CallContextAudit; 7] {
             both_roles,
         )
         .expect("machine"),
-        CallContextAudit::coordinator(
-            hasher,
-            synthetic_call("issue-certificate"),
-            SYNTHETIC_CLIENT_SUB,
-            synthetic_run(),
-            both_roles,
-        )
-        .expect("coordinator"),
         CallContextAudit::schedule(
             hasher,
             synthetic_call("nightly-sweep"),
@@ -222,7 +214,7 @@ fn audit_records_call_context_with_pseudonyms_only() {
         assert!(digest.starts_with("hmac-sha256:"));
     }
 
-    for context in all_seven_shapes(Some(&hasher)) {
+    for context in all_shapes(Some(&hasher)) {
         let record = serde_json::to_value(SyntheticAuditRecord {
             event: "synthetic.read".to_owned(),
             call_context: Some(context),
@@ -324,11 +316,11 @@ fn person_function_exact_json_shapes_preserve_optional_acting_for_and_service_ro
         (None, Some("lookup"), json!({ "serviceRole": "lookup" })),
         (
             Some(synthetic_acting_for(SYNTHETIC_REGISTER_A)),
-            Some("coordinator-start"),
+            Some("permit-agent"),
             json!({
                 "actingForRegister": SYNTHETIC_REGISTER_A,
                 "actingForReference": expected_party_ref,
-                "serviceRole": "coordinator-start",
+                "serviceRole": "permit-agent",
             }),
         ),
     ] {
@@ -369,32 +361,15 @@ fn machine_call_preserves_independent_caller_role_and_service_role() {
 }
 
 #[test]
-fn coordinator_and_schedule_shapes_preserve_independent_roles_and_omit_schedule_occurrence() {
+fn schedule_shapes_preserve_independent_roles_and_omit_schedule_occurrence() {
     let hasher = keyed_hasher();
     let client = derive_client_pseudonym(&hasher, SYNTHETIC_CLIENT_SUB).unwrap();
-    let coordinator_base = merge_fields(
-        service_base_json("coordinator", "issue-certificate", &client),
-        run_fields_json(),
-    );
     let schedule_base = merge_fields(
         service_base_json("schedule", "nightly-sweep", &client),
         run_fields_json(),
     );
 
     for (roles, extras) in role_combinations() {
-        let coordinator = CallContextAudit::coordinator(
-            Some(&hasher),
-            synthetic_call("issue-certificate"),
-            SYNTHETIC_CLIENT_SUB,
-            synthetic_run(),
-            roles,
-        )
-        .expect("coordinator shape");
-        assert_eq!(
-            serde_json::to_value(&coordinator).expect("serializes"),
-            merge_fields(coordinator_base.clone(), extras.clone())
-        );
-
         let schedule = CallContextAudit::schedule(
             Some(&hasher),
             synthetic_call("nightly-sweep"),
@@ -933,7 +908,7 @@ fn rejects_invalid_acting_for_blank_fields_and_zero_attempt_without_echo() {
                 InvalidField("serviceRole"),
             ),
             (
-                CallContextAudit::coordinator(
+                CallContextAudit::schedule(
                     builder_hasher,
                     call,
                     SYNTHETIC_CLIENT_SUB,
@@ -1156,7 +1131,7 @@ fn keyless_none_and_unkeyed_profiles_omit_pseudonyms_and_acting_for_register_acr
             (None, Some("lookup")),
             (
                 Some(synthetic_acting_for(SYNTHETIC_REGISTER_A)),
-                Some("coordinator-start"),
+                Some("permit-agent"),
             ),
         ] {
             shapes.push(
@@ -1176,14 +1151,6 @@ fn keyless_none_and_unkeyed_profiles_omit_pseudonyms_and_acting_for_register_acr
                     hasher,
                     synthetic_call("sync-records"),
                     SYNTHETIC_CLIENT_SUB,
-                    roles,
-                )
-                .unwrap(),
-                CallContextAudit::coordinator(
-                    hasher,
-                    synthetic_call("issue-certificate"),
-                    SYNTHETIC_CLIENT_SUB,
-                    synthetic_run(),
                     roles,
                 )
                 .unwrap(),
@@ -1221,13 +1188,13 @@ fn keyless_none_and_unkeyed_profiles_omit_pseudonyms_and_acting_for_register_acr
         shapes
     };
 
-    let keyed_shapes = all_seven_shapes(Some(&keyed));
-    let none_shapes = all_seven_shapes(None);
+    let keyed_shapes = all_shapes(Some(&keyed));
+    let none_shapes = all_shapes(None);
     let keyed_variants = optional_variant_shapes(Some(&keyed));
     let none_variants = optional_variant_shapes(None);
 
     for hasher in keyless_profiles {
-        for ((keyless_ctx, none_ctx), keyed_ctx) in all_seven_shapes(hasher)
+        for ((keyless_ctx, none_ctx), keyed_ctx) in all_shapes(hasher)
             .into_iter()
             .zip(none_shapes.iter())
             .zip(keyed_shapes.iter())
@@ -1250,7 +1217,7 @@ fn deserializes_strictly_round_trips_all_shapes_and_refuses_unknown_or_missing_r
     let unkeyed = AuditKeyHasher::unkeyed_dev_only();
 
     for hasher in [Some(&keyed), None, Some(&unkeyed)] {
-        for context in all_seven_shapes(hasher) {
+        for context in all_shapes(hasher) {
             let encoded = serde_json::to_string(&context).expect("serializes");
             let decoded: CallContextAudit =
                 serde_json::from_str(&encoded).expect("round-trips call context");
@@ -1373,9 +1340,9 @@ fn try_map_pseudonyms_rewrites_only_present_pseudonyms_and_propagates_caller_err
         Ok(format!("hmac-sha256:v7:{digest}"))
     };
 
-    let [direct, person_fn, _machine, _coordinator, _schedule, queued_webhook, _inline] =
-        all_seven_shapes(Some(&keyed));
-    let [keyless_direct, ..] = all_seven_shapes(None);
+    let [direct, person_fn, _machine, _schedule, queued_webhook, _inline] =
+        all_shapes(Some(&keyed));
+    let [keyless_direct, ..] = all_shapes(None);
     let all_three: CallContextAudit = serde_json::from_value(json!({
         "callerKind": "person",
         "via": "page",

@@ -1,14 +1,13 @@
 Function access report v1
-Declaration digest: e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14
+Declaration digest: 7b383e8dd115477b0b8b83ccd42821db26624497bdf964e86c623fc283ec63c4
 
-Service identity reader (products: coordinator [run], permits [read] | functions: daily, renewal)
+Service identity reader (products: evidence [run], permits [read] | functions: daily, renewal)
 
 Function daily
   Page callers: (none)
   Machine callers: default service caller client
-  Coordinator callers: none
   As the person: (none)
-  As the service: reader (coordinator [run])
+  As the service: reader (evidence [run])
   A person can start a call made as the service: no
   Secrets: (none)
   Connections: (none)
@@ -21,7 +20,6 @@ Function daily
 Function renewal
   Page callers: clerk
   Machine callers: scheduler
-  Coordinator callers: any declared Coordinator project
   As the person: permits
   As the service: reader (permits [read])
   A person can start a call made as the service: yes
@@ -36,7 +34,6 @@ Function renewal
 Function visit
   Page callers: any signed-in person
   Machine callers: (none)
-  Coordinator callers: none
   As the person: (none)
   As the service: none
   A person can start a call made as the service: no

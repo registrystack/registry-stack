@@ -1811,13 +1811,6 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
             Some("--adapter-project"),
         ),
         (
-            "coordinator",
-            "coordinatorctl",
-            "RSTACK_COORDINATORCTL_BIN",
-            "--coordinator-runtime-config",
-            None,
-        ),
-        (
             "oid4vci",
             "evidence-oid4vci",
             "RSTACK_EVIDENCE_OID4VCI_BIN",

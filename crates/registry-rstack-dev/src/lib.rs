@@ -24,7 +24,6 @@ mod explain;
 mod external_breg;
 mod function_host;
 pub(crate) mod guard;
-mod hook_deliveries;
 mod issuer;
 mod journey;
 mod journey_session;
@@ -279,18 +278,6 @@ impl RunInput {
         self.project_key
             .as_ref()
             .map(|key| root.with_file_name(format!("development-project-{key}")))
-    }
-
-    /// The project state that keeps the addresses a workflow is bound to, or
-    /// `None` when nothing resumes: a Coordinator refuses to continue a live
-    /// run at other product or token endpoint addresses.
-    fn workflow_state(&self, root: &Path) -> Option<PathBuf> {
-        self.project_state(root).filter(|_| {
-            self.plan
-                .products
-                .iter()
-                .any(|entry| entry.product == Product::Coordinator)
-        })
     }
 
     /// Whether any product in the plan keeps its data in PostgreSQL. Evidence
@@ -1246,40 +1233,6 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(received) = report["bregHookSink"]["receivedUrl"].as_str() {
         writeln!(output, "  BReg hook deliveries at {received}")?;
     }
-    if let Some(destinations) = report["bregHookBindings"]["destinations"].as_object() {
-        for (destination, binding) in destinations {
-            if let (Some(workflow), Some(trigger)) =
-                (binding["workflow"].as_str(), binding["trigger"].as_str())
-            {
-                writeln!(
-                    output,
-                    "  BReg hook {destination} starts Coordinator trigger {workflow}/{trigger}"
-                )?;
-            }
-        }
-    }
-    if let Some(unbound) = report["bregHookBindings"]["unboundTriggers"].as_array() {
-        for trigger in unbound.iter().filter_map(Value::as_str) {
-            let reasons: Vec<&str> = report["bregHookBindings"]["nearMisses"][trigger]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|miss| miss["reason"].as_str())
-                .collect();
-            if reasons.is_empty() {
-                writeln!(
-                    output,
-                    "  Coordinator trigger {trigger} has no BReg hook in this run"
-                )?;
-            }
-            for reason in reasons {
-                writeln!(
-                    output,
-                    "  Coordinator trigger {trigger} is not bound. {reason}"
-                )?;
-            }
-        }
-    }
     if let Some(issuer) = report["issuer"].as_str() {
         writeln!(output, "  Issuer {issuer}")?;
     }
@@ -1528,9 +1481,6 @@ fn write_check_report(
         if let Some(rules) = &service.rules_without_refusal_step {
             payload["rulesWithoutRefusalStep"] = json!(rules);
         }
-        if !service.action_contracts.is_empty() {
-            payload["actionContracts"] = json!(service.action_contracts);
-        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1555,9 +1505,6 @@ fn write_check_report(
                 for function in access.functions() {
                     writeln!(stdout, "  {}", function.summary())?;
                 }
-            }
-            for action in &service.action_contracts {
-                writeln!(stdout, "  {action}")?;
             }
             write!(stdout, "{}", report.render_human())?;
             if let Some(rules) = &service.rules_without_refusal_step {
@@ -1620,20 +1567,6 @@ fn lock_released_project(root: &Path, key: &str, wait: Duration) -> Result<Optio
         }
         thread::sleep(POLL);
     }
-}
-
-/// Refuse outdated workflow Action contracts before anything starts, and say
-/// on stderr which ones could not be compared.
-fn require_current_action_contracts(
-    project: &Path,
-    plan: &plan::Plan,
-    signals: &AtomicBool,
-) -> Result<()> {
-    let contracts = products::check_action_contracts(project, plan, signals)?;
-    if !contracts.warnings.is_empty() {
-        eprint!("{}", Report::new(contracts.warnings).render_human());
-    }
-    Ok(())
 }
 
 fn try_lock_project(root: &Path, key: &str) -> Result<Option<FileLock>> {
@@ -1756,7 +1689,6 @@ fn start(
             .check_authored_review_source(inspection.preview_review_source.is_some())?;
     }
     plan::validate_application_authority(&plan, &inspection)?;
-    require_current_action_contracts(&project, &plan, &signals)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());
     let needs_database = plan
@@ -1943,7 +1875,6 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         .verify_preview_projects(&preview.plan)?;
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
-    require_current_action_contracts(&project, &plan, &signals)?;
     // An export runs only each product's tool; no runtime is started.
     let binaries = plan
         .products
@@ -2768,9 +2699,6 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.report_source_mocks(&mut report);
         if let Some(hook_sink) = products.breg_hook_report() {
             report["bregHookSink"] = hook_sink;
-        }
-        if let Some(bindings) = products.breg_hook_bindings_report() {
-            report["bregHookBindings"] = bindings;
         }
         let hook_sinks = products.signed_hook_reports();
         if !hook_sinks.is_empty() {
@@ -3907,7 +3835,6 @@ fn product_tool_info(product: Product) -> (&'static str, &'static str) {
         Product::Messaging => ("messagingctl", "RSTACK_MESSAGINGCTL_BIN"),
         Product::Scheduling => ("schedulingctl", "RSTACK_SCHEDULINGCTL_BIN"),
         Product::Documents => ("documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
-        Product::Coordinator => ("coordinatorctl", "RSTACK_COORDINATORCTL_BIN"),
         Product::Adapter => ("adapterctl", "RSTACK_ADAPTERCTL_BIN"),
         Product::Render => ("registry-render", "RSTACK_RENDER_BIN"),
         Product::Discovery => ("discoveryctl", "RSTACK_DISCOVERYCTL_BIN"),
@@ -3923,7 +3850,6 @@ fn binaries(product: Product) -> Result<Binaries> {
         Product::Messaging => binary(product, "RSTACK_MESSAGING_BIN")?,
         Product::Scheduling => binary(product, "RSTACK_SCHEDULING_BIN")?,
         Product::Documents => binary(product, "RSTACK_DOCUMENTS_BIN")?,
-        Product::Coordinator => binary(product, "RSTACK_COORDINATOR_BIN")?,
         Product::Adapter => binary(product, "RSTACK_ADAPTER_BIN")?,
         Product::Discovery => binary(product, "RSTACK_DISCOVERY_BIN")?,
         Product::Render => tool.clone(),
@@ -4232,6 +4158,8 @@ fn remove_run_dir(root: &Path) -> Result<()> {
             name.starts_with(preview::AUTHORIZATION_FILE)
                 || name.starts_with(preview::SECRET_FILE_PREFIX)
                 || name == session_run::CALL_CONTEXT_KEY
+                // Older runs also staged a review completion key.
+                || name == "coordinator-review-completion-key"
                 || (name.starts_with("project-") && name.ends_with("-field-key"))
         }) {
             match fs::remove_file(entry.path()) {
@@ -4245,12 +4173,6 @@ fn remove_run_dir(root: &Path) -> Result<()> {
     match fs::remove_file(root.join(products::FUNCTION_HOST_KEY)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(error).context("cannot remove the run's preview function host key");
-        }
-        _ => {}
-    }
-    match fs::remove_file(root.join(bindings::COORDINATOR_COMPLETION_KEY)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(error).context("cannot remove the run's review completion key");
         }
         _ => {}
     }
@@ -4984,36 +4906,6 @@ mod tests {
   Evidence connection first calls the source mock in project/mocks/a.yaml at http://{host}:53817
   Evidence connection second calls the source mock in project/mocks/b.yaml at http://{host}:53818
   BReg hook deliveries at http://{host}:9001/received
-"
-            )
-        );
-    }
-
-    #[test]
-    fn human_run_report_explains_a_trigger_a_breg_hook_nearly_starts() {
-        let mut output = Vec::new();
-        emit(
-            &mut output,
-            &json!({
-                "run_id": RUN_ID, "status": "ready",
-                "bregHookBindings": {
-                    "destinations": {"licence-events": {"workflow": "notices", "trigger": "licence-created",
-                        "url": "http://127.0.0.1:31006/v1/events/notices/licence-created"}},
-                    "unboundTriggers": ["notices/renewed", "notices/submitted"],
-                    "nearMisses": {"notices/submitted": [{"destination": "applications",
-                        "reason": "BReg hook applications-hook on destination applications sends proposal.applied, proposal.submitted. Declare only the submitted transition on it, or give a hook with that transition alone its own destination."}]},
-                }
-            }),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            String::from_utf8(output).unwrap(),
-            format!(
-                "Run {RUN_ID} ready
-  BReg hook licence-events starts Coordinator trigger notices/licence-created
-  Coordinator trigger notices/renewed has no BReg hook in this run
-  Coordinator trigger notices/submitted is not bound. BReg hook applications-hook on destination applications sends proposal.applied, proposal.submitted. Declare only the submitted transition on it, or give a hook with that transition alone its own destination.
 "
             )
         );
@@ -6085,7 +5977,7 @@ exit {exit}
         assert_ne!(key, project_key(&first, &second));
         let names = database::run_object_names(
             &key,
-            &database::RunDatabase::without_policy_roles("coordinator"),
+            &database::RunDatabase::without_policy_roles("messaging"),
         )
         .unwrap();
         assert!(names
@@ -6607,7 +6499,7 @@ exit {exit}
         fs::write(root.join(products::FUNCTION_HOST_KEY), "host-key").unwrap();
         fs::write(root.join(session_run::CALL_CONTEXT_KEY), "context-key").unwrap();
         fs::write(
-            root.join(bindings::COORDINATOR_COMPLETION_KEY),
+            root.join("coordinator-review-completion-key"),
             "completion-key",
         )
         .unwrap();
@@ -6630,7 +6522,7 @@ exit {exit}
         assert!(!root.join(products::FIELD_KEY).exists());
         assert!(!root.join(products::FUNCTION_HOST_KEY).exists());
         assert!(!root.join(session_run::CALL_CONTEXT_KEY).exists());
-        assert!(!root.join(bindings::COORDINATOR_COMPLETION_KEY).exists());
+        assert!(!root.join("coordinator-review-completion-key").exists());
         for file in &actor_files {
             assert!(!root.join(file).exists(), "{file}");
         }

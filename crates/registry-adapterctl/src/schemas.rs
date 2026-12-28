@@ -1212,7 +1212,7 @@ mod tests {
             },
             "receiptRetentionDays": 7,
         });
-        let coordinator = serde_json::json!({
+        let retired = serde_json::json!({
             "type": "signed-coordinator-event",
             "binding": "workflow",
             "workflow": "submission-review",
@@ -1221,18 +1221,17 @@ mod tests {
             "eventType": "submission.created",
             "dataSchema": "urn:example:schema",
         });
-        for destination in [&direct, &coordinator] {
-            let parsed: registry_adapter_core::JobDestination =
-                serde_json::from_value(destination.clone()).expect("the reader accepts this form");
-            assert_eq!(serde_json::to_value(parsed).unwrap(), *destination);
-            assert!(
-                validator.validate(destination).is_ok(),
-                "the generated schema must accept the reader's tagged destination"
-            );
-        }
+        let destination = &direct;
+        let parsed: registry_adapter_core::JobDestination =
+            serde_json::from_value(destination.clone()).expect("the reader accepts this form");
+        assert_eq!(serde_json::to_value(parsed).unwrap(), *destination);
+        assert!(
+            validator.validate(destination).is_ok(),
+            "the generated schema must accept the reader's tagged destination"
+        );
         for refused in [
             serde_json::json!({"direct-breg": direct}),
-            serde_json::json!({"signed-coordinator-event": coordinator}),
+            retired,
             serde_json::json!({"type": "imagined"}),
         ] {
             assert!(validator.validate(&refused).is_err());

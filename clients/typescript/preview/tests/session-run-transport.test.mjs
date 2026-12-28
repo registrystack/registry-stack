@@ -266,7 +266,7 @@ test('Session startup aliases only function references whose runtime target was 
   }
   const aliases = sessionProductAliases([
     { id: 'casework-runtime', functionReference: 'casework' },
-    { id: 'coordinator-runtime', functionReference: 'coordinator' },
+    { id: 'messaging-runtime', functionReference: 'messaging' },
     { id: 'evidence-runtime', functionReference: 'evidence' },
   ], products)
 
@@ -366,12 +366,12 @@ test('pass-swap product relay delivers allowed Session context headers across as
       'registry-acting-for-actor': 'product-echo-actor-marker',
     }).end('{"ok":true}')
   })
-  const coordinator = await listen(t, (_request, response) => {
+  const messaging = await listen(t, (_request, response) => {
     response.writeHead(201, {
       'content-type': 'application/json',
       traceparent: swapTrace,
-      'txn-token': 'coordinator-echo-txn-marker',
-      'registry-acting-for': 'coordinator-echo-party-marker',
+      'txn-token': 'messaging-echo-txn-marker',
+      'registry-acting-for': 'messaging-echo-party-marker',
     }).end('{"run":"ok"}')
   })
 
@@ -383,7 +383,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
       'permit-runtime': { origin: product.origin, actorProfiles: { applicant: 'permit-applicant' } },
     },
     serviceProducts: {
-      coordinator: { runtimeId: 'coordinator-runtime', origin: coordinator.origin, clientProfiles: { 'svc-writer': null } },
+      messaging: { runtimeId: 'messaging-runtime', origin: messaging.origin, clientProfiles: { 'svc-writer': null } },
       publicPermits: { runtimeId: 'permit-runtime', origin: product.origin, clientProfiles: { 'svc-public': 'permit-public' } },
     },
   })
@@ -394,7 +394,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
     products: { 'permit-runtime': { origin: product.origin, kind: 'breg' } },
     aliases: new Map([['permits', 'permit-runtime']]),
     serviceProducts: {
-      coordinator: { origin: coordinator.origin, kind: 'coordinator' },
+      messaging: { origin: messaging.origin, kind: 'messaging' },
       publicPermits: { origin: product.origin, kind: 'breg' },
     },
   })
@@ -439,20 +439,20 @@ test('pass-swap product relay delivers allowed Session context headers across as
   assert.equal(product.calls[1].url, '/v1/records/permits?accessProfile=permit-applicant')
   assert.deepEqual(contextHeadersOf(product.calls[1].headers), ['swap-ordinary-txn-marker', null, null])
 
-  // asService (Coordinator): txn-token alone, never registry-acting-for or actor, response echo stripped.
+  // asService (Messaging): txn-token alone, never registry-acting-for or actor, response echo stripped.
   mode = 'asService'
-  const serviceCall = await fetch(door.origin + '/products/coordinator/v1/runs', {
+  const serviceCall = await fetch(door.origin + '/products/messaging/v1/messages', {
     method: 'POST',
     headers: { ...baseHeaders, [functionDoorHeaders.authority]: 'service', 'content-type': 'application/json' },
     body: '{}',
   })
   assert.equal(serviceCall.status, 201)
   assert.deepEqual(contextHeadersOf(serviceCall.headers), [null, null, null])
-  assert.equal(coordinator.calls.length, 1)
-  assert.equal(coordinator.calls[0].url, '/v1/runs')
-  assert.equal(coordinator.calls[0].headers.authorization, serviceBearer)
-  assert.equal(coordinator.calls[0].headers.traceparent, swapTrace)
-  assert.deepEqual(contextHeadersOf(coordinator.calls[0].headers), ['swap-service-txn-marker', null, null])
+  assert.equal(messaging.calls.length, 1)
+  assert.equal(messaging.calls[0].url, '/v1/messages')
+  assert.equal(messaging.calls[0].headers.authorization, serviceBearer)
+  assert.equal(messaging.calls[0].headers.traceparent, swapTrace)
+  assert.deepEqual(contextHeadersOf(messaging.calls[0].headers), ['swap-service-txn-marker', null, null])
 
   // Public pass swap: no context headers and no traceparent.
   mode = 'public'
@@ -486,7 +486,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
   assert.equal(refusedUnsupported.status, 403)
   assert.equal((await refusedUnsupported.json()).code, 'acting-for.unsupported')
   assert.equal(product.calls.length, 3)
-  assert.equal(coordinator.calls.length, 1)
+  assert.equal(messaging.calls.length, 1)
 
   // A stubbed passCheck carrying actor or extra checked headers never blindly passes them through.
   const stubForward = createSessionPassForwarder({

@@ -16,7 +16,7 @@ It produces, into `--output-dir`:
 Prerequisites this script does not perform:
 
   * the Node bindings selected for this version, built for this platform from
-    `crates/registry-{discovery,evidence,breg,casework,messaging,scheduling,coordinator,render,documents}-client-node`:
+    `crates/registry-{discovery,evidence,breg,casework,messaging,scheduling,render,documents}-client-node`:
     `npm ci && npm run build:debug` (or `npm run build` for a release build)
     For a release at version 0.33.0 or later on macOS, set the package's
     compatibility floor before every native build:
@@ -32,8 +32,7 @@ readable form of the recipe.
 
 Python wheels use the release profile by default. `--python-profile ci` opts
 into the workspace's cheaper CI profile for installed-package tutorial checks;
-it uses the same platform and package layout. Coordinator joins the released
-client roster in v0.44.0; held Render requires --include-render for local candidates.
+it uses the same platform and package layout. Held Render requires --include-render for local candidates.
 Use --include-documents to add Document Store to a local Node candidate only.
 
 The checked-in `crates/registry-stack-client-node/package.json` is never
@@ -73,7 +72,7 @@ import client_registry
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render", "coordinator")
+PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render")
 NODE_PRODUCTS = PRODUCTS + ("documents",)
 MACOS_SHARED_FIPS_MINIMUM_VERSION = (0, 33, 0)
 # BReg and Casework publish no standalone wheel, so their internal wheels use
@@ -86,7 +85,6 @@ WHEEL_STEMS = {
     "messaging": "registry_messaging_client_native",
     "scheduling": "registry_scheduling_client_native",
     "render": "registry_render_client_native",
-    "coordinator": "registry_coordinator_client_native",
 }
 # The platform, wheel tag, and maturin flags each release matrix entry uses.
 PLATFORMS = {
@@ -193,7 +191,7 @@ def node_steps(
                 version,
                 "--client",
                 "stack",
-                *(f"--include-{product}" for product in ("casework", "messaging", "scheduling", "render", "coordinator", "documents") if product in products),
+                *(f"--include-{product}" for product in ("casework", "messaging", "scheduling", "render", "documents") if product in products),
             ),
             root,
         ),
@@ -276,15 +274,13 @@ def python_steps(
     include_messaging: bool = False,
     include_scheduling: bool = False,
     include_render: bool = False,
-    include_coordinator: bool = False,
 ) -> list[Step]:
     if python_profile not in ("release", "ci"):
         raise ValueError(f"unsupported Python build profile: {python_profile}")
     profile_flags = ("--release",) if python_profile == "release" else ("--profile", "ci")
     products = tuple(product for product in PRODUCTS if product in client_registry.stack_python_namespaces(
         version, include_casework=include_casework, include_messaging=include_messaging,
-        include_scheduling=include_scheduling, include_render=include_render,
-        include_coordinator=include_coordinator))
+        include_scheduling=include_scheduling, include_render=include_render))
     built = work_dir / "product-wheels"
     wheel_tag = PLATFORMS[napi_platform]["wheel_tag"]
     steps = [
@@ -347,8 +343,6 @@ def python_steps(
         assemble.append("--include-scheduling")
     if include_render:
         assemble.append("--include-render")
-    if include_coordinator:
-        assemble.append("--include-coordinator")
     for product in products:
         assemble += [
             f"--{product}-wheel",
@@ -382,7 +376,6 @@ def plan(
     include_messaging: bool = False,
     include_scheduling: bool = False,
     include_render: bool = False,
-    include_coordinator: bool = False,
     include_documents: bool = False,
 ) -> list[Step]:
     if not client_registry.includes_casework(
@@ -406,6 +399,8 @@ def plan(
             "this checkout contains the Scheduling client; versions before its "
             "first release require --include-scheduling for local integration; use the release tag for published bytes"
         )
+    if client_registry.includes_coordinator(version):
+        raise ValueError("use the historical release tag to build clients with Coordinator")
     steps: list[Step] = []
     if artifacts in ("all", "node"):
         selected = client_registry.stack_node_namespaces(
@@ -414,7 +409,6 @@ def plan(
             include_messaging=include_messaging,
             include_scheduling=include_scheduling,
             include_render=include_render,
-            include_coordinator=include_coordinator,
             include_documents=include_documents,
         )
         products = tuple(product for product in NODE_PRODUCTS if product in selected)
@@ -442,7 +436,6 @@ def plan(
             include_messaging,
             include_scheduling,
             include_render,
-            include_coordinator,
         )
     return steps
 
@@ -501,7 +494,6 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--include-render", action="store_true")
-    parser.add_argument("--include-coordinator", action="store_true")
     parser.add_argument(
         "--include-documents", action="store_true",
         help="include Document Store in an explicit local Node candidate",
@@ -546,7 +538,6 @@ def main() -> int:
             args.include_messaging,
             args.include_scheduling,
             args.include_render,
-            args.include_coordinator,
             args.include_documents,
         )
     except (ValueError, client_registry.ClientRegistryError) as exc:

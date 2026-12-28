@@ -1,7 +1,7 @@
 // The reference host and the rstack dev function host answer the same calls alike, so the
 // two cannot drift. Both serve one exported bundle against one stub BReg: the dev host
 // through the client package's own startFunctionHost, the way its run.mjs prepares each
-// function, and the reference host through its page and Coordinator listeners. Both sides
+// function, and the reference host through its page and machine routes. Both sides
 // speak one wire: the client package's call-pass stand-in mints each call's pass, sets its
 // platform headers and runs the functions door the pass works on. A page call also goes
 // through the rstack dev gateway, which a browser reaches in rstack dev, and through that
@@ -124,7 +124,7 @@ before(async () => {
   const timeouts = manifestTimeoutsMs(manifest)
   development = await startFunctionHost(handlers, {
     authorize: functionHostAuthorizer(hostKey),
-    coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,
+    machineOnly: previewPolicy(manifest.preview).machineOnlyFunctions,
     machineFunctions: new Set(machineFunctions(manifest)),
     functionLimits,
     functionTimeouts: timeouts,
@@ -137,7 +137,7 @@ before(async () => {
     declarationDigest: manifest.declarationDigest, passes, functionLimits, functionTimeouts: timeouts,
     session: devSession.gatewaySession(),
   })
-  assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
+  assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.machineOnlyFunctions, ['digest-application'])
 
   // A delivery reaches the rstack dev function host only through its gateway's webhook route,
   // after Session's webhook check, and the host serves webhook functions from a generation, as
@@ -152,7 +152,7 @@ before(async () => {
   }
   const generations = { current: () => generation, get: id => id === 1 ? generation : undefined, hold: () => () => {}, warn() {} }
   webhookHost = await startFunctionHost(undefined, {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,
+    authorize: functionHostAuthorizer(hostKey), machineOnly: previewPolicy(manifest.preview).machineOnlyFunctions,
     machineFunctions: new Set(machineFunctions(manifest)), generations,
   })
   webhookGateway = await startPreviewGateway({
@@ -565,11 +565,11 @@ test('a page call reaches BReg through the functions door with its pass on both 
   assert.deepEqual([session.refusals, devSession.refusals], [[], []])
 })
 
-test('the private page listeners differ on Coordinator-only functions', { skip }, async () => {
+test('the private page listeners differ on machine-only functions', { skip }, async () => {
   // Session owns page admission on the reference host. In preview the host
-  // also checks whether the function is Coordinator-only.
-  const coordinatorOnly = await both('page', 'digest-application', json(application))
-  assert.deepEqual(coordinatorOnly.map(answer => answer.status), [404, 200])
+  // also checks whether the function is machine-only.
+  const machineOnly = await both('page', 'digest-application', json(application))
+  assert.deepEqual(machineOnly.map(answer => answer.status), [404, 200])
 })
 
 test('the private page listeners differ on calls without platform headers', { skip }, async t => {
@@ -1195,7 +1195,7 @@ test('a store operation and a conflicting update through a function answer alike
   const storeDev = await startFunctionHost(new Map([['store-notes', {
     handle: request => module.handle(request, hostCall), notStarted: module.notStarted,
   }]]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(),
+    authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(), machineFunctions: new Set(),
     functionLimits: manifestFunctionLimits(manifest.preview, manifest.functions), functionTimeouts: manifestTimeoutsMs(manifest),
   })
   t.after(() => storeDev.close())
@@ -1276,7 +1276,7 @@ async function statisticsSides() {
     }
     const functionLimits = manifestFunctionLimits(manifest.preview, manifest.functions)
     const host = await startFunctionHost(handlers, {
-      authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(manifest.preview.coordinatorFunctions),
+      authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(manifest.preview.machineOnlyFunctions),
       machineFunctions: new Set(machineFunctions(manifest)), functionLimits, functionTimeouts: manifestTimeoutsMs(manifest),
     })
     opened.push(host)

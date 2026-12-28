@@ -141,7 +141,7 @@ to the shared one. Keep that reference resolvable until the attempt completes. T
 If you [enable payer decision reporting](../../configure/adapter/#continue-after-a-cancellation-or-decline), give the Adapter a separate client for that Action alone.
 The registry trusts this client to attest a cancellation or decline for the exact bound attempt.
 A compromised client could misstate a decision and block a receipt on an unpaid bill.
-Keep the billing service credential outside the Adapter and Coordinator.
+Keep the billing service credential outside the Adapter.
 Only the billing service can authorise a successor, and the portal must recheck the payer's authority on each visit.
 The original attempt remains reserved.
 

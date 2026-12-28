@@ -57,7 +57,7 @@ class ImageTrial(unittest.TestCase):
                 for name in PRODUCTS
             },
         )
-        for layout, count in (("compact", 1), ("split", 5), ("isolated", 2)):
+        for layout, count in (("compact", 1), ("split", 4), ("isolated", 2)):
             commands = trial.commands(fixtures, layout)
             self.assertEqual(len(commands), count)
             selected = []

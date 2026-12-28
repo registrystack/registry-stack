@@ -1,18 +1,18 @@
 # Registry Adapter
 
 Use the Registry Adapter to expose existing records through a standard
-registry API or ingest them into a registry workflow.
+registry API or ingest them into a registry.
 The Adapter runs reviewed integration routes over that source. Its facade
 serves a declared API, such as the `breg-records` profile, by translating each
 request. Its ingestion job reads bounded source pages and delivers their
-reviewed projection either to a BReg Action or to a Coordinator workflow.
+reviewed projection to one BReg Action, directly or through a Proposal.
 The facade holds no records; the job stores item identity and progress, never
 source payloads. The institution's registry remains the system of record.
 
 The optional [typed payment host](examples/payment-collections/README.md)
 shares the listener and PostgreSQL infrastructure while keeping payment
-attempts outside generic record routes. Coordinator uses dedicated payment
-steps. A collection reads an authoritative BReg fee bill; a disbursement
+attempts outside generic record routes. A collection reads an authoritative
+BReg fee bill. A disbursement
 reads an authoritative [BReg instruction](../breg/examples/g2p-disbursement/README.md).
 Operator configuration binds restricted registry Actions and an exact provider
 pack. The host fixes credentials, origins and mutation methods while the pack
@@ -125,8 +125,7 @@ and the maintained KoboToolbox and ODK Central packs are in
 `adapter-job`, the governed-ingestion job host, is built from this repository
 with `cargo build --release --locked -p registry-adapter-job --bin adapter-job`,
 adding the features for the sources (`job-file`, `job-postgres`, `job-sftp`,
-`job-rabbitmq`) and destinations (`direct-breg`, `signed-coordinator-event`) you
-need; a default build delivers nowhere.
+`job-rabbitmq`) and `direct-breg` for delivery. A default build delivers nowhere.
 The [ingestion jobs](https://docs.registrystack.org/configure/adapter-jobs/) page records what the job host serves.
 
 ## Credit and licensing
@@ -276,10 +275,9 @@ and retained. To run only that journey against an existing test database, use
 `products/adapter/scripts/test-govstack-breg-write.sh` with
 `ADAPTER_TEST_DATABASE_URL` and `CARGO_TARGET_DIR` set.
 
-`products/adapter/scripts/test-job-postgres.sh` also builds BReg and
-Coordinator together from the current checkout and runs the ignored direct
-BReg and signed Coordinator-event job proofs against their real binaries and
-PostgreSQL. Set `CARGO_TARGET_DIR` explicitly and provide Docker; the wrapper
+`products/adapter/scripts/test-job-postgres.sh` builds BReg from the current
+checkout and runs the direct BReg job proofs against its real binaries and
+PostgreSQL. Set `CARGO_TARGET_DIR` explicitly and provide Docker. The wrapper
 owns its pinned loopback PostgreSQL fixture and removes it on success or
 failure. `--hosts` or `--native` runs only the job host suites or only those
 destination proofs; CI runs the two at the same time. To run only the
@@ -292,10 +290,9 @@ ADAPTER_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/adapter \
 python3 products/adapter/scripts/test-connector-native.py --suite job-destinations
 ```
 
-This is native fixture evidence for destination admission, recovery, and
-changed-item holds. It is not a controlled Kobo, review-provider, and
-application deployment drill, and a named test is not a claim that a
-controlled deployment has passed.
+These tests cover destination admission, recovery, and changed-item holds
+with local fixtures. Validate the source and BReg deployment separately
+before using them with real submissions.
 
 To check one project by hand:
 

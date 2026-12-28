@@ -132,7 +132,6 @@ export interface GenericFunctionContext {
   readonly log: Readonly<Record<'debug' | 'info' | 'warn' | 'error', (message: string) => void>>
   readonly basePath: string
   readonly version: string
-  readonly run?: { id: string; step: string; attempt: number }
   readonly webhook?: { eventId: string; receivedAt: Date; delivery: 'inline' }
 }
 

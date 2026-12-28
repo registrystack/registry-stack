@@ -100,7 +100,7 @@ Records through the shipped observer profile:
 
 ```sh
 cargo test --locked -p registry-adapter-job \
-  --features job-postgres,native-test-support,postgres-test,signed-coordinator-event \
+  --features job-postgres,native-test-support,postgres-test \
   --test direct_breg_native \
   qfield_native::qfield_postgis_reaches_both_native_breg_action_modes_without_payload_storage \
   -- --ignored --exact --nocapture --test-threads=1

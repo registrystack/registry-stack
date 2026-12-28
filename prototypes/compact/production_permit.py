@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Offline bridge from the disposable reviewed-notice journey to a test register."""
+"""Synthetic permit decisions for the Evidence test register."""
 
 from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
-from uuid import UUID
 
 import yaml
 
@@ -15,50 +14,9 @@ CONCEPT = "urn:example:concept:permit-review-approved:v1"
 TYPE = "urn:example:evidence-type:permit-review:v1"
 PURPOSE = "check-permit-review"
 PROFILE = "permit-service"
-ACCEPTED = "notice-accepted"
+ACCEPTED = "review-approved"
 REJECTED = "review-rejected"
 PRIVATE = "PRIVATE_PERMIT_NOTES_CANARY"
-
-
-def from_receipt(receipt, image):
-    """Reduce a trusted local test receipt. It carries no proof of origin."""
-    refusal = "Use a completed reviewed-notice production receipt from this image"
-    try:
-        journey = receipt["journey"]
-        identifiers = [
-            journey[name]
-            for name in ("applicationId", "runId", "taskId", "resultId", "messageId")
-        ]
-        names = [c["name"] for c in journey["checks"]]
-        expected = [
-            "run-waits-for-review",
-            "reviewer-approved-through-gateway",
-            "run-finished-notice-accepted",
-            "one-notice-delivered-to-the-address-on-record",
-        ]
-        if "retained-review-on-native" in names:
-            expected.insert(1, "retained-review-on-native")
-            expected.append("confirmed-same-result-on-common")
-        relevant = [
-            n
-            for n in names
-            if n in expected
-            or n.startswith("run-finished-")
-            or n == "confirmed-same-result-on-common"
-        ]
-        if (
-            receipt["profile"] == "workflow"
-            and receipt["posture"] == "production"
-            and receipt["service_runtime"]["image_id"] == image
-            and sorted(receipt["service_runtime"]["products"])
-            == ["breg", "casework", "coordinator", "messaging"]
-            and relevant == expected
-            and all(str(UUID(value)) == value for value in identifiers)
-        ):
-            return {"applicationId": journey["applicationId"], "outcome": ACCEPTED}
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise ValueError(refusal) from None
-    raise ValueError(refusal)
 
 
 def stage_project(source, work, authority):
@@ -105,7 +63,7 @@ fn permit(exchange) {
     }
     (project / "functions/derive-permit-review.rhai").write_text("""
 fn derive(facts, selectors, context) {
-    [#{output: "approved", value: facts.outcome == "notice-accepted"}]
+    [#{output: "approved", value: facts.outcome == "review-approved"}]
 }
 """)
     lookup = deepcopy(model["sources"]["person-record"])
@@ -121,7 +79,7 @@ fn derive(facts, selectors, context) {
     )
     definition["semantics"].update(requirement=REQUIREMENT, evidenceType=TYPE)
     definition.update(
-        question="Was the application approved in the reviewed-notice workflow?",
+        question="Was the application approved in the synthetic register?",
         purpose=PURPOSE,
         subjects=[{"role": "application", "selectors": ["record-by-id"]}],
         acquisition={"source": "permit-record"},

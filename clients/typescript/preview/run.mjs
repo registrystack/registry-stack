@@ -35,7 +35,7 @@ function checkGenerationWiring(original, previous, candidate, policy, products, 
     if (!isDeepStrictEqual(before, after)) throw new Error('restart needed: ' + name + ' ' + field + ' changed')
   }
   const serviceFor = (entries, name) => Object.hasOwn(entries, name) ? entries[name] : undefined
-  const staticPreview = ({ functions, coordinatorFunctions, functionActors, ...rest }) => rest
+  const staticPreview = ({ functions, machineOnlyFunctions, functionActors, ...rest }) => rest
   for (const field of ['serviceId', 'product', 'routeProducts', 'connections', 'staticOutput']) {
     unchanged('service', field, original[field], candidate[field])
   }
@@ -92,7 +92,7 @@ async function run() {
     .map(([reference, product]) => [reference, { origin: product.origin, kind: productKinds.get(product.runtimeId) }]))
   const sessionAliases = sessionProductAliases(artifact.routeProducts, sessionProducts)
   const reviewRelay = sessionConfig.reviewRelay
-  const { coordinatorFunctions } = previewPolicy(artifact.preview)
+  const { machineOnlyFunctions } = previewPolicy(artifact.preview)
   const listeners = []
   const closeListeners = () => Promise.all(listeners.map(listener => listener.close()))
   const marker = async (name, value) => {
@@ -210,12 +210,9 @@ async function run() {
     shared.reloadPage = process.env.RSTACK_PREVIEW_NO_WATCH !== '1' && !shared.devUiUrl
     if (host) {
       const functionKey = await readHostKey(host.keyFile)
-      const coordinatorKeys = host.coordinatorKeyFiles === undefined ? undefined : Object.fromEntries(await Promise.all(
-        Object.entries(host.coordinatorKeyFiles).map(async ([id, file]) => [id, await readHostKey(file)]),
-      ))
       const privateHost = await startFunctionHost(undefined, {
-        authorize: functionHostAuthorizer(functionKey, config.preview.machine ? {} : coordinatorKeys),
-        coordinatorOnly: coordinatorFunctions,
+        authorize: functionHostAuthorizer(functionKey),
+        machineOnly: machineOnlyFunctions,
         machineFunctions: initial.machineFunctions,
         port: host.port, generations,
       })

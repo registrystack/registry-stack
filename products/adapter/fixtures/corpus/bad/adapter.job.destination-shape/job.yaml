@@ -1,4 +1,4 @@
-# Bad-corpus member adapter.job.destination-shape: the signed event source
+# Bad-corpus member adapter.job.destination-shape: the Action selector
 # contains whitespace instead of one bounded printable identifier.
 apiVersion: id.registrystack.org/formats/adapter/job/v1alpha1
 kind: AdapterJob
@@ -12,13 +12,16 @@ source:
     digest: sha256:62694db0e609ac51191426cafe1e1f3a8e984c1d0d4bfc8833478393580d9420
   route: source
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: contains whitespace
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: contains whitespace
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields: [id]
 triggers:

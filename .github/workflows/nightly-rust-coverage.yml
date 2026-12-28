@@ -251,7 +251,6 @@ jobs:
                 -p registry-messagingctl \
                 -p registry-schedulingctl \
                 -p registry-documentsctl \
-                -p registry-coordinator \
                 -p registry-adapterctl \
                 -p registry-render \
                 -p registry-discoveryctl

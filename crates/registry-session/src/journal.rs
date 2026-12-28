@@ -30,7 +30,7 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::clock::Clock;
-use crate::pass::{EndedPass, RunCorrelation};
+use crate::pass::EndedPass;
 use crate::route_value::route_value;
 
 /// Opens a writer over the configured audit destination again, after the one
@@ -232,14 +232,9 @@ impl CallFacts {
             .with("declarationDigest", declaration)
     }
 
-    pub(crate) fn machine_admission(
-        function: &str,
-        call_id: &str,
-        via: &str,
-        declaration: &str,
-    ) -> Self {
+    pub(crate) fn machine_admission(function: &str, call_id: &str, declaration: &str) -> Self {
         Self::call(function, call_id, "machine", CallContextCallerKind::Service)
-            .with("via", via)
+            .with("via", "machine")
             .with("declarationDigest", declaration)
     }
 
@@ -249,12 +244,6 @@ impl CallFacts {
         Self::call(function, call_id, "webhook", CallContextCallerKind::Service)
             .with("delivery", "inline")
             .with("declarationDigest", declaration)
-    }
-
-    pub(crate) fn run(self, run: &RunCorrelation) -> Self {
-        self.with("runId", run.id.as_str())
-            .with("runStep", run.step.as_str())
-            .with("runAttempt", run.attempt)
     }
 
     pub(crate) fn service_role(self, role: Option<&str>) -> Self {
@@ -300,21 +289,13 @@ impl CallFacts {
         self.with("credentialWithheldFor", authorization)
     }
 
-    /// The end of a person's call admitted at the cookie door.
+    /// The end of an admitted call.
     #[must_use]
     pub fn end(ended: &EndedPass) -> Self {
-        let (door, caller_kind, run) = match &ended.holder {
-            crate::pass::PassHolder::Person { .. } => {
-                ("cookie", CallContextCallerKind::Person, None)
-            }
-            crate::pass::PassHolder::Service { run, .. } => (
-                "machine",
-                CallContextCallerKind::Service,
-                Some(run.as_ref()),
-            ),
-            crate::pass::PassHolder::Webhook { .. } => {
-                ("webhook", CallContextCallerKind::Service, None)
-            }
+        let (door, caller_kind) = match &ended.holder {
+            crate::pass::PassHolder::Person { .. } => ("cookie", CallContextCallerKind::Person),
+            crate::pass::PassHolder::Service { .. } => ("machine", CallContextCallerKind::Service),
+            crate::pass::PassHolder::Webhook { .. } => ("webhook", CallContextCallerKind::Service),
             crate::pass::PassHolder::Public { .. } => return Self(Map::new()),
         };
         let swaps: Map<String, Value> = ended
@@ -330,11 +311,8 @@ impl CallFacts {
         let mut facts = Self::call(&ended.function, &ended.call_id, door, caller_kind)
             .with("ended", ended.ended.as_str())
             .with("swaps", swaps);
-        if let Some(run) = run {
-            facts = match run {
-                Some(run) => facts.with("via", "coordinator").run(run),
-                None => facts.with("via", "machine"),
-            };
+        if door == "machine" {
+            facts = facts.with("via", "machine");
         }
         if let Some(status) = ended.status {
             facts = facts.with("status", status);
@@ -1772,7 +1750,6 @@ pub(crate) mod tests {
                 "person-like-pseudonym",
                 "scheduler-client",
                 Some("scheduler"),
-                None,
             ),
             crate::pass::PassHolder::Public {
                 declaration: "d".repeat(64),
@@ -1784,7 +1761,7 @@ pub(crate) mod tests {
     fn machine_and_service_call_facts_derive_caller_kind_from_holder_not_default_person() {
         let digest = "d".repeat(64);
         assert_eq!(
-            CallFacts::machine_admission("renew", "call-1", "machine", &digest).caller_kind_value(),
+            CallFacts::machine_admission("renew", "call-1", &digest).caller_kind_value(),
             Some("service")
         );
 
@@ -1887,46 +1864,31 @@ pub(crate) mod tests {
             0x5a,
         );
         let digest = "d".repeat(64);
-        let run = RunCorrelation {
-            id: "00000000-0000-4000-8000-000000000001".to_owned(),
-            step: "review".to_owned(),
-            attempt: 2,
-        };
         let cases = [
             (
                 "machine",
                 "call-machine",
                 "raw-machine-client-canary",
                 Some("scheduler"),
-                None,
             ),
             (
-                "coordinator",
-                "call-coordinator",
-                "raw-coordinator-client-canary",
+                "default-machine",
+                "call-default-machine",
+                "raw-default-machine-client-canary",
                 None,
-                Some(run),
             ),
         ];
 
         let mut expected = Vec::with_capacity(cases.len());
-        for (label, call_id, raw_client_id, role, run) in &cases {
-            let via = if run.is_some() {
-                "coordinator"
-            } else {
-                "machine"
-            };
+        for (label, call_id, raw_client_id, role) in &cases {
+            let via = "machine";
             let pseudonym = journal.client(raw_client_id).expect("keyed pseudonym");
             assert!(
                 pseudonym.starts_with("hmac-sha256:") && pseudonym != *raw_client_id,
                 "{label}: expected keyed pseudonym distinct from raw client id"
             );
-            let holder =
-                crate::pass::tests::service_holder(&pseudonym, raw_client_id, *role, run.clone());
-            let admit = run.as_ref().map_or_else(
-                || CallFacts::machine_admission("renew", call_id, via, &digest),
-                |r| CallFacts::machine_admission("renew", call_id, via, &digest).run(r),
-            );
+            let holder = crate::pass::tests::service_holder(&pseudonym, raw_client_id, *role);
+            let admit = CallFacts::machine_admission("renew", call_id, &digest);
             let swap = CallFacts::swap_for_holder("renew", call_id, &holder)
                 .authority("service")
                 .service_role(Some("lookup"))

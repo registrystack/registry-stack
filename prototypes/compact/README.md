@@ -1,6 +1,6 @@
-# Compare five Rust services in one process and separately
+# Compare four Rust services in one process and separately
 
-Use this harness to check and measure BReg, Casework, Coordinator, Messaging and Evidence running together.
+Use this harness to check and measure BReg, Casework, Messaging and Evidence running together.
 The [`registry-compact` host](../../crates/registry-compact/src/main.rs) runs the selected products in one process.
 Each product has its own thread and its own Tokio runtime.
 Each keeps its own listener, authentication, authorisation, audit and storage.
@@ -27,10 +27,10 @@ It cannot detect every hang, fence duplicate owners or make a cutover atomic.
 
 | Layout       | Rust processes per copy | What it measures                                                                   |
 | ------------ | ----------------------: | ---------------------------------------------------------------------------------- |
-| `standalone` |                       5 | Today's separate server executables                                                |
-| `split`      |                       5 | One copy of the combined executable per product, including shared executable pages |
-| `compact`    |                       1 | All five products in one process, each on its own runtime                          |
-| `isolated`   |                       2 | Four products together and a separate process for Evidence                         |
+| `standalone` |                       4 | Today's separate server executables                                                |
+| `split`      |                       4 | One copy of the combined executable per product, including shared executable pages |
+| `compact`    |                       1 | All four products in one process, each on its own runtime                          |
+| `isolated`   |                       2 | Three products together and a separate process for Evidence                         |
 
 All processes run under one test account.
 The last layout measures the cost of a separate process.
@@ -61,20 +61,17 @@ The following options let the same declaration support several process layouts.
   Keep existing service addresses and stop the previous owner before switching.
 - Use `--runtime breg /absolute/path/runtime.yaml` to point to an operator-prepared file for a selected product.
   This cannot add a product.
-  Multiple workflows require one explicit Coordinator runtime.
-  The host checks its workflow set and packaged definitions against the declared native projects.
   Multiple BReg or Evidence instances in one selection are unsupported.
 - Use `--workspace-root /absolute/path` for projects outside the service directory but inside a shared workspace.
 - If the service declares functions, run the separate Functions host and acknowledge it with `--external-functions`.
   This flag does not check its reachability or start it for you.
-  The [integrated experiment](#run-a-registry-function-alongside-the-five) manages both runtimes.
 
 Keep the prepared inputs fixed while the service runs.
 Use `--inspect` before the path, and before `--development` if you pass it, to check the project inputs against each native package and print a JSON inventory without opening the listeners.
 The report gives the posture and `stopSeconds`, the longest time the host needs to stop.
 It is `null` when a product named in `stopsWithoutLimit` runs, because Evidence finishes an answer however long that takes.
 Give the container or service manager at least that long before it kills the process.
-The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, the compiled Evidence definitions and the complete workflow snapshots.
+The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, and the compiled Evidence definitions.
 The host requires distinct loopback addresses and separate writable audit files.
 At most one product per process can audit to standard output, the others need a file.
 The products still check credentials, database state and policy at startup.
@@ -93,7 +90,7 @@ After a declaration changes, regenerate and review any artifacts pinned to its d
 Use a clean checkout on Linux or macOS, the workspace Rust toolchain, uv with Python 3.13, and PostgreSQL server and client tools on your path.
 Run as an unprivileged user.
 Set `TMPDIR` to a short, private absolute path without symbolic links or group-writable ancestors.
-The scripts create a fresh loopback PostgreSQL cluster, separate databases and runtime roles for the four PostgreSQL clients, a local Evidence source and synthetic identities.
+The scripts create a fresh loopback PostgreSQL cluster, separate databases and runtime roles for the three PostgreSQL clients, a local Evidence source and synthetic identities.
 They remove their temporary fixtures on normal exit.
 Keep any files left by an interrupted run private.
 
@@ -107,36 +104,29 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 . scripts/cargo-runtime-library-path.sh
 registry_cargo_build "$PWD" --locked --release \
   -p registry-breg -p registry-bregctl -p registry-casework -p registry-caseworkctl \
-  -p registry-coordinator -p registry-evidence -p registry-evidencectl \
+  -p registry-evidence -p registry-evidencectl \
   -p registry-messaging -p registry-messagingctl -p registry-compact \
-  --features registry-breg/runtime --bins --example reviewed-notice-input
+  --features registry-breg/runtime --bins
 bins="${CARGO_TARGET_DIR:-target}/release"
 lab=prototypes/compact
 uv run --frozen --project "$lab" python "$lab/qualify.py" --binaries "$bins"
 uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins"
 uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins" --native
-uv run --frozen --project "$lab" python "$lab/notice_journey.py" --binaries "$bins"
-uv run --frozen --project "$lab" python "$lab/notice_journey.py" --binaries "$bins" --lose-reply
 ```
 
-The [full unit suite](#run-a-registry-function-alongside-the-five) also needs Node 24 for the Functions tests.
 The launcher tests compare all placements against the same durable work, refuse changed inputs and an occupied listener, and check each native server without a service declaration.
 They also stop and restart Evidence under its own supervisor in every layout that keeps it separate.
-The four peers must continue answering authenticated requests while the issuer is offline.
-The [reviewed notice](notice_journey.py) test starts the four-product permit example in separate processes, resumes a review in a shared process, then returns to separate processes and checks for exactly one notice in its private inbox.
-With `--lose-reply` the inbox accepts the notice and closes before acknowledging it.
-The test requires Messaging to hold an unknown outcome, matches the receipt to the review and message IDs and settles that exact synthetic dispatch before replay.
-Never settle a real delivery without independent evidence of what the provider accepted.
+The three peers must continue answering authenticated requests while the issuer is offline.
 
-Qualification starts BReg from a service file alone, then deliberately kills its own five-product child while a review and a timer are open.
-It checks excluded listeners, an undeclared product in `dev.yaml`, a stale workflow, conflicting binds, wrong callers, a Coordinator read through BReg, replay, a Messaging receipt and signed Evidence.
+Qualification starts BReg from a service file alone, then deliberately kills its own four-product child while a review is open.
+It checks excluded listeners, an undeclared product in `dev.yaml`, conflicting binds, wrong callers, a scoped BReg read, replay, a Messaging receipt and signed Evidence.
 Staff finish the original task after restart and the standalone server must return the same decision.
 Endpoints stay fixed across changes of placement.
 The harness never runs two owners against a store at once.
 
 ## Check the products in production posture
 
-[production_compact.py](production_compact.py) runs all five products in one `registry-compact` process without a posture flag.
+[production_compact.py](production_compact.py) runs all four products in one `registry-compact` process without a posture flag.
 PostgreSQL uses verified TLS, Evidence reads a synthetic HTTPS register and a test Transit service signs its answers.
 Run the check in a container on an internal Docker network, because the register listens on the container's private address.
 The container needs PostgreSQL 17 tools, Python 3.13 with the lab dependencies and the release binaries.
@@ -149,18 +139,18 @@ python "$lab/production_compact.py" --bin-dir "$bins" --work-root "$TMPDIR" \
 
 The check requires
 
-- a refusal that names the product for a development-only setting in each of the four PostgreSQL runtime files and for an Evidence package with local assurance
+- a refusal that names the product for a development-only setting in each of the three PostgreSQL runtime files and for an Evidence package with local assurance
 - a signed answer that the native verifier accepts, with its access and release records
 - HTTP 401 from every product for a call without a token, and no sibling routes on the Evidence listener
-- a Coordinator read through BReg, a Casework task and a Messaging receipt
+- a scoped BReg read, a Casework task and a Messaging receipt
 - one audit journal per product without tokens or source values.
 
 The compact check starts the host without the signing service.
-The other four must become ready and work, the log must say that Evidence cannot sign, and Evidence must sign in the same process once the service is there.
+The other three must become ready and work, the log must say that Evidence cannot sign, and Evidence must sign in the same process once the service is there.
 It then stops the signing service.
-Evidence must answer 503 without content while the other four stay ready and keep working in the same process.
+Evidence must answer 503 without content while the other three stay ready and keep working in the same process.
 After the signing service returns, Evidence must sign again without a restart.
-Append `--layout standalone` to run the same checks against the five native servers.
+Append `--layout standalone` to run the same checks against the four native servers.
 
 The issuer, register and signing service are test fixtures on one machine.
 This does not test the operator's network policy, signer permissions, sustained load or recovery from a database failure.
@@ -212,27 +202,17 @@ shutdown and matching access and release records. The two containers share
 a network namespace for this test. Verify the operator's network policies
 and signer permissions separately.
 
-### Replay a reviewed notice as a permit review
+### Check a synthetic permit review
 
-Append `--reviewed-notice-receipt "$receipt"` to the image command. Use
-a trusted, disposable [reviewed-notice journey](../../deploy/examples/business-registration/reviewed-notice/README.md#run-the-journey)
-receipt produced with the same local image. The check accepts the rollback
-journey only when it also confirmed the same result back on the common image.
-The receipt is unsigned. It is a test input and stays on the host.
+Append `--permit-review` to the image command to exercise the Evidence
+question with a synthetic approval and rejection.
 
-The [workflow](../../products/coordinator/examples/reviewed-notice/workflow.yaml)
-reaches `notice-accepted` only after an approved review. The runner checks
-the approval and completion steps and passes just the synthetic application
-ID and outcome through the fixture's input pipe. A token-protected HTTPS
-register serves that record and a separate synthetic `review-rejected`
-case. This replays a prior decision offline. It makes no live call to
-Casework or Coordinator and says nothing about issuance of a permit.
 
 The runner tests the [permit fixtures](permit-review.yaml), packages a
 temporary Evidence project and keeps the signed adult check. The ordinary
 caller must get HTTP 403 for the permit question before any source read.
 With the permit grant, Evidence must sign one Boolean per application,
-true for the recorded approval and false for the synthetic rejection.
+true for the synthetic approval and false for the synthetic rejection.
 The verifier checks the signer, audience, request nonce, revision and
 independently calculated subject binding. The runner checks each release
 against the assertion ID, signing key, concept and corresponding access
@@ -255,7 +235,7 @@ Run it in the container of the [production check](#check-the-products-in-product
 
 Each block runs every selected layout once, rotating and reversing order.
 By default each trial seeds fresh stores with the selected layout and then restarts the servers.
-One cycle reads a record, an open task, a pending workflow and a receipt and requests a new signed Evidence answer.
+One cycle reads a record, an open task and a receipt and requests a new signed Evidence answer.
 The client checks the reply shape, nonce and disclosure on every Evidence call and uses the independent verifier before and after load.
 Each operation opens a fresh loopback connection.
 The latency clock includes delays in scheduling a request.
@@ -286,40 +266,3 @@ It samples about every 100 ms during load, so a brief peak can be missed.
 The Linux database subtotal includes the postmaster and its backends at the settled reading.
 Client and mock processes, containers, the gateway and Kubernetes overhead are outside these totals.
 If any trial fails or samples are missing, fix the reported prerequisite or increase the trial length and rerun the comparison into a new file.
-
-## Run a Registry Function alongside the five
-
-Use Node 24 in the same shell.
-In a fresh checkout, install the locked dependencies for the [client](../../clients/typescript) and the [reference host](../../deploy/examples/business-registration).
-The following `npm ci` commands replace the respective dependency directories.
-
-```bash
-npm --prefix clients/typescript ci --ignore-scripts
-npm --prefix clients/typescript run build
-npm --prefix deploy/examples/business-registration ci --ignore-scripts
-uv run --frozen --project "$lab" python -m unittest discover -s "$lab"
-node --test "$lab/functions.test.mjs"
-uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins" --functions
-uv run --frozen --project "$lab" python "$lab/run_functions.py" --binaries "$bins"
-```
-
-The last command builds the existing [permit digest function](../../products/platform/examples/service-previews/permit-review/functions/digest-application) with its generated binding and starts the development Functions host as a separate Node process.
-It runs real Coordinator workflows against that host in both layouts, checks the exact digest and replay, reports per-process memory totals in bytes, then shuts everything down.
-Use `--pairs` and `--cycles` to repeat the measurement.
-The bundle builder reads the same temporary `service.yaml` as the Rust host and records its digest.
-It only accepts the reviewed digest handler with the Coordinator-only caller policy from the [permit declaration](../../products/platform/examples/service-previews/permit-review/service.yaml).
-This harness cannot run arbitrary service functions.
-The workflow invokes `service.invoke-function/v1` through a `service-function` connection.
-The function receives four fields and no product grants.
-The launcher passes a temporary development key through a pipe and limits the Node environment.
-The processes still share a user account and filesystem.
-
-The Node tests separately check the same module on the reference host through a private Unix socket using synthetic gateway metadata.
-That listener trusts the gateway.
-Never expose it directly or pass a product token to the function.
-For deployment, use the [reference recipe](../../deploy/examples/business-registration/README.md#add-the-coordinator-proof).
-It keeps the reviewed bundle and its digest with the Functions host.
-Coordinator calls through the gateway and Session checks the machine caller and scope.
-Keep the separate function identity, private listener and egress controls even when a single installer manages both runtimes.
-The local launcher exercises the development connection only.
-It does not deploy an image or run the gateway or Session.

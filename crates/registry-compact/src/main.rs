@@ -32,10 +32,9 @@ use tracing_subscriber::{
     Layer,
 };
 
-const PRODUCTS: [&str; 9] = [
+const PRODUCTS: [&str; 8] = [
     "breg",
     "casework",
-    "coordinator",
     "messaging",
     "evidence",
     "scheduling",
@@ -46,14 +45,7 @@ const PRODUCTS: [&str; 9] = [
 /// The products that send or retry without being asked.
 /// [`Member::without_sending`] holds each of them back. The others send nothing
 /// on their own. The Adapter only erases expired stored answers.
-const SENDING: [&str; 6] = [
-    "breg",
-    "casework",
-    "coordinator",
-    "messaging",
-    "scheduling",
-    "documents",
-];
+const SENDING: [&str; 5] = ["breg", "casework", "messaging", "scheduling", "documents"];
 /// Names every served product of [`SENDING`].
 const HOLD_ALL: &str = "all";
 /// How often the log repeats which products are held.
@@ -72,8 +64,7 @@ Serve the products that service.yaml declares from one process.
   --runtime PRODUCT FILE         Absolute runtime file of a product, instead of the one in its project
   --process SERVICE BINARY FILE  Run a supporting service beside the products, with absolute paths
   --restore-hold PRODUCT         After a restore, serve this product without letting it send, retry
-                                 or erase on its own, or all, repeat for more. Coordinator also
-                                 places the hold in its database, where a person has to release it
+                                 or erase on its own, or all, repeat for more.
   --external-functions           Confirm that the declared Functions host runs elsewhere
   --version                      Print the version
   --help                         Print this text
@@ -149,7 +140,6 @@ struct Placement {
     projects: BTreeMap<&'static str, BTreeMap<String, PathBuf>>,
     declaration: String,
     functions: Vec<String>,
-    workflows: Vec<PathBuf>,
     processes: BTreeMap<&'static str, process::Placed>,
     /// The products that start without sending, now and after a failure.
     held: BTreeSet<&'static str>,
@@ -221,10 +211,8 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'stat
             "--restore-hold" => {
                 let name = args.next().ok_or("missing product")?;
                 if name != HOLD_ALL && !SENDING.contains(&name.as_str()) {
-                    return Err(
-                        "--restore-hold takes all, breg, casework, coordinator, messaging, \
-                         scheduling or documents",
-                    );
+                    return Err("--restore-hold takes all, breg, casework, messaging, \
+                         scheduling or documents");
                 }
                 if !holds.insert(name) {
                     return Err("duplicate selection");
@@ -266,7 +254,17 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
             ..Default::default()
         },
     )
-    .map_err(|_| "invalid service.yaml or missing project inputs")?;
+    .map_err(|report| {
+        if report.diagnostics().iter().any(|item| {
+            item.path == "/products/coordinator"
+                || (item.path.starts_with("/functions/")
+                    && item.path.ends_with("/callers/coordinator"))
+        }) {
+            "Coordinator is retired. Keep existing cases on their original installation."
+        } else {
+            "invalid service.yaml or missing project inputs"
+        }
+    })?;
     if service.products.is_empty() {
         return Err("declare products in service.yaml");
     }
@@ -281,7 +279,6 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
     let filter = !only.is_empty();
     let mut members = BTreeMap::new();
     let mut projects = BTreeMap::<_, BTreeMap<_, _>>::new();
-    let mut workflows = Vec::new();
     for project in service.products {
         let name = project.product;
         if filter && !only.contains(name) {
@@ -301,17 +298,7 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
         {
             return Err("duplicate project assignment");
         }
-        if name == "coordinator" {
-            workflows.push(project.project.clone());
-        }
         if members.contains_key(name) {
-            // A single prepared Coordinator runtime may bind multiple workflows.
-            if name == "coordinator" {
-                if !overrides.contains_key(name) {
-                    return Err("multiple workflows need one explicit Coordinator runtime");
-                }
-                continue;
-            }
             return Err("multiple instances need separate hosts");
         }
         let runtime = overrides
@@ -349,74 +336,9 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
         projects,
         declaration,
         functions,
-        workflows,
         processes,
         held,
     })
-}
-
-// The operator prepares these files and keeps them unchanged while the host runs.
-// Check the native definitions, since service project names may be aliases.
-fn verify_coordinator(
-    path: &Path,
-    workflows: &[PathBuf],
-    posture: DeclaredPosture,
-) -> Result<Verified, String> {
-    use registry_coordinator::{definition::Definition, service::StartupInputs};
-    let inputs = StartupInputs::load(path, posture).map_err(|error| error.to_string())?;
-    let deployment = inputs.deployment().map_err(|error| error.to_string())?;
-    let prepared = inputs.workflows();
-    let differs = |id: &str| format!("workflows differ from service.yaml: {id}");
-    let mut seen = BTreeSet::new();
-    for path in workflows {
-        let expected = Definition::load_installed(path).map_err(|error| error.to_string())?;
-        let id = &expected.workflow.id;
-        let package = prepared.get(id).ok_or_else(|| differs(id))?;
-        // The semantic revision can stay the same across authored versions.
-        // Compare the complete canonical definition that packaging stores.
-        if !seen.insert(id.clone())
-            || package.definition.snapshot().map_err(|_| differs(id))?
-                != expected.snapshot().map_err(|_| differs(id))?
-        {
-            return Err(differs(id));
-        }
-    }
-    if let Some((undeclared, _)) = prepared.iter().find(|(id, _)| !seen.contains(*id)) {
-        return Err(differs(undeclared));
-    }
-    Ok(Verified {
-        package: prepared.digest().to_owned(),
-        listeners: std::iter::once(deployment.listener.bind.socket_addr())
-            .chain(
-                deployment
-                    .metrics_listener
-                    .as_ref()
-                    .map(|metrics| metrics.bind.socket_addr()),
-            )
-            .collect(),
-        audit: Audit::File(deployment.audit_path.clone()),
-        stop_within: Some(inputs.shutdown_grace()),
-        log_level: LevelFilter::INFO,
-        member: Member::Coordinator(Box::new(inputs)),
-    })
-}
-
-// Only the permit example has a local Functions adapter. Other hosts may
-// implement different authentication. Never infer that this one supports it.
-fn function_port(binding: &Value) -> Option<u16> {
-    if binding["type"] != "service-function"
-        || binding["function"] != "digest-application"
-        || !binding["hostKeyRef"].is_string()
-        || binding.get("authorization").is_some()
-    {
-        return None;
-    }
-    binding["baseUrl"]
-        .as_str()?
-        .strip_prefix("http://127.0.0.1:")?
-        .strip_suffix('/')?
-        .parse()
-        .ok()
 }
 
 /// A product whose package matched its declared project.
@@ -448,12 +370,8 @@ fn check(
     let runtime_digest = std::fs::read(path)
         .map(|bytes| sha256_uri(&bytes))
         .map_err(|error| format!("cannot read its runtime.yaml: {error}"))?;
-    let verified = if name == "coordinator" {
-        verify_coordinator(path, &placement.workflows, posture)?
-    } else {
-        let project = placement.projects[name].values().next();
-        packages::verify(name, project.ok_or("missing project")?, path, posture)?
-    };
+    let project = placement.projects[name].values().next();
+    let verified = packages::verify(name, project.ok_or("missing project")?, path, posture)?;
     if identity(path)? != before {
         return Err("its runtime.yaml changed while the host checked it".to_owned());
     }
@@ -494,29 +412,6 @@ fn check_again(
         );
     }
     Ok(current.verified.member)
-}
-
-fn local_function_port(
-    placement: &Placement,
-    coordinator: Option<&Checked>,
-) -> Result<Option<u16>, &'static str> {
-    let (Some(path), Some(checked)) = (placement.runtimes.get("coordinator"), coordinator) else {
-        return Ok(None);
-    };
-    if placement.functions != ["digest-application"] {
-        return Ok(None);
-    }
-    let unreadable = "coordinator: cannot read its function binding";
-    let bytes = std::fs::read(path).map_err(|_| unreadable)?;
-    if sha256_uri(&bytes) != checked.runtime_digest {
-        return Err("coordinator: its runtime.yaml changed while the host checked it");
-    }
-    let document = registry_platform_yaml::Reader::new("runtime.yaml")
-        .scan(&bytes)
-        .map_err(|_| unreadable)?
-        .ok_or(unreadable)?
-        .to_json_value();
-    Ok(function_port(&document["connections"]["digester"]))
 }
 
 /// Evidence signs and publishes status lists from its ledger, and a restored
@@ -601,10 +496,6 @@ fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected,
         );
         services.push(checked);
     }
-    let port = local_function_port(placement, members.get("coordinator"))?;
-    if let Some(port) = port {
-        resources.bind(([127, 0, 0, 1], port).into())?;
-    }
     let stops = members
         .iter()
         .map(|(name, member)| (*name, member.verified.stop_within))
@@ -628,7 +519,7 @@ fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected,
     let report = json!({
         "declarationDigest": placement.declaration,
         "functions": placement.functions,
-        "functionPort": port,
+        "functionPort": null,
         "products": products,
         "processes": processes,
         "posture": posture.posture.as_str(),
@@ -751,9 +642,6 @@ fn member(
                     Member::Casework(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
                         .await
                         .map_err(|error| refusal::casework(&error)),
-                    Member::Coordinator(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
-                        .await
-                        .map_err(|error| error.to_string()),
                     Member::Messaging(inputs) => {
                         let transports = registry_messaging::dispatch::Transports::new();
                         Box::pin((*inputs).serve_until(transports, stopped(stop)))
@@ -821,20 +709,13 @@ async fn remind_of_hold(
     if held.is_empty() {
         return std::future::pending().await;
     }
-    // The others are held by this process alone.
-    let coordinator = if held.contains("coordinator") {
-        ". Coordinator then stays held by its own database, until a person releases that hold with \
-         coordinatorctl"
-    } else {
-        ""
-    };
     let mut interval = tokio::time::interval(HOLD_REMINDER);
     loop {
         interval.tick().await;
         tracing::warn!(
             products = ?held,
             "HELD AFTER A RESTORE: these products answer requests, but send, retry and erase \
-             nothing on their own. Start without --restore-hold to end this{coordinator}"
+             nothing on their own. Start without --restore-hold to end this."
         );
         if !not_held.is_empty() {
             tracing::warn!(
@@ -1078,21 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn the_development_host_requires_a_direct_key_for_its_coordinator_binding() {
-        let mut binding = json!({
-            "type": "service-function", "function": "digest-application",
-            "baseUrl": "http://127.0.0.1:8900/",
-            "authorization": {},
-        });
-        assert_eq!(function_port(&binding), None);
-        binding.as_object_mut().unwrap().remove("authorization");
-        binding["hostKeyRef"] = json!("secret:file/function-host-key");
-        assert_eq!(function_port(&binding), Some(8900));
-        binding["baseUrl"] = json!("http://192.0.2.1:8900/");
-        assert_eq!(function_port(&binding), None);
-    }
-
-    #[test]
     fn planning_refuses_unsafe_bindings_before_starting_any_worker() {
         let mut resources = Resources::default();
         let mut bind = |address: &str| resources.bind(address.parse().unwrap());
@@ -1328,10 +1194,62 @@ mod tests {
         assert!(!future.exists());
     }
 
+    fn service_fixture() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for (project, marker) in [("project", "registry.yaml"), ("casework", "casework.yaml")] {
+            std::fs::create_dir(root.join(project)).unwrap();
+            std::fs::write(root.join(project).join(marker), "").unwrap();
+        }
+        std::fs::write(root.join("manifest.yaml"), "").unwrap();
+        std::fs::create_dir_all(root.join("functions/assess-permit")).unwrap();
+        std::fs::write(root.join("functions/assess-permit/index.ts"), "").unwrap();
+        std::fs::write(
+            root.join("service.yaml"),
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: project}
+  casework: {path: casework}
+functions:
+  assess-permit:
+    callers: {machine: {}}
+",
+        )
+        .unwrap();
+        directory
+    }
+
+    #[test]
+    fn retired_declarations_are_refused_even_for_a_subset() {
+        let directory = service_fixture();
+        let file = directory.path().join("service.yaml");
+        let service = std::fs::read_to_string(&file).unwrap();
+        for retired in [
+            service.replace(
+                "products:\n",
+                "products:\n  coordinator: {projects: {review: {path: review}}}\n",
+            ),
+            service.replace("callers: {machine: {}}", "callers: {coordinator: {}}"),
+        ] {
+            std::fs::write(&file, retired).unwrap();
+            let args = ["--only", "breg", "--external-functions"].map(str::to_owned);
+            let error = assignments(
+                std::iter::once(file.display().to_string()).chain(args),
+                false,
+            )
+            .unwrap_err();
+            assert!(error.contains("Coordinator is retired."), "{error}");
+        }
+    }
+
     #[test]
     fn service_owns_the_inventory_and_placement_only_narrows_it() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/platform/examples/service-previews/permit-review");
+        let directory = service_fixture();
+        let root = directory.path();
         let input = |args: &[&str]| {
             assignments(
                 std::iter::once(root.join("service.yaml").display().to_string())
@@ -1346,10 +1264,9 @@ mod tests {
         let all = input(&["--external-functions"]).unwrap();
         assert_eq!(
             all.runtimes.keys().copied().collect::<Vec<_>>(),
-            ["breg", "casework", "coordinator"]
+            ["breg", "casework"]
         );
         assert!(all.runtimes["breg"].ends_with("project/runtime.yaml"));
-        assert_eq!(all.workflows.len(), 1);
         let subset = input(&[
             "--external-functions",
             "--only",
@@ -1360,9 +1277,9 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(subset.runtimes.len(), 1);
-        assert!(subset.workflows.is_empty());
         assert_eq!(subset.runtimes["breg"], PathBuf::from("/prepared"));
         for options in [
+            "--only coordinator",
             "--only evidence",
             "--only breg --only breg",
             "--runtime evidence /extra",
@@ -1379,8 +1296,8 @@ mod tests {
 
     #[test]
     fn a_process_is_a_known_service_that_does_not_also_share_this_process() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/platform/examples/service-previews/permit-review");
+        let directory = service_fixture();
+        let root = directory.path();
         let input = |options: &str| {
             let service = root.join("service.yaml").display().to_string();
             assignments(
@@ -1409,8 +1326,8 @@ mod tests {
 
     #[test]
     fn a_hold_reaches_only_products_that_are_served_and_send() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/platform/examples/service-previews/permit-review");
+        let directory = service_fixture();
+        let root = directory.path();
         let input = |options: &str| {
             let service = root.join("service.yaml").display().to_string();
             assignments(
@@ -1423,10 +1340,7 @@ mod tests {
         let held = |options| input(options).unwrap().held.into_iter().collect::<Vec<_>>();
         assert!(held("").is_empty());
         assert_eq!(held("--restore-hold casework"), ["casework"]);
-        assert_eq!(
-            held("--restore-hold all"),
-            ["breg", "casework", "coordinator"]
-        );
+        assert_eq!(held("--restore-hold all"), ["breg", "casework"]);
         assert_eq!(held("--only casework --restore-hold all"), ["casework"]);
         let beside = |options| {
             let placement = input(options).unwrap();
@@ -1435,7 +1349,7 @@ mod tests {
                 .into_iter()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(beside("--restore-hold casework"), ["breg", "coordinator"]);
+        assert_eq!(beside("--restore-hold casework"), ["breg"]);
         // Nothing to point out without a hold, or when all are held.
         for options in [
             "",
@@ -1446,6 +1360,7 @@ mod tests {
         }
         for options in [
             "--restore-hold",
+            "--restore-hold coordinator",
             "--restore-hold unknown",
             "--restore-hold evidence",
             "--restore-hold casework --restore-hold casework",
@@ -1514,13 +1429,6 @@ mod tests {
         )
         .await;
         assert_eq!(said_of("scheduling", "NOT HELD"), 1);
-
-        // Only Coordinator stays held after a start without the option.
-        let stays = "Coordinator then stays held by its own database";
-        let told = || String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
-        assert!(!told().contains(stays));
-        wait(BTreeSet::from(["coordinator"]), 1).await;
-        assert!(told().lines().last().unwrap().contains(stays));
     }
 
     #[test]

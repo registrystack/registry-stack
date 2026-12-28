@@ -118,13 +118,6 @@
     "Client": {
       "additionalProperties": false,
       "description": "A machine client: authenticates with `private_key_jwt` against its own\npublic key set.",
-      "if": {
-        "not": {
-          "required": [
-            "coordinatorProject"
-          ]
-        }
-      },
       "properties": {
         "claims": {
           "additionalProperties": {
@@ -141,17 +134,6 @@
           },
           "type": "object"
         },
-        "coordinatorProject": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Coordinator project whose machine-door calls use this client."
-        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The OAuth client id."
@@ -166,7 +148,7 @@
             "$ref": "#/$defs/LocalId"
           },
           "maxItems": 16,
-          "minItems": 0,
+          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },
@@ -184,18 +166,9 @@
       },
       "required": [
         "id",
-        "publicJwksFile"
+        "publicJwksFile",
+        "roles"
       ],
-      "then": {
-        "properties": {
-          "roles": {
-            "minItems": 1
-          }
-        },
-        "required": [
-          "roles"
-        ]
-      },
       "type": "object"
     },
     "ExternalId": {

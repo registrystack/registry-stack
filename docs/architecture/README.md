@@ -15,7 +15,7 @@ The Casework model and its shared composition relationships describe the review-
 replacement checked on 14 October 2026. They use the maintained source links on `main`.
 Submitted and current-source review share one lifecycle; source application remains
 independently authorized. The diagrams cover BReg, Casework and Evidence only; Scheduling,
-Messaging, Coordinator, Discovery and Document Store have no model here, the Adapter appears
+Messaging, Discovery and Document Store have no model here, the Adapter appears
 only as the engine library Evidence links, and the models are not evidence for the complete
 current stack.
 

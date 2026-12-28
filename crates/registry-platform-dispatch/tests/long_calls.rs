@@ -4,9 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Coordinator limits the lanes of each connection, and works out its stop time
-/// from its longest attempt.
-const CONSUMERS: [&str; 1] = ["registry-coordinator"];
+const CONSUMERS: [&str; 0] = [];
 
 fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).expect("a readable source folder") {

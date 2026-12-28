@@ -42,8 +42,8 @@ NAMES = {
     "documents": "registry-documents",
     "documents-client": "registry-documents-client",
     "documentsctl": "registry-documentsctl",
-    "coordinator": "registry-coordinator",
-    "coordinator-client": "registry-coordinator-client",
+    "messaging": "registry-messaging",
+    "messaging-client": "registry-messaging-client",
     "stack-client": "registry-stack-client",
     "cli-docs": "registry-cli-docs",
     "cli-report": "registry-cli-report",
@@ -54,7 +54,7 @@ NAMES = {
     "casework": "registry-casework",
     "caseworkctl": "registry-caseworkctl",
     "evidence-core": "registry-evidence-core",
-    "coordinator-core": "registry-coordinator-core",
+    "messaging-core": "registry-messaging-core",
     "axum-alias": "axum",
     "postgres-alias": "tokio-postgres",
     "sqlite": "rusqlite",
@@ -95,9 +95,9 @@ INTENDED = {
     "documents": ["platform"],
     "documents-client": ["platform"],
     "documentsctl": ["documents"],
-    "coordinator": ["breg-client", "platform"],
-    "coordinator-client": ["platform"],
-    "stack-client": ["breg-client", "coordinator-client"],
+    "messaging": ["breg-client", "platform"],
+    "messaging-client": ["platform"],
+    "stack-client": ["breg-client", "messaging-client"],
     "cli-docs": ["engine", "ctl", "job", "offline"],
     "cli-report": ["serde"],
     "platform-config": ["serde"],
@@ -106,7 +106,7 @@ INTENDED = {
     "casework": ["platform", "breg"],
     "caseworkctl": ["casework"],
     "evidence-core": ["platform"],
-    "coordinator-core": ["platform"],
+    "messaging-core": ["platform"],
     "axum-alias": ["serde"],
     "postgres-alias": ["serde"],
 }
@@ -143,11 +143,6 @@ def metadata(**changes: list) -> dict:
             "direct-breg",
             "registry-adapter-connectors/native-test-support",
         ],
-        "signed-coordinator-event": [
-            "dep:registry-adapter-connectors",
-            "dep:registry-platform-httputil",
-            "registry-adapter-connectors/coordinator-event",
-        ],
     }
     connector = next(
         package
@@ -156,13 +151,6 @@ def metadata(**changes: list) -> dict:
     )
     connector["features"] = {
         "default": [],
-        "coordinator-event": [
-            "dep:registry-platform-crypto",
-            "dep:registry-platform-hooks",
-            "dep:registry-platform-httputil",
-            "dep:time",
-            "dep:tokio",
-        ],
     }
     return {
         "packages": packages,
@@ -273,20 +261,20 @@ class EngineTests(unittest.TestCase):
             ctl=[*INTENDED["ctl"], "thunderid-tooling"],
             **{
                 "platform-config": ["cli-report"],
-                "cli-report": ["coordinator"],
+                "cli-report": ["messaging"],
                 "thunderid-tooling": ["bregctl"],
             },
         )
         refused = "\n".join(MODULE.violations(graph))
         self.assertIn("registry-adapter-core reaches package(s)", refused)
         self.assertIn(NAMES["cli-report"], refused)
-        self.assertIn(NAMES["coordinator"], refused)
+        self.assertIn(NAMES["messaging"], refused)
         self.assertIn(NAMES["bregctl"], refused)
 
     def test_authoring_reports_through_the_shared_cli_report_crate_only(self):
         graph = metadata(ctl=[*INTENDED["ctl"], "cli-report"])
         self.assertEqual(MODULE.violations(graph), [])
-        for reached in ("bregctl", "breg-client", "coordinator"):
+        for reached in ("bregctl", "breg-client", "messaging"):
             with self.subTest(reached=reached):
                 self.assertIn(
                     NAMES[reached],
@@ -331,7 +319,7 @@ class EngineTests(unittest.TestCase):
                     self.assertIn(NAMES[payment], failures(**{owner: [*INTENDED[owner], payment]}))
 
     def test_payment_provider_remains_independent_of_product_clients_and_runtimes(self):
-        for dependency in ("breg-client", "breg", "coordinator", "engine"):
+        for dependency in ("breg-client", "breg", "messaging", "engine"):
             with self.subTest(dependency=dependency):
                 self.assertIn(NAMES[dependency], failures(payment_provider=[*INTENDED["payment-provider"], dependency]))
 
@@ -361,7 +349,7 @@ class EngineTests(unittest.TestCase):
 
     def test_an_engine_crate_reaching_a_product_runtime_is_refused(self):
         for engine in ("engine", "shared-engine", "core", "ctl"):
-            for product in ("breg", "scheduling", "documents", "coordinator", "evidence", "casework"):
+            for product in ("breg", "scheduling", "documents", "messaging", "evidence", "casework"):
                 with self.subTest(engine=engine, product=product):
                     self.assertIn(
                         f"{NAMES[engine]} reaches package(s) outside registry-platform-*",
@@ -369,7 +357,7 @@ class EngineTests(unittest.TestCase):
                     )
 
     def test_an_engine_crate_reaching_a_product_client_is_refused(self):
-        for client in ("breg-client", "scheduling-client", "documents-client", "coordinator-client"):
+        for client in ("breg-client", "scheduling-client", "documents-client", "messaging-client"):
             with self.subTest(client=client):
                 self.assertIn(
                     NAMES[client],
@@ -444,12 +432,12 @@ class ConnectorTests(unittest.TestCase):
 
     def test_the_connector_reaching_a_product_client_outside_the_set_is_refused(self):
         self.assertIn(
-            "registry-coordinator-client",
-            failures(connectors=[*INTENDED["connectors"], "coordinator-client"]),
+            "registry-messaging-client",
+            failures(connectors=[*INTENDED["connectors"], "messaging-client"]),
         )
 
     def test_the_connector_reaching_another_products_core_crate_is_refused(self):
-        for core in ("evidence-core", "coordinator-core"):
+        for core in ("evidence-core", "messaging-core"):
             with self.subTest(core=core):
                 self.assertIn(
                     NAMES[core],
@@ -479,7 +467,7 @@ class ConnectorTests(unittest.TestCase):
 
 class DependentTests(unittest.TestCase):
     def test_any_outside_crate_depending_on_an_adapter_crate_is_refused(self):
-        for outside in ("breg", "coordinator", "evidence", "casework", "stack-client", "breg-mcp"):
+        for outside in ("breg", "messaging", "evidence", "casework", "stack-client", "breg-mcp"):
             with self.subTest(outside=outside):
                 self.assertIn(
                     f"{NAMES[outside]} depends on Adapter package(s) it is not listed for:",
@@ -578,7 +566,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(completed.stderr, "")
 
     def test_a_violation_exits_one_and_names_it(self):
-        completed = self.run_gate(metadata(engine=[*INTENDED["engine"], "coordinator"]))
+        completed = self.run_gate(metadata(engine=[*INTENDED["engine"], "messaging"]))
         self.assertEqual(completed.returncode, 1)
         self.assertIn("dependency-direction violation: registry-adapter", completed.stderr)
 
@@ -834,7 +822,7 @@ class JobHostGraphTests(unittest.TestCase):
 
     def test_a_default_off_feature_cannot_become_a_default_feature(self):
         for crate in ("registry-adapter-job", "registry-adapter-connectors"):
-            for feature in ("direct-breg", "signed-coordinator-event", "coordinator-event"):
+            for feature in ("direct-breg", "native-test-support", "breg"):
                 document = metadata()
                 package = next(
                     item for item in document["packages"] if item["name"] == crate
@@ -858,41 +846,10 @@ class JobHostGraphTests(unittest.TestCase):
             MODULE.job_feature_violations(document)
         ))
 
-    def test_the_signed_event_path_is_platform_only_and_exact(self):
-        document = metadata()
-        self.assertEqual(MODULE.job_feature_violations(document), [])
-        job = next(
-            package
-            for package in document["packages"]
-            if package["name"] == "registry-adapter-job"
-        )
-        job["features"]["signed-coordinator-event"].append(
-            "registry-coordinator-client"
-        )
-        self.assertIn(
-            "signed-coordinator-event must contain exactly",
-            "\n".join(MODULE.job_feature_violations(document)),
-        )
-
-    def test_the_connector_event_feature_cannot_gain_a_coordinator_package(self):
-        document = metadata()
-        connector = next(
-            package
-            for package in document["packages"]
-            if package["name"] == "registry-adapter-connectors"
-        )
-        connector["features"]["coordinator-event"].append(
-            "registry-coordinator"
-        )
-        self.assertIn(
-            "coordinator-event must contain exactly",
-            "\n".join(MODULE.job_feature_violations(document)),
-        )
-
     def test_the_job_host_cannot_reach_another_product_client(self):
-        found = failures(job=[*INTENDED["job"], "coordinator-client"])
+        found = failures(job=[*INTENDED["job"], "messaging-client"])
         self.assertIn("registry-adapter-job reaches package(s)", found)
-        self.assertIn("registry-coordinator-client", found)
+        self.assertIn("registry-messaging-client", found)
 
     def test_the_job_host_cannot_link_the_breg_client_directly(self):
         found = failures(job=[*INTENDED["job"], "breg-client"])

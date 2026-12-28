@@ -180,7 +180,7 @@ fn job_store_reuses_the_shared_transport_rule() {
     }
 }
 
-#[cfg(all(feature = "job-file", feature = "signed-coordinator-event"))]
+#[cfg(all(feature = "job-file", feature = "direct-breg"))]
 #[test]
 fn job_check_enforces_and_lists_the_posture() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -194,7 +194,19 @@ fn job_check_enforces_and_lists_the_posture() {
         .unwrap()
         .join("runtime.yaml");
     let yaml = std::fs::read_to_string(base.join("job-runtime.yaml")).unwrap();
-    let destination = "\ndestinations:\n  coordinator-test:\n    type: signed-coordinator-event\n    baseUrl: http://127.0.0.1:9\n    hmacSha256KeyRef: secret:env/JOB_EVENT_KEY\n    attemptTimeoutMilliseconds: 1000\n";
+    let destination = "
+destinations:
+  breg-test:
+    type: direct-breg
+    baseUrl: http://127.0.0.1:9
+    tokenEndpoint: http://127.0.0.1:9/token
+    clientAssertionAudience: http://127.0.0.1:9
+    clientId: ingestion
+    scopes: [registry:write]
+    resource: urn:example:registry
+    privateKeyRef: secret:env/JOB_PRIVATE_KEY
+    attemptTimeoutMilliseconds: 1000
+";
     let run = |flag: Option<&str>, environment: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_adapter-job"));
         command

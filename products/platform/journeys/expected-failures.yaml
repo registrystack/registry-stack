@@ -261,20 +261,12 @@ passes:
     product: documents
     basis: observed
     observedOn: "journey run 20261129011047-8a51"
-  - journey: promote
-    product: coordinator
-    basis: observed
-    observedOn: "journey run 20261129011047-8a51"
   - journey: own-provider
     product: render
     basis: observed
     observedOn: "PR #2798, journey run 20261128133312-c739"
   - journey: own-provider
     product: messaging
-    basis: observed
-    observedOn: "journey run 20261129005157-ea3e"
-  - journey: own-provider
-    product: coordinator
     basis: observed
     observedOn: "journey run 20261129005157-ea3e"
   - journey: rstack-dev
@@ -299,10 +291,6 @@ passes:
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
     product: documents
-    basis: observed
-    observedOn: "journey run 20261128141344-0c77"
-  - journey: rstack-dev
-    product: coordinator
     basis: observed
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev

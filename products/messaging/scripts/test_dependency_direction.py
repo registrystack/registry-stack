@@ -19,8 +19,7 @@ NAMES = {
     "runtime": "registry-messaging",
     "ctl": "registry-messagingctl",
     "breg": "registry-breg",
-    "coordinator": "registry-coordinator",
-    "coordinator-client": "registry-coordinator-client",
+    "breg-client": "registry-breg-client",
     "documents-core": "registry-documents-core",
     "casework-core": "registry-casework-core",
     "scheduling-core": "registry-scheduling-core",
@@ -47,8 +46,7 @@ INTENDED = {
     "runtime": ["core", "platform"],
     "ctl": ["runtime", "core"],
     "breg": [],
-    "coordinator": [],
-    "coordinator-client": [],
+    "breg-client": [],
     "documents-core": [],
     "casework-core": [],
     "scheduling-core": [],
@@ -98,7 +96,6 @@ class DependencyDirectionTests(unittest.TestCase):
         for product in (
             "breg",
             "casework-core",
-            "coordinator",
             "documents-core",
             "scheduling-core",
             "evidence-client",
@@ -181,7 +178,7 @@ class DependencyDirectionTests(unittest.TestCase):
                 )
 
     def test_a_product_reaching_the_messaging_runtime_is_rejected(self):
-        for product in ("breg", "coordinator", "scheduling-core", "evidence-client"):
+        for product in ("breg", "casework-core", "scheduling-core", "evidence-client"):
             with self.subTest(product=product):
                 failures = "\n".join(MODULE.violations(metadata(**{product: ["client"], "client": ["runtime"]})))
                 self.assertIn(
@@ -190,38 +187,41 @@ class DependencyDirectionTests(unittest.TestCase):
                     failures,
                 )
 
-    def test_coordinator_dev_dependencies_are_part_of_the_boundary(self):
-        graph = metadata(coordinator=["runtime"])
-        node = next(n for n in graph["resolve"]["nodes"] if n["id"] == "coordinator")
+    def test_breg_dev_dependencies_are_part_of_the_boundary(self):
+        graph = metadata(breg=["runtime"])
+        node = next(n for n in graph["resolve"]["nodes"] if n["id"] == "breg")
         node["deps"][0]["dep_kinds"] = [{"kind": "dev", "target": None}]
         failures = "\n".join(MODULE.violations(graph))
-        self.assertIn("registry-coordinator transitively depends on Messaging runtime package(s): registry-messaging", failures)
-        self.assertEqual(MODULE.violations(metadata(coordinator=["client", "core"])), [])
+        self.assertIn(
+            "registry-breg transitively depends on Messaging runtime package(s): registry-messaging",
+            failures,
+        )
+        self.assertEqual(MODULE.violations(metadata(breg=["client"])), [])
 
-    def test_a_messaging_crate_reaching_any_coordinator_crate_is_refused(self):
+    def test_a_messaging_crate_reaching_any_breg_crate_is_refused(self):
         for crate in ("core", "client", "client-node", "client-py", "runtime", "ctl"):
-            for coordinator in ("coordinator", "coordinator-client"):
-                with self.subTest(crate=crate, coordinator=coordinator):
-                    edges = [*INTENDED[crate], coordinator]
+            for product in ("breg", "breg-client"):
+                with self.subTest(crate=crate, product=product):
+                    edges = [*INTENDED[crate], product]
                     failures = "\n".join(MODULE.violations(metadata(**{crate: edges})))
                     self.assertIn(
                         f"{NAMES[crate]} transitively depends on other-product "
-                        f"package(s): {NAMES[coordinator]}",
+                        f"package(s): {NAMES[product]}",
                         failures,
                     )
 
-    def test_the_coordinator_client_reaching_the_messaging_runtime_is_refused(self):
+    def test_the_breg_client_reaching_the_messaging_runtime_is_refused(self):
         failures = "\n".join(
-            MODULE.violations(metadata(**{"coordinator-client": ["runtime"]}))
+            MODULE.violations(metadata(**{"breg-client": ["runtime"]}))
         )
         self.assertIn(
-            "registry-coordinator-client transitively depends on Messaging runtime "
+            "registry-breg-client transitively depends on Messaging runtime "
             "package(s): registry-messaging",
             failures,
         )
 
     def test_a_product_may_use_the_messaging_client(self):
-        for product in ("breg", "coordinator", "discovery", "discovery-client", "render"):
+        for product in ("breg", "discovery", "discovery-client", "render"):
             with self.subTest(product=product):
                 self.assertEqual(MODULE.violations(metadata(**{product: ["client"]})), [])
 

@@ -13,12 +13,12 @@ that every checkout or release ships it.
 
 | Area | Owns |
 |---|---|
-| `registry-{breg,casework,coordinator,discovery,evidence,messaging,render,scheduling}-client` | Canonical Rust product HTTP and response contract |
+| `registry-{breg,casework,discovery,evidence,messaging,render,scheduling}-client` | Canonical Rust product HTTP and response contract |
 | `registry-evidence-verifier` | Evidence response formats, payload contract, and relying-party verification |
 | `registry-documents-client` | Rust Document Store HTTP and response contract, separate from the Rust facade |
 | `registry-documents-client-node` | Node.js Document Store binding for local unified candidates |
-| BReg, Casework, Coordinator, Discovery, Evidence, Messaging, Render, and Scheduling `-client-node` / `-client-py` crates | Thin napi-rs / PyO3 bindings and language conversion over the Rust decisions |
-| `registry-stack-client` | Curated Rust facade for BReg, Casework, Coordinator, Discovery, Evidence, Messaging, Render, and Scheduling, with separate product, record, and auth modules |
+| BReg, Casework, Discovery, Evidence, Messaging, Render, and Scheduling `-client-node` / `-client-py` crates | Thin napi-rs / PyO3 bindings and language conversion over the Rust decisions |
+| `registry-stack-client` | Curated Rust facade for BReg, Casework, Discovery, Evidence, Messaging, Render, and Scheduling, with separate product, record, and auth modules |
 | `registry-stack-client-node` | Public `@registrystack/client-node` facade and platform package definitions |
 | `registry-stack-client-py` | Public `registry-stack-client` Python metadata and `registry_client` facade, assembled with all native bindings |
 | `registry-record` | Neutral Registry Record DTOs and strict envelope decoding, without product authorization semantics |
@@ -39,7 +39,7 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   sending, or a 5xx answer other than a typed failure the product returns only
   with the attempt rolled back), and never after a 4xx status line:
   `registry_platform_httputil::client::retry_keyed_mutation` owns its loop and
-  waits, the BReg, Casework, Coordinator, Messaging, Payment, and Scheduling clients
+  waits, the BReg, Casework, Messaging, Payment, and Scheduling clients
   expose the count as `with_maximum_mutation_retries` (2 by default, at most 2,
   0 disables), and the resend repeats the caller's exact key, headers, and
   body. The other clients never resend.
@@ -48,7 +48,7 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   Use the read-only `disbursement_receipt` lookup to reconcile an unknown result.
   Reads and unkeyed operations are never resent, and
   neither are Casework's review request create and cancel, which go through
-  the review client's single exchange. Those six clients treat a connection
+  the review client's single exchange. Those five clients treat a connection
   that was never established, a connect timeout included, as a known failure.
   The review client's `mutation_class` does too. The Casework client's
   `mutation_class` is `Ambiguous` exactly when `is_outcome_unknown` holds.
@@ -134,19 +134,6 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   every instant they send as RFC 3339 before any request and add no Scheduling
   semantics: the closed problem catalogue and the hold, appointment, and
   availability documents come from the Rust client unchanged.
-- Coordinator run admission takes a caller-chosen idempotency key and
-  `{workflow, workflowRevision, input}`; a binding never generates the key.
-  Workflow discovery reads the permitted active contract. Fresh starts pin its revision;
-  unknown-admission recovery retains the original revision even after activation changes. Only the Rust client's bounded same-key retry resends an
-  admission; listing, status, inspection, reconciliation, same-command retry,
-  and cancellation are sent once, and the last two take no key. The
-  Coordinator's problem vocabulary is closed but lives in its runtime, which
-  no client may depend on: the Rust client holds each answered code to the
-  `family.reason` grammar and to its type URI, bindings pass that code through
-  unchanged instead of checking it against a catalogue, and the run status and
-  inspection documents come from the Rust client unchanged. A run is owned by
-  the caller that started it; the client grants no access to the product
-  records a workflow touches.
 - Preserve strict duplicate-member rejection, bounded responses, product media
   types, trace/Problem validation, and value-free errors. Bindings must not
   expose URLs, headers, payloads, selectors, credentials, or transport chains
@@ -190,7 +177,7 @@ pinned CLI (with the shared loader normalizer for Discovery and Render), and
 commit every `index.js` and `index.d.ts` together with the bump.
 
 For Python bindings, run from the changed `-client-py` directory, replacing
-`<product>` with `breg`, `casework`, `coordinator`, `discovery`, `evidence`,
+`<product>` with `breg`, `casework`, `discovery`, `evidence`,
 `messaging`, `render`, or `scheduling`:
 
 ```sh
@@ -211,7 +198,7 @@ the path from the helper's `REGISTRY_CARGO_RUNTIME_LIBRARY_PATH` on the child
 that imports the addon, and the Python bootstraps preload the same library.
 
 ```sh
-product=discovery # or evidence, breg, casework, messaging, scheduling, coordinator, render
+product=discovery # or evidence, breg, casework, messaging, scheduling, render
 . scripts/cargo-runtime-library-path.sh
 registry_prepare_cargo_runtime "$PWD" --locked -p "registry-${product}-client-node"
 (cd "crates/registry-${product}-client-node" && npm run build:debug && npm test)
@@ -219,8 +206,7 @@ registry_prepare_cargo_runtime "$PWD" --locked -p "registry-${product}-client-no
 ```
 
 The unified Node.js and Python client roster contains BReg, Casework, Discovery,
-Evidence, Messaging, Scheduling, and Coordinator from v0.44.0. Messaging joined
-in v0.38.0 and Scheduling in v0.40.0; historical releases retain their own
+Evidence, Messaging, and Scheduling. Historical releases retain their own
 inventory. To include Document Store in a local Node.js build, pass
 `--artifacts node --include-documents` to
 `release/scripts/assemble-registry-client-packages.py` after building the
@@ -229,9 +215,7 @@ remains outside the release roster until a first release is assigned.
 The Render source binding is held independently and omitted from
 default assembly. Add it only with the explicit local-candidate
 `--include-render` option. That option does not enable publication or change
-the released seven-product roster. Historical source integration may also need `--include-messaging`,
-`--include-scheduling`, or `--include-coordinator`; use a release tag to
-reproduce its published package.
+the six-product roster. Use a release tag to reproduce a published package.
 When changing that assembly,
 confirm the facade directories, `sync-registry-client-node.py`, and
 `test_assemble_registry_client_wheel.py` are present, then run from the monorepo

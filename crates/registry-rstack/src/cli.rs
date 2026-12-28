@@ -37,7 +37,7 @@ mod service_provision;
 #[path = "session_functions.rs"]
 mod session_functions;
 
-const PRODUCTS: [&str; 11] = [
+const PRODUCTS: [&str; 10] = [
     "breg",
     "casework",
     "discovery",
@@ -46,7 +46,6 @@ const PRODUCTS: [&str; 11] = [
     "messaging",
     "render",
     "scheduling",
-    "coordinator",
     "adapter",
     "documents",
 ];
@@ -525,7 +524,7 @@ enum IdentityTarget {
     /// command once per product, or pass its output with --facts. You can
     /// combine both sources in one deployment. Supported services are
     /// Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling,
-    /// Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both
+    /// Document Store, Render, Adapter, Evidence OID4VCI, both
     /// Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.
     Thunderid(Box<ThunderidArguments>),
 }
@@ -629,12 +628,6 @@ struct ThunderidArguments {
     /// Adapter issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "adapter_runtime_config")]
     adapter_issuer: Option<String>,
-    /// Coordinator runtime configuration file.
-    #[arg(long, value_name = "FILE")]
-    coordinator_runtime_config: Option<PathBuf>,
-    /// Coordinator issuer entry id, overriding --issuer.
-    #[arg(long, value_name = "ID", requires = "coordinator_runtime_config")]
-    coordinator_issuer: Option<String>,
     /// Evidence OID4VCI runtime configuration file.
     #[arg(long, value_name = "FILE")]
     oid4vci_runtime_config: Option<PathBuf>,
@@ -751,12 +744,6 @@ impl ThunderidArguments {
             &self.adapter_project,
             &self.adapter_runtime_config,
             &self.adapter_issuer,
-        );
-        push(
-            "coordinator",
-            &None,
-            &self.coordinator_runtime_config,
-            &self.coordinator_issuer,
         );
         push(
             "oid4vci",
@@ -1339,24 +1326,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     Ok(functions) => functions,
                     Err(report) => return refuse_service(report, format),
                 };
-                let projects: Vec<_> = plan
-                    .products
-                    .iter()
-                    .map(|product| service_plan::NamedProject {
-                        name: product.id.as_str(),
-                        product: product.product,
-                        root: &product.project,
-                    })
-                    .collect();
-                let contracts =
-                    match service_plan::check_action_contracts(&projects, |product, args| {
-                        service_review_tool(&cli, product, args, &terminate)
-                    }) {
-                        Ok(contracts) => contracts,
-                        Err(report) => return refuse_service(report, format),
-                    };
-                let mut warnings = Report::new(plan.warnings);
-                warnings.extend(Report::new(contracts.warnings));
+                let warnings = Report::new(plan.warnings);
                 if *deny_warnings
                     && registry_platform_config::has_denied_warnings(warnings.diagnostics())
                 {
@@ -1376,16 +1346,10 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                         if let Some(pages) = &pages {
                             public_functions::print_pages(pages)?;
                         }
-                        for action in &contracts.compared {
-                            reportln!("{action}");
-                        }
                     }
                     ReportFormat::Json => {
-                        let mut report =
+                        let report =
                             public_functions::check_report(&warnings, &functions, pages.as_deref());
-                        if !contracts.compared.is_empty() {
-                            report["actionContracts"] = json!(contracts.compared);
-                        }
                         reportln!("{report}")
                     }
                 }
@@ -1880,7 +1844,6 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         "messaging" => "messagingctl",
         "render" => "registry-render",
         "scheduling" => "schedulingctl",
-        "coordinator" => "coordinatorctl",
         "adapter" => "adapterctl",
         "documents" => "documentsctl",
         _ => return Err(format!("unknown component {product}").into()),
@@ -2015,11 +1978,19 @@ fn rewrite_reference(value: &mut Value, private: &str, public: &str) {
     }
 }
 
+fn unknown_component(name: &str) -> String {
+    if name == "coordinator" {
+        return "Coordinator is retired. Keep existing cases on their original installation."
+            .into();
+    }
+    format!("unknown component {name}")
+}
+
 fn known_product(product: &str) -> Result<(), String> {
     if PRODUCTS.contains(&product) {
         Ok(())
     } else {
-        Err(format!("unknown component {product}"))
+        Err(unknown_component(product))
     }
 }
 
@@ -2027,7 +1998,7 @@ fn known_component(component: &str) -> Result<(), String> {
     if component_names().any(|known| known == component) {
         Ok(())
     } else {
-        Err(format!("unknown component {component}"))
+        Err(unknown_component(component))
     }
 }
 
@@ -2390,7 +2361,7 @@ const BREG_DEV_HOST: DevHost = DevHost {
 /// anyway. The first one available hosts `status`, `token` and `stop`: a run
 /// keeps its state in its run directory, so any host of the same release
 /// serves a run another host started.
-const DEV_HOSTS: [DevHost; 10] = [
+const DEV_HOSTS: [DevHost; 9] = [
     BREG_DEV_HOST,
     DevHost {
         component: "casework",
@@ -2421,12 +2392,6 @@ const DEV_HOSTS: [DevHost; 10] = [
         tool: "documentsctl",
         tool_variable: "RSTACK_DOCUMENTSCTL_BIN",
         runtime_variable: "RSTACK_DOCUMENTS_BIN",
-    },
-    DevHost {
-        component: "coordinator",
-        tool: "coordinatorctl",
-        tool_variable: "RSTACK_COORDINATORCTL_BIN",
-        runtime_variable: "RSTACK_COORDINATOR_BIN",
     },
     DevHost {
         component: "adapter",
@@ -3233,8 +3198,6 @@ fn set_selected_generation_environment(
         ("messaging", "messaging", "RSTACK_MESSAGING_BIN"),
         ("scheduling", "schedulingctl", "RSTACK_SCHEDULINGCTL_BIN"),
         ("scheduling", "scheduling", "RSTACK_SCHEDULING_BIN"),
-        ("coordinator", "coordinatorctl", "RSTACK_COORDINATORCTL_BIN"),
-        ("coordinator", "coordinator", "RSTACK_COORDINATOR_BIN"),
         ("documents", "documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
         ("documents", "documents", "RSTACK_DOCUMENTS_BIN"),
         ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN"),

@@ -351,7 +351,7 @@ class NightlyTest(unittest.TestCase):
         ]
         for directory in directories:
             directory.mkdir(parents=True)
-        for name, kind in release_candidate._release_payload_inventory(base).items():
+        for name, kind in release_candidate._release_payload_inventory(base, nightly=True).items():
             if kind != "binary":
                 continue
             directory = (
@@ -623,7 +623,30 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    self.assertEqual(nightly.V2_8_ROSTER_PROFILE, roster["profile"])
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_10_ROSTER_PROFILE
+                    self.assertEqual(profile, roster["profile"])
+
+    def test_retirement_keeps_earlier_nightlies_at_the_same_base_readable(self):
+        tag = f"v0.63.0-nightly.20261225.{SHA}"
+        earlier = nightly.frozen_roster(nightly.V2_8_ROSTER_PROFILE, tag)
+        current = nightly.current_roster("0.63.0", tag)
+        self.assertEqual(nightly.V2_10_ROSTER_PROFILE, current["profile"])
+        self.assertEqual(earlier["images"], current["images"])
+        self.assertEqual(set(earlier["installers"]), {"coordinator", *current["installers"]})
+        self.assertNotIn("coordinator", current["installers"])
+        retired = {
+            f"{binary}-{tag}-{platform}"
+            for binary in ("coordinator", "coordinatorctl")
+            for platform in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
+        }
+        self.assertEqual(set(earlier["payloads"]) - retired, set(current["payloads"]))
+        for roster in (earlier, current):
+            manifest = self.manifest_for_roster(roster, tag)
+            path = self.root / "nightly.json"
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(manifest, nightly.read_manifest(path))
+        with self.assertRaises(nightly.NightlyError):
+            nightly.validate_v2_roster({**earlier, "profile": current["profile"]}, tag)
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     @roster_patch("release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 42, 0))
@@ -1352,8 +1375,8 @@ class NightlyTest(unittest.TestCase):
         self.assert_channel_installers(self.assembled(), TAG, self.record["roster"])
 
     def test_current_nightly_installs_all_toolsets_through_the_channel_resolver(self):
-        base = "0.44.0"
-        tag = f"v{base}-nightly.20261023.{SHA}"
+        base = "0.63.0"
+        tag = f"v{base}-nightly.20261228.{SHA}"
         roster = nightly.current_roster(base, tag)
         self.plan.write_text(json.dumps(self.record | {"tag": tag, "base_version": base, "version": tag[1:], "roster": roster}))
         directories, images = self.payload(base, tag)

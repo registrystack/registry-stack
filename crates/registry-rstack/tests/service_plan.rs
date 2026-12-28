@@ -604,27 +604,24 @@ fn assert_stream_refusal(
 }
 
 #[test]
-fn build_refuses_stream_with_coordinator_caller() {
+fn check_refuses_retired_products_and_callers_at_their_source() {
     let fixture = Fixture::new();
-    fs::create_dir(fixture.root.join("coordinator")).unwrap();
-    fs::write(fixture.root.join("coordinator/workflow.yaml"), "").unwrap();
-    let service = SERVICE
-        .replace(
-            "products:\n",
-            "products:\n  coordinator: {projects: {renewal: {path: coordinator}}}\n",
-        )
-        .replace(
-            "asCaller: [medical-licences]",
-            "callers: {coordinator: {}}, limits: {stream: {}}",
-        );
-    assert_stream_refusal(
-        &fixture,
-        &service,
-        "rstack.service.function-stream-caller",
-        "/functions/renew/limits/stream",
-        "A streaming function cannot have a Coordinator caller.",
-        "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer.",
-    );
+    for (service, pointer) in [
+        (
+            SERVICE.replace(
+                "products:\n",
+                "products:\n  coordinator: {projects: {renewal: {path: coordinator}}}\n",
+            ),
+            "/products/coordinator",
+        ),
+        (
+            SERVICE.replace("asCaller: [medical-licences]", "callers: {coordinator: {}}"),
+            "/functions/renew/callers/coordinator",
+        ),
+    ] {
+        fs::write(fixture.root.join("service.yaml"), service).unwrap();
+        assert_refusal(fixture.check(&[]), "config.removed-key", pointer);
+    }
 }
 
 #[test]
@@ -1951,14 +1948,6 @@ fn bind_breg_run_issuer(settings: &str, guard: &str) -> String {
         )
 }
 
-fn bind_coordinator_run_issuer(settings: &str) -> String {
-    let settings = settings.replace("issuer: https://issuer.example.test", "issuer: run");
-    format!(
-        "{settings}  coordinatorReviewProducer:\n    connection: review\n    producer: workflow-requester\n    identity: synthetic-workflow-producer\n    completionDestination: wake-flow\n    runIssuerBinding:\n      producer:\n        expectedIssuer: {}\n        expectedProfile: requester\n        expectedSubject: synthetic-workflow-producer\n",
-        service_review::WORKFLOW_ISSUER,
-    )
-}
-
 fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &str, reason: &str) {
     let code = "rstack.service.review-binding";
     for checked in [
@@ -1974,7 +1963,7 @@ fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &
         assert!(diagnostic["message"].as_str().unwrap().contains(reason));
         for issuer in [
             "https://issuer.example.test",
-            service_review::WORKFLOW_ISSUER,
+            service_review::ALTERNATE_ISSUER,
             EXTERNAL_REVIEW_ISSUER,
         ] {
             assert!(!report.to_string().contains(issuer));
@@ -1991,7 +1980,7 @@ fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &
     }
     for issuer in [
         "https://issuer.example.test",
-        service_review::WORKFLOW_ISSUER,
+        service_review::ALTERNATE_ISSUER,
         EXTERNAL_REVIEW_ISSUER,
     ] {
         assert!(!report.to_string().contains(issuer));
@@ -2053,25 +2042,18 @@ fn abbreviated_review_refuses_external_keys_even_with_the_matching_producer_issu
 }
 
 #[test]
-fn abbreviated_review_refuses_rebinding_either_guarded_producer_in_the_policy_digest() {
+fn abbreviated_review_refuses_rebinding_the_guarded_producer_in_the_policy_digest() {
     let fixture = strict_review_fixture();
-    fixture.add_coordinator("repair-approval");
+    fixture.add_alternate_producer("repair-approval");
 
     let dev = fixture.root().join("dev.yaml");
     let authored = fs::read_to_string(&dev).unwrap();
-    for (settings, pointer) in [
-        (
-            bind_breg_run_issuer(&authored, RUN_ISSUER_GUARD),
-            "/bindings/bregReviewAuthority/runIssuerBinding",
-        ),
-        (
-            bind_coordinator_run_issuer(&authored),
-            "/bindings/coordinatorReviewProducer/runIssuerBinding",
-        ),
-    ] {
-        fs::write(&dev, settings).unwrap();
-        assert_review_refused_before_provisioning(&fixture, pointer, "digest");
-    }
+    fs::write(&dev, bind_breg_run_issuer(&authored, RUN_ISSUER_GUARD)).unwrap();
+    assert_review_refused_before_provisioning(
+        &fixture,
+        "/bindings/bregReviewAuthority/runIssuerBinding",
+        "digest",
+    );
 
     fs::write(
         &dev,
@@ -2091,12 +2073,12 @@ fn abbreviated_review_refuses_rebinding_either_guarded_producer_in_the_policy_di
 #[test]
 fn abbreviated_review_requires_the_fixed_issuer_of_the_selected_producer() {
     let fixture = strict_review_fixture();
-    fixture.add_coordinator("repair-approval");
+    fixture.add_alternate_producer("repair-approval");
     let dev = fixture.root().join("dev.yaml");
     let authored = fs::read_to_string(&dev).unwrap();
     let alternate_issuer = authored.replace(
         "https://issuer.example.test",
-        service_review::WORKFLOW_ISSUER,
+        service_review::ALTERNATE_ISSUER,
     );
     fs::write(&dev, &alternate_issuer).unwrap();
     assert_review_refused_before_provisioning(&fixture, "/issuer", "selected Casework producer");
@@ -2105,7 +2087,7 @@ fn abbreviated_review_requires_the_fixed_issuer_of_the_selected_producer() {
         &dev,
         alternate_issuer.replace(
             "producer: workshop-requester, identity: synthetic-producer",
-            "producer: workflow-requester, identity: synthetic-workflow-producer",
+            "producer: alternate-requester, identity: synthetic-alternate-producer",
         ),
     )
     .unwrap();
@@ -2115,28 +2097,27 @@ fn abbreviated_review_requires_the_fixed_issuer_of_the_selected_producer() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["devPlan"]["bindings"]["bregReviewAuthority"]["producer"],
-        "workflow-requester"
+        "alternate-requester"
     );
 }
 
 #[test]
-fn abbreviated_review_requires_a_breg_run_guard_even_with_a_coordinator_guard() {
+fn abbreviated_review_requires_a_breg_run_guard() {
     let fixture = strict_review_fixture();
-    fixture.add_coordinator("other-approval");
+    fixture.add_alternate_producer("other-approval");
 
     let dev = fixture.root().join("dev.yaml");
     let authored = fs::read_to_string(&dev).unwrap();
-    for settings in [
+    fs::write(
+        &dev,
         authored.replace("issuer: https://issuer.example.test", "issuer: run"),
-        bind_coordinator_run_issuer(&authored),
-    ] {
-        fs::write(&dev, settings).unwrap();
-        assert_review_refused_before_provisioning(
-            &fixture,
-            "/bindings/bregReviewAuthority",
-            "own runIssuerBinding",
-        );
-    }
+    )
+    .unwrap();
+    assert_review_refused_before_provisioning(
+        &fixture,
+        "/bindings/bregReviewAuthority",
+        "own runIssuerBinding",
+    );
 
     let project = |settings| {
         fs::write(&dev, settings).unwrap();
@@ -2163,10 +2144,7 @@ fn abbreviated_review_requires_a_breg_run_guard_even_with_a_coordinator_guard() 
         json!({"id": "repair-approval"});
     fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
     let breg_only = bind_breg_run_issuer(&authored, RUN_ISSUER_GUARD);
-    assert!(project(breg_only.clone())["bregReviewAuthority"]["runIssuerBinding"].is_object());
-    let paired = project(bind_coordinator_run_issuer(&breg_only));
-    assert!(paired["bregReviewAuthority"]["runIssuerBinding"].is_object());
-    assert!(paired["coordinatorReviewProducer"]["runIssuerBinding"].is_object());
+    assert!(project(breg_only)["bregReviewAuthority"]["runIssuerBinding"].is_object());
 }
 
 #[test]
@@ -2574,11 +2552,9 @@ fn client_generate_uses_the_service_reference_without_session() {
 }
 
 #[test]
-fn opens_named_coordinator_and_evidence_projects_and_messaging_without_a_register() {
+fn opens_named_evidence_projects_and_messaging_without_a_register() {
     let fixture = Fixture::new();
     let projects = [
-        ("coordinator", "apply", "flows/apply", "workflow.yaml"),
-        ("coordinator", "issue", "flows/issue", "workflow.yaml"),
         ("evidence", "licence", "evidence/licence", "evidence.yaml"),
         ("evidence", "training", "evidence/training", "evidence.yaml"),
         ("messaging", "messaging", "notices", "messaging.yaml"),
@@ -2591,10 +2567,6 @@ fn opens_named_coordinator_and_evidence_projects_and_messaging_without_a_registe
     let declaration = r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 products:
-  coordinator:
-    projects:
-      apply: {path: flows/apply}
-      issue: {path: flows/issue}
   evidence:
     projects:
       licence: {path: evidence/licence}
@@ -2614,8 +2586,6 @@ products:
 kind: RStackDev
 issuer: run
 audiences:
-  apply: urn:example:apply
-  issue: urn:example:issue
   licence: urn:example:licence
   training: urn:example:training
   messaging: urn:example:messaging
@@ -2633,11 +2603,11 @@ journeyFile: dev-journeys.yaml
     });
     assert_eq!(report["devPlan"]["products"], json!(expected));
 
-    fs::remove_file(fixture.root.join("flows/issue/workflow.yaml")).unwrap();
+    fs::remove_file(fixture.root.join("evidence/training/evidence.yaml")).unwrap();
     assert_refusal(
         fixture.run("service.yaml", &[]),
         "rstack.service.path",
-        "/products/coordinator/projects/issue/path",
+        "/products/evidence/projects/training/path",
     );
 }
 
@@ -3316,11 +3286,11 @@ fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
         "/pages/0/prefix",
     );
 
-    // Empty machine/coordinator caller arrays do NOT enable machine-prefix refusal.
+    // An empty machine caller array does not enable machine-prefix refusal.
     fs::write(
         fixture.root.join("session.yaml"),
         format!(
-            "{envelope}pages:\n  - prefix: /api/machine/\n    public: true\nfunctions:\n  entries:\n    search:\n      prefix: /api/functions/search\n      callers:\n        public: {{}}\n        machine: []\n        coordinator: []\n"
+            "{envelope}pages:\n  - prefix: /api/machine/\n    public: true\nfunctions:\n  entries:\n    search:\n      prefix: /api/functions/search\n      callers:\n        public: {{}}\n        machine: []\n"
         ),
     )
     .unwrap();

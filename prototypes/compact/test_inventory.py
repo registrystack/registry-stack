@@ -10,7 +10,6 @@ import yaml
 from casework_fixture import PROJECT
 from inventory import prepare_service
 from messaging_fixture import STARTER
-from services import PERMIT
 
 
 class ServiceInventory(unittest.TestCase):
@@ -26,11 +25,6 @@ class ServiceInventory(unittest.TestCase):
 
     def test_one_root_inventory_uses_only_native_source_projects(self):
         self.project("breg/directory/registry.yaml", "local-directory")
-        self.project("coordinator/workflow/workflow.yaml", "pending-review")
-        self.project("coordinator/read-contact/workflow.yaml", "read-contact")
-        self.project(
-            "coordinator/digest-application/workflow.yaml", "digest-application"
-        )
         self.project("evidence/run-a/project/evidence.yaml", "standalone-evidence")
         evidence = SimpleNamespace(
             config=self.root / "evidence/run-a/candidate/runtime.yaml"
@@ -40,9 +34,8 @@ class ServiceInventory(unittest.TestCase):
             evidence=evidence,
             breg=None,
             casework=None,
-            coordinator=None,
         )
-        service = prepare_service(self.root, fixtures, peer=True, function=True)
+        service = prepare_service(self.root, fixtures)
         self.assertEqual(service, self.root / "service.yaml")
         original = service.read_bytes()
         self.assertEqual(list(self.root.rglob("service.yaml")), [service])
@@ -52,22 +45,9 @@ class ServiceInventory(unittest.TestCase):
             {
                 "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
                 "kind": "RStackService",
-                "service": {
-                    "manifest": "manifest.yaml",
-                    "publicService": "review-a-permit",
-                },
                 "products": {
                     "breg": {
                         "projects": {"local-directory": {"path": "breg/directory"}}
-                    },
-                    "coordinator": {
-                        "projects": {
-                            "pending-review": {"path": "coordinator/workflow"},
-                            "read-contact": {"path": "coordinator/read-contact"},
-                            "digest-application": {
-                                "path": "coordinator/digest-application"
-                            },
-                        }
                     },
                     "evidence": {
                         "projects": {
@@ -77,18 +57,8 @@ class ServiceInventory(unittest.TestCase):
                     "casework": {"path": "casework/project"},
                     "messaging": {"path": "messaging/project"},
                 },
-                "functions": {"digest-application": {"callers": {"coordinator": {}}}},
             },
         )
-        for name in (
-            "manifest.yaml",
-            "functions/digest-application/index.ts",
-            "functions/digest-application/digest.ts",
-        ):
-            self.assertEqual(
-                (self.root / name).read_bytes(), (PERMIT.parent / name).read_bytes()
-            )
-        self.assertFalse((self.root / "functions/assess-permit").exists())
         for product, source, allowed in [
             ("casework", PROJECT, {"casework.yaml", "fixtures"}),
             ("messaging", STARTER, {"messaging.yaml", "templates", "providers"}),
@@ -102,33 +72,32 @@ class ServiceInventory(unittest.TestCase):
                         (destination / relative).read_bytes(), path.read_bytes()
                     )
         prepare_service(
-            self.root, dict(reversed(fixtures.items())), peer=True, function=True
+            self.root, dict(reversed(fixtures.items()))
         )
         self.assertEqual(service.read_bytes(), original)
 
-    def test_timer_only_omits_all_other_projects_and_caller_policies(self):
-        self.project("coordinator/workflow/workflow.yaml", "pending-review")
-        service = prepare_service(self.root, {"coordinator": None})
+    def test_breg_only_omits_all_other_projects_and_caller_policies(self):
+        self.project("breg/directory/registry.yaml", "local-directory")
+        service = prepare_service(self.root, {"breg": None})
         declaration = yaml.safe_load(service.read_text())
         self.assertEqual(set(declaration), {"apiVersion", "kind", "products"})
         self.assertEqual(
             declaration["products"],
             {
-                "coordinator": {
-                    "projects": {"pending-review": {"path": "coordinator/workflow"}}
+                "breg": {
+                    "projects": {"local-directory": {"path": "breg/directory"}}
                 }
             },
         )
         self.assertEqual(
-            {p.name for p in self.root.iterdir()}, {"service.yaml", "coordinator"}
+            {p.name for p in self.root.iterdir()}, {"service.yaml", "breg"}
         )
 
     def test_refuses_unknown_or_incomplete_selections(self):
         for products, options in [
             ({}, {}),
             ({"unknown": None}, {}),
-            ({"casework": None}, {"function": True}),
-            ({"coordinator": None}, {"peer": True}),
+            ({"coordinator": None}, {}),
         ]:
             with self.assertRaises(ValueError):
                 prepare_service(self.root, products, **options)

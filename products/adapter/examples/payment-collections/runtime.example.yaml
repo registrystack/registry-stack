@@ -14,7 +14,7 @@ oidc:
     primary:
       issuer: https://issuer.example.invalid
       audience: urn:registry:payment-adapter
-      allowedClients: [coordinator-payments]
+      allowedClients: [direct-service]
 allowedPrivateCidrs: [127.0.0.0/8]
 audit:
   # The runtime format requires the facade audit journal block. This

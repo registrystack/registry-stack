@@ -160,7 +160,6 @@ DISTROLESS_BASE_NOSSL = (
     "4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5"
 )
 BASE_NOSSL_DOCKERFILES = {
-    Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
@@ -189,7 +188,6 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.casework"),
     Path("release/docker/Dockerfile.scheduling"),
     Path("release/docker/Dockerfile.messaging"),
-    Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
     Path("release/docker/Dockerfile.registry-compact"),
@@ -288,13 +286,6 @@ HTTP_PROBE_DOCKERFILES = {
         "tool": "messagingctl",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/messaging"]',
         "command": 'CMD ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"]',
-    },
-    Path("release/docker/Dockerfile.coordinator"): {
-        "binary": "coordinator",
-        "tool": "coordinatorctl",
-        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/coordinator"]',
-        "command": 'CMD ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"]',
-        "expose": "EXPOSE 8108",
     },
     Path("release/docker/Dockerfile.registry-session"): {
         "binary": "registry-session",

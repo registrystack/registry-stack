@@ -61,13 +61,6 @@ direct-breg = [
     "dep:registry-platform-httputil",
     "registry-adapter-connectors/breg",
 ]
-# Enables only the job host's platform-signed Coordinator event
-# destination. No Coordinator crate or client is linked.
-signed-coordinator-event = [
-    "dep:registry-adapter-connectors",
-    "dep:registry-platform-httputil",
-    "registry-adapter-connectors/coordinator-event",
-]
 # Native fixture support is a test-only extension of direct-breg, never
 # selected by the adapter-job runtime or release feature set.
 native-test-support = ["direct-breg", "registry-adapter-connectors/native-test-support"]
@@ -80,7 +73,7 @@ required-features = ["job-file"]
 [[test]]
 name = "postgres_source_host"
 path = "tests/postgres_source_host.rs"
-required-features = ["job-postgres", "postgres-test", "signed-coordinator-event"]
+required-features = ["job-postgres", "postgres-test", "direct-breg"]
 
 [[test]]
 name = "hook_ingress_postgres"
@@ -133,7 +126,6 @@ rcgen.workspace = true
 tempfile.workspace = true
 registry-platform-testing = { workspace = true, features = ["test-authorization-server"] }
 registry-platform-crypto.workspace = true
-registry-platform-hooks = { workspace = true, features = ["receiver"] }
 registry-platform-httputil.workspace = true
 reqwest.workspace = true
 serde_norway.workspace = true
@@ -153,12 +145,12 @@ required-features = ["job-sftp"]
 [[test]]
 name = "sftp_cli_host"
 path = "tests/sftp_cli_host.rs"
-required-features = ["job-sftp", "postgres-test", "signed-coordinator-event"]
+required-features = ["job-sftp", "postgres-test", "direct-breg"]
 
 [[test]]
 name = "rabbitmq_pass"
 path = "tests/rabbitmq_pass.rs"
-required-features = ["job-rabbitmq", "rabbitmq-test-plaintext", "postgres-test", "signed-coordinator-event"]
+required-features = ["job-rabbitmq", "rabbitmq-test-plaintext", "postgres-test", "direct-breg"]
 
 [[test]]
 name = "direct_breg_native"
@@ -167,14 +159,6 @@ required-features = ["postgres-test", "native-test-support"]
 [[test]]
 name = "postgres_job"
 required-features = ["postgres-test"]
-
-[[test]]
-name = "signed_coordinator_event_native"
-required-features = ["postgres-test", "signed-coordinator-event", "native-test-support"]
-
-[[test]]
-name = "signed_coordinator_event_postgres"
-required-features = ["postgres-test", "signed-coordinator-event"]
 
 [[test]]
 name = "tls_provider"

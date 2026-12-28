@@ -36,10 +36,6 @@ pub(super) struct JwksServer {
 }
 
 impl JwksServer {
-    pub(super) fn origin(&self) -> &str {
-        &self.origin
-    }
-
     pub(super) fn start(listener: TcpListener, jwks: &Value) -> Result<Self> {
         listener.set_nonblocking(true)?;
         let origin = format!("http://{}", listener.local_addr()?);

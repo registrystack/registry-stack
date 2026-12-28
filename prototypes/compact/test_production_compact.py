@@ -25,7 +25,7 @@ class ProductionCompact(unittest.TestCase):
         )
 
     def test_neither_layout_asks_for_development(self):
-        for layout, count in (("compact", 1), ("standalone", 5)):
+        for layout, count in (("compact", 1), ("standalone", 4)):
             commands = launches(Path("/bins"), self.fixtures, layout)
             self.assertEqual(len(commands), count)
             for command in commands:

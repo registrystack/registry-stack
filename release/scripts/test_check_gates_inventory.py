@@ -1142,29 +1142,19 @@ class GateInventoryTest(unittest.TestCase):
                 "Scheduling Node client binding coverage",
             ),
             (
-                "registry-coordinator-client-py registry-render-client-py",
-                "registry-coordinator-client-py",
+                "registry-scheduling-client-py registry-render-client-py",
+                "registry-scheduling-client-py",
                 "Render Python client binding coverage",
             ),
             (
-                "registry-coordinator-client-node registry-render-client-node",
-                "registry-coordinator-client-node",
+                "registry-scheduling-client-node registry-render-client-node",
+                "registry-scheduling-client-node",
                 "Render Node client binding coverage",
             ),
             (
                 "registry-render-client-node registry-documents-client-node",
                 "registry-render-client-node",
                 "Document Store Node client binding coverage",
-            ),
-            (
-                "registry-scheduling-client-py registry-coordinator-client-py",
-                "registry-scheduling-client-py",
-                "Coordinator Python client binding coverage",
-            ),
-            (
-                "registry-scheduling-client-node registry-coordinator-client-node",
-                "registry-scheduling-client-node",
-                "Coordinator Node client binding coverage",
             ),
         ):
             with self.subTest(gate=gate):
@@ -1410,21 +1400,6 @@ class GateInventoryTest(unittest.TestCase):
                     ),
                 )
 
-    def test_missing_coordinator_dependency_gates_are_reported(self) -> None:
-        for snippet, gate in (
-            (
-                "run: python3 products/coordinator/scripts/check_dependency_direction.py",
-                "Coordinator dependency-direction guard",
-            ),
-            (
-                "run: python3 -m unittest discover -s products/coordinator/scripts -p 'test_*.py'",
-                "Coordinator dependency gate tests",
-            ),
-        ):
-            with self.subTest(gate=gate):
-                text = self.workflow.replace(snippet, "true # disabled", 1)
-                self.assertIn(gate, self.module.missing_gates(text))
-
     def test_linux_node_release_proof_is_two_runner_read_only_and_aggregated(
         self,
     ) -> None:
@@ -1485,7 +1460,7 @@ class GateInventoryTest(unittest.TestCase):
         # Both the build loop and the copy loop must include every binding.
         self.assertEqual(
             proof.count(
-                "for client in discovery evidence breg casework messaging scheduling coordinator render documents; do"
+                "for client in discovery evidence breg casework messaging scheduling render documents; do"
             ),
             2,
         )
@@ -1611,20 +1586,14 @@ class GateInventoryTest(unittest.TestCase):
     def test_missing_compact_launcher_gates_are_reported(self) -> None:
         # The release tooling job runs only the production subset, which must
         # not stand in for the whole suite.
-        for command, gate in (
-            ("discover -s prototypes/compact\n", "Compact launcher unit suite"),
-            ("node --test prototypes/compact/functions.test.mjs", "Compact Functions host tests"),
-        ):
-            with self.subTest(gate=gate):
-                self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "true\n")))
+        changed = self.workflow.replace("discover -s prototypes/compact\n", "true\n")
+        self.assertIn("Compact launcher unit suite", self.module.missing_gates(changed))
 
     def test_missing_shared_process_host_gates_are_reported(self) -> None:
         for command, gate in (
-            ("REFERENCE_COMPACT_IMAGE: ", "Shared process journey"),
-            ('REFERENCE_COMPACT_ROLLBACK: "1"', "Shared process journey"),
-            ("REFERENCE_RECOVERY: stopped", "Shared process journey"),
-            ('REFERENCE_RECOVERY="${PROFILE#workflow-}"', "Shared process online backup and restore drill"),
-            ('bash "$recipe/tests/rehearse-upgrade.sh"', "Shared process upgrade rehearsal"),
+            ('export REFERENCE_SERVICE_RUNTIME_IMAGE="$image"', "Casework common image journey"),
+            ("--bin registry-compact -p registry-compact", "Shared process host build"),
+            ('bash "$recipe/tests/run-reviewed-source.sh"', "Reviewed-source journey"),
         ):
             with self.subTest(command=command):
                 self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "")))

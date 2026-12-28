@@ -1108,12 +1108,12 @@ mod tests {
         input
             .breg_projects
             .insert(businesses, input.breg_authority.take().unwrap());
-        let workflow = registry_platform_yaml::LocalId::new("permit-flow").unwrap();
+        let assertion = registry_platform_yaml::LocalId::new("permit-check").unwrap();
         input.plan.products.push(plan::ProductPlan {
-            id: Some(workflow),
-            product: Product::Coordinator,
-            project: "coordinator".into(),
-            audience: "coordinator-service".to_owned(),
+            id: Some(assertion),
+            product: Product::Evidence,
+            project: "evidence".into(),
+            audience: "evidence-service".to_owned(),
         });
         let expires = clock().unwrap() + 1800;
         let access = issuer
@@ -1135,10 +1135,10 @@ mod tests {
         assert_eq!(claims["role"], "viewer");
 
         let empty = issuer
-            .preview_browser_access_token(&input, "person", "permit-flow", &[], expires)
+            .preview_browser_access_token(&input, "person", "permit-check", &[], expires)
             .unwrap();
         let claims = payload(&empty);
-        assert_eq!(claims["aud"], "coordinator-service");
+        assert_eq!(claims["aud"], "evidence-service");
         assert_eq!(
             claims["client_id"],
             format!("rstack-preview-identity:{}", input.run_id)

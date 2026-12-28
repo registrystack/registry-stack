@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Apply for a reviewed permit</title>
+  <title>Submit a permit application</title>
   <link rel="stylesheet" href="/service.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -12,7 +12,7 @@
   <div class="official-banner">Registry Stack demonstration</div>
   <header><span>Permit review</span> <span id="actor"></span></header>
   <main id="main">
-    <h1>Apply for a reviewed permit</h1>
+    <h1>Submit a permit application</h1>
     <p id="error" class="error" role="alert"></p>
     <p id="status" role="status"></p>
     <section id="applicant" hidden>
@@ -30,16 +30,11 @@
         <button id="submit" type="submit">Submit application</button>
       </form>
       <section id="submitted" hidden aria-labelledby="submitted-heading">
-        <h2 id="submitted-heading">Application under review</h2>
+        <h2 id="submitted-heading">Application submitted</h2>
         <dl>
           <div><dt>Application</dt><dd id="application-id"></dd></div>
-          <div><dt>Review run</dt><dd id="run-id"></dd></div>
-          <div><dt>Step</dt><dd id="run-step"></dd></div>
-          <div><dt>State</dt><dd id="run-state"></dd></div>
-          <div><dt>Outcome</dt><dd id="run-outcome"></dd></div>
-          <div><dt>Assessment</dt><dd id="run-assessment"></dd></div>
         </dl>
-        <button id="retry-status" type="button" hidden>Retry status</button>
+        <p>This preview records the application without starting a review.</p>
       </section>
       <form id="decision-attempt">
         <h2>Decide a review task</h2>

@@ -2,13 +2,38 @@
 
 ## Unreleased
 
+- BREAKING: Ingestion jobs reject the `signed-coordinator-event` destination
+  and its runtime binding. Keep jobs with outstanding deliveries on their
+  original installation. Remove completed jobs from the deployment and
+  remove their bindings. Do not redirect pending events to the register.
+  Authenticated webhook ingress still wakes the source reader.
+
+  Before retirement, an event job selected
+  `destination.type: signed-coordinator-event`. After retirement,
+  that job is absent. A separate job that should submit a BReg Proposal
+  needs its own permission, receiver and pinned mapping. See the
+  [ODK Central job](examples/odk-central-job/job.yaml) for a complete
+  `destination` with `type: direct-breg` and `mode: proposal`.
+
+  Check each retained job offline with its own pack and runtime. For example,
+  run this from the repository root with the example credential references configured.
+
+  ```sh
+  job=products/adapter/examples/odk-central-job
+  adapterctl job check products/adapter/packs/odk-central/pack.yaml "$job/job.yaml" \
+    --runtime-config "$job/job-runtime.example.yaml" \
+    --profile "$job/profile.yaml" --project-file "$job/project.yaml"
+  ```
+
+  Expect a successful compilation with no source read or send.
+
 - BREAKING: `listener.tlsTermination` is now required in the Adapter runtime
   file, for the record service and the payment service. It states where TLS
   ends. `adapter serve` and `adapterctl check` refuse a `listener.bind` that it
   and the optional `listener.networkExposure` do not allow, with
   `adapter.runtime.public-bind`. v0.62.0 refuses the new members, so change the
-  binaries and the runtime file together, including on rollback. The job
-  runtime file does not change.
+  binaries and the runtime file together, including on rollback. The listener
+  requirement does not apply to the job runtime file.
 
   1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
   2. For a private address behind your TLS proxy, add

@@ -36,15 +36,14 @@ await privateFile(join(secrets, 'registry-binder-token'), binderToken);
 await privateFile(join(secrets, 'registry-reporter-token'), reporterToken);
 await privateFile(join(secrets, 'provider-token'), randomBytes(32).toString('hex'));
 await privateFile(join(secrets, 'changed-provider-token'), randomBytes(32).toString('hex'));
-for (const name of ['state-key', 'admission-key', 'audit-key']) await privateFile(join(secrets, name), randomBytes(32));
 let issuer;
 const reporter = await secret(fixture.credentials.paymentAdapter);
 const serviceToken = await secret(fixture.credentials.issuanceService);
-const readOnlyToken = await secret(fixture.credentials.serviceCoordinator);
+const readOnlyToken = await secret(fixture.credentials.billReader);
 let paymentToken;
 const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
 const handles = []; const relays = []; const evidence = { mode: 'synthetic-native', checks: [] };
-let adapter; let simulator; let coordinator;
+let adapter; let simulator;
 function check(name) { evidence.checks.push(name); console.log(`PASS ${name}`); }
 function sql(text, url = admin) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('PG')));
@@ -66,13 +65,10 @@ CREATE DATABASE ${name} OWNER ${migration} ENCODING 'UTF8' TEMPLATE template0;`)
   await privateFile(join(secrets, `${kind}-runtime`), url(runtime));
   return { name, migration, runtime, owner };
 }
-// Coordinator runs in development posture like the simulator-backed Adapter: a
-// production Coordinator refuses every response a development peer marks.
-function ctl(args) { return command(join(binaries, 'coordinatorctl'), ['--format', 'json', '--posture', 'development', ...args]); }
 const simDatabase = join(root, 'simulator.sqlite');
-let simulatorPort; let adapterPort; let coordinatorPort;
-let adapterOrigin; let coordinatorOrigin; let collectionPath;
-let runtimePath; let paymentsPath; let configuration; let simulatorProxy; let registryProxy; let coordinatorProxy;
+let simulatorPort; let adapterPort;
+let adapterOrigin; let collectionPath;
+let runtimePath; let paymentsPath; let configuration; let simulatorProxy; let registryProxy;
 function simControl(args) { return command(simulatorBin, [...args, '--database', simDatabase], { json: args[0] === 'inspect-collections' }); }
 const ledger = () => simControl(['inspect-collections']);
 const providerRequests = () => simulatorProxy.records.filter((record) => record.path === '/rtpRequest').length;
@@ -324,8 +320,8 @@ async function independentStores(originalConfiguration) {
 try {
   issuer = await authorization(secrets);
   paymentToken = issuer.token('direct-service', 'urn:registry:payment-adapter', 'payments:collect', 'direct-service');
-  simulatorPort = reservedPort(); adapterPort = reservedPort(); coordinatorPort = reservedPort();
-  adapterOrigin = `http://127.0.0.1:${adapterPort}`; coordinatorOrigin = `http://127.0.0.1:${coordinatorPort}`;
+  simulatorPort = reservedPort(); adapterPort = reservedPort();
+  adapterOrigin = `http://127.0.0.1:${adapterPort}`;
   collectionPath = `${adapterOrigin}/v1/payments/licence-fees/collections`;
   evidence.transport = { postgres: 'TLS with trusted CA', services: 'synthetic numeric-loopback HTTP' };
   evidence.source = await sourceSnapshot(repository, root);
@@ -333,7 +329,7 @@ try {
   assert(evidence.build.source?.head && evidence.build.source?.patchSha256 && evidence.build.command?.length && evidence.build.toolchain,
     'build attestation requires source, command and toolchain facts');
   evidence.binaries = {};
-  for (const name of ['adapter', 'adapterctl', 'coordinator', 'coordinatorctl']) {
+  for (const name of ['adapter', 'adapterctl']) {
     evidence.binaries[name] = hash(await readFile(join(binaries, name)));
     assert.equal(evidence.build.binaries[name].sha256, evidence.binaries[name], 'build record must describe the actual executable');
     assert(Array.isArray(evidence.build.binaries[name].features) && evidence.build.binaries[name].profile,
@@ -353,13 +349,13 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.deepEqual(imported.files, expectedPackage, 'simulator must import the recorded package content');
   evidence.simulator = { executableSha256: hash(await readFile(simulatorBin)), imported,
     source: evidence.source.files.filter((file) => file.path.startsWith('tools/payment-simulator/')) };
-  const adapterDb = await database('adapter'); const coordinatorDb = await database('coordinator');
-  evidence.databases = [adapterDb.name, coordinatorDb.name];
+  const adapterDb = await database('adapter');
+  evidence.databases = [adapterDb.name];
   await startSimulator();
   simulatorProxy = await relay(`http://127.0.0.1:${simulatorPort}`); relays.push(simulatorProxy);
   registryProxy = await relay(bregOrigin); relays.push(registryProxy);
   configuration = { apiVersion: 'id.registrystack.org/formats/adapter/payments/v1alpha1', kind: 'AdapterPayments', connections: [{
-    id: 'licence-fees', institutionId: 'institution-a', serviceId: 'licence-issuance', allowedClients: ['coordinator-payments', 'direct-service'], requiredScope: 'payments:collect',
+    id: 'licence-fees', institutionId: 'institution-a', serviceId: 'licence-issuance', allowedClients: ['other-service', 'direct-service'], requiredScope: 'payments:collect',
     binding: { simulation: true, currency: 'USD', currencyScale: 2, providerCredentialRef: 'secret:file/provider-token', providerCredentialIdentity: 'registry', replayWindowSeconds: 3600,
       provider: { type: 'simulator', connection: { baseUrl: simulatorProxy.url, tenant: 'pilot', biller: 'ministry', billerName: 'Ministry', callbackUrl: 'https://programme.example.test/callback', payerFiBic: 'SIMBANK' } },
       registry: { baseUrl: registryProxy.url, recordType: fixture.recordType, recordRoute: fixture.recordRoute, readProfile: fixture.readProfile,
@@ -376,7 +372,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await privateFile(runtimePath, { apiVersion: 'id.registrystack.org/formats/adapter/runtime/v1alpha1', kind: 'AdapterRuntimeConfig', id: `payment-native-${suffix}`,
     endpoints: [], listener: { bind: `127.0.0.1:${adapterPort}`, tlsTermination: 'loopback-plaintext' }, secretProviders: { file: { root: secrets } },
     database: { runtimeUrlRef: 'secret:file/adapter-runtime', migrationUrlRef: 'secret:file/adapter-migration', caBundleRef: 'secret:file/postgres-ca' },
-    oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['coordinator-payments', 'direct-service'] } } },
+    oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['other-service', 'direct-service'] } } },
     allowedPrivateCidrs: ['127.0.0.0/8'], audit: { hashKeyRef: 'secret:file/audit-key', destination: 'stdout' } });
   await startAdapter(); check('PostgreSQL TLS startup grants the split runtime role its payment privileges');
 
@@ -385,7 +381,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await collect(bill, 'extra-facts', [422], paymentToken, { amount: 1, paid: true });
   const positionalIntent = [bill.billId, bill.billVersion];
   await exchange('POST', collectionPath, { token: paymentToken, body: positionalIntent, key: 'wrong-body-shape', expected: [422] });
-  await collect(bill, 'missing-scope', [403], issuer.token('payment-coordinator', 'urn:registry:payment-adapter', 'other.scope'));
+  await collect(bill, 'missing-scope', [403], issuer.token('another-subject', 'urn:registry:payment-adapter', 'other.scope'));
   await collect(bill, 'citizen', [401], null);
   await exchange('POST', collectionPath, { body: positionalIntent, key: 'unauthenticated', expected: [401] });
   assert.equal(ledger().requestCount, 0); check('unpaid issuance, invalid request bodies and unauthorized callers refused');
@@ -410,7 +406,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await privateFile(paymentsPath, configuration); await restartAdapter();
   const accepted = (await collect(bill, 'original')).body;
   assert.deepEqual(accepted, binding);
-  assert.deepEqual((await collect(bill, 'another-workflow-key')).body, accepted);
+  assert.deepEqual((await collect(bill, 'another-service-key')).body, accepted);
   assert.equal(ledger().requestCount, 1);
   const sends = simulatorProxy.records.filter((record) => record.path === '/rtpRequest');
   assert.equal(sends.length, 2); assert.equal(sends[0].bodyHash, sends[1].bodyHash);
@@ -418,7 +414,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   check('lost bind/provider responses recover across restarts under original command and binding');
 
   await observe(accepted.collectionId, [404], issuer.token('another-subject', 'urn:registry:payment-adapter', 'payments:collect'));
-  await observe(accepted.collectionId, [403], issuer.token('payment-coordinator', 'urn:registry:payment-adapter', 'other.scope'));
+  await observe(accepted.collectionId, [403], issuer.token('another-subject', 'urn:registry:payment-adapter', 'other.scope'));
   await collect({ ...bill, billVersion: 2 }, 'original', [409]);
   simControl(['advance', '--steps', '1']);
   assert.deepEqual((await observe(accepted.collectionId)).body, { ...accepted, state: 'pending', money: fee });
@@ -480,96 +476,38 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   configuration.connections[0].binding = structuredClone(originalBinding);
   configuration.connections[0].binding.provider.connection.returnUrl = returnUrl;
   await privateFile(paymentsPath, configuration); await restartAdapter();
-  coordinatorProxy = await relay(adapterOrigin); relays.push(coordinatorProxy);
-  const packagePath = join(root, 'coordinator-package');
-  const packaged = ctl(['package', join(repository, 'products/coordinator/examples/payment-collections'), '--output', packagePath]);
-  const coordinatorRuntime = join(root, 'coordinator-runtime.yaml');
-  await privateFile(coordinatorRuntime, { apiVersion: 'id.registrystack.org/formats/coordinator/runtime/v1', kind: 'CoordinatorRuntimeConfig',
-    secretProviders: { file: { root: secrets } }, database: { runtimeUrlRef: 'secret:file/coordinator-runtime', migrationUrlRef: 'secret:file/coordinator-migration', caBundleRef: 'secret:file/postgres-ca' },
-    namespace: 'coordinator_payment_native', connections: { 'licence-fees': { type: 'payments', baseUrl: coordinatorProxy.url, paymentConnection: 'licence-fees', resultCheckSeconds: 60,
-      checkoutBaseUrl: simulatorProxy.url,
-      authorization: { tokenEndpoint: `${issuer.origin}/token`, clientAssertionAudience: issuer.issuer, clientId: 'coordinator-payments', signingKeyRef: 'secret:file/coordinator-payments-jwk', resource: 'urn:registry:payment-adapter', scopes: ['payments:collect'] } } },
-    deployment: { databaseId: `coordinator-payment-${suffix}`, runtimeRole: coordinatorDb.runtime,
-      operatorProfiles: [], recoveryProfiles: [],
-      workflows: { 'payment-collections': { package: { root: packagePath, expectedDigest: packaged.packageDigest },
-        startingProfiles: ['licence-service'], operatorProfiles: ['payment-operator'], recoveryProfiles: ['payment-operator'] } },
-      listener: { bind: `127.0.0.1:${coordinatorPort}`, tlsTermination: 'development-loopback' },
-      authentication: { issuers: { main: {
-        issuer: issuer.issuer, audience: 'urn:example:coordinator', scopeClaim: 'scope',
-        jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: 'from-access-profiles' } },
-        accessProfiles: { 'licence-service': { actsAs: 'requester', requesterClients: ['licence-service'], subjects: ['licence-service', 'other-service'], requiredScopes: ['coordinator:start'] },
-          'payment-operator': { actsAs: 'operator', requesterClients: ['payment-operator'], subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'] } } },
-      auditFile: join(root, 'coordinator-audit.jsonl'), auditKeyRef: 'secret:file/audit-key', activeStateKey: 1, stateKeys: { '1': { keyRef: 'secret:file/state-key' } }, admissionKeyRef: 'secret:file/admission-key' } });
-  ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
-  ctl(['--runtime-config', coordinatorRuntime, 'plan']);
-  const applied = ctl(['--runtime-config', coordinatorRuntime, 'apply', '--operator-reference', 'OPS-TEST-1']); assert.equal(applied.activation.roleMode, 'split');
-  coordinator = start(join(binaries, 'coordinator'), ['--runtime-config', coordinatorRuntime, '--posture', 'development'], join(root, 'coordinator.log')); handles.push(coordinator);
-  await ready(`${coordinatorOrigin}/health`, coordinator);
-  const caller = issuer.token('licence-service', 'urn:example:coordinator', 'coordinator:start', 'licence-service');
-  const operator = issuer.token('payment-operator', 'urn:example:coordinator', 'coordinator:operate', 'payment-operator');
-  const contract = (await exchange('GET', `${coordinatorOrigin}/v1/workflows/payment-collections`, { token: caller })).body;
-  const workflowBill = await createBill('workflow');
+  const checkoutBill = await createBill('portal');
   const priorRequests = providerRequests();
   const priorReceipts = receiptActions();
   const priorReferences = new Set(ledger().payments.map((entry) => entry.PaymentReferenceID));
-  coordinatorProxy.drop('/v1/payments/licence-fees/collections');
-  const run = (await exchange('POST', `${coordinatorOrigin}/v1/runs`, { token: caller, key: `run-${suffix}`,
-    body: { workflow: 'payment-collections', workflowRevision: contract.workflowRevision, input: intent(workflowBill) } })).body;
-  async function untilPaused({ finish = false } = {}) {
-    const deadline = Date.now() + 150000;
-    while (Date.now() < deadline) {
-      const status = (await exchange('GET', `${coordinatorOrigin}/v1/runs/${run.runId}`, { token: caller })).body;
-      evidence.coordinatorRun = status;
-      // A scheduled retry retains attention until the worker proves its outcome.
-      if (status.state !== 'running' && (!finish || status.state !== 'attention')) return status;
-      await sleep(500);
-    }
-    throw new Error('native Coordinator did not pause or finish within its acceptance budget');
-  }
-  const requestHold = await untilPaused();
-  evidence.coordinatorRequestHold = requestHold;
-  assert.equal(requestHold.state, 'attention'); assert.equal(requestHold.step, 'request-collection');
-  assert.equal(requestHold.uncertain, true); assert.equal(ledger().requestCount, 2);
-  const checkoutPath = (id) => `${coordinatorOrigin}/v1/runs/${id}/collection-checkout`;
-  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(workflowBill), expected: [404] });
-  // The first completion observation and checkout both take the Adapter's
-  // nonblocking attempt lock. Let the real pending observation finish first.
-  const workflowBinding = collectionBinding(workflowBill, await readBill(workflowBill));
+  const acceptedCheckout = (await collect(checkoutBill, 'portal')).body;
+  const checkoutId = acceptedCheckout.collectionId;
+  assert.deepEqual(acceptedCheckout, collectionBinding(checkoutBill, await readBill(checkoutBill)));
+  const adapterProxy = await relay(adapterOrigin); relays.push(adapterProxy);
+  const paymentPath = `/v1/payments/licence-fees/collections/${checkoutId}`;
   await Promise.all([
-    coordinatorProxy.waitForCollectionRead(`/v1/payments/licence-fees/collections/${workflowBinding.collectionId}`,
-      { ...workflowBinding, state: 'pending', money: fee }),
-    exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/reconcile`, { token: operator,
-      body: { reasonCode: 'response-lost', operatorReference: 'native-payment-response-loss' } }),
+    adapterProxy.waitForCollectionRead(paymentPath, { ...acceptedCheckout, state: 'pending', money: fee }),
+    exchange('GET', adapterProxy.url + paymentPath, { token: paymentToken }),
   ]);
-  assert.equal(coordinatorProxy.records.filter((record) => record.path === '/v1/payments/licence-fees/collections').length, 1);
-  assert.equal(ledger().requestCount, 2);
-  const application = { citizen: 'payer', representatives: new Set(['delegate']), bill: workflowBill, runId: run.runId };
-  async function checkout(id, body) {
-    const response = await exchange('POST', checkoutPath(id), { token: caller, body });
-    return response.body;
-  }
-  await exchange('POST', checkoutPath(run.runId), { token: operator, body: intent(workflowBill), expected: [403] });
-  const otherRequester = issuer.token('other-service', 'urn:example:coordinator', 'coordinator:start', 'licence-service');
-  await exchange('POST', checkoutPath(run.runId), { token: otherRequester, body: intent(workflowBill), expected: [404] });
-  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(bill), expected: [404] });
-  await exchange('POST', checkoutPath(run.runId), { token: caller, body: { ...intent(workflowBill), destination: returnUrl }, expected: [400] });
-  assert(!coordinatorProxy.records.some((record) => record.path.endsWith('/checkout')));
-  const first = await portalCheckout(application, 'payer', intent(workflowBill), checkout);
+  const application = { citizen: 'payer', representatives: new Set(['delegate']), bill: checkoutBill, collectionId: checkoutId };
+  const checkout = async (id, body) => (await exchange('POST', `${collectionPath}/${id}/checkout`,
+    { token: paymentToken, body })).body;
+  const otherClient = issuer.token('another-subject', 'urn:registry:payment-adapter', 'payments:collect');
+  await exchange('POST', `${collectionPath}/${checkoutId}/checkout`, { token: otherClient, body: intent(checkoutBill), expected: [404] });
+  await exchange('POST', `${collectionPath}/${checkoutId}/checkout`, { token: paymentToken, body: intent(bill), expected: [404] });
+  const first = await portalCheckout(application, 'payer', intent(checkoutBill), checkout);
   await visit(first.destination);
-  await exchange('POST', `${collectionPath}/${first.collectionId}/checkout`, { token: paymentToken, body: intent(workflowBill), expected: [404] });
-  assert.equal((await collect(workflowBill, 'direct-cannot-recover', [404])).body.code, 'adapter.payment.not-found');
-  const pending = await exchange('GET', `${coordinatorOrigin}/v1/runs/${run.runId}`, { token: caller });
-  assert(!JSON.stringify(pending.body).includes('/pay/'));
-  assert.equal((await readBill(workflowBill)).paymentState, 'attempt-bound');
+  assert.equal((await collect(checkoutBill, 'other-caller', [404], otherClient)).body.code, 'adapter.payment.not-found');
+  assert(!JSON.stringify((await observe(checkoutId)).body).includes('/pay/'));
+  assert.equal((await readBill(checkoutBill)).paymentState, 'attempt-bound');
   assert.equal(ledger().payments.length, 1);
   // Changing the active provider cannot replace the original attempt's page.
   configuration.connections[0].binding = structuredClone(originalBinding);
   configuration.connections[0].binding.provider.connection.baseUrl = 'http://127.0.0.1:9/';
   await privateFile(paymentsPath, configuration); await restartAdapter();
-  const resumed = await portalCheckout(application, 'delegate', intent(workflowBill), checkout);
+  const resumed = await portalCheckout(application, 'delegate', intent(checkoutBill), checkout);
   assert(first.destination === resumed.destination && first.collectionId === resumed.collectionId, 'checkout changed');
   const token = await visit(resumed.destination);
-  coordinatorProxy.drop(`/v1/payments/licence-fees/collections/${resumed.collectionId}/record-receipt`);
   const paidPage = await decide(resumed.destination, token, 'pay');
   assert.equal(paidPage.status, 303);
   assert(paidPage.headers.get('location').startsWith(`${returnUrl}?`));
@@ -577,35 +515,19 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.equal(providerRequests(), priorRequests + 1);
   assert.equal(ledger().requestCount, 2); assert.equal(ledger().payments.length, 2);
   check('a current payer and representative reopen one collection and repeated submission has one payment effect');
-  const receiptHold = await untilPaused();
-  evidence.coordinatorReceiptHold = receiptHold;
-  assert.equal(receiptHold.state, 'attention'); assert.equal(receiptHold.step, 'record-receipt'); assert.equal(receiptHold.uncertain, true);
-  assert.equal((await readBill(workflowBill)).paymentState, 'paid');
-  assert.equal(receiptActions(), priorReceipts + 1);
-  await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/retry-same`, { token: operator, body: { reasonCode: 'response-lost', operatorReference: 'native-receipt-response-loss' } });
-  const settled = await untilPaused({ finish: true });
-  assert(settled && settled.outcome === 'receipt-recorded', 'native Coordinator did not reach the receipt outcome');
-  assert.equal(receiptActions(), priorReceipts + 1);
-  const receiptSends = coordinatorProxy.records.filter((record) => record.path.endsWith('/record-receipt'));
-  assert.equal(receiptSends.length, 2); assert.equal(receiptSends[0].key, receiptSends[1].key);
-  assert.equal(receiptSends[0].bodyHash, receiptSends[1].bodyHash);
-  assert.equal(settled.output.billId, workflowBill.billId); assert.equal(settled.output.simulation, true);
-  const paidBill = await readBill(workflowBill);
   const added = ledger().payments.filter((entry) => !priorReferences.has(entry.PaymentReferenceID));
   assert.equal(added.length, 1);
-  assert.equal(settled.output.billVersion, workflowBill.billVersion);
-  assert.equal(settled.output.bindingRevision, paidBill.providerBindingRevision);
-  assert.equal(settled.output.collectionId, paidBill.paymentAttemptId);
-  assert.equal(settled.output.receiptId, paidBill.paymentReceiptId);
-  assert.equal(settled.output.providerReference, paidBill.providerReference);
-  assert.equal(settled.output.providerReference, added[0].PaymentReferenceID);
-  assert.deepEqual(settled.output.money, { currency: added[0].currency, scale: 2, value: added[0].amount.toFixed(2) });
-  assert.equal(settled.output.collectionId, resumed.collectionId);
-  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(workflowBill), expected: [404] });
-  assert(!(await readFile(join(root, 'coordinator-audit.jsonl'), 'utf8')).includes(resumed.destination));
-  assert(issuer.grants > 0); assert.equal(ledger().payments.length, 2);
-  await issue(workflowBill, settled.output.receiptId, 'workflow-issue');
-  check('native Coordinator request reconciliation, named completion, exact receipt retry and BReg issuance');
+  const providerReference = added[0].PaymentReferenceID;
+  assert.deepEqual((await observe(checkoutId)).body, { ...acceptedCheckout, state: 'confirmed', money: fee, providerReference });
+  const checkoutReceipt = (await report(checkoutId, 'portal-receipt')).body;
+  const paidBill = await readBill(checkoutBill);
+  assert.deepEqual(checkoutReceipt, { ...acceptedCheckout, money: fee, receiptId: paidBill.paymentReceiptId, providerReference });
+  assert.equal(paidBill.paymentState, 'paid');
+  assert.equal(paidBill.providerReference, providerReference);
+  assert.deepEqual((await report(checkoutId, 'portal-receipt')).body, checkoutReceipt);
+  assert.equal(receiptActions(), priorReceipts + 1);
+  await issue(checkoutBill, checkoutReceipt.receiptId, 'portal-issue');
+  check('the portal payment is confirmed before receipt reporting and BReg issuance');
 
   configuration.connections[0].binding = structuredClone(originalBinding);
   configuration.connections[0].binding.provider.connection.returnUrl = returnUrl;
@@ -771,15 +693,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   check('expired original replay window stays held after restart, config extension and a new command key');
   await independentStores(originalConfiguration);
   evidence.provider = ledger(); evidence.providerCommands = simulatorProxy.records;
-  evidence.registryCommands = registryProxy.records; evidence.coordinatorRun = settled;
-  evidence.coordinatorCommands = coordinatorProxy.records;
+  evidence.registryCommands = registryProxy.records;
   evidence.registryPackage = { digest: fixture.packageDigest, schemaFingerprint: fixture.schemaFingerprint };
 } finally {
   if (simulatorProxy) evidence.providerCommands = simulatorProxy.records;
   if (registryProxy) evidence.registryCommands = registryProxy.records;
-  if (coordinatorProxy) evidence.coordinatorCommands = coordinatorProxy.records;
   const stopped = await Promise.allSettled(handles.reverse().map((handle) => handle.stop()));
-  const closed = await Promise.allSettled([...relays.reverse().map((proxy) => proxy.close()), ...(issuer ? [issuer.close()] : [])]);
+  const closed = await Promise.allSettled(relays.reverse().map((proxy) => proxy.close()));
   evidence.shutdown = [...stopped, ...closed].every((result) => result.status === 'fulfilled') ? 'passed' : 'failed';
   await privateFile(join(root, 'progress.json'), evidence);
   assert.equal(evidence.shutdown, 'passed', 'native fixture shutdown failed; inspect owned process logs');

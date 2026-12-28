@@ -348,7 +348,7 @@ test('startHost exempts mapped connection relays alongside the products door and
   await Promise.all([once(proxy, 'listening'), once(unlisted, 'listening'), once(door, 'listening')])
 
   const hostUrl = new URL('../host.mjs', import.meta.url).href
-  const coordinatorHeader = Buffer.from(JSON.stringify({ kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator' })).toString('base64url')
+  const machineHeader = Buffer.from(JSON.stringify({ kind: 'service', via: 'machine', role: 'test-service', clientId: 'test-machine' })).toString('base64url')
   const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`
   const doorAddr = `127.0.0.1:${door.address().port}`
   const unlistedUrl = `http://127.0.0.1:${unlisted.address().port}/probe`
@@ -367,7 +367,7 @@ test('startHost exempts mapped connection relays alongside the products door and
     try {
       assert.equal(process.env.NO_PROXY, expectedNoProxy)
       const response = await fetch(host.functionsOrigin + '/api/functions/check-business?target=' + encodeURIComponent(targetUrl), {
-        headers: { 'registry-call-caller': ${JSON.stringify(coordinatorHeader)} },
+        headers: { 'registry-call-caller': ${JSON.stringify(machineHeader)} },
         dispatcher: direct,
       })
       assert.equal(response.status, 200)

@@ -15,12 +15,12 @@ Upgrade one release at a time. If you [keep a Base Registry Engine (BReg) databa
 check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
+v0.63.0 removes Coordinator. [Check for dependencies before stopping services](#protect-open-coordinator-cases-before-upgrading).
 For v0.63.0, [build your BReg package again](#upgrade-breg-to-v0630), also if your project did not change.
 If you use Evidence, also [state the clients in each target](#upgrade-evidence-targets-to-v0630).
 The runtime files of the [wallet services](#upgrade-the-wallet-services-to-v0630) and the [Adapter](#upgrade-the-adapter-to-v0630) also need one more line.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
-If you run Coordinator, finish its open cases first. They do not survive the upgrade [to a new database](#protect-open-coordinator-cases-before-upgrading), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
@@ -128,6 +128,9 @@ changes policy digests restarts at the first stage when it is resubmitted.
 
 ## Upgrade in this order
 
+Before you stop any service for v0.63.0, [check for Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading)
+in shared configurations, even if you run all services in one process.
+
 Apply only the steps for the services you run.
 If you are moving from v0.41.0 to v0.42.0, use the
 [archived cutover procedure](https://github.com/registrystack/registry-stack/blob/6aa75f07262db499bcbd05ab60e81250732c7587/docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-in-this-order).
@@ -215,20 +218,19 @@ The other products have no database change in this release.
 If `rstack dev` kept a local project with a Coordinator, run `rstack dev start . --clean` once. This deletes the project's development data.
 
 {/* Evidence: crates/registry-casework/migrations/0208_review_work.sql;
-    crates/registry-rstack-dev/src/products.rs, a_refused_kept_coordinator_database_names_the_clean_start;
+    release/notes/v0.62.0.md;
     crates/registry-casework/src/store.rs, MIGRATIONS, migrate_in, refuse_unsupported_schema and StoreError::SchemaNewer;
     crates/registry-casework/src/activation.rs, ActivationStatus;
     crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql;
     crates/registry-review-protocol/src/lib.rs, ReviewWork;
     crates/registry-casework/tests/support/office_work.rs, requests_with_and_without_work_never_meet;
     crates/registry-breg/src/review_store.rs, outdated_authority_error;
-    crates/registry-coordinator/src/store.rs, MAXIMUM_ATTEMPTS;
-    crates/registry-coordinator/src/own_work.rs, complete, CASEWORK_TOO_OLD;
     products/casework/CHANGELOG.md. */}
 
 ### Upgrade an installation made from the business registration example
 
-The READMEs of v0.61.0 and v0.62.0 for the [business registration example](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration) need two corrections in their upgrade steps.
+The business registration example needs two corrections to its upgrade steps.
+Use `deploy/examples/business-registration/README.md` from the matching v0.61.0 or v0.62.0 release.
 They apply to separate containers and to one `registry-compact` process.
 
 **Coordinator.** The READMEs do not say that v0.62.0 needs a new namespace.
@@ -296,28 +298,33 @@ Keep the old database, state keys, packages, runtime file and binaries. You need
 The old namespace holds personal data. Set the date on which you delete it, its backups and its state keys, by the retention rule of your institution. No command does this for you.
 Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can read the other. Cases that started on v0.62.0 stay in its database, so finish them before you go back.
 
-{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
-    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
-    crates/registry-coordinator/src/store/recovery.rs terminal_retention_predicate;
-    crates/registry-coordinator/src/definition.rs Presentation, semantic_revision, case_limit_warnings;
-    crates/registry-coordinator/tests/cli_authoring.rs package_runs_the_project_scenarios_and_refuses_when_one_fails;
-    crates/registry-coordinator/tests/wait_for_authoring.rs an_example_holds_every_withdrawal_reply_to_the_request_it_withdraws;
-    crates/registry-coordinator/tests/review_wait_postgres.rs a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed;
-    crates/registry-coordinator-client/src/model.rs ReminderState;
-    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+{/* Evidence: release/notes/v0.62.0.md and release/notes/v0.61.0.md. */}
 
 ## Protect open Coordinator cases before upgrading
 
-:::danger[Open cases stay in the old database]
+:::danger[v0.63.0 removes Coordinator]
+Keep existing cases on the original Coordinator installation.
 Finish or reconcile every case on the old version before changing the installation.
 Keep the old database, state keys, packages, runtime file and binaries together.
 Never point one version at the other version's database.
 :::
 
-Follow the [recovery steps for v0.62.0](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run) if that is the version you run.
-A Registry Flow project cannot resume a Coordinator case.
+Before scheduling downtime, check what still depends on Coordinator.
 
-{/* Evidence: crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work and crates/registry-flow-core/src/native.rs PROJECT_FORMAT. */}
+- Look for Coordinator in shared runtime files and deployment scripts. Even `registry-compact` and
+  `registry-service-runtime` no longer run it.
+- Check Adapter jobs for `signed-coordinator-event` and Session and service files for `callers.coordinator`.
+  v0.63.0 rejects both settings. Check Function handlers that read `run` from the call context.
+- Check clients, event senders and completion hooks for calls to the Coordinator API.
+  Keep the old installation available to those callers.
+
+Review the [full list of removed tools and bindings](https://github.com/registrystack/registry-stack/blob/main/release/notes/v0.63.0.md#registry-coordinator-retirement)
+before upgrading a project or client.
+
+Follow the [recovery steps for v0.62.0](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run) if that is the version you run.
+There is no supported migration to Registry Flow. [New Flow projects](../../../start/flow/#existing-coordinator-cases) start separately.
+
+{/* Evidence: release/notes/v0.63.0.md Registry Coordinator retirement and release/notes/v0.62.0.md. */}
 
 ## Upgrade BReg to v0.63.0
 
@@ -578,14 +585,14 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-casework-core/src/review.rs, ReviewPolicyClosureFormat and closure_digest,
     crates/registry-caseworkctl/src/report.rs, CheckData, crates/registry-breg/src/review_store.rs, terminal_submission_problem_status,
     crates/registry-breg/src/compiler/review_context.rs,
-    crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs, crates/registry-coordinator/src/http.rs,
+    crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs,
     crates/registry-evidence/src/config.rs, SourceAcquisitionConfig::limits, crates/registry-evidencectl/src/check.rs, deploymentInputs,
     crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs,
     crates/registry-session/src/store_postgres/migrations/grants.rs, TablePrivilege, crates/registry-breg/src/idempotency.rs,
     crates/registry-breg/src/correlation.rs, constraintId, crates/registry-casework-core/src/config.rs, resume-without-correctable,
-    crates/registry-coordinator/src/deployment.rs, auditFile, deploy/helm/registry-stack/templates/service-runtime.yaml,
+    deploy/helm/registry-stack/templates/service-runtime.yaml,
     crates/registry-breg/src/postgres/read.rs, crates/registry-breg/src/api/actions/availability.rs, AvailabilityReason,
-    crates/registry-manifest-core/src/lib.rs, crates/registry-coordinator-client-node/index.d.ts, RunListFilters. */}
+    crates/registry-manifest-core/src/lib.rs, release/notes/v0.61.0.md. */}
 
 ### Choose a date and finish open applications
 
@@ -789,16 +796,10 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 6. Tell callers not to repeat a start they sent before the switch.
    The new database doesn't know the earlier requests, so a repeated start opens a second case.
 
-{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
-    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT, current_ledger;
-    crates/registry-coordinator/src/breg_action.rs binding, action-contract-changed;
-    crates/registry-platform-config/src/service_authoring.rs check_action_contracts;
-    crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
-    crates/registry-coordinator/src/definition.rs wait_findings, stopped-unowned;
-    crates/registry-coordinator/src/scenarios.rs poll_wait, check_review_receipt;
+{/* Evidence: release/notes/v0.61.0.md;
     crates/registry-breg/src/immediate_actions.rs definition_revision;
     crates/registry-breg/src/proposal_workflow.rs evaluable;
-    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+    release/notes/v0.60.0.md. */}
 
 ### Stop services and activate the successor
 
@@ -924,8 +925,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     crates/registry-breg/src/proposal_retention/carry.rs, crates/registry-bregctl/src/apply_lifecycle.rs,
     crates/registry-review-protocol/src/lib.rs, ReviewCreateRequest, deny_unknown_fields,
     crates/registry-casework/src/runtime.rs, build_context_providers, crates/registry-casework/src/service.rs, ready,
-    crates/registry-coordinator/src/service.rs, serve, crates/registry-coordinator/src/breg_action.rs, transport-unavailable,
-    crates/registry-coordinator/src/store.rs, MAXIMUM_ATTEMPTS, crates/registry-breg/src/compiler.rs, HOOK_MAXIMUM_ATTEMPTS,
+    crates/registry-breg/src/compiler.rs, HOOK_MAXIMUM_ATTEMPTS,
     crates/registry-breg/src/mutation/action.rs, hook.proposal.package-unavailable,
     crates/registry-breg/src/review_store.rs, terminal_submission_error,
     crates/registry-session/src/store_postgres/migrations/0002_sign_out.sql. */}
@@ -994,7 +994,8 @@ To send these events, restore the old destination and restart.
    Start `evidence serve --runtime-config FILE` only after the check passes.
    Treat any non-zero start exit, including 3, as failure. With status enabled, check for `credentialStatus: current` on `/ready`.
    Match a synthetic assertion to its disclosure audit record before restarting the [wallet adapter](../../../configure/evidence-oid4vci/#check-offline-and-inspect-metadata).
-3. Regenerate and review [Coordinator bundles](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle) made with the earlier chart.
+3. Regenerate and review Coordinator bundles made with the earlier chart.
+   See "Include Coordinator in a reviewed service bundle" in `deploy/OPERATIONS.md` from v0.61.0.
    Pass `--coordinator-runtime FILE` to `deploy/helm_service_bundle.py` and `--operator-reference` with your change reference to an `install` that activates Coordinator.
    Direct `coordinatorctl apply` keeps the reference optional.
    For a bundle that contains `functions.provided.operation` or an enabled `evidenceOid4vp`, `deploy/stack_operator.py` refuses `install` and `stop`. `status` still works. [Review a separate shutdown](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md) and make a new bundle without them.
@@ -1015,7 +1016,7 @@ To send these events, restore the old destination and restart.
     crates/registry-evidence/src/bundle.rs, validate_read_only,
     crates/registry-evidence/tests/cli.rs, bundle_check_reports_a_writable_bundle_naming_the_path_and_the_fix,
     crates/registry-evidence/src/refusal.rs, refused_start, products/evidence/contracts/runtime.schema.yaml,
-    crates/registry-evidence/src/status/publisher.rs, deploy/stack_operator.py, crates/registry-coordinator/src/cli.rs,
+    crates/registry-evidence/src/status/publisher.rs, deploy/stack_operator.py,
     crates/registry-session/src/store_postgres.rs, crates/registry-session/src/store_postgres/migrations.rs. */}
 
 ## Upgrade a retained BReg database
@@ -1624,11 +1625,8 @@ person under the old one, because Casework compares stored values with current o
 Rerun Casework JSON report producers with the matching tools and update their consumers.
 See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
-For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
-Upgrade every replica before you apply a workflow with a [calendar limit](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
-The same applies to a workflow package with [office names](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs for as long as you may [go back to it](#upgrade-coordinator-to-v0620).
-To [replace a workflow](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#change-the-workflows) on the current installation,
-keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
+For Coordinator on v0.62.0 only, follow the [workflow instructions for that release](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#change-the-workflows).
+For v0.63.0, [check Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading) before upgrading.
 
 ### Evidence and Discovery
 
@@ -1662,7 +1660,7 @@ and apply local acceptance before use. Follow [Configure Registry Discovery](../
     crates/registry-breg/tests/package_change_plan.rs, display_only_successor_is_not_an_empty_rebuild;
     crates/registry-breg/tests/postgres_statistics_http.rs;
     products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/open_work.rs;
-    products/coordinator/CHANGELOG.md, Unreleased;
+    release/notes/v0.62.0.md;
     products/evidence/OPERATOR-CONTRACT.md, Upgrade runtime and codelist headers from v0.52.0;
     crates/registry-evidence/src/bundle.rs; products/discovery/README.md;
     crates/registry-discovery-profile/src/lib.rs;

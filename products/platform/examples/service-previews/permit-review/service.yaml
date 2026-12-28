@@ -10,21 +10,9 @@ products:
         path: project
   casework:
     path: casework
-  coordinator:
-    projects:
-      permit-flow:
-        path: coordinator
 ui:
   project: web
   output: dist
-# Coordinator calls both functions. Neither reaches a product.
-functions:
-  assess-permit:
-    callers:
-      coordinator: {}
-  digest-application:
-    callers:
-      coordinator: {}
 roles:
   applicant:
     actorKind: human
@@ -32,7 +20,6 @@ roles:
     accessProfiles:
       breg: [permit-applicant]
       casework: [permit-applicant]
-      coordinator: [permit-starter]
   officer:
     actorKind: human
     claims: [registry_office]
@@ -43,12 +30,3 @@ roles:
     actorKind: human
     accessProfiles:
       casework: [permit-administrator]
-  coordinator-producer:
-    actorKind: service
-    accessProfiles:
-      casework: [coordinator-producer]
-  coordinator-service:
-    actorKind: service
-    claims: [registry_office]
-    accessProfiles:
-      breg: [permit-coordinator]

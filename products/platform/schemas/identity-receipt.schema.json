@@ -3,16 +3,6 @@
     "Client": {
       "additionalProperties": false,
       "properties": {
-        "coordinatorProject": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "exchange": {
           "type": [
             "boolean",
@@ -226,7 +216,7 @@
         },
         "project": {
           "$ref": "#/$defs/LocalId",
-          "description": "The inventory project for BReg, Coordinator and Evidence."
+          "description": "The inventory project for BReg and Evidence."
         },
         "scopes": {
           "description": "The scope union of the named profiles on this product. An empty set\naffirms those profiles require no scope in the token request.",

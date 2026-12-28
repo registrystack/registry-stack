@@ -108,7 +108,7 @@ $defs:
     required: [callerKind, via, callId]
     properties:
       callerKind: {enum: [person, service]}
-      via: {enum: [page, machine, coordinator, schedule, webhook]}
+      via: {enum: [page, machine, schedule, webhook]}
       callId: {type: string}
       function: {type: string}
       declarationDigest: {type: string}

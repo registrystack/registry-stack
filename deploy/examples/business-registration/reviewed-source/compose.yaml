@@ -52,4 +52,4 @@ services:
     <<: *node
     command: [node, /run/reference/desk.mjs]
     volumes:
-      - ./reviewed-notice/desk.mjs:/run/reference/desk.mjs:ro
+      - ./reviewed-source/desk.mjs:/run/reference/desk.mjs:ro

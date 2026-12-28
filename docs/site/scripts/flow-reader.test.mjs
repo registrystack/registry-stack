@@ -15,30 +15,53 @@ test('the repository points new service authors to a runnable Flow example', asy
   await access(new URL('products/flow/owner-exports.md', root));
 });
 
-test('links from retired procedures lead to the transition guidance', async () => {
+test('links from retired procedures lead to the archived operating instructions', async () => {
   const guide = await readFile(page, 'utf8');
   const links = coordinatorRetirementRedirects({ products: { 'registry-flow': {} } }, (route) => route);
   for (const route of productRoutes('registry-coordinator')) {
     const slug = route.slice(1, -1);
     await assert.rejects(access(new URL('../src/content/docs/' + slug + '.mdx', import.meta.url)), { code: 'ENOENT' });
     for (const address of [route, '/' + slug + '.md']) {
-      assert.equal(links[address], '/start/flow/#moving-from-coordinator');
+      assert.equal(links[address], '/start/flow/#existing-coordinator-cases');
     }
   }
-  assert.match(guide, /^## Moving from Coordinator$/m);
+  assert.match(guide, /^## Existing Coordinator cases$/m);
   assert.match(guide, /open runs/);
 });
 
-test('operators can find the matching release and verify a replacement before cutover', async () => {
-  const guide = (await readFile(page, 'utf8')).split('## Moving from Coordinator')[1];
-  assert.match(guide, /source preview/);
-  assert.match(guide, /version picker/);
-  assert.match(guide, /test a separate Flow project[\s\S]+stop new submissions/i);
-  for (const reason of ['delivery-unknown', 'delivered-access-inactive']) assert.ok(guide.includes(reason));
+test('both upgrade entry points flag Coordinator dependencies before downtime', async () => {
+  const guide = await readFile(new URL('../operate/advanced/upgrade-and-retire.mdx', page), 'utf8');
+  const intro = guide.split('\n## ')[0];
+  const order = guide.split('## Upgrade in this order')[1].split('\n1. ')[0];
+  for (const entry of [intro, order]) {
+    assert.match(entry, /v0\.63\.0.*Coordinator.*#protect-open-coordinator-cases-before-upgrading/);
+  }
+  assert.match(order, /shared configuration/);
+  const warning = guide.split('## Protect open Coordinator cases before upgrading')[1].split('\n## ')[0];
+  for (const dependency of ['signed-coordinator-event', 'callers.coordinator', 'registry-compact',
+    'v0.63.0.md#registry-coordinator-retirement']) assert.ok(warning.includes(dependency), dependency);
+  const formats = guide.split('## Move to stable format identifiers')[1].split('\n## ')[0];
+  assert.doesNotMatch(formats, /coordinatorctl|#replace-the-coordinator-database/);
+});
+
+test('operators can tell when a cancellation has taken effect', async () => {
+  const guide = await readFile(page, 'utf8');
+  const recovery = guide.split('## Recover a run')[1].split('\n## ')[0];
+  assert.match(recovery, /cancel.*terminal receipt/i);
+  assert.match(recovery, /blocked.*reconcile/i);
+});
+
+test('existing cases stay on the original installation', async () => {
+  const pageText = await readFile(page, 'utf8');
+  const guide = pageText.split('## Existing Coordinator cases')[1];
+  assert.match(guide, /no supported migration/i);
+  assert.match(guide, /v\/0\.62\.0\/operate\/coordinator\//);
+  assert.doesNotMatch(pageText, /cutover|stop new submissions|changing any routing/i);
+  for (const reason of ['delivery-unknown', 'delivered-access-inactive']) assert.ok(pageText.includes(reason));
   const redirects = coordinatorRetirementRedirects({ products: { 'registry-flow': {} } }, (url) => '/dev' + url);
   for (const url of ['/reference/apis/registry-coordinator/', '/reference/apis/coordinator/operations/startrun/',
     '/reference/cli/coordinatorctl/status/', '/operate/coordinator.md']) {
-    assert.equal(redirects[url], '/dev/start/flow/#moving-from-coordinator');
+    assert.equal(redirects[url], '/dev/start/flow/#existing-coordinator-cases');
   }
 });
 
@@ -74,4 +97,40 @@ test('the second service reuses the same approval mapping and checks both decisi
     const example = JSON.parse(await readFile(new URL('examples/' + file, renewal), 'utf8'));
     assert.ok(guide.split('\n').some((line) => line.includes(file) && line.includes(example.expect.end)), file);
   }
+});
+
+test('the licensing exercise keeps an office answer separate from authority to write', async () => {
+  const guide = await readFile(page, 'utf8');
+  const instructions = await readFile(new URL('../../owner-exports.md', permit), 'utf8');
+  assert.ok(guide.includes('owner-exports.md#check-a-decision-that-can-change-the-register'));
+  assert.ok(instructions.includes('products/flow/integration/build.sh'));
+  assert.ok(instructions.includes('hosted.py enquiry --bin-dir "$BIN" --candidate "$D" --expected-digest "$APPROVED"'));
+  assert.ok(instructions.includes('hosted.py renewal --bin-dir "$BIN"'));
+  for (const [service, file, writes] of [
+    ['enquiry', 'success', false], ['enquiry', 'unavailable', false],
+    ['renewal', 'success', true], ['renewal', 'declined', false],
+  ]) {
+    const source = new URL('../' + service + '/examples/' + file + '.json', permit);
+    const { expect } = JSON.parse(await readFile(source, 'utf8'));
+    assert.ok(instructions.includes('`' + expect.end + '`'), file);
+    const operations = expect.calls.map(({ operation }) => operation);
+    assert.deepEqual(operations, [
+      'register.read', service === 'enquiry' ? 'offices.ask' : 'offices.review',
+      ...(writes ? ['register.action'] : []),
+    ]);
+    for (const operation of operations) assert.ok(guide.includes(operation) || instructions.includes(operation));
+  }
+});
+
+test('the local permit exercise makes both operator checks available in a fresh shell', async () => {
+  const readme = await readFile(new URL('../../README.md', permit), 'utf8');
+  const exercise = readme.split('## Run a local permit decision')[1].split('## ')[0];
+  assert.ok(exercise.includes('scripts/install-local.sh --only flow --profile dev --install-dir "$FLOW_BIN"'));
+  for (const command of ['flow-runtime', 'flow-host']) assert.ok(exercise.includes(command));
+  assert.ok(exercise.includes('export PATH="$FLOW_BIN:$PATH"'));
+  const ownerDir = '"${CARGO_TARGET_DIR:-$PWD/target}/debug"';
+  assert.ok(exercise.includes('--bin-dir ' + ownerDir));
+  const followUp = readme.split('## Exercise installed owners')[1].split('## ')[0];
+  assert.ok(followUp.includes('owners=' + ownerDir), 'reuse the permit exercise’s Cargo target');
+  assert.ok(followUp.includes('--bin-dir "$owners"'));
 });

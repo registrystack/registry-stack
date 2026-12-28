@@ -71,7 +71,7 @@ INSTALL_ROOT=$JOURNEY_OUT/rstack-install
 mkdir -m 700 -- "$STATE_DIR" "$INSTALL_ROOT"
 export RSTACK_DEV_STATE_DIR=$STATE_DIR
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA
-for name in breg casework evidence messaging scheduling documents coordinator adapter discovery; do
+for name in breg casework evidence messaging scheduling documents adapter discovery; do
 	upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
 	export "RSTACK_${upper}_BIN=$JOURNEY_BIN_DIR/$name"
 	export "RSTACK_${upper}CTL_BIN=$JOURNEY_BIN_DIR/${name}ctl"
@@ -201,7 +201,6 @@ init_command() {
 	evidence) INIT_COMMAND=("$JOURNEY_BIN_DIR/evidencectl" init --profile local --template-dir "$JOURNEY_ROOT/products/evidence/examples/standalone" "$project") ;;
 	scheduling) INIT_COMMAND=("$JOURNEY_BIN_DIR/schedulingctl" init --template standalone-exact-time "$project") ;;
 	documents) INIT_COMMAND=("$JOURNEY_BIN_DIR/documentsctl" init "$project") ;;
-	coordinator) INIT_COMMAND=("$JOURNEY_BIN_DIR/coordinatorctl" init "$project" --id delayed-follow-up) ;;
 	render) INIT_COMMAND=("$JOURNEY_BIN_DIR/registry-render" init "$project") ;;
 	adapter) INIT_COMMAND=("$JOURNEY_BIN_DIR/adapterctl" --format json init "$project") ;;
 	discovery) INIT_COMMAND=("$JOURNEY_BIN_DIR/discoveryctl" init "$project") ;;
@@ -218,7 +217,7 @@ init_command() {
 write_probe_plan() {
 	local product=$1 project=$2 inventory
 	case "$product" in
-	breg | coordinator | evidence) inventory="{projects: {$product: {path: .}}}" ;;
+	breg | evidence) inventory="{projects: {$product: {path: .}}}" ;;
 	*) inventory="{path: .}" ;;
 	esac
 	journey_write_file "$project/dev.yaml" --concepts development-plan,issuer-name,audience <<PLAN
@@ -270,11 +269,6 @@ recipe() {
 		PERSON=reader
 		CALL_METHOD=GET
 		CALL_PATH=/v1/document-policies
-		;;
-	coordinator)
-		PERSON=reader
-		CALL_METHOD=GET
-		CALL_PATH=/v1/workflows/delayed-follow-up
 		;;
 	adapter)
 		PERSON=reader
@@ -381,7 +375,7 @@ journey_at_cleanup stop_adapter_source
 # contract and set the path and expected value for the read after restart.
 write_keep() {
 	local product=$1 work=$2 project=$3 url=$4 run=$5
-	local method=POST path='' body='' field='' send_after
+	local method=POST path='' body='' field=''
 	local -a options=(--bearer token --header 'Content-Type: application/json' --header 'Idempotency-Key: journey-keep')
 	KEEP_PERSON=$PERSON
 	KEEP_EXPECT=''
@@ -416,12 +410,6 @@ write_keep() {
 		KEEP_EXPECT=retained-counter
 		return
 		;;
-	coordinator)
-		path=/v1/runs
-		send_after=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="seconds"))')
-		body=$(jq -nc --arg revision "$workflow_revision" --arg due "$send_after" '{workflow:"delayed-follow-up",workflowRevision:$revision,input:{applicationId:"12345678-1234-4234-8234-123456789abc",sendAfter:$due}}')
-		field='.runId'
-		;;
 	adapter)
 		path=/v1/records/person
 		body='{"data":{"recordId":"person-17","domainData":{"name":"Example Person"}}}'
@@ -431,7 +419,7 @@ write_keep() {
 	esac
 	local saved_id
 	case "$product" in
-	coordinator | messaging) printf '%s\n' "$body" >"$work/keep-body.json" ;;
+	messaging) printf '%s\n' "$body" >"$work/keep-body.json" ;;
 	*) journey_write_file "$work/keep-body.json" <<<"$body" ;;
 	esac
 	local step=keep write_path=$path reader_url
@@ -442,7 +430,7 @@ write_keep() {
 		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $reader_url" \
 		"$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
-	breg | coordinator | messaging) KEEP_PATH=$path/$saved_id ;;
+	breg | messaging) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
 	adapter) KEEP_PATH=$path ;;
 	esac
@@ -558,7 +546,7 @@ unexpected_answer() {
 # walk_product PRODUCT: walk one product through the steps.
 walk_product() {
 	# shellcheck disable=SC2034 # token and token2 are set by name through issue_token
-	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' workflow_revision='' uses_postgres
+	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' uses_postgres
 	local first_read=0 documents_receipt='' standalone_plan_check=0
 	journey_product_field "$product" tier tier
 	journey_product_field "$product" rstackDevPlan plan_capable
@@ -676,7 +664,6 @@ walk_product() {
 	local -a call_options=()
 	[[ -z "$PERSON" ]] || call_options+=(--bearer token)
 	case "$product" in
-	coordinator) call_options+=(--capture '.workflowRevision' workflow_revision) ;;
 	casework) CALL_PATH+='?accessProfile=staff' ;;
 	messaging)
 		# Start already submitted the exact starter request. The receipt route
@@ -706,7 +693,7 @@ walk_product() {
 
 	# The BReg and Documents writes also test retention after restart.
 	case "$product" in
-	breg | coordinator | documents | messaging) journey_read_recipe "$product-keep" ;;
+	breg | documents | messaging) journey_read_recipe "$product-keep" ;;
 	esac
 	case "$product" in
 	breg)
@@ -810,7 +797,7 @@ walk_product() {
 		# These paths have written and read back a record across a restart.
 		# BReg and Documents also delivered an observer hook before the restart.
 		case "$product" in
-		breg | coordinator | documents | messaging) journey_reached t2 ;;
+		breg | documents | messaging) journey_reached t2 ;;
 		esac
 	else
 		printf '%s\n' "$product has no PostgreSQL state to retain."

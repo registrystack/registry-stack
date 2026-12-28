@@ -501,7 +501,6 @@ mod tests {
         for relative in [
             "products/adapter/fixtures/corpus/base-job/job-runtime.yaml",
             "products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml",
-            "products/adapter/examples/kobotoolbox-job/job-runtime.coordinator.example.yaml",
             "products/adapter/examples/kobotoolbox-job/job-runtime.hook.example.yaml",
             "products/adapter/examples/odk-central-job/job-runtime.example.yaml",
             "products/adapter/examples/rabbitmq-source/job-runtime.example.yaml",

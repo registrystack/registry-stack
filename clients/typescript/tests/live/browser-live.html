@@ -95,7 +95,6 @@
       assert(serverClientRefused, 'createRegistryServerClient must refuse construction in a browser page')
 
       const pageService = bregFacilityAllProducts.createRegistryClient({ baseUrl: '/api/breg' })
-      assert(!('coordinator' in pageService), 'Coordinator must stay omitted from createRegistryClient')
       assert(!('messaging' in pageService), 'Messaging must stay omitted from createRegistryClient')
       assert(!('oid4vci' in pageService), 'Evidence OID4VCI must stay omitted from createRegistryClient')
 
@@ -118,7 +117,7 @@
 
       // Verify unpublished server-only routes remain 404 at the browser gateway.
       const unpublished = {}
-      for (const route of ['/api/coordinator/v1/runs', '/api/messaging/v1/messages', '/api/adapter/v1/records/person', '/api/oid4vci/offers', '/api/oid4vp/v1/sessions', '/api/render/v1/document-types', '/api/mcp']) {
+      for (const route of ['/api/messaging/v1/messages', '/api/adapter/v1/records/person', '/api/oid4vci/offers', '/api/oid4vp/v1/sessions', '/api/render/v1/document-types', '/api/mcp']) {
         const resp = await fetch(route)
         unpublished[route] = resp.status
         assert(resp.status === 404, `Server-only route ${route} must not be published on the browser gateway`)

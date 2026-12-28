@@ -1,9 +1,0 @@
-apiVersion: id.registrystack.org/formats/coordinator/pack/v1
-kind: CoordinatorPack
-releaseKind: service
-publisher: district-office
-id: district-journeys
-version: 1.0.1
-entry: service.yaml
-members:
-  service.yaml: sha256:0a18c893499670b866f73076fa5908f53007e5e30fe4d582d56d46ee2eb67782

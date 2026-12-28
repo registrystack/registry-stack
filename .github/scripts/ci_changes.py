@@ -153,12 +153,6 @@ SHARDS = {
         "registry-cli-report",
         "registry-language-server",
     ),
-    "coordinator": (
-        "registry-coordinator",
-        "registry-coordinator-client",
-        "registry-coordinator-client-node",
-        "registry-coordinator-client-py",
-    ),
     "render": ("registry-render", "registry-render-client", "registry-render-client-node", "registry-render-client-py"),
 }
 
@@ -185,17 +179,7 @@ RUST_TEST_FEATURES: dict[str, tuple[str, ...]] = {
 }
 # A shard that takes too long for one job runs as several parts. Together they
 # run every target of the shard once.
-RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
-    "coordinator": {
-        "coordinator": RustTestPart(("registry-coordinator",), skip=("test:procedure_draft",)),
-        "coordinator-drafts": RustTestPart(
-            ("registry-coordinator",), only=("test:procedure_draft",)
-        ),
-        "coordinator-clients": RustTestPart(
-            tuple(package for package in SHARDS["coordinator"] if package != "registry-coordinator")
-        ),
-    },
-}
+RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {}
 RUST_TEST_PARTS: dict[str, RustTestPart] = {
     name: part
     for shard, packages in SHARDS.items()
@@ -212,9 +196,7 @@ RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
     ("developer-tools",),
     # Flow also builds the separately locked worker and the delivery owners.
     ("flow",),
-    ("coordinator",),
     ("casework",),
-    ("coordinator-drafts", "coordinator-clients"),
 )
 
 EVIDENCE_PACKAGES = frozenset(SHARDS["evidence"])
@@ -290,13 +272,12 @@ def literal_assignments(path: Path) -> dict[str, Any]:
 
 
 # The service previews start these products: BReg in every example, Casework
-# and the Coordinator in permit-review, and Scheduling in public-functions.
+# in permit-review, and Scheduling in public-functions.
 SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-breg",
     "registry-bregctl",
     "registry-casework",
     "registry-caseworkctl",
-    "registry-coordinator",
     "registry-documents",
     "registry-documentsctl",
     "registry-scheduling",
@@ -314,7 +295,6 @@ CI_BINARY_PACKAGES = (
     "registry-bregctl",
     "registry-casework",
     "registry-caseworkctl",
-    "registry-coordinator",
     "registry-messaging",
     "registry-messagingctl",
     "registry-documents",
@@ -324,7 +304,7 @@ CI_BINARY_PACKAGES = (
 )
 CI_BINARIES = (
     "rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl",
-    "coordinator", "coordinatorctl", "messaging", "messagingctl",
+    "messaging", "messagingctl",
     "documents", "documentsctl", "scheduling", "schedulingctl",
 )
 CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment", "service_previews")
@@ -363,7 +343,6 @@ JOURNEY_PACKAGES = frozenset(
         "registry-bregctl",
         "registry-casework",
         "registry-caseworkctl",
-        "registry-coordinator",
         "registry-discovery",
         "registry-discoveryctl",
         "registry-documents",
@@ -438,7 +417,6 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
         "registry-breg",
         "registry-breg-review",
         "registry-casework",
-        "registry-coordinator",
         "registry-documents",
         "registry-evidence",
         "registry-evidence-oid4vci",
@@ -456,7 +434,6 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
 CONFIG_CONFORMANCE_PACKAGES = frozenset(
     {
         "registry-platform-config",
-        "registry-coordinator",
         "registry-adapter",
         "registry-adapter-engine",
         "registry-adapterctl",
@@ -481,7 +458,6 @@ CONFIG_CONFORMANCE_PACKAGES = frozenset(
 # job builds; a change to one, or to anything it links, runs the corpus.
 CONFIG_CHECK_PACKAGES = frozenset(
     {
-        "registry-coordinator",
         "registry-adapterctl",
         "registry-breg-mcp",
         "registry-breg-review",
@@ -615,7 +591,7 @@ RSTACK_RELEASE_MANIFEST_INPUTS = frozenset({
 PRODUCT_CHANGELOGS = frozenset(
     f"products/{name}/CHANGELOG.md"
     for name in (
-        "adapter", "breg", "casework", "coordinator", "discovery", "documents",
+        "adapter", "breg", "casework", "discovery", "documents",
         "evidence", "flow", "manifest", "messaging", "platform", "render", "scheduling",
     )
 )
@@ -635,7 +611,7 @@ UPGRADE_REQUEST_INPUTS = frozenset({
     "products/breg/contracts/rebuild-requests.yaml",
     "products/breg/acceptance/release-rebuild/registry.yaml",
     "products/breg/acceptance/release-rebuild-mandates/registry.yaml",
-    "products/coordinator/examples/reviewed-notice-service/breg/registry.yaml",
+    "products/breg/acceptance/reviewed-notice/registry.yaml",
     "products/platform/examples/service-previews/business-registration/project/registry.yaml",
 })
 
@@ -646,14 +622,8 @@ COMPACT_LAUNCHER_INPUTS = (
     "prototypes/compact/**",
     "crates/registry-compact/**",
     "scripts/cargo_runtime_library_path.py",
-    "deploy/examples/business-registration/reviewed-notice/**",
     "products/breg/examples/minimal/**",
     "products/casework/examples/standalone-decision/**",
-    "products/coordinator/examples/record-lookup/**",
-    "products/coordinator/examples/reviewed-notice/**",
-    "products/coordinator/examples/reviewed-notice-service/**",
-    "products/coordinator/scripts/real_service_fixtures.py",
-    "products/coordinator/scripts/test-real-services.py",
     "products/evidence/examples/standalone/**",
     "products/messaging/examples/starter/**",
 )
@@ -680,7 +650,6 @@ TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
     "products/platform/scripts/check-client-assumptions.py",
     "products/platform/scripts/test_check_client_assumptions.py",
     "products/casework/generated/registry-casework.openapi.json",
-    "products/coordinator/generated/openapi/coordinator.openapi.json",
     "products/documents/generated/registry-documents.openapi.json",
     "products/evidence/generated/registry-evidence.openapi.json",
     "products/evidence/generated/registry-evidence-oid4vci.openapi.json",
@@ -944,9 +913,6 @@ MESSAGING_BINDING_PACKAGES = frozenset(
 SCHEDULING_BINDING_PACKAGES = frozenset(
     {"registry-scheduling-client-node", "registry-scheduling-client-py"}
 )
-COORDINATOR_BINDING_PACKAGES = frozenset(
-    {"registry-coordinator-client-node", "registry-coordinator-client-py"}
-)
 NATIVE_BINDING_PACKAGES = (
     DISCOVERY_BINDING_PACKAGES
     | EVIDENCE_BINDING_PACKAGES
@@ -954,7 +920,6 @@ NATIVE_BINDING_PACKAGES = (
     | CASEWORK_BINDING_PACKAGES
     | MESSAGING_BINDING_PACKAGES
     | SCHEDULING_BINDING_PACKAGES
-    | COORDINATOR_BINDING_PACKAGES
     | frozenset({"registry-documents-client-node"})
     | frozenset({"registry-render-client-node", "registry-render-client-py"})
 )
@@ -972,7 +937,6 @@ PROVISION_JOURNEY_PACKAGES = (
     "registry-adapterctl",
     "registry-bregctl",
     "registry-caseworkctl",
-    "registry-coordinator",
     "registry-documentsctl",
     "registry-evidencectl",
     "registry-messagingctl",
@@ -1013,15 +977,10 @@ PROVISION_JOURNEY_INPUTS = (
     "crates/registry-documents/src/activation.rs",
     "crates/registry-messaging/src/activation.rs",
     "crates/registry-scheduling/src/store/activation.rs",
-    # The Coordinator keeps its DDL in code, and dispatches its tool from cli.rs.
-    "crates/registry-coordinator/src/deployment.rs",
-    "crates/registry-coordinator/src/store.rs",
-    "crates/registry-coordinator/src/cli.rs",
-    # The tool dispatch of every other product.
+    # Each product dispatches the provisioning tool from its library.
     *(
         f"crates/{package}/src/lib.rs"
         for package in PROVISION_JOURNEY_PACKAGES
-        if package != "registry-coordinator"
     ),
     # The rstack dev tests that need the same TLS service.
     "crates/registry-rstack-dev/src/database.rs",
@@ -1382,10 +1341,6 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     ),
     ((f"{PREVIEWS}delegate-invitation/project/*",), frozenset({"registry-bregctl"})),
     (
-        (f"{PREVIEWS}permit-review/*",),
-        frozenset({"registry-compact", "registry-rstack"}),
-    ),
-    (
         ("products/platform/journeys/projects/hook-receiver.py",),
         frozenset({"registry-rstack"}),
     ),
@@ -1462,7 +1417,6 @@ DOCS_ARCHIVE_INPUTS = frozenset(
         "docs/site/scripts/generate-breg-configuration.mjs",
         "docs/site/scripts/generate-casework-configuration.mjs",
         "docs/site/scripts/generate-configuration-formats.mjs",
-        "docs/site/scripts/generate-coordinator-configuration.mjs",
         "docs/site/scripts/generate-documents-configuration.mjs",
         "docs/site/scripts/generate-evidence-configuration.mjs",
         "docs/site/scripts/generate-messaging-configuration.mjs",
@@ -2244,11 +2198,6 @@ def classify(
                 seeds.update(DOCUMENTS_PACKAGES)
             elif path.startswith("products/adapter/"):
                 seeds.update(ADAPTER_PACKAGES)
-            elif path.startswith("products/coordinator/"):
-                seeds.add("registry-coordinator")
-                if path.startswith("products/coordinator/generated/openapi/"):
-                    # The client's decoder is tested against this document.
-                    seeds.add("registry-coordinator-client")
             elif path.startswith("products/identifiers/"):
                 # Catalog-only tooling does not require the full Rust matrix.
                 pass
@@ -2428,17 +2377,12 @@ def classify(
             "products/scheduling/generated/records/*",
             "products/scheduling/generated/fixture/*",
             "products/scheduling/generated/runtime/*",
-            # The Messaging, Document Store, Coordinator, and Render
-            # configuration reference pages are generated from these schemas,
-            # and the Coordinator one from its operation catalogue as well.
+            # The Messaging, Document Store and Render
+            # configuration reference pages are generated from these schemas.
             "products/messaging/generated/authoring/*",
             "products/messaging/generated/runtime/*",
             "products/documents/generated/project/*",
             "products/documents/generated/runtime/*",
-            "products/coordinator/generated/project/*",
-            "products/coordinator/generated/fixture/*",
-            "products/coordinator/generated/runtime/*",
-            "products/coordinator/generated/operations/catalog.json",
             "products/render/schemas/*",
             # The Render API reference, and the reference format the population
             # extract verifier page shares with the Render example.
@@ -2463,7 +2407,6 @@ def classify(
             "products/messaging/generated/registry-messaging.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
             "products/scheduling/generated/registry-scheduling.openapi.json",
-            "products/coordinator/generated/openapi/coordinator.openapi.json",
             # The client capabilities page imports this inventory at build.
             "products/breg/contracts/client-capabilities.json",
             "products/breg/evidence/**",
@@ -2516,7 +2459,6 @@ def classify(
             "products/manifest/CHANGELOG.md",
             # scripts/reader-yaml.test.mjs
             "crates/registry-breg-review/README.md",
-            "products/coordinator/examples/product-events/README.md",
             "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
         }
         for path in paths
@@ -2539,7 +2481,6 @@ def classify(
         or "scripts/normalize-napi-loader.js" in changed_paths
         or any(path.startswith((
             "products/platform/examples/python-composition/",
-            "products/coordinator/examples/reviewed-notice/",
         )) for path in changed_paths)
     )
 
@@ -2676,7 +2617,6 @@ def classify(
         matches(path,
             "crates/registry-adapter/src/payments/**",
             "crates/registry-adapter/tests/payment_*.rs",
-            "crates/registry-coordinator/**",
             "crates/registry-payment-*/**",
             "products/adapter/scripts/test-payment-native.mjs",
             "products/adapter/scripts/payment-native-support.mjs",
@@ -2685,7 +2625,6 @@ def classify(
             "products/adapter/packs/payment-simulator/**",
             "products/breg/examples/payment-fee-issuance/**",
             "products/breg/scripts/test-postgres-tls.sh",
-            "products/coordinator/examples/payment-collections/**",
             "tools/payment-simulator/**",
         ) for path in paths
     )
@@ -2733,7 +2672,7 @@ def classify(
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
             "registry-session", "registry-breg", "registry-bregctl",
             "registry-casework", "registry-caseworkctl",
-            "registry-coordinator", "registry-messaging", "registry-messagingctl",
+            "registry-messaging", "registry-messagingctl",
             "registry-service-runtime", "registry-compact",
         }))
         or any(matches(
@@ -2742,8 +2681,6 @@ def classify(
             "release/docker/Dockerfile.registry-compact",
             "release/scripts/install-runtime-packages.sh",
             "deploy/examples/business-registration/**",
-            "products/coordinator/examples/reviewed-notice/**",
-            "products/coordinator/examples/reviewed-notice-service/**",
             "products/breg/acceptance/reviewed-evidence-journey/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
@@ -2827,7 +2764,6 @@ def classify(
         "adapter_native_boundaries": adapter_native_boundaries,
         "adapter_native_payment": adapter_native_payment,
         "adapter_openbao": adapter_openbao,
-        "coordinator": "registry-coordinator" in affected,
         # The session crate's ignored tests run the generated Lua and Envoy
         # configuration. They are light, so every tier runs them.
         "session_gateway": "registry-session" in affected

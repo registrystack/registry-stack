@@ -2,9 +2,9 @@
 
 use clap::Parser;
 use registry_adapter_job::cli::Cli;
-#[cfg(all(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 use std::path::PathBuf;
-#[cfg(all(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 use std::process::Command;
 
 #[test]
@@ -47,7 +47,7 @@ fn pass_and_rescan_accept_explicit_workspace_artifacts() {
 }
 
 #[test]
-#[cfg(all(feature = "direct-breg", feature = "signed-coordinator-event"))]
+#[cfg(feature = "direct-breg")]
 fn check_compiles_the_maintained_job_examples_with_explicit_artifacts() {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -89,6 +89,7 @@ fn check_compiles_the_maintained_job_examples_with_explicit_artifacts() {
         let report: serde_json::Value =
             serde_json::from_slice(&output.stdout).expect("the check report is JSON");
         assert_eq!(report["ok"], true);
+        assert_eq!(report["destination"]["type"], "direct-breg");
     }
 }
 

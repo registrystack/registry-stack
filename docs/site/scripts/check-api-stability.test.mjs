@@ -6,9 +6,6 @@ import { parse } from 'yaml';
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const page = read('../src/content/docs/reference/api-stability.mdx');
 const configFormats = parse(read('../../../products/platform/config-formats.yaml')).formats;
-const coordinatorCatalog = JSON.parse(
-  read('../../../products/coordinator/generated/operations/catalog.json'),
-);
 
 function visibleSection(heading) {
   const lines = page.split(/\r?\n/);
@@ -50,9 +47,6 @@ const GROUPED_EXPERIMENTAL_LABELS = [
 const EXACT_EXPERIMENTAL_LABELS = {
   'breg/mcp-runtime': '`breg-mcp`',
   'breg/review-runtime': '`breg-review`',
-  'coordinator/dependencies': '`dependencies.yaml`',
-  'coordinator/pack': '`packs/*/pack.yaml`',
-  'coordinator/service': '`packs/*/service.yaml`',
   'evidence/oid4vci-runtime': '`evidence-oid4vci`',
   'evidence/oid4vp-runtime': '`evidence-oid4vp`',
   'platform/mcp-runtime': '`registry-mcp`',
@@ -64,15 +58,6 @@ const EXACT_EXPERIMENTAL_LABELS = {
   'rstack/access-report': '`RStackAccessReport`',
   'rstack/function-caller': '`RStackFunctionCaller`',
 };
-
-const COORDINATOR_CORE_PRODUCTS = new Set(['breg', 'casework', 'external-http', 'evaluation']);
-const COORDINATOR_EXPERIMENTAL_PRODUCTS = new Set([
-  'evidence',
-  'messaging',
-  'scheduling',
-  'payments',
-  'service-function',
-]);
 
 function experimentalLabel(id) {
   if (id in EXACT_EXPERIMENTAL_LABELS) return EXACT_EXPERIMENTAL_LABELS[id];
@@ -93,42 +78,6 @@ test('every experimental config format in config-formats.yaml is named in Experi
   assert.deepEqual(missing, [], `uncovered experimental formats:\n${missing.join('\n')}`);
 });
 
-test('Coordinator operations in catalog.json match the Experimental surfaces list by product', () => {
-  // bulletItems folds nested bullets into their parent, joined by " - ".
-  const coordinatorBullet = bulletItems(visibleSection('Experimental surfaces'))
-    .flatMap((item) => item.split(' - '))
-    .find((item) => item.startsWith('Coordinator operations'));
-  assert.ok(coordinatorBullet, 'Experimental surfaces must include a Coordinator operations bullet');
-  assert.doesNotMatch(coordinatorBullet, /are promised/);
-
-  const expectedExperimental = [];
-  const unknownProducts = [];
-  for (const [opId, spec] of Object.entries(coordinatorCatalog)) {
-    const product = spec?.host?.identity?.product;
-    assert.ok(product, `${opId} is missing host.identity.product in catalog.json`);
-    if (COORDINATOR_EXPERIMENTAL_PRODUCTS.has(product)) expectedExperimental.push(opId);
-    else if (!COORDINATOR_CORE_PRODUCTS.has(product)) {
-      unknownProducts.push(`${opId} (${product})`);
-    }
-  }
-  assert.deepEqual(
-    unknownProducts,
-    [],
-    `unclassified Coordinator operation products:\n${unknownProducts.join('\n')}`,
-  );
-
-  const listed = [...coordinatorBullet.matchAll(/`([a-z]+\.[a-z0-9-]+\/v\d+)`/g)].map((m) => m[1]);
-  // A group such as "all 10 `scheduling.*` operations" names every catalog operation
-  // with that prefix, and its count must match the catalog.
-  for (const [, count, prefix] of coordinatorBullet.matchAll(/all (\d+) `([a-z]+)\.\*` operations/g)) {
-    const group = Object.keys(coordinatorCatalog).filter((opId) => opId.startsWith(`${prefix}.`));
-    assert.equal(group.length, Number(count), `"all ${count} ${prefix}.*" must match the catalog`);
-    listed.push(...group);
-  }
-  assert.equal(new Set(listed).size, listed.length, 'Coordinator experimental operations must not repeat');
-  assert.deepEqual(listed.sort(), expectedExperimental.sort());
-});
-
 test('1.0 covers six products including Flow, whose current interfaces remain experimental', () => {
   const promised = visibleSection('Promised products');
   const rows = [...promised.matchAll(/^\| ([^|]+?) \|/gm)].slice(2);
@@ -145,11 +94,11 @@ test('1.0 covers six products including Flow, whose current interfaces remain ex
   assert.match(flow, /configuration formats.*HTTP API.*clients/);
 });
 
-test('Coordinator users get pre-1.0 removal and upgrade guidance', () => {
-  const coordinator = visibleSection('If you run Registry Coordinator');
-  assert.match(coordinator, /remove Registry Coordinator before 1\.0/);
-  assert.match(coordinator, /start\/flow\/#moving-from-coordinator/);
-  assert.match(coordinator, /upgrade-and-retire\/#protect-open-coordinator-cases-before-upgrading/);
+test('retired Coordinator users can find their installation instructions', () => {
+  const coordinator = visibleSection('Existing Coordinator installations');
+  assert.match(coordinator, /outside the 1\.0 promise/);
+  assert.ok(coordinator.includes('start/flow/#existing-coordinator-cases'));
+  assert.ok(coordinator.includes('upgrade-and-retire/#protect-open-coordinator-cases-before-upgrading'));
 });
 
 test('preserves Document Store Beta status and unpromised format boundaries', () => {

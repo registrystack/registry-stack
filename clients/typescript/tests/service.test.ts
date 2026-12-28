@@ -12,7 +12,6 @@ import { make } from './helpers.ts'
 import { Client as Casework } from '../generated/casework.ts'
 import { Client as Documents } from '../generated/documents.ts'
 import { Client as Evidence } from '../generated/evidence.ts'
-import { Client as Coordinator } from '../generated/coordinator.ts'
 import {
   createRegistryClient as createThree, createRegistryServerClient as createThreeServer,
 } from '../generated/services/breg-facility-documents-casework-evidence.ts'
@@ -65,12 +64,9 @@ test('the page entry sends no Authorization, the page header and same-origin coo
   }
 })
 
-test('the page entry offers no Coordinator and no Messaging, in the type and at run time', () => {
+test('the page entry offers no Messaging, in the type and at run time', () => {
   const page = createAll({ baseUrl })
-  assert.ok(!('coordinator' in page))
   assert.ok(!('messaging' in page))
-  // @ts-expect-error the page entry has no Coordinator
-  void page.coordinator
   // @ts-expect-error the page entry has no Messaging
   void page.messaging
   assert.ok(page.scheduling)
@@ -172,10 +168,10 @@ test('the server entry refuses to construct where a document exists', () => {
 
 test('the server entry offers every installed product', () => {
   const registry = createAllServer({ baseUrl, token: () => 'fixture' })
-  for (const product of ['casework', 'documents', 'evidence', 'scheduling', 'coordinator', 'messaging']) {
+  for (const product of ['casework', 'documents', 'evidence', 'scheduling', 'messaging']) {
     assert.equal(typeof (registry as unknown as Record<string, { call?: unknown }>)[product]?.call, 'function', product)
   }
-  assert.ok(registry.coordinator instanceof Coordinator)
+  assert.ok(!('coordinator' in registry))
   assert.ok(registry.casework instanceof Casework)
   assert.ok(registry.facility instanceof Facility)
   assert.equal(typeof registry.facility.proposals.get, 'function')
@@ -185,7 +181,7 @@ test('only the installed products are present', () => {
   const registry = createThreeServer({ baseUrl, token: () => 'fixture' })
   assert.ok(registry.evidence instanceof Evidence)
   assert.equal(typeof registry.documents.call, 'function')
-  assert.ok(!('scheduling' in registry) && !('coordinator' in registry) && !('messaging' in registry))
+  assert.ok(!('scheduling' in registry) && !('messaging' in registry))
 })
 
 test('modules of one service share one transport: one token call and one base URL per request', async () => {
@@ -214,7 +210,9 @@ const description = (register: string, products: string[] = [], authorProfiles?:
   ({ registers: { facility: { register, authorProfiles } }, products })
 
 test('the generator refuses unknown products and a register that is not a BReg module', () => {
-  assert.throws(() => generateService(description('breg-facility', ['bogus'])), /Unknown product/u)
+  for (const product of ['bogus', 'coordinator']) {
+    assert.throws(() => generateService(description('breg-facility', [product])), /Unknown product/u)
+  }
   assert.throws(() => generateService(description('casework')), /register/u)
   assert.throws(() => generateService(description('breg-facility', ['casework', 'casework'])), /twice/u)
 })
