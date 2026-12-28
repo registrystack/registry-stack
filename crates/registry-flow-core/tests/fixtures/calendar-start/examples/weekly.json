@@ -1,0 +1,21 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "weekly_check",
+  "startAt": "2027-01-04T00:05:00Z",
+  "input": {"scheduledAt": "2027-01-04T00:00:00Z", "localDate": "2027-01-04"},
+  "events": [
+    {"step": "due", "response": {"status": "current", "licences": [{"licence": "A"}, {"licence": "B"}]}},
+    {"step": "checks[A]/read", "response": {"status": "current"}},
+    {"step": "checks[B]/read", "response": {"status": "current"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "due", "operation": "register.read", "values": {"day": "2027-01-04", "asOf": "2027-01-04T00:00:00Z"}},
+      {"step": "checks[A]/read", "operation": "register.read", "values": {"licence": "A"}},
+      {"step": "checks[B]/read", "operation": "register.read", "values": {"licence": "B"}}
+    ],
+    "end": "done",
+    "output": {}
+  }
+}

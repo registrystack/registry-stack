@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: inventory_calendar, version: "1"}
+connections: {register: breg.inventory}
+processes:
+  weekly:
+    file: processes/weekly.bpmn
+    schedule: {id: monday_stock, weekdays: [monday], at: "08:00", timezone: Asia/Tokyo, lateStartMinutes: 60}
+    asService: {role: inventory-worker, products: [register]}
+  manual:
+    file: processes/manual.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService: {role: inventory-worker, products: [register]}

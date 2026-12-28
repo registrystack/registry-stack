@@ -1,0 +1,33 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "counter",
+  "input": {"member": "M-52", "bodyTag": "B-17", "lensTag": "L-39"},
+  "startAt": "2032-07-09T08:00:00Z",
+  "events": [
+    {"advanceSeconds": 120},
+    {"step": "bundle/body/query", "response": {"status": "shelved", "tag": "B-17", "bin": "East-8"}},
+    {"advanceSeconds": 120},
+    {"step": "bundle/lens/query", "response": {"status": "shelved", "tag": "L-39", "bin": "West-6"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "bundle/body/query", "operation": "stock.inspect", "values": {"tag": "B-17"}},
+      {"step": "bundle/lens/query", "operation": "stock.inspect", "values": {"tag": "L-39"}}
+    ],
+    "disclosures": {
+      "bundle/body/query": {"operation": "stock.inspect", "recipient": "inventory", "purpose": "check_availability", "settings": {}, "fields": ["tag"], "verifiedInitiator": false},
+      "bundle/lens/query": {"operation": "stock.inspect", "recipient": "inventory", "purpose": "check_availability", "settings": {}, "fields": ["tag"], "verifiedInitiator": false}
+    },
+    "rule": {"bundle/assess": "complete"},
+    "values": {"bundle/assess.advice": "ready"},
+    "route": [
+      "request", "bundle", "bundle/start",
+      "bundle/body", "bundle/body/start", "bundle/body/settle", "bundle/body/query", "bundle/body/condition", "bundle/body/clear",
+      "bundle/lens", "bundle/lens/start", "bundle/lens/settle", "bundle/lens/query", "bundle/lens/condition", "bundle/lens/clear",
+      "bundle/assess", "bundle/evaluated", "route", "collect"
+    ],
+    "end": "collect",
+    "output": {"advice": "ready"}
+  }
+}

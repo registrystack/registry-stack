@@ -16,6 +16,7 @@ fn installation() -> Deployment {
         roles,
         bindings: BTreeMap::new(),
         providers: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     }
 }
@@ -247,5 +248,55 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
                 .to_string()
         ));
         replies.insert(step.into(), sample["responses"][step].clone());
+    }
+}
+
+#[test]
+fn the_calendar_and_the_service_grant_are_both_required() {
+    use registry_flow::{Binding, Kind};
+    let project =
+        registry_flow_core::load("../registry-flow-core/tests/fixtures/calendar-start").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("package");
+    let digest = project.build(&pkg).unwrap();
+    let mut deployment = installation();
+    deployment.roles = serde_json::from_value(json!({
+        "clerk":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
+        "licence-reader":{"actorKind":"service","accessProfiles":{"register":["read"]}}
+    }))
+    .unwrap();
+    deployment.providers.insert(
+        "breg.licences".into(),
+        project.plan.provider_digests["register"].clone(),
+    );
+    deployment.bindings.insert(
+        "register.read".into(),
+        Binding {
+            destination: "installed".into(),
+            audience: "service".into(),
+            role: "licence-reader".into(),
+            kind: Kind::Read,
+            owner_expiry: false,
+            maximum_attempts: 2,
+            retry_delay_seconds: 1,
+            attempt_timeout_milliseconds: 3000,
+            recovery_seconds: 60,
+            receipt_seconds: 3600,
+            business_uniqueness: false,
+        },
+    );
+    let prior = serde_json::to_value(&deployment).unwrap();
+    assert!(prior.get("schedules").is_none());
+    assert!(InstalledPlan::verify(&pkg, &digest, deployment.clone()).is_err());
+    let mut revisions = std::collections::BTreeSet::new();
+    for state in ["enabled", "paused", "retired"] {
+        let mut installed = prior.clone();
+        installed["schedules"] = json!({"due_licences":state});
+        let d: Deployment = serde_json::from_value(installed).unwrap();
+        let plan = InstalledPlan::verify(&pkg, &digest, d).unwrap();
+        assert!(plan.authorize("weekly_check", "clerk").is_err());
+        assert!(plan.authorize("weekly_check", "licence-reader").is_err());
+        plan.authorize("manual", "clerk").unwrap();
+        assert!(revisions.insert(plan.package().binding_revision().unwrap()));
     }
 }

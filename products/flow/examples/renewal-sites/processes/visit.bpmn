@@ -1,0 +1,44 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal-sites"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="visit" isExecutable="true">
+    <startEvent id="begin"/>
+    <userTask id="ask">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="visit" version="1" office="licensing">
+          <flow:input name="subject" from="start.subject"/>
+          <flow:input name="registrationNumber" from="start.registrationNumber"/>
+          <flow:input name="name" from="start.name"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="answered" default="no_answer"/>
+    <exclusiveGateway id="result"/>
+    <exclusiveGateway id="missing" gatewayDirection="Converging"/>
+    <endEvent id="unavailable"/>
+    <endEvent id="blocked"/>
+    <endEvent id="clear"/>
+    <endEvent id="revisit"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="ask"/>
+    <sequenceFlow id="observe" sourceRef="ask" targetRef="answered"/>
+    <sequenceFlow id="answer" sourceRef="answered" targetRef="result">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="no_answer" sourceRef="answered" targetRef="missing"/>
+    <sequenceFlow id="found_blocked" sourceRef="result" targetRef="blocked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.finding = "blocked"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="found_clear" sourceRef="result" targetRef="clear">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.finding = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="found_revisit" sourceRef="result" targetRef="revisit">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.finding = "revisit"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="found_unavailable" sourceRef="result" targetRef="missing">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.finding = "unavailable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unfinished" sourceRef="missing" targetRef="unavailable"/>
+  </process>
+</definitions>

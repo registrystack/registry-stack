@@ -1,0 +1,12 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inventory">
+  <process id="stock_check" isExecutable="true">
+    <startEvent id="begin"/>
+    <serviceTask id="snapshot" name="Read the inventory snapshot">
+      <extensionElements><flow:call ref="register.read" projection="snapshot"/></extensionElements>
+    </serviceTask>
+    <endEvent id="checked"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="snapshot"/>
+    <sequenceFlow id="finish" sourceRef="snapshot" targetRef="checked"/>
+  </process>
+</definitions>

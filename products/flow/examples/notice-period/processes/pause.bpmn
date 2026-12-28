@@ -1,0 +1,11 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:example:notice">
+  <process id="pause" isExecutable="true">
+    <startEvent id="begin"/>
+    <intermediateCatchEvent id="notice">
+      <timerEventDefinition><timeDuration>PT4S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <endEvent id="elapsed"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="notice"/>
+    <sequenceFlow id="release" sourceRef="notice" targetRef="elapsed"/>
+  </process>
+</definitions>

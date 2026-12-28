@@ -1,0 +1,28 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "breg.stock",
+  "version": "1",
+  "requests": {
+    "order": {"version": "1", "fields": {
+      "sites": {
+        "type": "collection", "basis": "confirmed", "identity": "ref",
+        "maximumItems": 3, "maximumBytes": 8192,
+        "items": {"ref": {"type": "reference", "basis": "confirmed"}}
+      }
+    }}
+  },
+  "operations": {
+    "read": [{
+      "activity": "read-record", "recipient": "store", "purpose": "inspect",
+      "inputs": {"ref": {"type": "reference", "basis": "confirmed"}},
+      "origins": {},
+      "outputs": {
+        "status": {"type": "code", "codes": ["found"], "basis": "confirmed"},
+        "finding": {"type": "code", "codes": ["clear", "revisit"], "basis": "confirmed"}
+      },
+      "recovery": {"method": "read", "protection": "none", "maximumAttempts": 1,
+        "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600}
+    }]
+  }
+}

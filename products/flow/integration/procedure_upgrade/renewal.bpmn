@@ -1,0 +1,32 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="renewal" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <callActivity id="assess" calledElement="assessment">
+      <extensionElements>
+        <flow:input name="recordId" from="start.recordId"/>
+        <flow:input name="revision" from="start.revision"/>
+      </extensionElements>
+    </callActivity>
+    <exclusiveGateway id="choose" default="other"/>
+    <endEvent id="recorded"/>
+    <endEvent id="referred"/>
+    <endEvent id="not_approved"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="assess"/>
+    <sequenceFlow id="returned" sourceRef="assess" targetRef="choose"/>
+    <sequenceFlow id="ordinary" sourceRef="choose" targetRef="recorded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "routine"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="refer" sourceRef="choose" targetRef="referred">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "follow_up"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="other" sourceRef="choose" targetRef="not_approved"/>
+  </process>
+</definitions>

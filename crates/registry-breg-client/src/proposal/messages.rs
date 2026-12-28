@@ -81,7 +81,7 @@ impl BRegProposal {
 /// The server's text rule: no control character but a line break or tab
 /// (a carriage return only before a line feed), and no character that
 /// reorders text or does not display.
-fn valid_text(text: &str) -> bool {
+pub(super) fn valid_text(text: &str) -> bool {
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
         let allowed = match character {

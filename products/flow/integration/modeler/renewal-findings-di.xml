@@ -1,0 +1,191 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<bpmndi:BPMNDiagram xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="ServiceDiagram">
+  <bpmndi:BPMNPlane id="ServicePlane" bpmnElement="renewal_findings">
+    <bpmndi:BPMNShape id="shape_start" bpmnElement="start">
+      <dc:Bounds x="42" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_read" bpmnElement="read">
+      <dc:Bounds x="170" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify" bpmnElement="verify">
+      <dc:Bounds x="350" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_route" bpmnElement="verify_route" isMarkerVisible="true">
+      <dc:Bounds x="525" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_timer" bpmnElement="verify_timer">
+      <dc:Bounds x="412" y="342" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect" bpmnElement="inspect">
+      <dc:Bounds x="850" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_route" bpmnElement="inspect_route" isMarkerVisible="true">
+      <dc:Bounds x="1025" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_timer" bpmnElement="inspect_timer">
+      <dc:Bounds x="912" y="342" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_eligibility" bpmnElement="eligibility">
+      <dc:Bounds x="1350" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_eligible" bpmnElement="eligible" isMarkerVisible="true">
+      <dc:Bounds x="1525" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_decide" bpmnElement="decide">
+      <dc:Bounds x="1800" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review_route" bpmnElement="review_route" isMarkerVisible="true">
+      <dc:Bounds x="1985" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_renew" bpmnElement="renew">
+      <dc:Bounds x="2270" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_unable" bpmnElement="verify_unable">
+      <dc:Bounds x="682" y="62" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_superseded" bpmnElement="verify_superseded">
+      <dc:Bounds x="682" y="177" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_cancelled" bpmnElement="verify_cancelled">
+      <dc:Bounds x="682" y="442" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_verify_expired" bpmnElement="verify_expired">
+      <dc:Bounds x="412" y="542" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_unable" bpmnElement="inspect_unable">
+      <dc:Bounds x="1182" y="62" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_superseded" bpmnElement="inspect_superseded">
+      <dc:Bounds x="1182" y="177" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_cancelled" bpmnElement="inspect_cancelled">
+      <dc:Bounds x="1182" y="442" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_inspect_expired" bpmnElement="inspect_expired">
+      <dc:Bounds x="912" y="542" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_paused" bpmnElement="paused">
+      <dc:Bounds x="1672" y="177" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review_rejected" bpmnElement="review_rejected">
+      <dc:Bounds x="2142" y="62" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review_superseded" bpmnElement="review_superseded">
+      <dc:Bounds x="2142" y="177" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review_cancelled" bpmnElement="review_cancelled">
+      <dc:Bounds x="2142" y="442" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_done" bpmnElement="done">
+      <dc:Bounds x="2472" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_path1" bpmnElement="path1">
+      <di:waypoint x="78" y="320"/>
+      <di:waypoint x="170" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path2" bpmnElement="path2">
+      <di:waypoint x="270" y="320"/>
+      <di:waypoint x="350" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path3" bpmnElement="path3">
+      <di:waypoint x="450" y="320"/>
+      <di:waypoint x="525" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path4" bpmnElement="path4">
+      <di:waypoint x="550" y="295"/>
+      <di:waypoint x="550" y="80"/>
+      <di:waypoint x="682" y="80"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path5" bpmnElement="path5">
+      <di:waypoint x="562" y="308"/>
+      <di:waypoint x="602" y="268"/>
+      <di:waypoint x="602" y="195"/>
+      <di:waypoint x="682" y="195"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path6" bpmnElement="path6">
+      <di:waypoint x="550" y="345"/>
+      <di:waypoint x="550" y="460"/>
+      <di:waypoint x="682" y="460"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path7" bpmnElement="path7">
+      <di:waypoint x="430" y="378"/>
+      <di:waypoint x="430" y="542"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path8" bpmnElement="path8">
+      <di:waypoint x="575" y="320"/>
+      <di:waypoint x="850" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path9" bpmnElement="path9">
+      <di:waypoint x="950" y="320"/>
+      <di:waypoint x="1025" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path10" bpmnElement="path10">
+      <di:waypoint x="1050" y="295"/>
+      <di:waypoint x="1050" y="80"/>
+      <di:waypoint x="1182" y="80"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path11" bpmnElement="path11">
+      <di:waypoint x="1062" y="308"/>
+      <di:waypoint x="1102" y="268"/>
+      <di:waypoint x="1102" y="195"/>
+      <di:waypoint x="1182" y="195"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path12" bpmnElement="path12">
+      <di:waypoint x="1050" y="345"/>
+      <di:waypoint x="1050" y="460"/>
+      <di:waypoint x="1182" y="460"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path13" bpmnElement="path13">
+      <di:waypoint x="930" y="378"/>
+      <di:waypoint x="930" y="542"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path14" bpmnElement="path14">
+      <di:waypoint x="1075" y="320"/>
+      <di:waypoint x="1350" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path15" bpmnElement="path15">
+      <di:waypoint x="1450" y="320"/>
+      <di:waypoint x="1525" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path16" bpmnElement="path16">
+      <di:waypoint x="1562" y="308"/>
+      <di:waypoint x="1602" y="268"/>
+      <di:waypoint x="1602" y="195"/>
+      <di:waypoint x="1672" y="195"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path17" bpmnElement="path17">
+      <di:waypoint x="1575" y="320"/>
+      <di:waypoint x="1800" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path18" bpmnElement="path18">
+      <di:waypoint x="1900" y="320"/>
+      <di:waypoint x="1985" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path19" bpmnElement="path19">
+      <di:waypoint x="2010" y="295"/>
+      <di:waypoint x="2010" y="80"/>
+      <di:waypoint x="2142" y="80"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path20" bpmnElement="path20">
+      <di:waypoint x="2022" y="308"/>
+      <di:waypoint x="2062" y="268"/>
+      <di:waypoint x="2062" y="195"/>
+      <di:waypoint x="2142" y="195"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path21" bpmnElement="path21">
+      <di:waypoint x="2010" y="345"/>
+      <di:waypoint x="2010" y="460"/>
+      <di:waypoint x="2142" y="460"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path22" bpmnElement="path22">
+      <di:waypoint x="2035" y="320"/>
+      <di:waypoint x="2270" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_path23" bpmnElement="path23">
+      <di:waypoint x="2370" y="320"/>
+      <di:waypoint x="2472" y="320"/>
+    </bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane>
+</bpmndi:BPMNDiagram>

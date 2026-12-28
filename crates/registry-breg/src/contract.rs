@@ -602,7 +602,8 @@ pub struct ApprovalGuardSource {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_files: UniqueSet<String>,
-    /// Require the authority to bind the displayed fields to one verified answer per named policy.
+    /// Require the authority to bind the displayed fields to every named
+    /// answer. Each role has one answer unless it names an answer group.
     #[serde(
         default,
         skip_serializing_if = "UniqueSet::is_empty",
@@ -613,6 +614,21 @@ pub struct ApprovalGuardSource {
         schemars(with = "UniqueSet<LocalId>", length(min = 1))
     )]
     pub required_answers: UniqueSet<String>,
+    /// A grouped decision covers every member of each named read path.
+    /// Keys must be roles in requiredAnswers. Omit for an ordinary approval.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "answer_groups"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "local_id_map_schema::<ApprovalAnswerGroupSource>",
+            extend("minProperties" = 1)
+        )
+    )]
+    pub answer_groups: BTreeMap<String, ApprovalAnswerGroupSource>,
     /// Required Action inputs that must equal values of the same public name
     /// in the authenticated approval result. Omit for an ordinary approval.
     #[serde(
@@ -631,6 +647,28 @@ pub struct ApprovalGuardSource {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub result_files: UniqueSet<String>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApprovalAnswerGroupSource {
+    /// Id of a read path on the conditional patch target.
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub relationship: String,
+    /// At least one member and no more than one full read page.
+    pub maximum_items: BoundedU32<1, 100>,
+}
+
+fn answer_groups<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ApprovalAnswerGroupSource>, D::Error> {
+    let groups = local_id_map(deserializer)?;
+    if groups.is_empty() {
+        return Err(serde::de::Error::custom("name at least one answer group"));
+    }
+    Ok(groups)
 }
 
 fn required_answer_ids<'de, D: Deserializer<'de>>(

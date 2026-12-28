@@ -1,0 +1,32 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    targetNamespace="urn:example:control-replay" expressionLanguage="urn:registry:flow:condition:1">
+  <process id="visit" isExecutable="true">
+    <startEvent id="begin"/>
+    <parallelGateway id="check"/>
+    <serviceTask id="left">
+      <extensionElements><flow:call ref="book.read">
+        <flow:input name="ref" from="start.ref"/>
+      </flow:call></extensionElements>
+    </serviceTask>
+    <serviceTask id="right">
+      <extensionElements><flow:call ref="book.read">
+        <flow:input name="ref" from="start.ref"/>
+      </flow:call></extensionElements>
+    </serviceTask>
+    <parallelGateway id="together"/>
+    <exclusiveGateway id="route" default="again"/>
+    <endEvent id="clear"/>
+    <endEvent id="revisit"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="check"/>
+    <sequenceFlow id="first" sourceRef="check" targetRef="left"/>
+    <sequenceFlow id="second" sourceRef="check" targetRef="right"/>
+    <sequenceFlow id="first_done" sourceRef="left" targetRef="together"/>
+    <sequenceFlow id="second_done" sourceRef="right" targetRef="together"/>
+    <sequenceFlow id="observed" sourceRef="together" targetRef="route"/>
+    <sequenceFlow id="ok" sourceRef="route" targetRef="clear">
+      <conditionExpression xsi:type="tFormalExpression">left.finding = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="again" sourceRef="route" targetRef="revisit"/>
+  </process>
+</definitions>

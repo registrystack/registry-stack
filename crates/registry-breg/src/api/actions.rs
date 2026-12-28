@@ -672,7 +672,7 @@ pub(super) async fn dispatch(
         Err(_) => return refusal(invalid_request()).await,
     };
     let parsed = match parse_body(&service.registry, surface.action, route.kind, &body) {
-        Ok(parsed) if !parsed.lookup_receipt && body.len() > maximum => {
+        Ok(parsed) if parsed.intent == ActionIntent::Invoke && body.len() > maximum => {
             return refusal(invalid_request()).await
         }
         Ok(parsed) => parsed,
@@ -715,11 +715,7 @@ pub(super) async fn dispatch(
             // Retain the bounded validated inputs for a disclosure-safe re-read
             // only after a field guard has refused and the transaction rolled back.
             let observed_input = parsed.input.clone();
-            let intent = if parsed.lookup_receipt {
-                ActionIntent::LookupReceipt
-            } else {
-                ActionIntent::Invoke
-            };
+            let intent = parsed.intent;
             let outcome = mutations
                 .invoke_or_lookup_action(
                     ImmediateActionInput {
@@ -751,7 +747,9 @@ pub(super) async fn dispatch(
                 }
                 // Keep the original lookupReceipt contract. Only the explicit
                 // observation shape can distinguish absence from conflicts.
-                Err(MutationError::ActionReceiptAbsent) if !parsed.observe_receipt => {
+                Err(MutationError::ActionReceiptAbsent)
+                    if intent == ActionIntent::LookupReceipt =>
+                {
                     refusal(mutation_problem(MutationError::Conflict)).await
                 }
                 Err(MutationError::FieldGuardFailed { input }) => {
@@ -845,8 +843,7 @@ fn requested_action_profile<'a>(
 }
 
 struct ParsedActionBody {
-    lookup_receipt: bool,
-    observe_receipt: bool,
+    intent: ActionIntent,
     input: Map<String, Value>,
     preconditions: BTreeMap<String, String>,
     target_input: Option<String>,
@@ -880,7 +877,11 @@ fn parse_body(
     let envelope = value.as_object().ok_or_else(|| ParseActionError::at(""))?;
     // The original closed envelope requires top-level input. A server
     // without receipt lookup support therefore refuses the wrapper.
-    for key in ["lookupReceipt", "observeReceipt"] {
+    for (key, intent) in [
+        ("lookupReceipt", ActionIntent::LookupReceipt),
+        ("observeReceipt", ActionIntent::ObserveReceipt),
+        ("settleReceipt", ActionIntent::SettleReceipt),
+    ] {
         let Some(command) = envelope.get(key) else {
             continue;
         };
@@ -892,8 +893,7 @@ fn parse_body(
             .ok_or_else(|| ParseActionError::at(format!("/{key}")))?;
         let mut parsed = parse_action_envelope(registry, action, kind, command)
             .map_err(|error| ParseActionError::at(format!("/{key}{}", error.field_path)))?;
-        parsed.lookup_receipt = true;
-        parsed.observe_receipt = key == "observeReceipt";
+        parsed.intent = intent;
         return Ok(parsed);
     }
     parse_action_envelope(registry, action, kind, envelope)
@@ -1074,8 +1074,7 @@ fn parse_action_envelope(
         Vec::new()
     };
     Ok(ParsedActionBody {
-        lookup_receipt: false,
-        observe_receipt: false,
+        intent: ActionIntent::Invoke,
         input,
         preconditions,
         target_input,

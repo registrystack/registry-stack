@@ -77,6 +77,7 @@ fn install(version: &str) -> Arc<InstalledPlan> {
     let deployment=Deployment{
         roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
         institution:"test".into(),policy_revision:"1".into(),
+        schedules: BTreeMap::new(),
         event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
         bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
         providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()
@@ -185,6 +186,7 @@ fn command(state: &Status, action: Action) -> Command {
     Command {
         action,
         reason_code: "incident".into(),
+        report: None,
         expected_revision: state.revision,
         command_id: Uuid::new_v4(),
     }

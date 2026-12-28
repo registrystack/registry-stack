@@ -178,6 +178,7 @@ async fn answer(
 async fn serve(prefix: &str, fixture: &Fixture) -> (MessagingClient, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(&format!("{prefix}/v1/messages/receipt"), post(answer))
+        .route(&format!("{prefix}/v1/messages/settle"), post(answer))
         .route(&format!("{prefix}{HEALTH_PATH}"), get(answer))
         .route(&format!("{prefix}{READY_PATH}"), get(answer))
         .route(&message_route(prefix), get(answer))
@@ -1036,6 +1037,81 @@ async fn unresolved_or_unavailable_receipt_lookup_never_retries() {
             .unwrap_err();
         assert!(
             matches!(error, MessagingClientError::Problem { code: actual, .. } if actual == code)
+        );
+        assert_eq!(fixture.seen.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn message_settlement_checks_the_original_key_body_and_closed_owner_outcome() {
+    use registry_messaging_client::{settlement_binding, MessageSettlement};
+    use serde_json::json;
+
+    let request = submission();
+    let body = serde_json::to_vec(&request).unwrap();
+    let binding = settlement_binding(IDEMPOTENCY_KEY, &body);
+    let receipt: serde_json::Value = serde_json::from_str(&message_receipt()).unwrap();
+    for (reply, valid) in [
+        (
+            json!({"outcome":"accepted","binding": binding,"receipt":receipt}),
+            true,
+        ),
+        (json!({"outcome":"prevented","binding": binding}), true),
+        (
+            json!({"outcome":"prevented","binding": settlement_binding("other-key",&body)}),
+            false,
+        ),
+        (
+            json!({"outcome":"prevented","binding": settlement_binding(IDEMPOTENCY_KEY,b"{}")}),
+            false,
+        ),
+        (
+            json!({"outcome":"prevented","binding": binding,"receipt":receipt}),
+            false,
+        ),
+        (json!({"outcome":"accepted","binding": binding}), false),
+        (json!({"outcome":"absent","binding": binding}), false),
+    ] {
+        let fixture = Fixture::new(StatusCode::OK, Some("application/json"), &reply.to_string());
+        let (client, server) = serve("/institution", &fixture).await;
+        let result = client
+            .settle_message(&token(), IDEMPOTENCY_KEY, &request)
+            .await;
+        if valid {
+            match result.unwrap().value {
+                MessageSettlement::Accepted { receipt, .. } => {
+                    assert_eq!(reply["outcome"], "accepted");
+                    assert_eq!(receipt.id, MESSAGE_ID);
+                }
+                MessageSettlement::Prevented { .. } => assert_eq!(reply["outcome"], "prevented"),
+            }
+        } else {
+            assert!(matches!(result, Err(MessagingClientError::Protocol { .. })));
+        }
+        let seen = fixture.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "/institution/v1/messages/settle");
+        assert_eq!(seen[0].1[IDEMPOTENCY_KEY_HEADER], IDEMPOTENCY_KEY);
+        assert_eq!(seen[0].2.as_bytes(), body);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn message_settlement_never_retries_or_treats_uncertainty_as_prevention() {
+    for code in [
+        ProblemCode::ReceiptUnresolved,
+        ProblemCode::ServiceUnavailable,
+    ] {
+        let fixture = Fixture::problem(code);
+        let (client, server) = serve("", &fixture).await;
+        let error = client
+            .settle_message(&token(), IDEMPOTENCY_KEY, &submission())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, MessagingClientError::Problem {code: actual, ..} if actual == code)
         );
         assert_eq!(fixture.seen.lock().unwrap().len(), 1);
         server.abort();

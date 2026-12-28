@@ -2,15 +2,26 @@
 //! Operator-owned provider exports, credentials and delivery routes. Only the
 //! digest, logical destination and operation policy enter the execution plan.
 
+pub(crate) mod selectors;
+pub mod target;
+
+#[cfg(test)]
+mod selector_tests;
+
 use registry_flow::{Binding, Error, Kind, Result};
-use registry_flow_core::{Activity, FlowProvider, Protection, PROVIDER_FORMAT};
+use registry_flow_core::{Activity, FlowProvider, Protection};
 use registry_platform_config as cfg;
-use registry_platform_yaml::{BoundedU32, Digest, Expect, ExternalId, LocalId, Reader, Url};
+use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId, Url};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     api_version: "id.registrystack.org/formats/flow/installation/v1alpha1",
+    kind: "FlowInstallation",
+};
+
+pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
+    api_version: "id.registrystack.org/formats/flow/installation/v1alpha2",
     kind: "FlowInstallation",
 };
 
@@ -20,12 +31,24 @@ pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
 pub struct Installation {
     pub capability_version: Option<BoundedU32<2, 2>>,
     pub work_limits: Option<WorkLimits>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub allow_local_scripts: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub schedules: BTreeMap<LocalId, ScheduleGrant>,
     pub secret_providers: cfg::SecretProvidersConfig,
     pub providers: BTreeMap<LocalId, Provider>,
     pub hooks: BTreeMap<LocalId, Hook>,
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
     pub publication: Option<Publication>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScheduleGrant {
+    pub state: registry_flow::schedule::State,
 }
 
 #[derive(Deserialize)]
@@ -68,8 +91,16 @@ pub struct Grant {
     pub(crate) variants: Option<Vec<crate::components::Variant>>,
     pub role: LocalId,
     pub profile: LocalId,
-    pub token_ref: cfg::SecretReference,
+    #[cfg_attr(feature = "schema", schemars(required))]
+    pub token_ref: Option<cfg::SecretReference>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
+    /// Optional per-run ceiling, never a promise of service capacity.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub maximum_concurrent: Option<BoundedU32<1, 256>>,
+    /// May report an unresolved direct write. Never used for dispatch.
+    #[serde(default, deserialize_with = "crate::evidence::present")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub reconciliation_role: Option<LocalId>,
 }
 
 #[derive(Deserialize)]
@@ -83,7 +114,8 @@ pub struct Hook {
     pub replay_seconds: BoundedU32<1, 31536000>,
     pub object_type: LocalId,
     pub action_id: Option<LocalId>,
-    pub predecessor_field: Option<LocalId>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub predecessor_field: Option<ExternalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
     pub previous_hmac_sha256_key_ref: Option<cfg::SecretReference>,
     pub projection: BTreeMap<ExternalId, ExternalId>,
@@ -182,15 +214,8 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
     if cfg::sha256_uri(bytes) != digest {
         return Err(Error::Incompatible);
     }
-    let export = Reader::new("provider.json")
-        .with_hook(&mut cfg::AuthoredExpressions)
-        .decode::<FlowProvider>(bytes, &Expect::one(&PROVIDER_FORMAT))
-        .map_err(|_private_provider_diagnostics| Error::Invalid)?
-        .value;
-    if export.provider != identity || export.version.is_empty() {
-        return Err(Error::Incompatible);
-    }
-    Ok(export)
+    registry_flow_core::verify_provider(bytes, identity, digest)
+        .map_err(|_private_provider_diagnostics| Error::Invalid)
 }
 
 impl Installation {
@@ -219,6 +244,26 @@ impl Provider {
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
         grant.check_variants(variants, export.capability_version.is_some())?;
+        let external = operation.fixed_read().is_some();
+        if variants.iter().any(|op| {
+            op.function.as_ref().is_some_and(|pin| {
+                pin.handler.as_str() != name
+                    || self.provider.as_str() != format!("functions.{}", pin.service)
+                    || self.audience.as_ref().is_none_or(|a| {
+                        a.as_str() != format!("urn:registry:service:{}:functions", pin.service)
+                    })
+                    || self.endpoint.is_none()
+            })
+        }) {
+            return Err(Error::Incompatible);
+        }
+        if external != grant.external()
+            || !grant.valid_token()
+            || external
+                && (self.endpoint.is_none() || grant.attempt_timeout_milliseconds.get() > 10_000)
+        {
+            return Err(Error::Incompatible);
+        }
         // A single installed operation may expose several selections. The
         // engine's retry policy must be safe for every one of them.
         let recovery = &operation.recovery;
@@ -236,7 +281,15 @@ impl Provider {
             return Err(Error::Incompatible);
         }
         let kind = match operation.activity {
-            Activity::ReadRecord => Kind::Read,
+            Activity::ReadRecord
+            | Activity::CheckEvidence
+            | Activity::CheckCredentialStatus
+            | Activity::AwaitProposal => Kind::Read,
+            Activity::CallExternal | Activity::HttpRequest
+                if recovery.method == registry_flow_core::Method::Read =>
+            {
+                Kind::Read
+            }
             Activity::RequestDecision => Kind::Review,
             Activity::AskAnOffice => Kind::Answer,
             Activity::RunRegistryAction if operation.exclusive_key.is_some() => Kind::Exclusive,
@@ -275,36 +328,62 @@ impl Installation {
         Ok(())
     }
 
+    // Keep diagnostics on the same service grant check used by catalogue,
+    // target export and planning. Only logical, schema-checked keys are named.
     fn approved_providers(
         &self,
         roles: &cfg::service_roles::ServiceRoles,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> std::result::Result<BTreeMap<String, String>, (Error, String)> {
         let mut trusted = BTreeMap::new();
         for (alias, provider) in &self.providers {
             let id = provider.provider.as_str();
-            let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
+            let invalid = || (Error::Incompatible, format!("/providers/{alias}/provider"));
+            let (product, _) = id.split_once('.').ok_or_else(invalid)?;
             if trusted
                 .insert(id.to_owned(), provider.expected_digest.to_string())
                 .is_some()
             {
-                return Err(Error::Incompatible);
+                return Err(invalid());
             }
-            for grant in provider.operations.values() {
+            for (name, grant) in &provider.operations {
+                // Resolve the officer independently, using the same service
+                // eligibility as Flow's runtime clients. Scopes stay with the caller.
+                if let Some(role) = &grant.reconciliation_role {
+                    if !cfg::service_roles::assign_roles(roles, &[role.to_string()]).is_ok_and(
+                        |r| {
+                            r.actor_kind == cfg::identity_facts::ActorKind::Service
+                                && r.profiles.contains_key("flow")
+                        },
+                    ) {
+                        return Err((
+                            Error::Incompatible,
+                            format!("/providers/{alias}/operations/{name}/reconciliationRole"),
+                        ));
+                    }
+                }
+                let denied = |field: &str| {
+                    (
+                        Error::Denied,
+                        format!("/providers/{alias}/operations/{name}/{field}"),
+                    )
+                };
                 let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
-                    .map_err(|_no_assigned_role| Error::Denied)?;
+                    .map_err(|_no_assigned_role| denied("role"))?;
+                if roles.actor_kind != cfg::identity_facts::ActorKind::Service {
+                    return Err(denied("role"));
+                }
                 let profiles = roles
                     .profiles
                     .get(product)
                     .or_else(|| roles.profiles.get(alias.as_str()))
-                    .ok_or(Error::Denied)?;
-                if roles.actor_kind != cfg::identity_facts::ActorKind::Service
-                    || !profiles.contains(grant.profile.as_str())
+                    .ok_or_else(|| denied("profile"))?;
+                if !profiles.contains(grant.profile.as_str())
                     || (self.capability_version.is_none()
                         && product == "breg"
-                        && grant.profile.as_str() == "permit_review_attendance"
+                        && grant.profile.as_str() == crate::permit::ATTENDANCE
                         && !profiles.contains("permit_readback"))
                 {
-                    return Err(Error::Denied);
+                    return Err(denied("profile"));
                 }
             }
         }
@@ -319,7 +398,7 @@ impl Installation {
         resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
     ) -> Result<serde_json::Value> {
         use serde_json::json;
-        self.approved_providers(roles)?;
+        self.approved_providers(roles).map_err(|(error, _)| error)?;
         let mut providers = json!({});
         let mut hooks = json!({});
         for (alias, provider) in &self.providers {
@@ -399,7 +478,7 @@ impl Installation {
                 provider.binding(name.as_str(), export)?;
             }
         }
-        let trusted = self.approved_providers(roles)?;
+        let trusted = self.approved_providers(roles).map_err(|(error, _)| error)?;
         plan.check_installation(roles, &trusted)
             .map_err(|_no_approved_installation| Error::Denied)?;
         for (trigger, source) in &self.hooks {
@@ -421,7 +500,7 @@ impl Installation {
                 return Err(Error::Incompatible);
             }
         }
-        Ok(())
+        target::validate(self, plan, roles)
     }
 }
 
@@ -458,13 +537,26 @@ pub(crate) fn local_keys(schema: &mut schemars::Schema) {
 /// Emit the envelope consumed by RuntimeConfigLoader and the typed fields it passes on.
 #[cfg(feature = "schema")]
 pub fn schema() -> serde_json::Result<Vec<u8>> {
+    schema_for(ENVELOPE)
+}
+
+#[cfg(feature = "schema")]
+pub fn schema_v2() -> serde_json::Result<Vec<u8>> {
+    schema_for(ENVELOPE_V2)
+}
+
+#[cfg(feature = "schema")]
+fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     use serde_json::json;
     let mut doc = serde_json::to_value(schemars::schema_for!(Installation))?;
-    doc["$id"] = json!(
-        "https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json"
-    );
-    doc["properties"]["apiVersion"] = json!({"type":"string","const":ENVELOPE.api_version});
-    doc["properties"]["kind"] = json!({"type":"string","const":ENVELOPE.kind});
+    let mut parts = envelope.api_version.rsplit('/');
+    let version = parts.next().unwrap();
+    let name = parts.next().expect("installation format name");
+    doc["$id"] = json!(format!(
+        "https://id.registrystack.org/schemas/flow/{name}/{name}.{version}.schema.json"
+    ));
+    doc["properties"]["apiVersion"] = json!({"type":"string","const":envelope.api_version});
+    doc["properties"]["kind"] = json!({"type":"string","const":envelope.kind});
     doc["required"]
         .as_array_mut()
         .expect("required fields")
@@ -497,6 +589,7 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         }
         schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
     }
+    doc["$defs"]["Grant"]["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
@@ -507,7 +600,131 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
     doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
+    if envelope == ENVELOPE_V2 {
+        let mut generator = schemars::SchemaGenerator::default();
+        doc["properties"]["schedules"] =
+            json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());
+        doc["properties"]["schedules"]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
+        doc["properties"]["schedules"]["maxProperties"] =
+            json!(registry_flow_core::target::MAXIMUM_HOOKS);
+        doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
+        doc["$defs"]["Hook"]["properties"]["predecessorField"] =
+            json!({"$ref":"#/$defs/ExternalId"});
+        doc["$defs"]["Settlement"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("changes-requested"));
+        doc["$defs"]["HumanOutcome"]["if"] =
+            json!({"properties":{"settlement":{"const":"changes-requested"}}});
+        doc["$defs"]["HumanOutcome"]["then"] =
+            json!({"properties":{"code":{"const":"changes-requested"}}});
+        doc["$defs"]["Variant"]["properties"]["directHttp"] =
+            json!(generator.subschema_for::<crate::external::direct::Config>());
+        doc["$defs"]["Variant"]["properties"]["commands"] =
+            json!(generator.subschema_for::<crate::register::commands::Config>());
+        doc["$defs"]["Variant"]["properties"]["evidence"] =
+            json!(generator.subschema_for::<crate::evidence::Config>());
+        doc["$defs"]["Variant"]["properties"]["adapter"] =
+            json!(generator.subschema_for::<crate::adapter::Config>());
+        doc["$defs"]["Variant"]["properties"]["function"] =
+            json!(generator.subschema_for::<crate::function::Config>());
+        doc["$defs"]["Variant"]["properties"]["external"] =
+            json!(generator.subschema_for::<crate::external::Config>());
+        doc["$defs"]
+            .as_object_mut()
+            .unwrap()
+            .extend(generator.take_definitions(false));
+        doc["$defs"]["Variant"]["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"required":["external"]}),
+                json!({"required":["function"]}),
+                json!({"required":["directHttp"]}),
+                json!({"required":["adapter"]}),
+                json!({"required":["commands"]}),
+                json!({"required":["evidence"]}),
+            ]);
+        doc["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("capabilityVersion"));
+        doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
+        let grant = &mut doc["$defs"]["Grant"];
+        grant["properties"]["maximumConcurrent"] =
+            json!({"type":"integer","minimum":1,"maximum":256});
+        grant["properties"]["reconciliationRole"] = json!({"$ref":"#/$defs/LocalId"});
+        grant["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "tokenRef");
+        grant["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("variants"));
+        grant["properties"]["variants"]["type"] = json!("array");
+        grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
+        grant["then"] = json!({"not":{"required":["tokenRef"]},
+            "properties":{"variants":{"items":{"required":["external"]}},
+            "attemptTimeoutMilliseconds":{"maximum":10000}}});
+        grant["else"] = json!({
+            "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
+            "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},
+                "if":{"required":["tokenRef"]},
+                "then":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"bearer"}}}}}}}},
+                "else":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"none"}}}}}}}}},
+            "else":{"required":["tokenRef"]}
+        });
+        component_schemas(&mut doc["$defs"]);
+    }
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+#[cfg(feature = "schema")]
+fn component_schemas(defs: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    // Schemars keeps the key type's pattern on these maps. Reference the
+    // original type as well so each key has the reader's full length bounds.
+    let identifiers = ["LocalId", "ExternalId"].map(|id| {
+        let pattern = defs[id]["pattern"].as_str().unwrap().to_owned();
+        (pattern, json!({"$ref":format!("#/$defs/{id}")}))
+    });
+    let type_maps = |config: &mut Value| {
+        for field in config["properties"].as_object_mut().unwrap().values_mut() {
+            if let Some((_, schema)) = identifiers
+                .iter()
+                .find(|(pattern, _)| field["patternProperties"].get(pattern).is_some())
+            {
+                field["propertyNames"] = schema.clone();
+            }
+        }
+    };
+    for owner in [
+        "HumanConfig",
+        "EvidenceRead",
+        "RegisterRead",
+        "RegisterAction",
+        "RegisterApproval",
+        "RegisterCollection",
+    ] {
+        type_maps(&mut defs[owner]);
+    }
+    for owner in [
+        "DeliveryConfig",
+        "RegisterCollectionRequest",
+        "RegisterProposalRequest",
+    ] {
+        for choice in defs[owner]["oneOf"].as_array_mut().unwrap() {
+            type_maps(choice);
+        }
+    }
+    // Grants are keyed by the matching operation's input field names.
+    defs["DirectHttp"]["properties"]["files"]["propertyNames"] =
+        json!({"$ref":"#/$defs/ExternalId"});
+    // Settings name the provider's exported members, including camelCase keys.
+    defs["Variant"]["properties"]["settings"]["propertyNames"] =
+        json!({"$ref":"#/$defs/ExternalId"});
 }

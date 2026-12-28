@@ -173,12 +173,12 @@ def negative_installations(host, config, root):
           flush=True)
 
 
-def host_environment(args, root, stack):
+def host_environment(args, root, stack, *, test_clock=None):
     # Owners start before Flow. Keep the reservation through worker restarts.
     port = stack.enter_context(ReservedPort())
     address = f"127.0.0.1:{port.number}"
     origin = "http://" + address
-    db = stack.enter_context(database(root, args.postgres_bin_dir))
+    db = stack.enter_context(database(root, args.postgres_bin_dir, test_clock=test_clock))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
            if key in os.environ}
     env.update(hosted.operator(cancel=getattr(args, "scenario", None) == "late-revoked"),

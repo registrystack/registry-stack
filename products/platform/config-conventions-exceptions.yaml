@@ -59,6 +59,42 @@ exceptions:
   class: protocol-constant
   reason: "This is OpenID Connect's issuer identifier, compared byte-exactly with iss, so it must not be typed LocalId or parsed as a URL (parsing would normalise a trailing slash)."
   resolution: Permanent for the OpenID Connect issuer identifier.
+- rule: CFG-NAME-1
+  format: flow/mapping
+  location: products/flow/generated/authoring/mapping.v1alpha2.schema.json#/$defs/HttpRead/properties/headers/propertyNames/enum/Accept
+  class: protocol-constant
+  reason: Accept uses the HTTP field name as written in RFC 9110.
+  resolution: Permanent.
+- rule: CFG-NAME-1
+  format: flow/provider
+  location: products/flow/generated/authoring/provider.v1alpha2.schema.json#/$defs/HttpRead/properties/headers/propertyNames/enum/Accept
+  class: protocol-constant
+  reason: Accept uses the HTTP field name as written in RFC 9110.
+  resolution: Permanent.
+- rule: CFG-NAME-1
+  format: flow/report
+  location: products/flow/generated/authoring/report.v1alpha2.schema.json#/$defs/HttpRead/properties/headers/propertyNames/enum/Accept
+  class: protocol-constant
+  reason: Accept uses the HTTP field name as written in RFC 9110.
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: flow/mapping
+  location: products/flow/generated/authoring/mapping.v1alpha2.schema.json#/$defs/ReadMethod/enum/GET
+  class: protocol-constant
+  reason: GET is the case-sensitive HTTP method defined by RFC 9110.
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: flow/provider
+  location: products/flow/generated/authoring/provider.v1alpha2.schema.json#/$defs/ReadMethod/enum/GET
+  class: protocol-constant
+  reason: GET is the case-sensitive HTTP method defined by RFC 9110.
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: flow/report
+  location: products/flow/generated/authoring/report.v1alpha2.schema.json#/$defs/ReadMethod/enum/GET
+  class: protocol-constant
+  reason: GET is the case-sensitive HTTP method defined by RFC 9110.
+  resolution: Permanent.
 - rule: CFG-NAME-2
   format: breg/mcp-runtime
   location: products/breg/generated/mcp-runtime/mcp-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/ES256

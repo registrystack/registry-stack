@@ -235,7 +235,7 @@ impl CaseworkService {
         };
         match preflight.await {
             Err(ReviewRuntimeError::ResultExpired) => Err(ReviewRuntimeError::NotFound),
-            preflight => preflight,
+            preflight => preflight.map(drop),
         }
     }
 

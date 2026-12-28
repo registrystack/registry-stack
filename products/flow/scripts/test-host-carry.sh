@@ -57,3 +57,72 @@ docker exec "$container" createdb -U postgres delivery
 FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/delivery" \
 	cargo test --locked -p registry-flow-delivery --features postgres-test \
 	--test owner_delivery --test postgres_handoff
+
+# A damaged ledger or unfinished operation in one case must never be visible
+# to another. Each exact filter must run one test, even after a rename.
+ledger_tests=(
+	occurrence_tests::external::read_failure_route_requires_exact_budget_and_transient_unavailability
+	occurrence_tests::fair_lookup::held_arm_preserves_due_lookup_with_and_without_duplicate_hints
+	occurrence_tests::independent::a_denied_close_waits_for_reconciliation_without_spinning
+	occurrence_tests::independent::cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait
+	occurrence_tests::independent::inventory_isolates_a_missing_completion_instead_of_reporting_database_outage
+	occurrence_tests::independent::inventory_refuses_a_review_misclassified_as_an_abandonable_read
+	occurrence_tests::independent::inventory_rejects_missing_acceptance_and_changed_procedure_without_touching_the_owner
+	occurrence_tests::independent::late_terminal_result_conflicting_with_closure_is_not_silently_discarded
+	occurrence_tests::independent::lost_lease_does_not_discard_positive_acceptance_in_favour_of_absence
+	occurrence_tests::independent::restored_lookup_authority_and_verified_completion_release_the_resolved_hold
+	occurrence_tests::independent::stopping_after_a_definitive_non_send_requires_no_owner_settlement
+	occurrence_tests::independent::stopping_between_business_end_and_finalize_cannot_mix_dispositions
+	occurrence_tests::independent::withdrawing_after_lost_create_settles_by_the_original_key_before_acceptance
+	occurrence_tests::independent::wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_generation
+	occurrence_tests::independent_pending_and_frozen_proofs
+	occurrence_tests::late_read_cannot_continue_the_stopped_procedure
+	occurrence_tests::one_owner_wake_rechecks_a_wait_once_without_dispatch
+	occurrence_tests::reconciliation_is_separate_from_dispatch_and_closure
+	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
+	occurrence_tests::status::correlation_survives_settlement_and_erasure_without_leaking_a_private_key
+	occurrence_tests::status::lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
+	occurrence_tests::status::read_all_counts_distinct_occurrences_without_private_fields
+	occurrence_tests::v2_ignores_unrelated_completion_field
+	occurrence_tests::v2_refuses_conflicting_bound_completion_field
+	occurrence_tests::waiting_child_is_private_and_due_time_survives_redelivery
+	worker::execution::proposal::tests::early_delivery_requires_the_original_receipt_in_the_ledger
+)
+for i in "${!ledger_tests[@]}"; do
+	test_path="${ledger_tests[$i]}"
+	docker exec "$container" createdb -U postgres "ledger_$i"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/ledger_$i" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --lib "$test_path" -- --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+done
+
+for target in postgres_upgrade postgres_replay; do
+	docker exec "$container" createdb -U postgres "$target"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$target" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test "$target"
+done
+
+# Two separate callers share a procedure. The upgrade uses a third ledger.
+for database in assessment library handover; do
+	docker exec "$container" createdb -U postgres "$database"
+done
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/assessment" \
+	FLOW_TEST_SECOND_DATABASE_URL="postgresql://postgres:$password@$endpoint/library" \
+	FLOW_TEST_THIRD_DATABASE_URL="postgresql://postgres:$password@$endpoint/handover" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test hosted_procedures
+
+# The CI caller checks the private captures against the independent reader.
+docker exec "$container" createdb -U postgres replay_current
+if [[ -z "${FLOW_TEST_REPLAY_DIR:-}" ]]; then
+	FLOW_TEST_REPLAY_DIR="$(mktemp -d)"
+	trap 'docker stop "$container" >/dev/null; rm -rf -- "$FLOW_TEST_REPLAY_DIR"' EXIT
+fi
+export FLOW_TEST_REPLAY_DIR
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/replay_current" \
+	FLOW_TEST_WRITER_REVISION="$(git rev-parse HEAD)" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --lib engine::replay_capture::current_writer -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'

@@ -791,11 +791,17 @@ impl CaseworkProject {
                 producer
             })
             .collect();
+        let office = policy.office_controls();
+        let limit = office
+            .as_ref()
+            .and_then(|c| c.formal_return.as_ref())
+            .and_then(|f| f.limit.as_ref());
         let used_queues: BTreeSet<&str> = policy
             .stages
             .iter()
             .map(|stage| stage.queue.as_str())
             .chain(policy.routing.iter().map(|rule| rule.queue.as_str()))
+            .chain(limit.map(|limit| limit.escalation_queue.as_str()))
             .chain(clocks.iter().flat_map(|clock| {
                 match clock {
                     ClockPolicy::Subject { .. } => Vec::new(),
@@ -827,9 +833,9 @@ impl CaseworkProject {
                     .map(|producer| producer.profile.as_str()),
             )
             .collect();
-        if policy
-            .office_controls()
-            .is_some_and(|c| !c.questions.is_empty())
+        if office
+            .as_ref()
+            .is_some_and(|c| !c.questions.is_empty() || c.formal_return.is_some())
         {
             used_profiles.extend(
                 trusted_producers
@@ -1463,6 +1469,7 @@ impl CaseworkProject {
             let at = keyed("reviewPolicies", &policy.id);
             findings.extend_under(&at, policy.findings());
             policy.check_required_answers(self, &at, findings);
+            policy.check_answer_roles(self, &at, findings);
             policy.check_office_grants(self, &at, findings);
             for (clock_index, clock_id) in policy.clocks.iter().enumerate() {
                 if !self.clocks.iter().any(|clock| clock.id() == clock_id) {
@@ -1865,6 +1872,18 @@ fn for_each_project_local_id_namespace(
         ] {
             visit(code, LocalIdSite::Value, values);
         }
+        visit(
+            "casework.review-policy.answer-role-id-collision",
+            LocalIdSite::Key,
+            policy
+                .answer_roles
+                .keys()
+                .map(|id| {
+                    let key = registry_platform_yaml::escape_pointer_segment(id);
+                    (id.clone(), format!("{base}/answerRoles/{key}"))
+                })
+                .collect(),
+        );
         visit(
             "casework.review-policy.outcome-id-collision",
             LocalIdSite::Key,

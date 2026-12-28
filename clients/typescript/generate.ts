@@ -16,6 +16,7 @@ const fail = (pointer: string, reason: string): never => { throw new Error(point
 const unconstrained: Record<string, readonly string[]> = {
   'Registry Scheduling API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
   'Registry Casework API': [
+    'ReviewGroupSnapshot/properties/display',
     'ReviewHistoryEntry/properties/detail', 'ReviewPolicy/properties/displaySchema',
     'ReviewPolicy/properties/resultSchema', 'ReviewPolicyClosure/properties/displaySchema',
     'ReviewPolicyClosure/properties/resultSchema', 'ReviewTaskContext/properties/resultConstraints',
@@ -44,6 +45,8 @@ const receiptLookups: Record<string, readonly string[]> = {
   'Registry Messaging API': ['post /v1/messages/receipt'],
   'Registry Scheduling API': ['post /v1/appointments/receipt'],
 }
+const actionReceiptFields = ['lookupReceipt', 'observeReceipt', 'settleReceipt']
+
 function looksLikeRead(id: string, path: string, operation: Node): boolean {
   return /^(?:read|get|list|lookup|search|find|fetch)(?![a-z])/u.test(id)
     || /\/receipts?$/u.test(path)
@@ -158,6 +161,8 @@ function queryProfiles(operation: Node, pointer: string): QueryProfile[] | undef
 const patternSites = new Set([
   '/components/schemas/AnswerSource/properties/question',
   '/components/schemas/AnswerSource/properties/result',
+  '/components/schemas/ReviewAnswerRole/properties/question',
+  '/components/schemas/ReviewAnswerRole/properties/result',
   '/components/schemas/TaskTemplate/properties/subjects',
   '/components/schemas/RoutingCondition/properties/fields',
 ])
@@ -589,7 +594,7 @@ export function generate(source: string, settings: Settings = {}): string {
   const readRoutes: Node = Object.create(null)
   const reviewedActions = new Set<string>()
   const invoke: { id: string; operation: string; body: string; keys: string[]; profile: string; attachments: boolean }[] = []
-  const actionReceiptLookups: [string, string[]][] = []
+  const actionReceipts: [string, string[]][] = []
   const actionInputs: Record<string, Node> = {}
   const availability: { id: string; operation: string; profile: string; targets: { name: string; input: string }[] }[] = []
   const accessProfiles = new Set<string>()
@@ -835,18 +840,26 @@ export function generate(source: string, settings: Settings = {}): string {
           if (breg && operation['x-registry-routeKind'] === 'availability' && isJson(media)) {
             availabilityRequest = { schema: deref(spec.schema, at), pointer: spec.schema.$ref?.slice(1) ?? at }
           }
-          // The same POST can invoke an Action or read its receipt. Only call() takes the wrapper.
-          if (breg && operation['x-registry-routeKind'] === 'invoke' && operation['x-registry-operation'] === 'invoke'
-              && spec.schema.oneOf && isJson(media)) {
+          // Include command-only Actions so an unsupported receipt cannot become a new write.
+          const immediateAction = breg && operation['x-registry-routeKind'] === 'invoke'
+            && operation['x-registry-operation'] === 'invoke' && isJson(media)
+          if (immediateAction && !spec.schema.oneOf) actionReceipts.push([id, []])
+          if (immediateAction && spec.schema.oneOf) {
             const branches: Node[] = spec.schema.oneOf
             const index = branches.findIndex(branch => branch.$ref)
             const command = branches[index] ?? fail(at, 'receipt lookup needs an Action command reference')
-            const fields = branches.length === 2 ? ['lookupReceipt'] : ['lookupReceipt', 'observeReceipt']
-            if (branches.length !== fields.length + 1 || !fields.every(field => branches.some(wrapper =>
-              wrapper.properties?.[field]?.$ref === command.$ref && wrapper.additionalProperties === false
-                && wrapper.required?.length === 1 && wrapper.required[0] === field
-                && Object.keys(wrapper.properties).length === 1))) {
-              fail(at, 'receipt lookup must wrap the Action command')
+            const fields = branches.filter(branch => branch !== command).map(wrapper => {
+              const names = Object.keys(wrapper.properties ?? {})
+              const field = names[0] ?? ''
+              if (names.length !== 1 || !actionReceiptFields.includes(field)
+                  || wrapper.properties[field]?.$ref !== command.$ref || wrapper.additionalProperties !== false
+                  || wrapper.required?.length !== 1 || wrapper.required[0] !== field) {
+                fail(at, 'receipt lookup must wrap the Action command')
+              }
+              return field
+            })
+            if (!fields.includes('lookupReceipt') || new Set(fields).size !== fields.length) {
+              fail(at, 'expected one wrapper for each supported receipt operation')
             }
             if (headerKey?.value.required !== true) fail(at, 'receipt lookup needs a required Idempotency-Key')
             requestType = describe(command, child(child(at, 'oneOf'), String(index)))
@@ -857,7 +870,7 @@ export function generate(source: string, settings: Settings = {}): string {
               variants.push('{ body: { ' + field + ': ' + requestType + '; input?: never' +
                 (other ? '; ' + other : '') + ' }; idempotencyKey: string }')
             }
-            actionReceiptLookups.push([id, fields])
+            actionReceipts.push([id, fields])
             definition.requestMediaType = media
             continue
           }
@@ -1298,7 +1311,10 @@ export function generate(source: string, settings: Settings = {}): string {
     ...compiledRules.map(([pointer, rule]) => '  [' + quote(pointer) + ', JSON.parse(' + quote(quote(rule)) + ')],'),
     '])',
     'const routes: Record<string, Operation> = Object.create(null)',
-    ...(actionReceiptLookups.length ? ['const actionReceiptLookups = new Map<string, string[]>(' + quote(actionReceiptLookups) + ')'] : []),
+    ...(actionReceipts.length ? [
+      'const actionReceiptFields = ' + quote(actionReceiptFields),
+      'const actionReceipts = new Map<string, string[]>(' + quote(actionReceipts) + ')',
+    ] : []),
     ...(discoveryProblems ? [
       'const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
       'const knownCodes = new Set(Object.values(knownProblems).map(problem => problem.code))',
@@ -1359,21 +1375,22 @@ export function generate(source: string, settings: Settings = {}): string {
     '  #call<T>(operation: string, options: RequestValues = {}): Promise<Answer<T>> {',
     '    const route = routes[operation]',
     '    if (!route) throw new TypeError("Unknown operation")',
-    ...(actionReceiptLookups.length ? [
+    ...(actionReceipts.length ? [
       '    const body = options.body',
-      '    const fields = actionReceiptLookups.get(operation)',
-      '    if (fields && body && typeof body === "object" && fields.some(name => name in body)) {',
+      '    const fields = actionReceipts.get(operation)',
+      '    if (fields && body && typeof body === "object" && actionReceiptFields.some(name => name in body)) {',
       '      // Snapshot once. Optional fields set to undefined are absent from JSON.',
       '      const envelope: Record<string, unknown> = { ...body }',
       '      const keys = Object.keys(envelope).filter(key => envelope[key] !== undefined)',
-      '      const field = fields.find(name => keys.includes(name))',
+      '      const field = actionReceiptFields.find(name => keys.includes(name))',
+      '      if (field && !fields.includes(field)) throw new TypeError("Unsupported Action receipt operation")',
       '      const required = field ?? "input"',
       '      const value = envelope[required]',
-      '      if (fields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)',
+      '      if (actionReceiptFields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)',
       '          || !keys.includes(required) || !value || typeof value !== "object" || Array.isArray(value)) {',
       '        throw new TypeError("Receipt lookup takes only the original command")',
       '      }',
-      '      const target = field ? { ...route, mutating: false, requiresExistingKey: true } : route',
+      '      const target = field ? { ...route, mutating: field === "settleReceipt", requiresExistingKey: true } : route',
       '      return this.#transport.call({ ...target, keptBodyFields: [required] }, { ...options, body: envelope })',
       '    }',
     ] : []),

@@ -392,7 +392,7 @@ impl PostgresRecordMutationService {
         }
         // This preflight checks the held receipt before acquiring Evidence
         // or evaluating a Plan. Lookups must never enter the write path.
-        if is_evidence || intent == ActionIntent::LookupReceipt {
+        if is_evidence || intent != ActionIntent::Invoke {
             return tokio::time::timeout_at(
                 deadline,
                 self.preflight_and_dispatch_action(
@@ -470,9 +470,7 @@ impl PostgresRecordMutationService {
                 .await;
             guard.disarm();
             match result? {
-                Ok(_) if intent == ActionIntent::LookupReceipt => {
-                    return Err(MutationError::Unavailable)
-                }
+                Ok(_) if intent != ActionIntent::Invoke => return Err(MutationError::Unavailable),
                 Ok(prepared) => prepared,
                 Err(receipt) => return Ok(receipt),
             }

@@ -55,6 +55,7 @@ impl CaseworkService {
                 digest,
                 expires_after_seconds,
                 Some(&previous),
+                None,
                 idempotency_key,
             )
             .await?;
@@ -175,7 +176,7 @@ pub(super) async fn check_fresh(
     }
     let exact = tx.query_opt(
         "SELECT 1 FROM casework_review_requests p WHERE p.request_id=$1
-           AND p.work_procedure=$2 AND p.work_step=$3 AND p.work_round=$4
+           AND p.work_procedure=$2 AND p.work_step=$3 AND p.work_round=$4 AND p.work_id='00000000-0000-0000-0000-000000000000'
            AND NOT EXISTS (SELECT 1 FROM casework_review_successors s WHERE s.previous_request_id=p.request_id)",
         &[&previous.request_id,&procedure,&step,&(round-1)],
     ).await?;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Static checking over a single-token DAG. At a join retain only fields from
-//! every predecessor, and union their remaining permitted result codes.
+//! Static checking over the acyclic procedure. Exclusive merges retain
+//! common fields. Matched parallel joins collect all guaranteed arm fields.
 use crate::{
     fields::{field_name, local, qualified, selection},
     problem, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
@@ -41,11 +41,11 @@ fn missing(at: &str) -> Diagnostic {
     )
 }
 
-fn valid_fields(fields: &Fields) -> bool {
+fn valid_fields(fields: &Fields, v2: bool, source: bool) -> bool {
     fields.len() <= 128
         && fields.iter().all(|(k, f)| {
             field_name(k)
-                && f.well_formed()
+                && f.contract_field(v2, source)
                 && f.on
                     .iter()
                     .all(|c| fields.get("status").is_some_and(|s| s.codes.contains(c)))
@@ -145,7 +145,7 @@ fn extended(f: &Field) -> bool {
 fn extended_origin(o: &Origin) -> bool {
     o.basis.is_some() || o.inputs.values().any(extended_origin)
 }
-pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
+pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
     {
@@ -154,7 +154,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     for (name, t) in provider.events.iter().chain(provider.requests.iter()) {
         if !local(name)
             || !selection(&t.version)
-            || !valid_fields(&t.fields)
+            || !valid_fields(&t.fields, v2, true)
             || t.fields.values().any(|f| {
                 f.kind == Type::Collection && f.identity.is_none()
                     || extended(f) && provider.capability_version.is_none()
@@ -173,7 +173,108 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         let mut selections = BTreeSet::new();
         for op in ops {
             let r = &op.recovery;
-            let read = op.activity == Activity::ReadRecord;
+            let external = matches!(op.activity, Activity::CallExternal | Activity::HttpRequest);
+            let adapter = op.settings.contains_key("operationName");
+            crate::evidence::check(op, provider.capability_version.is_some())?;
+            if matches!(
+                op.activity,
+                Activity::ProposalOperation | Activity::AwaitProposal
+            ) || op.proposal.is_some()
+                || op.wait.is_some()
+            {
+                if provider.capability_version.is_none() {
+                    return Err(missing(name));
+                }
+                crate::proposal::validate(op, &provider.provider)?;
+            }
+            let read = matches!(
+                op.activity,
+                Activity::ReadRecord
+                    | Activity::AwaitProposal
+                    | Activity::CheckEvidence
+                    | Activity::CheckCredentialStatus
+            ) || external && r.method == Method::Read;
+            if op.per_item
+                && (!v2
+                    || op.activity != Activity::RunRegistryAction
+                    || r.method != Method::Lookup
+                    || r.protection != Protection::BusinessKey
+                    || r.settlement != Some(crate::Settlement::ByKey)
+                    || !op.native.as_ref().is_some_and(|pin| {
+                        pin.action_revision.is_some()
+                            && !pin.effects.is_empty()
+                            && op
+                                .exclusive_key
+                                .as_ref()
+                                .is_some_and(|k| pin.inputs.contains_key(k))
+                    }))
+            {
+                return Err(problem(
+                    "operation.per-item",
+                    name,
+                    "The per-item grant lacks a pinned, independently keyed action.",
+                    "Check the approved register action, mapped key, lookup and by-key settlement.",
+                ));
+            }
+            if let Some(function) = &op.function {
+                if !v2
+                    || !function.accepts(op)
+                    || function.handler.as_str() != name
+                    || provider.provider != format!("functions.{}", function.service)
+                {
+                    return Err(problem("function.contract",name,
+                    "The Function binding does not match the reviewed service, handler or calculation.",
+                    "Use the exact service, handler and bundle digest. Declare a named read over bounded integers without owner claims."));
+                }
+            }
+            let modes = [op.http.is_some(), op.function.is_some(), adapter]
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+            let generic = op.activity == Activity::HttpRequest;
+            let signature = generic && op.http.is_none();
+            if modes != usize::from(external && !signature)
+                || op.settings.contains_key("request") != generic
+                || external
+                    && (!v2
+                        || provider.capability_version.is_none()
+                        || op.native.is_some()
+                        || op.settings.len() != 1 + usize::from(adapter || generic)
+                        || !op.settings.contains_key("version")
+                        || generic
+                            && (op.fixed_read().is_some() || !local(&op.settings["request"]))
+                        || adapter
+                            && (read
+                                || r.method != Method::Lookup
+                                || r.protection != Protection::BusinessKey))
+            {
+                return Err(problem("external.contract", name,
+                    "The external operation does not match the selected binding.",
+                    "Use a version and exactly one approved HTTP mapping, Function or named Adapter operation."));
+            }
+            if let Some(http) = op.fixed_read() {
+                if r.method != Method::Read || r.protection != Protection::None {
+                    return Err(problem(
+                        "external.contract",
+                        name,
+                        "A fixed GET must be a read.",
+                        "Select read recovery without write protection.",
+                    ));
+                }
+                http.validate_settings(&op.settings)?;
+                http.validate(&op.inputs, &op.outputs)?;
+            }
+            if generic && op.outputs.values().any(|f| f.basis != Basis::Proposed) {
+                return Err(problem(
+                    "external.authority",
+                    name,
+                    "A generic HTTP result carries no owner authority.",
+                    "Declare all HTTP results as proposed.",
+                ));
+            }
+            if let Some(http) = op.direct_http() {
+                http.validate(&op.inputs, &op.outputs, r)?;
+            }
             if provider.capability_version.is_some()
                 && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
                     || op.exclusive_key.as_ref().is_some_and(|k| {
@@ -205,7 +306,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             if let Some((field, _)) = op
                 .outputs
                 .iter()
-                .find(|(k, f)| field_name(k) && !f.well_formed())
+                .find(|(k, f)| field_name(k) && !f.contract_field(v2, true))
             {
                 return Err(problem(
                     "provider.field",
@@ -239,8 +340,8 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     .chain(&op.requires)
                     .chain(&op.initiator)
                     .all(|o| valid_origin(o, 0))
-                || !valid_fields(&op.inputs)
-                || !valid_fields(&op.outputs)
+                || !valid_fields(&op.inputs, v2, false)
+                || !valid_fields(&op.outputs, v2, true)
                 || op.outputs.values().any(|f| f.basis == Basis::Unclassified)
                 || op.correlates.iter().any(|(out, input)| {
                     op.outputs
@@ -302,7 +403,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     Ok(())
 }
 
-struct CheckedCall<'a> {
+pub(crate) struct CheckedCall<'a> {
     fields: &'a Fields,
     initiator: Option<String>,
     evidence: Vec<String>,
@@ -426,6 +527,18 @@ impl Plan {
 
     fn trigger(&self, p: &Process) -> Checked<Fields> {
         let start = &p.steps[&p.start];
+        let scheduled = start.kind == Kind::Request && start.reference == "scheduled";
+        if scheduled != self.schedule(&p.id).is_some() {
+            return Err(problem(
+                "schedule.pair",
+                &p.start,
+                "The schedule declaration and the BPMN start do not match.",
+                "Pair the service's schedule in flow.yaml with a single empty flow:scheduled extension on its start event.",
+            ));
+        }
+        if scheduled {
+            return Ok(crate::schedule::input_fields());
+        }
         let (alias, key) = start
             .reference
             .split_once('.')
@@ -455,7 +568,7 @@ impl Plan {
         Ok(trigger.fields.clone())
     }
 
-    fn origin(
+    pub(crate) fn origin(
         &self,
         p: &Process,
         fields: &Fields,
@@ -467,7 +580,24 @@ impl Plan {
         let error = || origin_error(at);
         let actual = p.direct_source(actual).ok_or_else(error)?;
         let (id, field) = actual.split_once('.').ok_or_else(error)?;
-        let producer = p.steps.get(id).ok_or_else(error)?;
+        let producer = p.source_step(id).ok_or_else(error)?;
+        // A callable has no authority of its own. Defer a verified producer
+        // requirement to every caller, retaining its exact field and group.
+        // Neither a literal nor an argument with a similar type can satisfy it.
+        if producer.kind == Kind::Callable && id == "start" && required.operation.is_some() {
+            if required.provider.is_none()
+                || required.field != field
+                || available(fields, actual)
+                    .is_none_or(|f| f.basis != Basis::Confirmed || f.optional)
+                || required.basis == Some(Basis::Proposed)
+                || bindings
+                    .insert(required.group.to_string(), id.to_owned())
+                    .is_some_and(|other| other != id)
+            {
+                return Err(error());
+            }
+            return Ok(());
+        }
         let matches = match (
             &required.provider,
             &required.operation,
@@ -475,23 +605,29 @@ impl Plan {
             required.start,
         ) {
             (None, None, None, true) => {
-                p.start == id
-                    && required.trigger.as_ref().is_none_or(|pin| {
-                        let Some((alias, key)) = producer.reference.split_once('.') else {
-                            return false;
-                        };
-                        let Some(contract) = self.contracts.get(alias) else {
-                            return false;
-                        };
-                        let (name, triggers) = match producer.kind {
-                            Kind::Event => (&pin.event, &contract.events),
-                            Kind::Request => (&pin.request, &contract.requests),
-                            _ => return false,
-                        };
-                        contract.provider == pin.provider
-                            && name.as_deref() == Some(key)
-                            && triggers.get(key).is_some_and(|t| t.version == pin.version)
-                    })
+                // A verified-start constraint on a child argument must
+                // also be satisfied by every caller, back to admission.
+                if producer.kind == Kind::Callable {
+                    id == "start"
+                } else {
+                    p.start == id
+                        && required.trigger.as_ref().is_none_or(|pin| {
+                            let Some((alias, key)) = producer.reference.split_once('.') else {
+                                return false;
+                            };
+                            let Some(contract) = self.contracts.get(alias) else {
+                                return false;
+                            };
+                            let (name, triggers) = match producer.kind {
+                                Kind::Event => (&pin.event, &contract.events),
+                                Kind::Request => (&pin.request, &contract.requests),
+                                _ => return false,
+                            };
+                            contract.provider == pin.provider
+                                && name.as_deref() == Some(key)
+                                && triggers.get(key).is_some_and(|t| t.version == pin.version)
+                        })
+                }
             }
             (None, None, Some(d), false) => {
                 producer.kind == Kind::Decide && producer.reference == d.as_str()
@@ -553,7 +689,136 @@ impl Plan {
         Ok(())
     }
 
-    fn check_call<'a>(
+    /// Follow the checked return declarations, never a caller-supplied receipt.
+    /// Each selected end must resolve to the office policy and producing task
+    /// that the decision owner pinned. The owner checks the actual answer again.
+    /// Follow the declared private return through each named call. Both
+    /// checking and dispatch use the same path, never a search by policy.
+    pub fn finding_path<'a>(
+        &'a self,
+        mut call: &'a Step,
+        name: &str,
+        code: &LocalId,
+    ) -> Option<(Vec<crate::Frame>, &'a Process, &'a Step)> {
+        let mut path = Vec::new();
+        let mut source = LocalId::new(name).ok()?;
+        let definitions = &self.composition.as_ref()?.definitions;
+        for _ in 0..self.processes.len() {
+            if call.kind != Kind::Call {
+                return None;
+            }
+            let target = &call.reference;
+            let child = self.processes.get(target)?;
+            let link = self
+                .callable(target)?
+                .returns
+                .get(code)?
+                .sources
+                .get(&source)?;
+            path.push(crate::Frame::Call {
+                site: call.id.clone(),
+                target: target.clone(),
+                digest: definitions.get(target)?.clone(),
+            });
+            let producer = child.steps.get(link.step.as_str())?;
+            if let Some(inner) = &link.source {
+                call = producer;
+                source = inner.clone();
+            } else {
+                return Some((path, child, producer));
+            }
+        }
+        None
+    }
+
+    fn findings(
+        &self,
+        process: &Process,
+        step: &Step,
+        state: &Fields,
+        roles: &Index<crate::export::AnswerRole>,
+    ) -> Checked<()> {
+        let mut producers = BTreeSet::new();
+        for (role, rule) in roles {
+            let fail = || {
+                problem("decision.findings", &step.id,
+                &format!("Decision {} requires a verified {role} finding from {}/{} under policy {}.",step.id,rule.procedure,rule.step,rule.policy.id),
+                &format!("Bind flow:source role=\"{role}\" to the completed call and its private source. Route only permitted final outcomes to this decision."))
+            };
+            let producer = step.sources.get(role).ok_or_else(fail)?;
+            let name = step.source_names.get(role).ok_or_else(fail)?;
+            let call = process.steps.get(producer).ok_or_else(fail)?;
+            if !producers.insert((producer, name)) || call.kind != Kind::Call {
+                return Err(fail());
+            }
+            use crate::{export::Cardinality, Control};
+            let outcomes = match (&call.control, rule.cardinality) {
+                (Some(Control::Items { source, output, .. }), Cardinality::Each) => {
+                    let collection = available(state, source).ok_or_else(fail)?;
+                    let (reader, port) = process
+                        .direct_source(source)
+                        .and_then(|s| s.split_once('.'))
+                        .ok_or_else(fail)?;
+                    let owner = process
+                        .steps
+                        .get(reader)
+                        .and_then(|s| self.operation(s))
+                        .ok_or_else(fail)?;
+                    let rows =
+                        available(state, &format!("{producer}.{output}")).ok_or_else(fail)?;
+                    if owner.activity != Activity::ReadRecord
+                        || !owner.outputs.contains_key(port)
+                        || collection.basis != Basis::Confirmed
+                        || collection.identity.is_none()
+                        || rows.optional
+                        || rows.maximum_items.ok_or_else(fail)?.get()
+                            > rule.maximum_items.ok_or_else(fail)?.get()
+                    {
+                        return Err(fail());
+                    }
+                    rows.items
+                        .as_ref()
+                        .and_then(|fields| fields.get("outcome"))
+                        .ok_or_else(fail)?
+                }
+                (None | Some(Control::Repeat { .. }), Cardinality::One) => {
+                    available(state, &format!("{producer}.outcome")).ok_or_else(fail)?
+                }
+                _ => return Err(fail()),
+            };
+            // A table after a join can narrow the valid outcomes at runtime.
+            // Every allowed outcome must resolve to an exact pinned question.
+            // The actual role is checked again for every member before dispatch.
+            if outcomes.optional
+                || !rule
+                    .outcomes
+                    .iter()
+                    .any(|code| outcomes.codes.contains(code))
+            {
+                return Err(fail());
+            }
+            for code in &rule.outcomes {
+                let (_, child, producer) = self.finding_path(call, name, code).ok_or_else(fail)?;
+                let op = self.operation(producer).ok_or_else(fail)?;
+                if op.activity != Activity::AskAnOffice
+                    || rule.procedure.as_str() != child.id
+                    || rule.step.as_str() != producer.id
+                    || op.settings.get("policy").map(String::as_str)
+                        != Some(rule.policy.id.as_str())
+                    || op.settings.get("version").map(String::as_str)
+                        != Some(rule.policy.version.as_str())
+                    || op.native.as_ref().map(|n| &n.revision) != Some(&rule.policy.digest)
+                    || step.reference.split_once('.').map(|(alias, _)| alias)
+                        != producer.reference.split_once('.').map(|(alias, _)| alias)
+                {
+                    return Err(fail());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_call<'a>(
         &'a self,
         p: &Process,
         step: &Step,
@@ -563,11 +828,12 @@ impl Plan {
         let op = self.operation(step).ok_or_else(|| missing(id))?;
         let alias = step.reference.split_once('.').unwrap().0;
         if op.activity.human() != (step.kind == Kind::User)
-            || !p
-                .definition
-                .as_service
-                .as_ref()
-                .is_some_and(|s| s.products.iter().any(|v| v.as_str() == alias))
+            || self.callable(&p.id).is_none()
+                && !p
+                    .definition
+                    .as_service
+                    .as_ref()
+                    .is_some_and(|s| s.products.iter().any(|v| v.as_str() == alias))
         {
             return Err(missing(id));
         }
@@ -601,13 +867,22 @@ impl Plan {
             ));
         }
         let mut groups = Index::new();
+        let findings = op.native.as_ref().and_then(|n| n.answer_roles.as_ref());
+        if let Some(roles) = findings {
+            self.findings(p, step, fields, roles)?;
+        }
         if !step.sources.is_empty()
             && (self.capability_version.is_none()
                 || self.contracts[alias].capability_version.is_none()
-                || step
-                    .sources
-                    .keys()
-                    .any(|r| !op.requires.iter().any(|o| o.group.as_str() == r)))
+                || step.sources.keys().any(|r| {
+                    if findings.is_some_and(|roles| roles.contains_key(r)) {
+                        op.requires.iter().any(|o| o.group.as_str() == r)
+                            || op.origins.values().any(|o| o.group.as_str() == r)
+                    } else {
+                        step.source_names.contains_key(r)
+                            || !op.requires.iter().any(|o| o.group.as_str() == r)
+                    }
+                }))
         {
             return Err(origin_error(id));
         }
@@ -641,7 +916,9 @@ impl Plan {
                     {
                         return Err(origin_error(&at));
                     }
-                    if !f.accepts_type(from) {
+                    if self.composition.is_some() && from.is_nested() {
+                        crate::nested::projection_shape(from, f, &at)?;
+                    } else if !f.accepts_type(from) {
                         return Err(invalid(&at));
                     }
                 }
@@ -663,7 +940,7 @@ impl Plan {
                     .sources
                     .get(required.group.as_str())
                     .is_some_and(|id| id != producer)
-                    || p.steps.get(producer)?.kind == Kind::Local
+                    || p.source_step(producer)?.kind == Kind::Local
                     || field != required.field
                 {
                     return None;
@@ -686,7 +963,7 @@ impl Plan {
             // of identical policy names, returned fields or status codes.
             let producer = &chosen[required.group.as_str()];
             if self
-                .operation(&p.steps[producer])
+                .operation(p.source_step(producer).ok_or_else(|| origin_error(&at))?)
                 .is_some_and(|source| source.activity == Activity::AskAnOffice)
                 && answer_roles
                     .insert(producer.clone(), &required.group)
@@ -738,7 +1015,7 @@ impl Plan {
         })
     }
 
-    fn check_decision(&self, step: &Step, fields: &Fields) -> Checked<Fields> {
+    fn check_decision(&self, step: &Step, fields: &Fields, inputs: &mut Fields) -> Checked<Fields> {
         let d = self.decisions.get(&step.reference).ok_or_else(|| {
             problem(
                 "decision.unknown",
@@ -747,7 +1024,6 @@ impl Plan {
                 "Check the decision ID in the process and the decisions list in flow.yaml.",
             )
         })?;
-        let mut inputs = Fields::new();
         for (name, ty) in &d.inputs {
             let fail = || invalid(&format!("{}.{name}", step.id));
             let source = step
@@ -756,7 +1032,8 @@ impl Plan {
                 .and_then(Mapping::source)
                 .and_then(|k| available(fields, k))
                 .ok_or_else(fail)?;
-            if source.kind != *ty || source.basis == Basis::Proposed {
+            if source.kind != *ty || (self.composition.is_none() && source.basis == Basis::Proposed)
+            {
                 return Err(fail());
             }
             inputs.insert(name.clone(), source.clone());
@@ -764,158 +1041,36 @@ impl Plan {
         if inputs.len() != step.inputs.len() {
             return Err(invalid(&step.id));
         }
-        let output = d.prove(&inputs)?;
+        if self.composition.is_some() {
+            return d.prove_outputs(inputs);
+        }
+        let output = d.prove(inputs)?;
         Ok(Index::from([(d.output.clone(), output)]))
     }
 
     // Check candidate substitutions with the actual origin groups from the
     // other mappings. A second equally typed read does not by itself qualify.
-    fn call_choices(
+    pub(crate) fn check_process(
         &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        mut trials: Option<usize>,
-        mut add: impl FnMut(&str, &str) -> Checked<()>,
-    ) -> Checked<bool> {
-        let op = self.operation(step).ok_or_else(|| missing(&step.id))?;
-        for key in state.keys() {
-            let from = available(state, key);
-            for (name, field) in &op.inputs {
-                if let Some(left) = &mut trials {
-                    if *left == 0 {
-                        return Ok(false);
-                    }
-                    *left -= 1;
-                }
-                if !from.is_some_and(|f| field.accepts_type(f))
-                    || op
-                        .origins
-                        .get(name)
-                        .is_some_and(|o| key.split_once('.').is_none_or(|(_, f)| f != o.field))
-                {
-                    continue;
-                }
-                let mut candidate = step.clone();
-                candidate
-                    .inputs
-                    .insert(name.clone(), Mapping::From(key.clone()));
-                if self.check_call(p, &candidate, state).is_ok() {
-                    add(name, key)?
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    fn mapping_advice(
-        &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        mut error: Diagnostic,
-    ) -> Diagnostic {
-        if !matches!(
-            error.code.as_str(),
-            "flow.mapping.origin" | "flow.mapping.invalid"
-        ) {
-            return error;
-        }
-        // The first failing call ends this process check. Bound its optional
-        // search independently of the plan's mandatory eligibility budget.
-        const DISPLAY_LIMIT: usize = 4;
-        let mut choices = Vec::new();
-        let mut more = 0;
-        let Ok(complete) = self.call_choices(p, step, state, Some(16_384), |name, key| {
-            if choices.len() < DISPLAY_LIMIT {
-                choices.push(format!("{}.{name} from {key}", step.id));
-            } else {
-                more += 1;
-            }
-            Ok(())
-        }) else {
-            return error;
+        p: &mut Process,
+        query: &mut crate::authoring::Query,
+    ) -> Checked<()> {
+        p.input = match self.callable(&p.id) {
+            Some(c) => c.inputs.clone(),
+            None => self.trigger(p)?,
         };
-        let mut advice = match choices.as_slice() {
-            [] => format!("Check {}. {}", error.field, error.suggested_action),
-            [only] if complete => format!("Map {only}."),
-            [one] => format!("One checked option is to map {one}."),
-            _ => format!("Choose one mapping. Use {}.", choices.join(" or ")),
-        };
-        if more > 0 {
-            advice.push_str(&format!(" Flow found {more} more."));
-        }
-        if !complete {
-            advice.push_str(" The search for alternatives is incomplete.");
-        }
-        advice.push_str(" Run flow check again.");
-        error.finding.suggested_action = advice;
-        error
-    }
-
-    fn eligible(
-        &self,
-        p: &Process,
-        step: &Step,
-        state: &Fields,
-        budget: &mut usize,
-    ) -> Checked<Index<Vec<String>>> {
-        let mut choices = Index::new();
-        let mut add = |name: &str, key: &str| -> Checked<()> {
-            *budget = budget.checked_sub(1).ok_or_else(|| graph(&step.id))?;
-            choices
-                .entry(name.to_string())
-                .or_insert_with(Vec::new)
-                .push(key.to_string());
-            Ok(())
-        };
-        if matches!(step.kind, Kind::User | Kind::Service) {
-            self.call_choices(p, step, state, None, add)?;
-            return Ok(choices);
-        }
-        for key in state.keys() {
-            let Some(from) = available(state, key) else {
-                continue;
-            };
-            match step.kind {
-                Kind::Decide if from.basis != Basis::Proposed => {
-                    for (name, kind) in &self.decisions[&step.reference].inputs {
-                        if kind != &from.kind {
-                            continue;
-                        }
-                        // A change of domain needs a new proof. Restrict the
-                        // picker to proven subdomains without re-running it.
-                        let bound = step.inputs[name].source().and_then(|k| available(state, k));
-                        if bound.is_some_and(|f| f.accepts_type(from)) {
-                            add(name, key)?
-                        }
-                    }
-                }
-                Kind::End if from.publish && !from.optional => add("output", key)?,
-                Kind::Split
-                    if from.kind == Type::Code && !from.optional && from.codes.len() > 1 =>
-                {
-                    add("condition", key)?
-                }
-                _ => {}
-            }
-        }
-        Ok(choices)
-    }
-
-    pub(crate) fn check_process(&self, p: &mut Process) -> Checked<()> {
-        p.input = self.trigger(p)?;
         if let Some(s) = &p.definition.as_service {
             if s.products.is_empty()
                 || s.products.iter().any(|a| {
                     !self.contracts.contains_key(a.as_str())
-                        || !p.steps.values().any(|step| {
-                            matches!(step.kind, Kind::Service | Kind::User)
-                                && step
-                                    .reference
-                                    .split_once('.')
-                                    .is_some_and(|(alias, _)| alias == a.as_str())
-                        })
+                        || self.composition.is_none()
+                            && !p.steps.values().any(|step| {
+                                matches!(step.kind, Kind::Service | Kind::User)
+                                    && step
+                                        .reference
+                                        .split_once('.')
+                                        .is_some_and(|(alias, _)| alias == a.as_str())
+                            })
                 })
             {
                 return Err(missing(&p.id));
@@ -926,24 +1081,31 @@ impl Plan {
                 return Err(graph(id));
             }
         }
+        // Each token carries its open AND regions. Alternatives may merge
+        // inside an arm but cannot jump into a sibling or escape a region.
+        let mut regions = Index::<Vec<(String, String)>>::new();
+        let mut arrivals = Index::<(String, BTreeSet<String>)>::new();
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
-        let mut eligibility_budget = 16_384;
+        let mut scopes = crate::authoring::Scopes::default();
         let mut costs = Index::<crate::Work>::new();
-        let mut peak = crate::Work::default();
         while let Some((id, mut state)) = queue.pop_front() {
             let step = &p.steps[&id];
+            let path = regions.get(&id).cloned().unwrap_or_default();
             if !seen.insert(id.clone()) {
                 return Err(graph(&id));
             }
+            scopes.node(self, query, p, step, &state);
             let incoming = step.incoming.len();
             let outgoing = step.outgoing.len();
             let valid = match step.kind {
-                Kind::Event | Kind::Request | Kind::Timer => incoming == 0 && outgoing == 1,
-                Kind::Split => incoming == 1 && outgoing >= 2,
-                Kind::Merge => incoming >= 2 && outgoing == 1,
-                Kind::End => incoming == 1 && outgoing == 0,
+                Kind::Callable | Kind::Event | Kind::Request | Kind::Timer => {
+                    incoming == 0 && outgoing == 1
+                }
+                Kind::Fork | Kind::Split => incoming == 1 && outgoing >= 2,
+                Kind::Join | Kind::Merge => incoming >= 2 && outgoing == 1,
+                Kind::End => incoming == 1 && outgoing == 0 && path.is_empty(),
                 _ => incoming == 1 && outgoing == 1,
             };
             if !valid {
@@ -952,20 +1114,27 @@ impl Plan {
             let mut hidden = None;
             let mut evidence = Vec::new();
             let mut roles = Index::new();
+            let mut decision_inputs = Fields::new();
             let outputs = match step.kind {
-                Kind::Event | Kind::Request => p.input.clone(),
+                Kind::Callable | Kind::Event | Kind::Request => p.input.clone(),
+                Kind::Call => self.call_outputs(p, step, &state)?,
+                Kind::Wait => {
+                    self.check_wait(step, &state)?;
+                    Fields::new()
+                }
                 Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
-                Kind::Local => crate::local::check(self, p, step, &state)?,
-                Kind::Decide => self.check_decision(step, &state)?,
+                Kind::Local => crate::local::check(self, p, step, &state, &mut decision_inputs)?,
+                Kind::Decide => self.check_decision(step, &state, &mut decision_inputs)?,
                 Kind::Service | Kind::User => {
                     let checked = self
                         .check_call(p, step, &state)
-                        .map_err(|error| self.mapping_advice(p, step, &state, error))?;
+                        .map_err(|d| query.failed(self, p, step, &state, d))?;
                     hidden = checked.initiator;
                     evidence = checked.evidence;
                     roles = checked.roles;
                     let fields = checked.fields;
                     if let Some(timer) = p.timers.get(&id) {
+                        regions.insert(timer.id.clone(), path.clone());
                         queue.push_back((timer.id.clone(), state.clone()));
                     }
                     if fields["status"].codes.len() > 1 {
@@ -993,32 +1162,36 @@ impl Plan {
                             return Err(invalid(&format!("{id}.{name}")));
                         }
                     }
-                    Fields::new()
+                    self.check_end(p, step, &state)?
                 }
-                _ => Fields::new(),
+                Kind::Fork | Kind::Join | Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
             };
             if self.capability_version.is_some() {
-                let mut cost = costs.remove(&id).unwrap_or_default();
-                cost.charge(step, &state, &outputs)?;
-                peak.merge(cost);
-                if let Some(timer) = p.timers.get(&id) {
-                    costs.entry(timer.id.clone()).or_default().merge(cost);
-                }
-                for edge in &step.outgoing {
-                    costs
-                        .entry(p.routes[edge].target.clone())
-                        .or_default()
-                        .merge(cost);
-                }
+                costs
+                    .entry(id.clone())
+                    .or_default()
+                    .charge(step, &state, &outputs)?;
             }
-            let eligible_inputs = self.eligible(p, step, &state, &mut eligibility_budget)?;
-            let local_outputs = if step.kind == Kind::Local {
-                outputs.clone()
-            } else {
-                Fields::new()
+            query.checked_point(self, p, step, &state);
+            let item_identity = match &step.control {
+                Some(crate::Control::Items { source, .. }) => {
+                    available(&state, source).and_then(|f| f.identity.clone())
+                }
+                _ => None,
             };
+            let local_outputs =
+                if step.control.is_some() || matches!(step.kind, Kind::Local | Kind::End) {
+                    outputs.clone()
+                } else {
+                    Fields::new()
+                };
             for (name, f) in outputs {
-                state.insert(format!("{id}.{name}"), f);
+                let prefix = if step.kind == Kind::Callable {
+                    "start"
+                } else {
+                    &id
+                };
+                state.insert(format!("{prefix}.{name}"), f);
             }
             if state.len() > 1024 {
                 return Err(graph(&id));
@@ -1030,13 +1203,53 @@ impl Plan {
                 if let Some((field, codes)) = exits.get(edge) {
                     next.get_mut(field).unwrap().codes = codes.clone();
                 }
+                scopes.edge(query, p, route, &next);
                 let target = &p.steps[&route.target];
+                let mut next_path = path.clone();
+                if step.kind == Kind::Fork {
+                    next_path.push((id.clone(), edge.clone()));
+                }
+                if target.kind == Kind::Join {
+                    let fail = || {
+                        problem("parallel.join",&target.id,
+                        "Every branch must reach the same matching parallel join exactly once.",
+                        "Merge alternatives inside each arm, remove crossings and keep a single unconditional exit per branch.")
+                    };
+                    let (fork, branch) = next_path.pop().ok_or_else(fail)?;
+                    let (site, edges) = arrivals
+                        .entry(target.id.clone())
+                        .or_insert_with(|| (fork.clone(), BTreeSet::new()));
+                    if *site != fork
+                        || step.kind == Kind::Fork
+                        || step.kind == Kind::Split
+                        || target.incoming.len() != p.steps[&fork].outgoing.len()
+                        || !edges.insert(branch)
+                    {
+                        return Err(fail());
+                    }
+                }
+                if regions
+                    .insert(target.id.clone(), next_path.clone())
+                    .is_some_and(|prior| prior != next_path)
+                {
+                    return Err(graph(&target.id));
+                }
                 if target.incoming.len() > 1 {
                     let entry = partial
                         .entry(route.target.clone())
                         .or_insert_with(|| (0, next.clone()));
                     entry.0 += 1;
-                    intersect(&mut entry.1, &next);
+                    if target.kind == Kind::Join {
+                        // Only the fields guaranteed on every exclusive path
+                        // through an arm have survived that arm's merges.
+                        for (name, shape) in &next {
+                            if !entry.1.contains_key(name) {
+                                entry.1.insert(name.clone(), shape.clone());
+                            }
+                        }
+                    } else {
+                        intersect(&mut entry.1, &next);
+                    }
                     if entry.0 < target.incoming.len() {
                         continue;
                     }
@@ -1046,21 +1259,43 @@ impl Plan {
             }
             let step = p.steps.get_mut(&id).unwrap();
             step.roles = roles;
+            step.item_identity = item_identity;
             step.local_outputs = local_outputs;
+            if self.composition.is_some() {
+                step.decision_inputs = decision_inputs;
+            }
             step.initiator = hidden;
-            step.eligible_inputs = eligible_inputs;
             step.evidence_sources = evidence;
             step.exit_codes = exits
                 .into_iter()
                 .map(|(edge, (_, codes))| (edge, codes))
                 .collect();
         }
-        if peak != crate::Work::default() {
-            p.work = Some(peak);
+        for (join, (fork, branches)) in arrivals {
+            if !p.steps[&fork].reference.is_empty()
+                || branches.len() != p.steps[&fork].outgoing.len()
+            {
+                return Err(graph(&fork));
+            }
+            p.steps.get_mut(&fork).unwrap().reference.clone_from(&join);
+            p.steps.get_mut(&join).unwrap().reference = fork;
+        }
+        if let Some(open) = p
+            .steps
+            .values()
+            .find(|s| matches!(s.kind, Kind::Fork | Kind::Join) && s.reference.is_empty())
+        {
+            return Err(graph(&open.id));
         }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
         }
+        // Paths can be costed once every fork has its matching join.
+        if self.capability_version.is_some() {
+            let peak = self.work_for(p, &costs)?;
+            p.work = (peak != crate::Work::default()).then_some(peak);
+        }
+        scopes.finish(query, self, p);
         Ok(())
     }
 }
@@ -1068,7 +1303,13 @@ impl Plan {
 pub(crate) fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {
     let field = state.get(key)?;
     if !field.on.is_empty() {
-        let status = state.get(&format!("{}.status", key.split_once('.')?.0))?;
+        let producer = key.split_once('.')?.0;
+        let discriminator = if field.on_outcome {
+            "outcome"
+        } else {
+            "status"
+        };
+        let status = state.get(&format!("{producer}.{discriminator}"))?;
         if !status.codes.iter().all(|code| field.on.contains(code)) {
             return None;
         }

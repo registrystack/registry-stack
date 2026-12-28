@@ -104,6 +104,9 @@ pub const MESSAGES_PATH: &str = "/v1/messages";
 /// Read-only lookup of an original submission receipt.
 pub const MESSAGE_RECEIPT_PATH: &str = "/v1/messages/receipt";
 
+/// Close the original sender's key without submitting a message.
+pub const MESSAGE_SETTLEMENT_PATH: &str = "/v1/messages/settle";
+
 /// Route template reading one message.
 pub const MESSAGE_PATH: &str = "/v1/messages/{message_id}";
 

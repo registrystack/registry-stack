@@ -33,11 +33,11 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use registry_messaging_core::{
-    derive_status, ActsAs, AttemptOutcome, AttemptSummary, Caller, CallerIdentity, Channel,
-    ContentRefusal, ContentSource, DeliveryReport, MessageDispatch, MessageLinks, MessageReceipt,
-    MessageReport, MessageStatus, MessageView, Package, PreparedContent, ProblemCode, Recipient,
-    SenderProfile, SubmissionContent, SubmitMessageRequest, TemplateMessageRequest,
-    TemplateReference, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    derive_status, settlement_binding, ActsAs, AttemptOutcome, AttemptSummary, Caller,
+    CallerIdentity, Channel, ContentRefusal, ContentSource, DeliveryReport, MessageDispatch,
+    MessageLinks, MessageReceipt, MessageReport, MessageSettlement, MessageStatus, MessageView,
+    Package, PreparedContent, ProblemCode, Recipient, SenderProfile, SubmissionContent,
+    SubmitMessageRequest, TemplateMessageRequest, TemplateReference, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use registry_platform_dispatch::postgres::{enqueue, CancelOutcome, JobKey, JobState};
@@ -70,6 +70,7 @@ pub const MESSAGE_SETTLED_EVENT: &str = "messaging.message.settled";
 pub const MASKED_CONTACT: &str = "redacted";
 
 const REQUEST_HASH_DOMAIN: &[u8] = b"registry-messaging-submit-v1";
+const PREVENTION_DOMAIN: &[u8] = b"registry-messaging-prevention-v1";
 const KEY_REFERENCE_DOMAIN: &[u8] = b"registry-messaging-idempotency-key-v1";
 const MESSAGE_ID_DOMAIN: &[u8] = b"registry-messaging-message-id-v1";
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -1100,6 +1101,23 @@ struct StoredKey {
     status: Option<i16>,
     receipt: Option<Value>,
     message_id: Option<Uuid>,
+    prevention_binding: Option<String>,
+}
+
+impl StoredKey {
+    fn original_receipt(self, request_hash: &str) -> Result<MessageReceipt, ProblemCode> {
+        if self.spent
+            || self.request_hash.as_deref() != Some(request_hash)
+            || self.status != Some(202)
+        {
+            return Err(ProblemCode::ReceiptUnresolved);
+        }
+        let id = self.message_id.ok_or(ProblemCode::ReceiptUnresolved)?;
+        self.receipt
+            .and_then(|value| serde_json::from_value::<MessageReceipt>(value).ok())
+            .filter(|receipt| receipt.id == id.to_string())
+            .ok_or(ProblemCode::ReceiptUnresolved)
+    }
 }
 
 impl MessageService {
@@ -1178,25 +1196,7 @@ impl MessageService {
                 .await
                 .map_err(|_| ProblemCode::ServiceUnavailable)?
                 .ok_or(ProblemCode::ReceiptUnresolved)?;
-            if stored.spent
-                || stored.request_hash.as_deref() != Some(request_hash.as_str())
-                || stored.status != Some(202)
-                || stored.message_id.is_none()
-            {
-                return Err(ProblemCode::ReceiptUnresolved);
-            }
-            let receipt = stored
-                .receipt
-                .and_then(|value| serde_json::from_value::<MessageReceipt>(value).ok())
-                .filter(|receipt| {
-                    Some(receipt.id.as_str())
-                        == stored
-                            .message_id
-                            .as_ref()
-                            .map(|id| id.to_string())
-                            .as_deref()
-                })
-                .ok_or(ProblemCode::ReceiptUnresolved)?;
+            let receipt = stored.original_receipt(&request_hash)?;
             tx.commit()
                 .await
                 .map_err(|_| ProblemCode::ServiceUnavailable)?;
@@ -1214,6 +1214,79 @@ impl MessageService {
             .await
             .map_err(|_| ProblemCode::ServiceUnavailable)?;
         result
+    }
+
+    /// The caller has passed sender admission and the request audit has
+    /// succeeded. Compete with submission for the same unique key. A losing
+    /// insert waits for the winner, then reads its committed outcome.
+    pub(crate) async fn settle_message(
+        &self,
+        package: &Package,
+        caller: &Caller,
+        key: &str,
+        body: &[u8],
+    ) -> Result<MessageSettlement, ProblemCode> {
+        let submission = prepare_submission(package, caller, body)?;
+        let reference = idempotency_key_reference(&caller.identity, SUBMIT_OPERATION, key);
+        // Include the original key itself. A reader of the retained key
+        // reference alone cannot use it to test guesses about the contact.
+        let prevention = idempotency_key(
+            PREVENTION_DOMAIN,
+            &[
+                reference.as_bytes(),
+                key.as_bytes(),
+                submission.request_hash.as_bytes(),
+            ],
+        );
+        let mut client = self
+            .messages
+            .store
+            .client()
+            .await
+            .map_err(|_store_unavailable| ProblemCode::ServiceUnavailable)?;
+        let unavailable = |_| ProblemCode::ServiceUnavailable;
+        let tx = client.transaction().await.map_err(unavailable)?;
+        tx.execute(
+            "INSERT INTO messaging_idempotency \
+                (key_reference, operation, prevention_binding, created_at, expires_at, erased_at) \
+             VALUES ($1, $2, $3, transaction_timestamp(), transaction_timestamp(), transaction_timestamp()) \
+             ON CONFLICT (key_reference) DO NOTHING",
+            &[&reference, &SUBMIT_OPERATION, &prevention],
+        ).await.map_err(unavailable)?;
+        let stored = lookup_key(&tx, &reference)
+            .await
+            .map_err(|_receipt_lookup_failed| ProblemCode::ServiceUnavailable)?
+            .ok_or(ProblemCode::ReceiptUnresolved)?;
+        let binding = settlement_binding(key, body);
+        let message_id = message_id_for(&reference);
+        let result = if let Some(proof) = &stored.prevention_binding {
+            // A surviving message with a lost key record cannot be closed
+            // as prevented. Roll back the insertion on conflicting evidence.
+            if proof != &prevention
+                || tx
+                    .query_opt(
+                        "SELECT 1 FROM messaging_messages WHERE message_id=$1",
+                        &[&message_id],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_some()
+            {
+                return Err(ProblemCode::ReceiptUnresolved);
+            }
+            MessageSettlement::Prevented { binding }
+        } else {
+            let receipt = stored.original_receipt(&submission.request_hash)?;
+            if receipt.id != message_id.to_string()
+                || receipt.status != MessageStatus::Queued
+                || receipt.links != MessageLinks::for_message(&receipt.id)
+            {
+                return Err(ProblemCode::ReceiptUnresolved);
+            }
+            MessageSettlement::Accepted { binding, receipt }
+        };
+        tx.commit().await.map_err(unavailable)?;
+        Ok(result)
     }
 
     /// Record one prepared submission under `key`, or answer the receipt
@@ -1523,7 +1596,7 @@ async fn lookup_key(
         .query_opt(
             "SELECT request_hash, \
                     erased_at IS NOT NULL OR expires_at <= transaction_timestamp(), \
-                    status_code, receipt, message_id \
+                    status_code, receipt, message_id, prevention_binding \
                FROM messaging_idempotency \
               WHERE key_reference = $1",
             &[&key_reference],
@@ -1536,6 +1609,7 @@ async fn lookup_key(
             status: row.try_get(2)?,
             receipt: row.try_get(3)?,
             message_id: row.try_get(4)?,
+            prevention_binding: row.try_get(5)?,
         })
     })
     .transpose()

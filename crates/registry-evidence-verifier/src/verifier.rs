@@ -1722,15 +1722,47 @@ pub fn check_credential_status(
     now: DateTime<Utc>,
     policy: &CredentialStatusPolicy,
 ) -> StatusOutcome {
-    let Ok(keys) = trusted_keys(trusted_jwks) else {
+    let Some(keys) = status_keys(trusted_jwks, revoked_key_ids) else {
         return StatusOutcome::Unavailable(StatusUnavailable::UnknownKey);
     };
-    let issuer_keys = keys
-        .into_iter()
-        .filter(|(kid, _)| !revoked_key_ids.contains(kid))
-        .map(|(_, trusted)| trusted.jwk)
-        .collect::<Vec<_>>();
-    policy.evaluate(reference, token, &issuer_keys, now)
+    policy.evaluate(reference, token, &keys, now)
+}
+
+/// The same pinned-key check with the signed list's exclusive validity bound.
+/// This uses the Evidence status profile and never fetches a list.
+#[must_use]
+pub fn check_credential_status_report(
+    reference: &StatusReference,
+    token: &[u8],
+    trusted_jwks: &JwksDocument,
+    revoked_key_ids: &[String],
+    now: DateTime<Utc>,
+) -> crate::status_list::StatusReport {
+    let Some(keys) = status_keys(trusted_jwks, revoked_key_ids) else {
+        return crate::status_list::StatusReport {
+            outcome: StatusOutcome::Unavailable(StatusUnavailable::UnknownKey),
+            ttl_seconds: None,
+            honoured_until: None,
+        };
+    };
+    crate::status_list::check_status_report(
+        reference,
+        token,
+        &keys,
+        now,
+        &crate::status_list::StatusPolicy::default(),
+    )
+}
+
+fn status_keys(trusted_jwks: &JwksDocument, revoked_key_ids: &[String]) -> Option<Vec<PublicJwk>> {
+    Some(
+        trusted_keys(trusted_jwks)
+            .ok()?
+            .into_iter()
+            .filter(|(kid, _)| !revoked_key_ids.contains(kid))
+            .map(|(_, trusted)| trusted.jwk)
+            .collect(),
+    )
 }
 
 /// One compact SD-JWT VC serialization, split into the parts verification

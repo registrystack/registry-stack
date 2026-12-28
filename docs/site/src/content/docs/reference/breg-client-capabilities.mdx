@@ -189,6 +189,13 @@ After restart, rebuild with `fromBytes` (`from_bytes` in Python, `from_slice` in
 In Rust, `recover_create` and `recover_action` return values passed directly to `create_record`, `invoke_action`, or `start_proposal`.
 Recovery verifies the saved attempt against a fresh binding under the original principal and reuses the saved target conditions.
 In Rust, `recover_continued_action` also accepts an Action attempt from an earlier register that the current one lists in [`continuesFrom`](../breg-api/#actions-in-metadata). `recover_action`, Node.js and Python refuse it.
+
+If a first write would now be too late, do not replay Invoke. In Rust, check
+`supports_action_settlement()` on the registry response metadata before calling
+`settle_action_receipt(&binding, &prepared, &inputs, &key)`. This can
+[permanently prevent the write](../breg-api/#prevent-a-late-first-write).
+Use `lookup_action_receipt` for a check that leaves an unspent key open.
+
 A Proposal transition must be checked against the current Proposal via `recoverProposal` before execution:
 
 ```js
@@ -206,7 +213,8 @@ Importing saved bytes authenticates no one and grants no authority.
 
 {/* Evidence: crates/registry-breg-client/src/recovery.rs, prepare_create, recover_create,
     BRegPreparedCreate, crates/registry-breg-client/src/actions.rs, prepare_action, recover_action,
-    recover_continued_action,
+    recover_continued_action, settle_action_receipt, lookup_action_receipt,
+    crates/registry-breg-client/src/response.rs supports_action_settlement,
     BRegPreparedAction, crates/registry-breg-client/src/proposal.rs, BRegPreparedProposal,
     recover_proposal, crates/registry-breg-client-node/client.d.ts, executeRecoveredCreate,
     executeRecoveredAction, executeRecoveredProposalStart,

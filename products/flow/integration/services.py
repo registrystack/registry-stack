@@ -123,17 +123,21 @@ class Owners:
             codes = re.findall(r"'code': '([a-z0-9._-]{1,90})'", str(error))
             raise RuntimeError(f"rstack dev {args[0]} failed {codes}") from None
 
-    def token(self, person):
-        if person not in self.roles:
-            [item] = self.dev("token", self.run, "--as", person)["credentials"]
+    def token(self, person, product=None):
+        if person in self.roles:  # A separately provisioned single-product identity.
+            return self.roles[person]
+        key = person, product
+        if key not in self.roles:
+            items = self.dev("token", self.run, "--as", person)["credentials"]
+            [item] = [c for c in items if product is None or c["product"] == product]
             path = Path(item["header_file"])
             if path.stat().st_mode & 0o077:
                 raise RuntimeError("expected a private credential file")
-            self.roles[person] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
-        return self.roles[person]
+            self.roles[key] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
+        return self.roles[key]
 
     def request(self, product, path, person=None, *, key=None, revision=None, headers=None, **options):
-        request = dict(self.token(person)) if person else {}
+        request = dict(self.token(person, product)) if person else {}
         request.update(headers or {})
         if key:
             request["Idempotency-Key"] = key
@@ -229,6 +233,16 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
             if candidate is not None:
                 from licensing import stage_definitions
                 stage_definitions(candidate / "owners", source)
+                if variant == "renewal":
+                    # A filer who also works at the office must still be excluded
+                    # from deciding this filing. Only the test roster changes.
+                    people = read(source / "dev.yaml")
+                    people["people"]["clerk"]["roles"].append("staff")
+                    write(source / "dev.yaml", people)
+            group = None
+            if variant == "grouped":
+                import group_runs
+                group = resources.enter_context(group_runs.authority(root, source))
             custody = None
             if variant == "renewal-files":
                 import signed_runs
@@ -241,7 +255,11 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
                     origin, staff = custody
                     owners.origins["casework"] = origin
                     owners.roles.update(staff)
-                yield owners
+                if group:
+                    with group_runs.office_service(owners, group):
+                        yield owners
+                else:
+                    yield owners
             finally:
                 for run in PLATFORM["live_runs"](state):
                     PLATFORM["dev"](bin_dir, env, source, "stop", run.name)

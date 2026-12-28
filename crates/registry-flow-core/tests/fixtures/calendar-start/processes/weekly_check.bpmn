@@ -1,0 +1,28 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:checks">
+  <process id="weekly_check" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:scheduled/></extensionElements>
+      <outgoing>read_due</outgoing>
+    </startEvent>
+    <serviceTask id="due">
+      <extensionElements>
+        <flow:call ref="register.read" projection="due">
+          <flow:input name="day" from="start.localDate"/>
+          <flow:input name="asOf" from="start.scheduledAt"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <callActivity id="checks" calledElement="check">
+      <extensionElements>
+        <flow:items from="due.licences" item="row" output="results" concurrency="1"/>
+        <flow:input name="licence" from="row.licence"/>
+      </extensionElements>
+      <multiInstanceLoopCharacteristics isSequential="true"/>
+    </callActivity>
+    <endEvent id="done"/>
+    <sequenceFlow id="read_due" sourceRef="start" targetRef="due"/>
+    <sequenceFlow id="iterate" sourceRef="due" targetRef="checks"/>
+    <sequenceFlow id="finish" sourceRef="checks" targetRef="done"/>
+  </process>
+</definitions>

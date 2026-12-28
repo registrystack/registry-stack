@@ -347,6 +347,121 @@ impl CaseworkClient {
             .map_err(CaseworkClientError::from_review)
     }
 
+    /// Stop the original producer key, including after a lost creation reply.
+    /// Only the selector and digests travel to the owner.
+    pub async fn close_review_submission(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &ReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_submission(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Stop the original producer key, including after a lost creation reply.
+    /// Only the selector and digests travel to the owner.
+    pub async fn close_timed_review_submission(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &TimedReviewCreateRequest,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_timed_submission(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Stop an independent submission by key, including before acceptance.
+    pub async fn close_review_work(
+        &self,
+        auth: CaseworkAuth<'_>,
+        producer: &str,
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewSubmissionClosure>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .close_work(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                producer,
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Read the existing admission for an independent piece of work.
+    pub async fn lookup_review_work_acceptance(
+        &self,
+        auth: CaseworkAuth<'_>,
+
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .lookup_work_acceptance(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Create independent work or recover it under its original key.
+    pub async fn create_or_recover_review_work(
+        &self,
+        auth: CaseworkAuth<'_>,
+
+        idempotency_key: &str,
+        request: &crate::ReviewWorkSubmission,
+        expected_submission_digest: &registry_casework_core::SubmissionDigest,
+    ) -> Result<CaseworkComplete<crate::ReviewAcceptance>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        self.review
+            .create_or_recover_work(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                idempotency_key,
+                request,
+                expected_submission_digest,
+            )
+            .await
+            .map(CaseworkComplete::from)
+            .map_err(CaseworkClientError::from_review)
+    }
+
     /// Read the creation receipt window separately from terminal retention.
     pub async fn review_acceptance(
         &self,
@@ -643,7 +758,7 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         policy_id: &str,
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
-        self.read_review_policy(auth, policy_id, false).await
+        self.read_review_policy(auth, policy_id, &[]).await
     }
 
     /// Require the owner to advertise the exact expiry contract before
@@ -653,14 +768,101 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         policy_id: &str,
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
-        self.read_review_policy(auth, policy_id, true).await
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[(REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT)],
+        )
+        .await
+    }
+
+    /// Require support for stopping an original key without redelivery.
+    pub async fn closable_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[(crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT)],
+        )
+        .await
+    }
+
+    /// Verify that this policy accepts independent work IDs, exact elapsed
+    /// deadlines and safe close before submitting a request.
+    pub async fn work_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[
+                (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+            ],
+        )
+        .await
+    }
+
+    /// Verify formal return, lookup and withdrawal support. Pin the approved
+    /// policy independently before creating or consuming a round.
+    pub async fn formal_return_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        let policy = self
+            .read_review_policy(
+                auth,
+                policy_id,
+                &[
+                    (crate::REVIEW_RETURN_HEADER, crate::REVIEW_RETURN_CONTRACT),
+                    (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                    (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                    (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+                ],
+            )
+            .await?;
+        if policy.value.formal_return().is_none() {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(policy.trace_id),
+            ));
+        }
+        Ok(policy)
+    }
+
+    /// Require the owner to verify group membership and earlier answer
+    /// evidence on this policy. The caller must also check its reviewed pin.
+    pub async fn group_review_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        self.read_review_policy(
+            auth,
+            policy_id,
+            &[
+                (crate::REVIEW_GROUP_HEADER, crate::REVIEW_GROUP_CONTRACT),
+                (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+            ],
+        )
+        .await
     }
 
     async fn read_review_policy(
         &self,
         auth: CaseworkAuth<'_>,
         policy_id: &str,
-        timed: bool,
+        required: &[(&'static str, &'static str)],
     ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
         reject_source_profile(&auth)?;
         validate_identifier(policy_id, "the review policy identifier is invalid")?;
@@ -668,17 +870,17 @@ impl CaseworkClient {
         let response = self
             .send(self.authorized(self.http.get(url), &auth)?)
             .await?;
-        let certified = response
-            .headers()
-            .get_all(REVIEW_EXPIRY_HEADER)
-            .iter()
-            .map(|value| value.as_bytes())
-            .eq([REVIEW_EXPIRY_CONTRACT.as_bytes()]);
+        let certified = required.iter().all(|(name, val)| {
+            response
+                .headers()
+                .get_all(*name)
+                .iter()
+                .map(|value| value.as_bytes())
+                .eq([val.as_bytes()])
+        });
         let complete: CaseworkComplete<ReviewPolicyClosure> =
             self.json_answer(response, StatusCode::OK).await?;
-        if (timed && !certified)
-            || complete.value.identity.id != policy_id
-            || complete.value.verify().is_err()
+        if !certified || complete.value.identity.id != policy_id || complete.value.verify().is_err()
         {
             return Err(protocol(
                 StatusCode::OK,
@@ -2900,8 +3102,20 @@ impl ReviewTaskTransition {
 /// closure, and only its submitted snapshot can still be shown.
 fn review_task_context_matches_policy(value: &ReviewTaskContext) -> bool {
     let Some(policy) = &value.policy_closure else {
-        return matches!(value.context, ReviewTaskContextData::Submitted { .. });
+        return value.findings.is_empty()
+            && matches!(value.context, ReviewTaskContextData::Submitted { .. });
     };
+    if !value.findings.is_empty()
+        && (value.findings.len() != policy.answer_roles.len()
+            || !policy.answer_roles.iter().all(|(name, role)| {
+                value
+                    .findings
+                    .get(name)
+                    .is_some_and(|entries| role.validates_findings(entries))
+            }))
+    {
+        return false;
+    }
     match (&value.context, &policy.context) {
         (ReviewTaskContextData::Submitted { snapshot }, ReviewContextPolicy::Submitted) => {
             policy.validate_display(snapshot).is_ok()

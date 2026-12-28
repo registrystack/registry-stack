@@ -200,6 +200,14 @@ pub enum Advance {
 /// Arguments are the exact stored projection and immutable owner results.
 pub trait Plan: Send + Sync {
     fn package(&self) -> &Package;
+    /// Pin admissions to the interpreter selected by this checked definition.
+    fn interpreter_version(&self) -> &'static str {
+        crate::INTERPRETER_VERSION
+    }
+    /// Only a verified v2 installation may supply a scoped execution.
+    fn execution(&self) -> Option<&registry_flow_core::Plan> {
+        None
+    }
     /// Other occurrences of the same exclusive action on the immediate
     /// unconditional route whose keys are already fixed by admission.
     fn subsequent_business_keys(
@@ -278,6 +286,10 @@ pub struct Status {
     pub status_link: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// External work for a v2 run. Only single-run inspection with read-all
+    /// includes this projection. An occurrence never grants result access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrences: Option<OccurrenceSummary>,
     pub waiting_for: Option<String>,
     pub last_confirmed_at: Option<DateTime<Utc>>,
     pub run: Uuid,
@@ -296,12 +308,106 @@ pub struct Status {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OccurrenceSummary {
+    /// Each reservation counts once, including retries of the same request.
+    pub by_state: BTreeMap<OccurrenceState, u32>,
+    /// Counts only operations that have reached a disposition.
+    pub by_disposition: BTreeMap<OccurrenceDisposition, u32>,
+    /// Opaque correlation within this run. Keys cannot be used for owner calls.
+    pub details: BTreeMap<String, OccurrenceStatus>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OccurrenceStatus {
+    /// Local checked step ID when the original definition and request remain available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::LocalId>")
+    )]
+    pub step: Option<String>,
+    pub state: OccurrenceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<OccurrenceDisposition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<OccurrenceAction>,
+    /// End of the current recovery window. Only the owner can prove expiry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cutoff: Option<DateTime<Utc>>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceState {
+    Unsent,
+    Reserved,
+    Unknown,
+    Retryable,
+    Accepted,
+    Confirmed,
+    Closed,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceDisposition {
+    Suppressed,
+    Abandoned,
+    Prevented,
+    Closed,
+    Committed,
+    NotChecked,
+    Unverified,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OccurrenceAction {
+    AwaitDispatch,
+    AwaitOffice,
+    AwaitOwner,
+    AwaitLookup,
+    AwaitClosure,
+    AwaitStop,
+    AwaitOperator,
+    AwaitRestore,
+    Reconcile,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
     Withdraw,
     Reconcile,
     Cancel,
+    CloseUnverified,
+}
+
+/// An officer's report is never a receipt from the receiving system.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OfficerReport {
+    pub occurrence: registry_platform_yaml::ExternalId,
+    pub evidence_digest: registry_platform_yaml::Digest,
+    pub reported_disposition: ReportedDisposition,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReportedDisposition {
+    Unknown,
+    Committed,
+    NotCommitted,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -312,4 +418,6 @@ pub struct Command {
     pub action: Action,
     pub expected_revision: i64,
     pub reason_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<OfficerReport>,
 }

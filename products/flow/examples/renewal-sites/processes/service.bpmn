@@ -1,0 +1,131 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal-sites"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="renewal" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="members">
+      <extensionElements>
+        <flow:call ref="register.read" projection="sites">
+          <flow:input name="licence" from="read.licence"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <parallelGateway id="checks" gatewayDirection="Diverging"/>
+    <callActivity id="file" calledElement="check_file">
+      <extensionElements>
+        <flow:input name="subject" from="read.subject"/>
+        <flow:input name="registrationNumber" from="read.registrationNumber"/>
+        <flow:input name="initiator" from="read.initiator"/>
+      </extensionElements>
+    </callActivity>
+    <callActivity id="survey" calledElement="inspect_site">
+      <extensionElements>
+        <flow:items from="members.sites" item="site" output="results" concurrency="2"/>
+        <flow:input name="subject" from="read.subject"/>
+        <flow:input name="registrationNumber" from="read.registrationNumber"/>
+        <flow:input name="initiator" from="read.initiator"/>
+        <flow:input name="name" from="site.name"/>
+      </extensionElements>
+      <multiInstanceLoopCharacteristics isSequential="false"/>
+    </callActivity>
+    <task id="summary">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="findings" from="survey.results"/>
+          <flow:count name="blocked" items="findings" field="outcome" value="blocked"/>
+          <flow:count name="exhausted" items="findings" field="outcome" value="limit_reached"/>
+          <flow:count name="unavailable" items="findings" field="outcome" value="unavailable"/>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <parallelGateway id="join_checks" gatewayDirection="Converging"/>
+    <businessRuleTask id="assess">
+      <extensionElements>
+        <flow:decision ref="readiness">
+          <flow:input name="fileFinding" from="file.outcome"/>
+          <flow:input name="blocked" from="summary.blocked"/>
+          <flow:input name="exhausted" from="summary.exhausted"/>
+          <flow:input name="unavailable" from="summary.unavailable"/>
+          <flow:input name="size" from="survey.count"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="route"/>
+    <endEvent id="refer" name="Refer to a supervisor"/>
+    <endEvent id="incomplete"/>
+    <userTask id="decide">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="licence_renewal" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+          <flow:source role="file" step="file" source="finding"/>
+          <flow:source role="sites" step="survey" source="finding"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="review_route" gatewayDirection="Diverging"/>
+    <serviceTask id="renew">
+      <extensionElements>
+        <flow:call ref="register.action" action="renew_licence">
+          <flow:input name="licence" from="read.licence"/>
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="approval" from="decide.receipt"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="review_rejected"/>
+    <endEvent id="review_superseded"/>
+    <endEvent id="review_cancelled"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="read_sites" sourceRef="read" targetRef="members"/>
+    <sequenceFlow id="begin_checks" sourceRef="members" targetRef="checks"/>
+    <sequenceFlow id="file_path" sourceRef="checks" targetRef="file"/>
+    <sequenceFlow id="site_path" sourceRef="checks" targetRef="survey"/>
+    <sequenceFlow id="file_progress" sourceRef="file" targetRef="join_checks"/>
+    <sequenceFlow id="collect" sourceRef="survey" targetRef="summary"/>
+    <sequenceFlow id="site_progress" sourceRef="summary" targetRef="join_checks"/>
+    <sequenceFlow id="assess_all" sourceRef="join_checks" targetRef="assess"/>
+    <sequenceFlow id="choose" sourceRef="assess" targetRef="route"/>
+    <sequenceFlow id="if_refer" sourceRef="route" targetRef="refer">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.route = "refer"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="if_incomplete" sourceRef="route" targetRef="incomplete">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.route = "incomplete"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="if_ready" sourceRef="route" targetRef="decide">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.route = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path3" sourceRef="decide" targetRef="review_route"/>
+    <sequenceFlow id="path4" sourceRef="review_route" targetRef="review_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path5" sourceRef="review_route" targetRef="review_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path6" sourceRef="review_route" targetRef="review_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path7" sourceRef="review_route" targetRef="renew">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path8" sourceRef="renew" targetRef="done"/>
+  </process>
+</definitions>

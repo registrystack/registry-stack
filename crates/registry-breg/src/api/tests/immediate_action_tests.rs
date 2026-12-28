@@ -8,6 +8,7 @@ use crate::compiler::{compile_project, CompileProfile};
 use crate::contract::parse_project_yaml;
 use crate::cursor::CursorCodec;
 use crate::model::{CompiledAction, CompiledRegistry, HttpMethod};
+use crate::mutation::ActionIntent;
 use crate::postgres::{
     ConnectionConfig, ExpectedRegistryIdentity, PoolBounds, PostgresRecordMutationService,
     RegistryLockKey,
@@ -857,11 +858,16 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
     let lookup = json!({"lookupReceipt": command});
     let wrapped = serde_json::to_vec(&lookup).unwrap();
     let held = parse_body(&registry, action, ActionRouteKind::Invoke, &wrapped).unwrap();
-    assert!(!parsed.lookup_receipt);
-    assert!(held.lookup_receipt);
+    assert_eq!(parsed.intent, ActionIntent::Invoke);
+    assert_eq!(held.intent, ActionIntent::LookupReceipt);
     let observed = serde_json::to_vec(&json!({"observeReceipt": command})).unwrap();
     let explicit = parse_body(&registry, action, ActionRouteKind::Invoke, &observed).unwrap();
-    assert!(explicit.lookup_receipt && explicit.observe_receipt);
+    assert_eq!(explicit.intent, ActionIntent::ObserveReceipt);
+    let settlement = serde_json::to_vec(&json!({"settleReceipt":command})).unwrap();
+    let settle = parse_body(&registry, action, ActionRouteKind::Invoke, &settlement).unwrap();
+    assert_eq!(settle.intent, ActionIntent::SettleReceipt);
+    assert_eq!(settle.input, parsed.input);
+    assert_eq!(settle.preconditions, parsed.preconditions);
     assert_eq!(explicit.input, parsed.input);
     assert_eq!(explicit.preconditions, parsed.preconditions);
     assert!(parse_action_envelope(
@@ -888,6 +894,9 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
         json!({"observeReceipt": null}),
         json!({"observeReceipt":command,"lookupReceipt":command}),
         json!({"observeReceipt":lookup}),
+        json!({"settleReceipt":lookup}),
+        json!({"settleReceipt":command,"input":command["input"]}),
+        json!({"settleReceipt":null}),
     ] {
         assert!(parse_body(
             &registry,
@@ -2281,6 +2290,22 @@ async fn delegated_token_is_refused_at_immediate_action_admission() {
 #[tokio::test]
 async fn action_only_discovery_is_profile_filtered_without_entity_read_access() {
     let registry = compiled();
+    let action = &registry.actions().actions[0];
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|r| r.kind == ActionRouteKind::Invoke)
+        .unwrap();
+    // Generated project bytes predate live settlement. Upgrading the engine
+    // must not change the pinned registry for the same project.
+    let packaged = crate::artifacts::openapi_action_operation(
+        route,
+        action,
+        registry.entities(),
+        crate::artifacts::OpenApiAccessProfiles::All,
+    );
+    assert!(!packaged.to_string().contains("settleReceipt"));
     let service = Arc::new(service_for(registry, true));
     let registrar = claims(
         "registry_principal",
@@ -2302,6 +2327,10 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["registry-action-settlement"],
+        "by-key-v1"
+    );
     let body = response_json(response).await;
     assert_matches_emitted_registry_metadata_schema(&service, registrar, None, &body).await;
     assert_eq!(body["recordTypes"], json!([]));
@@ -2321,7 +2350,24 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    assert!(body["paths"]["/v1/actions/rename-case"]["post"].is_object());
+    let operation = &body["paths"]["/v1/actions/rename-case"]["post"];
+    assert!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["required"] == json!(["settleReceipt"]))
+    );
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"][1]
+            ["properties"]["settlement"]["const"],
+        "prevented"
+    );
+    assert_eq!(
+        body["paths"]["/v1/registry"]["get"]["responses"]["200"]["headers"]
+            ["Registry-Action-Settlement"]["schema"]["const"],
+        "by-key-v1"
+    );
     assert!(body["paths"]["/v1/actions/rename-case/target-conditions"]["post"].is_object());
     assert!(body["paths"]["/v1/registry"]["get"].is_object());
     for gis_path in [

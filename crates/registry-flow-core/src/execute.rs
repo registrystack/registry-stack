@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     fields::{local, validate},
+    local::execute as run_local,
     problem, Call, Checked, Diagnostic, Fields, FlowExample, Index, Kind, Mapping, Plan, Project,
     Step,
 };
+use registry_platform_yaml::{escape_pointer_segment as pointer_key, Expect, Reader};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 /// Protected execution state. Contains mapped business fields. Never record the
 /// whole value in orchestration history, logs or an unfiltered status response.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Progress {
+    // Ephemeral report detail, excluded from receipts, checkpoints and replay.
+    #[serde(skip)]
+    pub(crate) exercised: std::collections::BTreeSet<crate::simulation::Alternative>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Call>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,11 +27,20 @@ pub struct Progress {
     pub calls: Vec<Call>,
     pub disclosures: Index<Value>,
     pub rule: Index<String>,
+    /// Rich v2 uses preserve selection order, including empty selections.
+    /// The original single-code UNIQUE field above stays wire-compatible.
+    #[serde(
+        rename = "matchedRules",
+        default,
+        skip_serializing_if = "Index::is_empty"
+    )]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub matched_rules: Index<Vec<String>>,
     pub values: Index<Value>,
     pub clock: Vec<crate::ClockAdvance>,
 }
 
-fn invalid(id: &str) -> Diagnostic {
+pub(crate) fn invalid(id: &str) -> Diagnostic {
     problem(
         "execution.unexpected",
         id,
@@ -34,7 +48,11 @@ fn invalid(id: &str) -> Diagnostic {
         "Use verified observations for this exact step, operation and run.",
     )
 }
-fn project(step: &Step, values: &Index<Value>, inputs: Option<&Fields>) -> Checked<Index<Value>> {
+pub(crate) fn project(
+    step: &Step,
+    values: &Index<Value>,
+    inputs: Option<&Fields>,
+) -> Checked<Index<Value>> {
     let mut mapped = Index::new();
     for (name, source) in &step.inputs {
         let value = match source {
@@ -54,6 +72,44 @@ fn project(step: &Step, values: &Index<Value>, inputs: Option<&Fields>) -> Check
 }
 
 impl Plan {
+    /// Only the checked operation's recipient projection crosses an owner boundary.
+    /// Keep the complete observation in its originating scope for other approved uses.
+    pub(crate) fn operation_values(
+        &self,
+        process: &crate::Process,
+        step: &Step,
+        observed: &Index<Value>,
+        inputs: &Fields,
+    ) -> Checked<Value> {
+        let mut mapped = project(step, observed, Some(inputs))?;
+        if self.composition.is_some() {
+            for (name, to) in inputs {
+                if to.kind != crate::Type::Collection {
+                    continue;
+                }
+                let Some(Mapping::From(path)) = step.inputs.get(name) else {
+                    continue;
+                };
+                let Some(from) =
+                    crate::local::source_field(self, process, path).filter(|f| f.is_nested())
+                else {
+                    continue;
+                };
+                if let Some(selected) = crate::nested::project(
+                    from,
+                    observed.get(path),
+                    to,
+                    &format!("{}.{name}", step.id),
+                )? {
+                    mapped.insert(name.clone(), selected.value);
+                }
+            }
+        }
+        let values = json!(mapped);
+        validate(inputs, &values, &step.id)?;
+        Ok(values)
+    }
+
     /// Check a machine request against the configured caller list and closed
     /// start projection. The host authenticates the role, issuer and audience.
     /// Events require their separate authenticated event-source admission.
@@ -128,6 +184,7 @@ impl Plan {
         let p = self.processes.get(process).ok_or_else(|| invalid(""))?;
         validate(&p.input, input, &p.start)?;
         let mut result = Progress {
+            exercised: Default::default(),
             next: None,
             end: None,
             output: json!({}),
@@ -135,6 +192,7 @@ impl Plan {
             calls: Vec::new(),
             disclosures: Index::new(),
             rule: Index::new(),
+            matched_rules: Index::new(),
             values: Index::new(),
             clock: Vec::new(),
         };
@@ -148,29 +206,27 @@ impl Plan {
             let fields =
                 match step.kind {
                     Kind::Request | Kind::Event => Some(input),
-                    Kind::Local => {
-                        let values = crate::local::execute(self, step, &observed, &mut result)?;
-                        for (key, value) in values {
-                            let name = format!("{current}.{key}");
-                            result.values.insert(name.clone(), value.clone());
-                            observed.insert(name, value);
+                    Kind::Local | Kind::Decide => {
+                        let values = if step.kind == Kind::Local {
+                            run_local(self, p, step, &observed, &mut result)?
+                        } else {
+                            let decision = &self.decisions[&step.reference];
+                            let inputs = project(step, &observed, None)?;
+                            decision.apply(&inputs, current, &mut result, None)?
+                        };
+                        for (name, value) in values {
+                            let key = format!("{current}.{name}");
+                            if !matches!(step.local, Some(crate::local::Local::Script(_))) {
+                                result.values.insert(key.clone(), value.clone());
+                            }
+                            observed.insert(key, value);
                         }
-                        None
-                    }
-                    Kind::Decide => {
-                        let decision = &self.decisions[&step.reference];
-                        let inputs = project(step, &observed, None)?;
-                        let rule = decision.evaluate(&inputs)?;
-                        let key = format!("{current}.{}", decision.output);
-                        result.rule.insert(step.id.clone(), rule.id.clone());
-                        result.values.insert(key.clone(), json!(rule.result));
-                        observed.insert(key, json!(rule.result));
                         None
                     }
                     Kind::Service | Kind::User => {
                         let operation = self.operation(step).ok_or_else(|| invalid(current))?;
-                        let values = json!(project(step, &observed, Some(&operation.inputs))?);
-                        validate(&operation.inputs, &values, current)?;
+                        let values =
+                            self.operation_values(p, step, &observed, &operation.inputs)?;
                         let initiator = step
                             .initiator
                             .as_ref()
@@ -234,9 +290,13 @@ impl Plan {
                         None
                     }
                     Kind::Merge | Kind::Timer => None,
+                    Kind::Fork | Kind::Join | Kind::Callable | Kind::Call | Kind::Wait => {
+                        return Err(invalid(current))
+                    }
                     Kind::End => {
                         result.output = json!(project(step, &observed, None)?);
                         result.end = Some(step.id.clone());
+                        result.cover(p, step, None, &observed);
                         break;
                     }
                 };
@@ -248,6 +308,7 @@ impl Plan {
             let edge = selected
                 .or_else(|| step.outgoing.first())
                 .ok_or_else(|| invalid(current))?;
+            result.cover(p, step, Some(edge), &observed);
             current = &p.routes[edge].target;
         }
         if responses.len() != used || result.next.is_none() && result.end.is_none() {
@@ -260,6 +321,9 @@ impl Plan {
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TestReport {
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub trace: Index<Vec<String>>,
     pub examples: Index<Progress>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -269,10 +333,24 @@ fn difference(
     expected: Option<&Value>,
     actual: Option<&Value>,
     show_codes: bool,
+    ordered: Option<(String, String)>,
 ) -> Diagnostic {
+    if let Some((pointer, message)) = ordered {
+        let mut d = problem(
+            "example.mismatch",
+            field,
+            &message,
+            "Run flow test --trace and compare the selected route, rules and field mappings before changing the expectation.",
+        );
+        d.finding.path = pointer;
+        return d;
+    }
     let message = match (expected, actual) {
         (Some(Value::String(a)), Some(Value::String(b))) if show_codes && local(a) && local(b) => {
             format!("Expected {a}, received {b}")
+        }
+        (None, None) if field == "route" => {
+            "The simulated route differs from the expected route.".into()
         }
         (None, _) => "Unexpected field or call".into(),
         (_, None) => "Expected field or call is absent".into(),
@@ -286,9 +364,16 @@ fn compare_map(
     actual: &Value,
     codes: &BTreeSet<String>,
     errors: &mut Vec<Diagnostic>,
+    pointer: Option<&str>,
 ) {
     let (Some(a), Some(b)) = (expected.as_object(), actual.as_object()) else {
-        errors.push(difference(prefix, Some(expected), Some(actual), false));
+        errors.push(difference(
+            prefix,
+            Some(expected),
+            Some(actual),
+            false,
+            pointer.map(|p| (p.into(), format!("Expected an object for {prefix}."))),
+        ));
         return;
     };
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
@@ -299,7 +384,21 @@ fn compare_map(
                 a.get(key),
                 b.get(key),
                 codes.contains(&name),
+                pointer.map(|p| {
+                    let reason = match (a.contains_key(key), b.contains_key(key)) {
+                        (true, false) => "is missing",
+                        (false, true) => "was not expected",
+                        _ => "differs from the expectation",
+                    };
+                    (
+                        format!("{p}/{}", pointer_key(key)),
+                        format!("At {prefix}, the field {key} {reason}."),
+                    )
+                }),
             ));
+            if pointer.is_some() {
+                break;
+            }
         }
     }
 }
@@ -366,7 +465,13 @@ impl FlowExample {
         Ok(p)
     }
 
-    fn compare(&self, p: &Progress, plan: &Plan) -> Vec<Diagnostic> {
+    fn compare(
+        &self,
+        p: &Progress,
+        plan: &Plan,
+        ordered: bool,
+        asserted: &Index<Value>,
+    ) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         let expect = &self.expect;
         let process = &plan.processes[self.process.as_str()];
@@ -379,15 +484,35 @@ impl FlowExample {
                 Some(&json!(expect.end)),
                 p.end.as_ref().map(|end| json!(end)).as_ref(),
                 true,
+                ordered.then(|| {
+                    (
+                        "/expect/end".into(),
+                        format!(
+                            "The simulation ended at {}.",
+                            p.end.as_deref().unwrap_or("a pending step")
+                        ),
+                    )
+                }),
             ))
         }
-        if expect.route.as_ref().is_some_and(|route| route != &p.route) {
-            errors.push(problem(
-                "example.mismatch",
-                "route",
-                "The simulated route differs from the expected route.",
-                "Compare the sequence of steps with the example before changing the expectation.",
-            ))
+        if let Some(expected) = expect.route.as_ref().filter(|route| *route != &p.route) {
+            let first = ordered.then(|| {
+                let i = expected
+                    .iter()
+                    .zip(&p.route)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let n = i + 1;
+                let message = if let Some(step) = p.route.get(i) {
+                    format!(
+                        "The first route difference is at step {n}. The simulation reached {step}."
+                    )
+                } else {
+                    format!("The simulation ended before step {n} of the expected route.")
+                };
+                (format!("/expect/route/{i}"), message)
+            });
+            errors.push(difference("route", None, None, false, first))
         }
         for (k, v) in &expect.rule {
             if p.rule.get(k) != Some(v) {
@@ -396,15 +521,40 @@ impl FlowExample {
                     Some(&json!(v)),
                     p.rule.get(k).map(|v| json!(v)).as_ref(),
                     true,
+                    ordered.then(|| {
+                        (
+                            format!("/expect/rule/{}", pointer_key(k)),
+                            p.rule.get(k).map_or_else(
+                                || "No rule matched at the expected step.".into(),
+                                |rule| format!("At {k}, the simulation matched rule {rule}."),
+                            ),
+                        )
+                    }),
                 ))
             }
         }
         for (k, v) in &expect.values {
-            if p.values.get(k) != Some(v) {
+            let observed = p.values.get(k).or_else(|| asserted.get(k));
+            if observed != Some(v) {
                 let derived = k
                     .split_once('.')
                     .is_some_and(|(id, _)| p.rule.contains_key(id));
-                errors.push(difference(k, Some(v), p.values.get(k), derived))
+                errors.push(difference(
+                    k,
+                    Some(v),
+                    observed,
+                    derived,
+                    ordered.then(|| {
+                        (
+                            format!("/expect/values/{}", pointer_key(k)),
+                            if observed.is_some() {
+                                format!("The observed field {k} differs from the expectation.")
+                            } else {
+                                "The expected field was not observed on this route.".into()
+                            },
+                        )
+                    }),
+                ))
             }
         }
         if let Some(disclosures) = &expect.disclosures {
@@ -415,15 +565,24 @@ impl FlowExample {
             {
                 let a = disclosures.get(id).map(|d| json!(d));
                 let b = p.disclosures.get(id);
+                let pointer = ordered.then(|| format!("/expect/disclosures/{}", pointer_key(id)));
                 match (a.as_ref(), b) {
-                    (Some(expected), Some(actual)) => {
-                        compare_map(id, expected, actual, &BTreeSet::new(), &mut errors)
-                    }
+                    (Some(expected), Some(actual)) => compare_map(
+                        id,
+                        expected,
+                        actual,
+                        &BTreeSet::new(),
+                        &mut errors,
+                        pointer.as_deref(),
+                    ),
                     _ => errors.push(difference(
                         &format!("{id}.disclosure"),
                         a.as_ref(),
                         b,
                         false,
+                        pointer.map(|p| {
+                            (p, "The disclosed steps differ from the expectation.".into())
+                        }),
                     )),
                 }
             }
@@ -434,24 +593,76 @@ impl FlowExample {
             &p.output,
             &BTreeSet::new(),
             &mut errors,
+            ordered.then_some("/expect/output"),
         );
+        let prior_errors = errors.len();
         for i in 0..expect.calls.len().max(p.calls.len()) {
+            // Once the calls diverge, comparing subsequent positions may
+            // compare unrelated requests and obscure the first difference.
+            if ordered && errors.len() > prior_errors {
+                break;
+            }
             let (Some(a), Some(b)) = (expect.calls.get(i), p.calls.get(i)) else {
                 errors.push(difference(
                     &format!("calls.{i}"),
                     expect.calls.get(i).map(|_| &Value::Null),
                     p.calls.get(i).map(|_| &Value::Null),
                     false,
+                    ordered.then(|| {
+                        (
+                            format!("/expect/calls/{i}"),
+                            p.calls.get(i).map_or_else(
+                                || format!("Expected call {} did not occur.", i + 1),
+                                |c| {
+                                    format!(
+                                        "Unexpected call {} to {} at {}.",
+                                        i + 1,
+                                        c.operation,
+                                        c.step
+                                    )
+                                },
+                            ),
+                        )
+                    }),
                 ));
                 continue;
             };
             let at = &b.step;
+            if ordered {
+                if let Some((field, _)) = [
+                    ("step", a.step != b.step),
+                    ("operation", a.operation != b.operation),
+                    ("policy", a.policy != b.policy),
+                    ("initiator", a.initiator != b.initiator),
+                    ("deadlineSeconds", a.deadline_seconds != b.deadline_seconds),
+                ]
+                .into_iter()
+                .find(|(_, differs)| *differs)
+                {
+                    errors.push(difference(
+                        &format!("{at}.call"),
+                        None,
+                        None,
+                        false,
+                        Some((
+                            format!("/expect/calls/{i}/{field}"),
+                            format!(
+                                "Call {} to {} at {at} differs in {field}.",
+                                i + 1,
+                                b.operation
+                            ),
+                        )),
+                    ));
+                    break;
+                }
+            }
             if a.step != b.step {
                 errors.push(difference(
                     &format!("calls.{i}.step"),
                     Some(&json!(a.step)),
                     Some(&json!(b.step)),
                     true,
+                    None,
                 ));
                 // Comparing inputs across different steps would report
                 // unrelated fields as missing or unexpected.
@@ -475,9 +686,11 @@ impl FlowExample {
             if a.operation != b.operation {
                 continue;
             }
-            let codes = process.steps[at]
-                .inputs
-                .iter()
+            let codes = process
+                .steps
+                .get(at)
+                .into_iter()
+                .flat_map(|s| &s.inputs)
                 .filter(|(_, mapping)| {
                     mapping
                         .source()
@@ -486,7 +699,16 @@ impl FlowExample {
                 })
                 .map(|(name, _)| format!("{at}.{name}"))
                 .collect();
-            compare_map(at, &a.values, &b.values, &codes, &mut errors);
+            compare_map(
+                at,
+                &a.values,
+                &b.values,
+                &codes,
+                &mut errors,
+                ordered
+                    .then(|| format!("/expect/calls/{i}/values"))
+                    .as_deref(),
+            );
         }
         errors
     }
@@ -498,18 +720,63 @@ impl Project {
     pub fn test(&self) -> TestReport {
         let mut result = TestReport::default();
         for (file, example) in &self.examples {
-            let findings = match example.simulate(&self.plan) {
+            let mut asserted = Index::new();
+            let simulated = match self.timelines.get(file) {
+                Some(t) => example.ordered(
+                    &self.plan,
+                    t,
+                    result.trace.entry(file.clone()).or_default(),
+                    &mut asserted,
+                ),
+                None => example.simulate(&self.plan),
+            };
+            let findings = match simulated {
                 Ok(progress) => {
-                    let findings = example.compare(&progress, &self.plan);
+                    let findings = example.compare(
+                        &progress,
+                        &self.plan,
+                        self.timelines.contains_key(file),
+                        &asserted,
+                    );
                     result.examples.insert(file.clone(), progress);
                     findings
                 }
                 Err(d) => vec![d],
             };
+            // Only a failed ordered example needs source locations. Resolve
+            // them from the original in-memory source using the shared reader.
+            let document = if !findings.is_empty() && self.timelines.contains_key(file) {
+                self.sources().get(file).and_then(|bytes| {
+                    Reader::new(file)
+                        .with_hook(&mut registry_platform_config::AuthoredExpressions)
+                        .read(bytes, &Expect::one(&crate::EXAMPLE_V2_FORMAT))
+                        .ok()
+                })
+            } else {
+                None
+            };
             result
                 .diagnostics
                 .extend(findings.into_iter().take(100).map(|d| {
                     let mut d = d.at(file);
+                    if let Some(doc) = &document {
+                        // Missing fields and extra calls are located at the
+                        // nearest container that was actually written.
+                        let mut path = d.path.as_str();
+                        while doc.span_of(path).is_none() {
+                            let Some((parent, _)) = path.rsplit_once('/') else {
+                                break;
+                            };
+                            path = parent;
+                        }
+                        if let Some(span) = doc.span_of(path) {
+                            d.finding.path = path.into();
+                            if let Some(source) = &mut d.finding.source {
+                                source.line = Some(span.start.line);
+                                source.column = Some(span.start.column);
+                            }
+                        }
+                    }
                     d.examples.push(file.clone());
                     d
                 }));

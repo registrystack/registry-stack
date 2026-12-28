@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub(crate) mod execution;
 use crate::{
     db::audit,
     engine::{Ticket, Turn},
@@ -167,9 +168,10 @@ async fn finalize(
 async fn reserve_business(
     tx: &Transaction<'_>,
     plan: &dyn Plan,
-    trigger: &str,
+    process: &str,
     input: &Value,
     request: &Invocation,
+    occurrence: Option<&registry_flow_core::Occurrence>,
 ) -> Result<bool> {
     let Some(business) = request.protected.get("business") else {
         return Ok(true);
@@ -177,12 +179,66 @@ async fn reserve_business(
     let provider = business["provider"].as_str().ok_or(Error::Invalid)?;
     let action = business["action"].as_str().ok_or(Error::Invalid)?;
     let key = business["key"].as_str().ok_or(Error::Invalid)?;
-    let mut identities = plan.subsequent_business_keys(trigger, &request.step, input)?;
+    let local = occurrence.map_or(request.step.as_str(), |at| at.step.as_str());
+    let mut identities = plan.subsequent_business_keys(process, local, input)?;
+    if let Some(at) = occurrence {
+        // Look up neighbours by their BPMN IDs, then reserve their exact
+        // occurrence identities in this invocation, just as freeze will.
+        for (step, _) in &mut identities {
+            let mut neighbour = at.clone();
+            neighbour.step.clone_from(step);
+            *step = neighbour
+                .key()
+                .map_err(crate::installed::invalid_projection)?;
+        }
+    }
     identities.push((request.step.clone(), key.to_owned()));
-    // A fixed lock order also covers concurrent reversed pairs.
-    identities.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    reserve_claims(
+        tx,
+        request.run,
+        identities
+            .into_iter()
+            .map(|(step, key)| BusinessClaim {
+                provider,
+                action,
+                destination: &request.destination,
+                key,
+                step,
+            })
+            .collect(),
+    )
+    .await
+}
+
+/// The same owner, action and installed destination own each exclusive key
+/// across activations. Order all claims before taking any database locks.
+#[derive(Ord, PartialOrd, PartialEq, Eq)]
+struct BusinessClaim<'a> {
+    provider: &'a str,
+    action: &'a str,
+    destination: &'a str,
+    key: String,
+    step: String,
+}
+
+async fn reserve_claims(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    mut claims: Vec<BusinessClaim<'_>>,
+) -> Result<bool> {
+    if claims.is_empty() {
+        return Ok(true);
+    }
+    claims.sort_unstable();
     tx.batch_execute("SAVEPOINT business_claims").await?;
-    for (step, key) in identities {
+    for BusinessClaim {
+        provider,
+        action,
+        destination,
+        key,
+        step,
+    } in claims
+    {
         let inserted = tx
             .execute(
                 "INSERT INTO flow_business_identities
@@ -191,14 +247,7 @@ async fn reserve_business(
                  FROM flow_exclusive_targets c JOIN flow_runs r USING(activation_id)
                  WHERE r.run_id=$2 AND r.trigger_id=c.trigger_id AND c.provider=$4
                     AND c.action=$5 AND c.destination=$6 ON CONFLICT DO NOTHING",
-                &[
-                    &key,
-                    &request.run,
-                    &step,
-                    &provider,
-                    &action,
-                    &request.destination,
-                ],
+                &[&key, &run, &step, &provider, &action, &destination],
             )
             .await?;
         if inserted == 1 {
@@ -209,14 +258,7 @@ async fn reserve_business(
                 "SELECT 1 FROM flow_business_identities
                  WHERE provider=$1 AND action=$2 AND destination=$3
                     AND key_digest=$4 AND run_id=$5 AND step=$6",
-                &[
-                    &provider,
-                    &action,
-                    &request.destination,
-                    &key,
-                    &request.run,
-                    &step,
-                ],
+                &[&provider, &action, &destination, &key, &run, &step],
             )
             .await?;
         if original.is_none() {
@@ -225,6 +267,8 @@ async fn reserve_business(
             return Ok(false);
         }
     }
+    tx.batch_execute("RELEASE SAVEPOINT business_claims")
+        .await?;
     Ok(true)
 }
 
@@ -236,6 +280,7 @@ impl Flow {
         ticket: Ticket,
         finalizing: bool,
         margin_ms: i64,
+        interpreter: &str,
     ) -> Result<Turn> {
         let run = ticket.run;
         let mut client = self.db.client().await?;
@@ -264,17 +309,20 @@ impl Flow {
             tx.commit().await?;
             return Ok(Turn::Fenced);
         }
-        if row.get::<_, String>("state") == "blocked" {
+        if row.get::<_, String>("state") == "blocked"
+            && row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+        {
             return commit(tx, ticket, Turn::Blocked).await;
         }
         let Some(plan) = self.plans.get(&row.get::<_, Uuid>("activation_id")) else {
             return block(tx, ticket, "missing-package").await;
         };
         let p = plan.package();
-        if row.get::<_, String>("engine_version") != ENGINE_VERSION
-            || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
+        if engine::recorded(&row) != Some(interpreter) || plan.interpreter_version() != interpreter
         {
-            return block(tx, ticket, "unsupported-history").await;
+            db::upgrade::hold(&tx, run, revision, "unsupported-history", "worker").await?;
+            tx.commit().await?;
+            return Ok(Turn::Fenced);
         }
         tx.execute(
             "UPDATE flow_runs SET started_at=COALESCE(started_at,clock_timestamp()),
@@ -282,6 +330,11 @@ impl Flow {
             &[&run],
         )
         .await?;
+        if plan.execution().is_some() {
+            return self
+                .tick_v2(tx, ticket, &row, plan.as_ref(), finalizing)
+                .await;
+        }
         let stopping: Option<String> = row.get("stopping");
         let input: Value = row.get("input");
         let Ok(producer) = admission::restore(&input, row.get("producer"), row.get("input_digest"))
@@ -531,7 +584,9 @@ impl Flow {
             }
         }
         // A duplicate occurrence must not even reacquire fresh conditions.
-        if a.first && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request).await? {
+        if a.first
+            && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request, None).await?
+        {
             return block(tx, ticket, "duplicate-business-key").await;
         }
         tx.commit().await?;

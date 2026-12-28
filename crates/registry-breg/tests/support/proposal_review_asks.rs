@@ -4171,3 +4171,135 @@ async fn a_corrected_registration_names_its_changed_inputs_unless_submit_issues_
         fixture.finish().await;
     }
 }
+
+#[tokio::test]
+async fn proposal_settlement_keeps_an_applicant_message_and_answer_under_their_own_keys() {
+    use registry_breg_client::{
+        BRegIdempotencyKey, BRegProposalAnswerRequest, BRegProposalDisposition,
+        BRegProposalSettlement,
+    };
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["messages"] = json!({});
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("message"));
+    let fixture = answer_fixture_from_source(
+        &authority,
+        registry_breg::attachment_verification::AttachmentVerification::Disabled,
+        source,
+    )
+    .await;
+    let id = submitted(&fixture, "observed-ask").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    worker(&fixture, &authority).await.unwrap();
+    let human = fixture.client_for(applicant()).await;
+    let client = &human.client;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let id_string = id.to_string();
+    let watch = || client.observe_proposal_submission(&get, "correct-name", &id_string, 1);
+    let observed = watch().await.unwrap().value;
+    assert_eq!(observed.disposition, BRegProposalDisposition::OpenAsk);
+    assert_eq!(observed.ask_id, Some(ask.to_string()));
+    let other = fixture
+        .http
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let hidden = fixture
+        .http
+        .client
+        .observe_proposal_submission(&other, "correct-name", &id_string, 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(hidden.disposition, BRegProposalDisposition::Pending);
+    assert_eq!(hidden.ask_id, None);
+    let current = client.get_proposal(&get, &id_string).await.unwrap().value;
+    let blocked = BRegIdempotencyKey::parse("prevent-message").unwrap();
+    let late = client
+        .prepare_proposal_message(&current, "Clarification", &blocked)
+        .unwrap();
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        BRegProposalSettlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
+    let key = BRegIdempotencyKey::parse("message-only").unwrap();
+    let message = client
+        .prepare_proposal_message(&current, "Clarification", &key)
+        .unwrap();
+    let sent = client.execute_proposal(&message).await.unwrap().value;
+    let answer_key = BRegIdempotencyKey::parse("answer-only").unwrap();
+    let request = BRegProposalAnswerRequest {
+        text: Some("Confirmed".to_owned()),
+        additions: vec![],
+        form_entries: vec![],
+    };
+    let blocked = BRegIdempotencyKey::parse("prevent-answer").unwrap();
+    let late = client
+        .prepare_proposal_answer(&sent, &ask.to_string(), &request, &blocked)
+        .unwrap();
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        BRegProposalSettlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
+    let answer = client
+        .prepare_proposal_answer(&sent, &ask.to_string(), &request, &answer_key)
+        .unwrap();
+    let after = client.execute_proposal(&answer).await.unwrap().value;
+    assert_eq!(
+        watch().await.unwrap().value.disposition,
+        BRegProposalDisposition::Pending
+    );
+    for (attempt, k, original) in [(&message, &key, &sent), (&answer, &answer_key, &after)] {
+        for receipt in [
+            client.observe_proposal_receipt(&get, attempt, k).await,
+            client.settle_proposal_receipt(&get, attempt, k).await,
+        ] {
+            let BRegProposalSettlement::Committed(held) = receipt.unwrap().value else {
+                panic!("missing receipt")
+            };
+            assert_eq!(
+                serde_json::to_value(held).unwrap(),
+                serde_json::to_value(original).unwrap()
+            );
+        }
+    }
+    assert_eq!(after.messages().unwrap().count, 1);
+    let answers: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(answers, 1);
+    drop(human);
+    fixture.finish().await;
+}

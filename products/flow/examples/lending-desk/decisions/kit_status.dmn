@@ -1,0 +1,51 @@
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             namespace="urn:example:lending" name="Camera loans">
+  <decision id="kit_status" name="Service takes priority over a waiting list">
+    <decisionTable id="availability" hitPolicy="UNIQUE">
+      <input id="in_camera" label="Camera body">
+        <inputExpression typeRef="string"><text>camera</text></inputExpression>
+      </input>
+      <input id="in_optic" label="Lens">
+        <inputExpression typeRef="string"><text>optic</text></inputExpression>
+      </input>
+      <output id="out_advice" name="advice" typeRef="string">
+        <outputValues><text>"ready", "later", "manual"</text></outputValues>
+      </output>
+      <rule id="body_service">
+        <inputEntry><text>"withdrawn"</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"manual"</text></outputEntry>
+      </rule>
+      <rule id="lens_service">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>"withdrawn"</text></inputEntry>
+        <outputEntry><text>"manual"</text></outputEntry>
+      </rule>
+      <rule id="loan_and_service">
+        <inputEntry><text>"busy"</text></inputEntry>
+        <inputEntry><text>"withdrawn"</text></inputEntry>
+        <outputEntry><text>"manual"</text></outputEntry>
+      </rule>
+      <rule id="complete">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>"clear"</text></inputEntry>
+        <outputEntry><text>"ready"</text></outputEntry>
+      </rule>
+      <rule id="lens_out">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>"busy"</text></inputEntry>
+        <outputEntry><text>"later"</text></outputEntry>
+      </rule>
+      <rule id="body_out">
+        <inputEntry><text>"busy"</text></inputEntry>
+        <inputEntry><text>"clear"</text></inputEntry>
+        <outputEntry><text>"later"</text></outputEntry>
+      </rule>
+      <rule id="both_out">
+        <inputEntry><text>"busy"</text></inputEntry>
+        <inputEntry><text>"busy"</text></inputEntry>
+        <outputEntry><text>"later"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

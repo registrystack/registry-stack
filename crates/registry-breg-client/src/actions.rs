@@ -490,6 +490,13 @@ impl BRegActionResultReference {
     }
 }
 
+/// Durable disposition returned for an immediate Action under its original key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BRegActionSettlement {
+    Committed(BRegActionReceipt),
+    Prevented,
+}
+
 /// Successful immediate-action application receipt.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -701,6 +708,58 @@ impl BaseRegistryClient {
             .await
     }
 
+    /// Settle under the original key in a single exchange. Either recover the
+    /// original receipt or permanently prevent a future commit. An error
+    /// establishes neither outcome. Never send an invocation from this method.
+    pub async fn settle_action_receipt(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegActionSettlement>, BaseRegistryClientError> {
+        if action.mode() != crate::BRegActionMode::Immediate {
+            return Err(action_recovery_refusal());
+        }
+        let request =
+            self.recover_continued_action(action, prepared, original_inputs, original_key)?;
+        let body = [
+            br#"{"settleReceipt":"#.as_slice(),
+            request.body.as_slice(),
+            b"}",
+        ]
+        .concat();
+        let raw = self
+            .without_mutation_retries()
+            .execute_bound_json(
+                action.invoke_path(),
+                action.access_profile(),
+                body,
+                Some(original_key),
+            )
+            .await?;
+        let invalid = || {
+            BaseRegistryClientError::protocol(
+                200,
+                crate::BRegProtocolFailure::Body,
+                Some(raw.metadata.trace_id().clone()),
+            )
+        };
+        let parsed = crate::strict_json::from_slice(raw.value.as_bytes())
+            .map_err(|_may_quote_action_receipt| invalid())?;
+        let value = if parsed == serde_json::json!({"settlement":"prevented"}) {
+            BRegActionSettlement::Prevented
+        } else {
+            BRegActionSettlement::Committed(
+                receipt_value(&parsed, action).map_err(|_invalid_owner_receipt| invalid())?,
+            )
+        };
+        Ok(BRegComplete {
+            value,
+            metadata: raw.metadata,
+        })
+    }
+
     async fn read_action_receipt(
         &self,
         action: &BRegActionBinding,
@@ -771,6 +830,9 @@ impl BaseRegistryClient {
         }
         let raw = self
             .execute_action_start(
+                action
+                    .proposal_settlement
+                    .then(|| action.definition_revision()),
                 action.invoke_path(),
                 action.access_profile(),
                 request.body.to_vec(),
@@ -1218,8 +1280,17 @@ fn decode_receipt(
 ) -> Result<BRegActionReceipt, BRegActionError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegActionError::InvalidResponse)?;
+    receipt_value(&value, action)
+}
+
+fn receipt_value(
+    value: &Value,
+    action: &BRegActionBinding,
+) -> Result<BRegActionReceipt, BRegActionError> {
     let object = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
-    if object.get("action").and_then(Value::as_str) != Some(action.action_identifier()) {
+    if object.contains_key("settlement")
+        || object.get("action").and_then(Value::as_str) != Some(action.action_identifier())
+    {
         return Err(BRegActionError::InvalidResponse);
     }
     let application_id = object
@@ -2402,7 +2473,57 @@ mod tests {
                 &[br#"{"observeReceipt":"#.as_slice(), &sent.1, b"}"].concat()
             );
         }
-        let before = before + 1;
+        // Settlement is a single explicit exchange with precisely the command
+        // the owner could have accepted under this key.
+        let prior = requests.lock().unwrap().len();
+        assert!(client
+            .settle_action_receipt(&action, &restored, &input, &different)
+            .await
+            .is_err());
+        assert_eq!(requests.lock().unwrap().len(), prior);
+        let committed = client
+            .settle_action_receipt(&action, &restored, &input, &key)
+            .await
+            .unwrap();
+        assert_eq!(
+            committed.value,
+            BRegActionSettlement::Committed(held.value.clone())
+        );
+        let mut mixed = receipt.lock().unwrap().clone();
+        mixed["settlement"] = json!("prevented");
+        for invalid in [
+            mixed,
+            json!({"settlement":"absent"}),
+            json!({"settlement":"prevented","extra":0}),
+        ] {
+            *receipt.lock().unwrap() = invalid;
+            assert!(client
+                .settle_action_receipt(&action, &restored, &input, &key)
+                .await
+                .unwrap_err()
+                .is_outcome_unknown());
+        }
+        *receipt.lock().unwrap() = json!({"settlement":"prevented"});
+        assert_eq!(
+            client
+                .settle_action_receipt(&action, &restored, &input, &key)
+                .await
+                .unwrap()
+                .value,
+            BRegActionSettlement::Prevented
+        );
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), prior + 5);
+            for (key, body) in &calls[prior..] {
+                assert_eq!(key, &sent.0);
+                assert_eq!(
+                    body,
+                    &[br#"{"settleReceipt":"#.as_slice(), &sent.1, b"}"].concat()
+                );
+            }
+        }
+        let before = prior + 4;
         *receipt.lock().unwrap() = Value::Null;
         assert!(client
             .lookup_action_receipt(&action, &restored, &input, &key)

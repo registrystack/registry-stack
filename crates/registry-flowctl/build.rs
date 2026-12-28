@@ -54,6 +54,8 @@ fn main() {
         "office",
         "notify",
         "documents",
+        "classification",
+        "waiting-room",
     ] {
         let template = root.join(id);
         assert!(fs::symlink_metadata(&template).unwrap().is_dir());

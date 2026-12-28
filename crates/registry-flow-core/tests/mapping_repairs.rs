@@ -70,12 +70,23 @@ fn no_substitution_is_offered_when_two_inputs_conflict() {
         r#"name="application" from="review.receipt""#,
     );
     files.insert(PROCESS.into(), changed.into_bytes());
-    let error = wrong_approval(files, r#"from="read.application""#);
-    assert_eq!(error.code, "flow.mapping.origin");
-    assert!(error.suggested_action.contains("issue.application"));
-    assert!(!error.suggested_action.contains("read.application"));
-    assert!(!error.suggested_action.contains("review.receipt"));
-    assert!(error.suggested_action.contains("flow check"));
+    let bpmn = std::str::from_utf8(&files[PROCESS]).unwrap();
+    let changed = bpmn.replace(
+        r#"name="approval" from="review.receipt""#,
+        r#"name="approval" from="read.application""#,
+    );
+    files.insert(PROCESS.into(), changed.into_bytes());
+    let errors = load_sources(files).unwrap_err();
+    assert_eq!(errors.len(), 2);
+    for field in ["issue.application", "issue.approval"] {
+        let error = errors.iter().find(|error| error.field == field).unwrap();
+        assert_eq!(error.code, "flow.mapping.origin");
+        assert!(error.suggested_action.contains(field));
+        assert!(!error.suggested_action.contains("read.application"));
+        assert!(!error.suggested_action.contains("review.receipt"));
+        assert!(error.suggested_action.contains("flow check"));
+        assert!(error.mapping.as_ref().unwrap().eligible_inputs.is_empty());
+    }
 }
 
 #[test]

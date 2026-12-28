@@ -91,6 +91,7 @@ use crate::{
 };
 
 mod draft13;
+pub mod operations;
 
 pub const HEALTH_PATH: &str = "/health";
 pub const READY_PATH: &str = "/ready";
@@ -186,6 +187,7 @@ pub enum ServiceError {
 pub struct DeliveryService {
     config: DeliveryConfig,
     store: Arc<dyn Store>,
+    operations: Option<operations::Operations>,
     /// The catalog generation every offer and token here is bound to.
     generation: CatalogGeneration,
     /// The generation the Draft 13 compatibility profile's offers and tokens
@@ -411,6 +413,7 @@ impl DeliveryService {
         Self {
             config,
             store,
+            operations: None,
             generation: CatalogGeneration::default(),
             draft13_generation: CatalogGeneration::default()
                 .for_profile(crate::draft13::GENERATION_LABEL)
@@ -457,6 +460,7 @@ impl DeliveryService {
     #[must_use]
     pub fn with_store(mut self, store: Arc<dyn Store>, generation: CatalogGeneration) -> Self {
         self.store = store;
+        self.operations = None;
         self.draft13_generation = generation
             .for_profile(crate::draft13::GENERATION_LABEL)
             .expect("the catalog generation has room for the profile label");
@@ -608,6 +612,11 @@ pub fn build_app(service: Arc<DeliveryService>) -> Router {
         })
         .fallback(unknown_route)
         .method_not_allowed_fallback(unknown_route);
+    let routes = if service.operations.is_some() {
+        operations::routes(routes)
+    } else {
+        routes
+    };
     let routes = if service.config.draft13_profile {
         draft13::routes(routes)
     } else {
@@ -1182,10 +1191,37 @@ async fn credential(
     };
     service.metrics.record_outcome(Outcome::TokenClaimed);
 
+    use registry_evidence_client::operations::Outcome as Decision;
+    let operation = prepared
+        .exchange_id()
+        .strip_prefix(crate::storage::postgres::operations::PREFIX);
+    let mut decision = Decision::Failed;
+    let response = deliver_claim(&service, &headers, &body, &prepared, &mut decision).await;
+    if let Some(handle) = operation {
+        let Some(ops) = &service.operations else {
+            return terminal_credential_response();
+        };
+        // An unavailable issuer may have signed. Never authorize a retry or
+        // report a terminal failure without confirmation.
+        if decision != Decision::Received && ops.finish_claim(handle, decision).await.is_err() {
+            return terminal_credential_response();
+        }
+    }
+    response
+}
+
+async fn deliver_claim(
+    service: &Arc<DeliveryService>,
+    headers: &HeaderMap,
+    body: &[u8],
+    prepared: &PreparedRequest,
+    decision: &mut registry_evidence_client::operations::Outcome,
+) -> Response {
+    use registry_evidence_client::operations::Outcome as Decision;
     // The token is spent, so the exchange owes a delivery record before
     // anything else can outlast the request bound. Store bookkeeping follows
     // off the request path: the periodic cleanup sweeps expired entries.
-    let trace = inbound_trace(&headers);
+    let trace = inbound_trace(headers);
     let delivery_audit = match service
         .audit
         .begin_credential_delivery(prepared.exchange_id(), trace.as_ref().map(|t| &t.trace_id))
@@ -1194,9 +1230,9 @@ async fn credential(
         Ok(audit) => audit,
         Err(_) => return credential_audit_unavailable_response(),
     };
-    refresh_store_entries_in_background(&service);
+    refresh_store_entries_in_background(service);
 
-    let Ok(body) = std::str::from_utf8(&body) else {
+    let Ok(body) = std::str::from_utf8(body) else {
         service.metrics.record_outcome(Outcome::ProofRefused);
         return audited_credential_response(
             delivery_audit,
@@ -1255,7 +1291,7 @@ async fn credential(
     let mut holder_keys = Vec::with_capacity(request.proofs.jwt.len());
     let mut thumbprints = BTreeSet::new();
     for proof in &request.proofs.jwt {
-        match holder_key_from_proof(&service, proof) {
+        match holder_key_from_proof(service, proof) {
             Ok(key) => {
                 let Ok(thumbprint) = holder_thumbprint(&key) else {
                     service.metrics.record_outcome(Outcome::ProofRefused);
@@ -1318,9 +1354,30 @@ async fn credential(
         )
         .await;
     };
+    if let Some(handle) = prepared
+        .exchange_id()
+        .strip_prefix(crate::storage::postgres::operations::PREFIX)
+    {
+        let admitted = match &service.operations {
+            Some(ops) => ops
+                .admits_claim(handle, service.now())
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
+        if !admitted {
+            return audited_credential_response(
+                delivery_audit,
+                CredentialDeliveryOutcome::InternalError,
+                terminal_credential_response(),
+            )
+            .await;
+        }
+    }
     // One request, carrying every key that was proved together: one
     // authorization decision and one source acquisition behind however many
     // credentials the wallet asked for.
+    let count = holder_keys.len();
     let credentials = match service
         .issuer
         .issue_with_trace(offered.into_spec(holder_keys), trace.as_ref())
@@ -1328,15 +1385,32 @@ async fn credential(
     {
         Ok(credentials) => credentials,
         Err(error) => {
+            if matches!(error, IssuanceError::Unavailable | IssuanceError::Malformed) {
+                *decision = Decision::Received;
+            }
             let outcome = credential_issuance_audit_outcome(&error);
             return audited_credential_response(
                 delivery_audit,
                 outcome,
-                credential_issuance_response(&service, &error),
+                credential_issuance_response(service, &error),
             )
             .await;
         }
     };
+    if prepared
+        .exchange_id()
+        .starts_with(crate::storage::postgres::operations::PREFIX)
+        && (credentials.len() != count || credentials.iter().any(String::is_empty))
+    {
+        *decision = Decision::Received;
+        return audited_credential_response(
+            delivery_audit,
+            CredentialDeliveryOutcome::InternalError,
+            terminal_credential_response(),
+        )
+        .await;
+    }
+    *decision = Decision::Issued;
     service.metrics.record_outcome(Outcome::CredentialIssued);
 
     if delivery_audit

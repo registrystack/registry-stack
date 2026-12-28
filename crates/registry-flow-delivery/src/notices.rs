@@ -10,8 +10,8 @@
 use chrono::{DateTime, Utc};
 use registry_messaging_client::{
     BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
-    MessageStatus, MessagingClient, MessagingClientConfig, MessagingClientError, ProblemCode,
-    SubmitMessageRequest, TemplateReference,
+    MessageSettlement, MessageStatus, MessagingClient, MessagingClientConfig, MessagingClientError,
+    ProblemCode, SubmitMessageRequest, TemplateReference,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
@@ -360,9 +360,36 @@ impl Sender {
             }
             Mode::Repeat => return Err(Failure::UnsafeRepeat),
         };
+        Self::accepted(notice, answer.map_err(failure)?.value)
+    }
+
+    /// Close the original sender's exact key without sending or cancelling.
+    /// Only confirmed permanent prevention returns `None`.
+    pub async fn settle(
+        &self,
+        notice: &Notice<'_>,
+        token: &BearerToken,
+    ) -> Result<Option<Accepted>, Failure> {
+        if self.destination != notice.destination {
+            return Err(Failure::Binding);
+        }
+        let answer = self
+            .client
+            .settle_message(token, notice.key(), notice.request())
+            .await
+            .map_err(failure)?;
+        match answer.value {
+            MessageSettlement::Accepted { receipt, .. } => {
+                Self::accepted(notice, receipt).map(Some)
+            }
+            MessageSettlement::Prevented { .. } => Ok(None),
+        }
+    }
+
+    fn accepted(notice: &Notice<'_>, receipt: MessageReceipt) -> Result<Accepted, Failure> {
         let accepted = Accepted {
             binding: notice.binding.clone(),
-            receipt: answer.map_err(failure)?.value,
+            receipt,
         };
         accepted.validate(notice)?;
         Ok(accepted)

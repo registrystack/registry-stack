@@ -1,3 +1,5 @@
+mod closure;
+mod work;
 use crate::PeerPolicy;
 use crate::TimedReviewResultResponse;
 use registry_review_protocol::{
@@ -680,6 +682,22 @@ impl ReviewClient {
         .await
     }
 
+    async fn read_submission(
+        &self,
+        auth: ReviewAuth<'_>,
+        idempotency_key: &str,
+        expected: &SubmissionDigest,
+    ) -> Result<(ReviewAcceptance, StatusCode, String, Option<String>), ReviewClientError> {
+        let url = self.url_from_constant(REVIEW_SUBMISSION_ACCEPTANCE_PATH)?;
+        let digest = submission_digest_header(expected)?;
+        let outgoing = self
+            .authorized(self.http.get(url), &auth)?
+            .header(IDEMPOTENCY_KEY_HEADER, submission_key(idempotency_key)?)
+            .header(REVIEW_SUBMISSION_DIGEST_HEADER, digest);
+        self.send_acceptance::<ReviewAcceptance>(outgoing, &[StatusCode::OK])
+            .await
+    }
+
     async fn lookup_submission(
         &self,
         auth: ReviewAuth<'_>,
@@ -688,18 +706,8 @@ impl ReviewClient {
         timed: Option<&TimedReviewCreateRequest>,
         expected: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
-        let url = self.url_from_constant(REVIEW_SUBMISSION_ACCEPTANCE_PATH)?;
-        let mut digest =
-            HeaderValue::from_str(expected.as_str()).map_err(|_invalid_digest_header| {
-                ReviewClientError::invalid_request("the submission digest is invalid")
-            })?;
-        digest.set_sensitive(true);
-        let outgoing = self
-            .authorized(self.http.get(url), &auth)?
-            .header(IDEMPOTENCY_KEY_HEADER, submission_key(idempotency_key)?)
-            .header(REVIEW_SUBMISSION_DIGEST_HEADER, digest);
         let (value, status, trace_id, producer) = self
-            .send_acceptance::<ReviewAcceptance>(outgoing, &[StatusCode::OK])
+            .read_submission(auth, idempotency_key, expected)
             .await?;
         check_accepted(
             &value.accepted,
@@ -1676,6 +1684,15 @@ fn check_ask_input(
     subject
         .check()
         .map_err(|_| ReviewClientError::invalid_request("the ask subject binding is invalid"))
+}
+
+fn submission_digest_header(expected: &SubmissionDigest) -> Result<HeaderValue, ReviewClientError> {
+    let mut digest =
+        HeaderValue::from_str(expected.as_str()).map_err(|_invalid_digest_header| {
+            ReviewClientError::invalid_request("the submission digest is invalid")
+        })?;
+    digest.set_sensitive(true);
+    Ok(digest)
 }
 
 fn submission_key(value: &str) -> Result<HeaderValue, ReviewClientError> {

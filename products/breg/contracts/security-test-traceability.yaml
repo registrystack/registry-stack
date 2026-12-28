@@ -11,6 +11,7 @@ traceability:
   - {id: BREG-SEC-07, state: enforced, negativeId: BREG-NEG-07, negativeTest: {path: crates/registry-breg/tests/postgres_kernel.rs, name: real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation}}
   - {id: BREG-SEC-08, state: enforced, negativeId: BREG-NEG-08, negativeTest: {path: crates/registry-breg/tests/compiler_contract.rs, name: manifest_projection_excludes_every_protected_resource_from_public_bytes}}
   - {id: BREG-SEC-09, state: enforced, negativeId: BREG-NEG-09, negativeTest: {path: crates/registry-breg/tests/postgres_mutation.rs, name: real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable}}
+  # Action settlement proof: crates/registry-breg/tests/postgres_immediate_actions.rs::settle_by_key_serializes_with_invocation_without_creating_an_application
   - {id: BREG-SEC-10, state: enforced, negativeId: BREG-NEG-10, negativeTest: {path: crates/registry-breg/tests/postgres_mutation.rs, name: real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable}}
   - {id: BREG-SEC-11, state: enforced, negativeId: BREG-NEG-11, negativeTest: {path: crates/registry-breg/tests/postgres_mutation.rs, name: real_postgres_http_mutations_are_guarded_and_exactly_replayable}}
   - {id: BREG-SEC-12, state: enforced, negativeId: BREG-NEG-12, negativeTest: {path: crates/registry-breg/tests/postgres_mutation.rs, name: real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable}}
@@ -430,4 +431,5 @@ traceability:
   - {id: BREG-SEC-347, state: enforced, negativeId: BREG-NEG-347, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: an_upload_states_exactly_one_type_its_slot_declares}}
   - {id: BREG-SEC-348, state: enforced, negativeId: BREG-NEG-348, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one}}
   - {id: BREG-SEC-349, state: enforced, negativeId: BREG-NEG-349, negativeTest: {path: crates/registry-breg/tests/immediate_action_compiler.rs, name: submission_values_are_host_owned_and_restricted}}
+  # Grouped approval proofs: crates/registry-breg/tests/immediate_action_compiler.rs::grouped_approval_pins_a_bounded_authorized_relationship and crates/registry-breg/tests/support/grouped_approval.rs::grouped_approval_rechecks_the_complete_live_relationship_before_committing
   - {id: BREG-SEC-350, state: enforced, negativeId: BREG-NEG-350, negativeTest: {path: crates/registry-breg/tests/support/submitted_revisions.rs, name: an_unbound_review_cannot_authorize_an_immediate_action}}

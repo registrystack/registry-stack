@@ -10,7 +10,7 @@ mod contacts;
 mod reviewed;
 
 use crate::{
-    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE},
+    installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE, ENVELOPE_V2},
     NotificationInstallation, PermitInstallation, ProductOwner,
 };
 use async_trait::async_trait;
@@ -96,32 +96,36 @@ impl Hook {
         })
     }
 
+    pub(crate) fn selection(source: &str) -> Result<HookField> {
+        Ok(match source {
+            "id" => HookField::Id,
+            "reference" => HookField::Reference,
+            "revision" => HookField::Revision,
+            other => {
+                let data = other.strip_prefix("data.").ok_or(Error::Invalid)?;
+                // BReg signs projected filing fields inside its values object.
+                // Select one explicit scalar, never an arbitrary path.
+                let value = data.strip_prefix("values.");
+                let field = value.unwrap_or(data);
+                if field.is_empty()
+                    || !field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(Error::Invalid);
+                }
+                match value {
+                    Some(name) => HookField::RecordValue(name.to_owned()),
+                    None => HookField::Data(data.to_owned()),
+                }
+            }
+        })
+    }
+
     fn fields(&self) -> Result<BTreeMap<String, HookField>> {
         let mut projection = BTreeMap::new();
         for (field, source) in &self.projection {
-            let selection = match source.as_str() {
-                "id" => HookField::Id,
-                "reference" => HookField::Reference,
-                "revision" => HookField::Revision,
-                other => {
-                    let data = other.strip_prefix("data.").ok_or(Error::Invalid)?;
-                    // BReg signs projected filing fields inside its values object.
-                    // Select one explicit scalar, never an arbitrary path.
-                    let value = data.strip_prefix("values.");
-                    let field = value.unwrap_or(data);
-                    if field.is_empty()
-                        || !field
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    match value {
-                        Some(name) => HookField::RecordValue(name.to_owned()),
-                        None => HookField::Data(data.to_owned()),
-                    }
-                }
-            };
+            let selection = Self::selection(source.as_str())?;
             projection.insert(field.to_string(), selection);
         }
         Ok(projection)
@@ -130,6 +134,7 @@ impl Hook {
 
 struct Site {
     path: PathBuf,
+    envelope: cfg::RuntimeEnvelope,
     posture: DeclaredPosture,
     revision: String,
     config: Installation,
@@ -138,10 +143,88 @@ struct Site {
 
 impl Site {
     fn load(path: &Path, posture: DeclaredPosture) -> Result<Self> {
-        let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
-            .require_trusted_ownership()
-            .load::<Installation>(path)
-            .map_err(|_private_installation_diagnostics| Error::Invalid)?;
+        Self::read(path, posture).map_err(|e| e.error)
+    }
+
+    fn read(
+        path: &Path,
+        posture: DeclaredPosture,
+    ) -> std::result::Result<Self, crate::installation::target::ExportError> {
+        let load = |envelope| crate::installation::selectors::load(path, envelope, posture);
+        let (envelope, loaded) = match load(ENVELOPE) {
+            Ok(document) => (ENVELOPE, document),
+            Err(error)
+                if error
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.code == "config.unsupported-api-version") =>
+            {
+                (
+                    ENVELOPE_V2,
+                    load(ENVELOPE_V2).map_err(catalogue::invalid_installation)?,
+                )
+            }
+            Err(error) => return Err(catalogue::invalid_installation(error)),
+        };
+        Self::from_config(path, posture, envelope, loaded)
+            .map_err(|e| crate::installation::target::failure(e, "/installation"))
+    }
+
+    fn from_config(
+        path: &Path,
+        posture: DeclaredPosture,
+        envelope: cfg::RuntimeEnvelope,
+        loaded: cfg::LoadedRuntimeConfig<Installation>,
+    ) -> Result<Self> {
+        if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none()
+            || envelope != ENVELOPE_V2
+                && (!loaded.config.schedules.is_empty()
+                    || loaded.config.allow_local_scripts.is_some())
+        {
+            return Err(Error::Incompatible);
+        }
+        // External connections and ordinary product bearer credentials are
+        // disjoint. A missing credential never changes a product into a peer.
+        for provider in loaded.config.providers.values() {
+            for grant in provider.operations.values() {
+                let external = grant.external();
+                if !grant.valid_token()
+                    || (external
+                        || grant.maximum_concurrent.is_some()
+                        || grant.reconciliation_role.is_some())
+                        && envelope != ENVELOPE_V2
+                {
+                    return Err(Error::Incompatible);
+                }
+                if let Some(token) = &grant.token_ref {
+                    loaded
+                        .config
+                        .secret_providers
+                        .check_reference("tokenRef", token.as_str())
+                        .map_err(|_invalid_token_reference| Error::Invalid)?;
+                }
+                for variant in grant.variants.iter().flatten() {
+                    if (variant.function.is_some()
+                        || variant.direct_http.is_some()
+                        || variant.adapter.is_some()
+                        || variant.evidence.is_some()
+                        || variant.commands.is_some())
+                        && envelope != ENVELOPE_V2
+                    {
+                        return Err(Error::Incompatible);
+                    }
+                    if let Some(config) = &variant.external {
+                        if !external {
+                            return Err(Error::Incompatible);
+                        }
+                        config.check(
+                            provider.endpoint.as_ref().ok_or(Error::Incompatible)?,
+                            posture.posture,
+                        )?;
+                    }
+                }
+            }
+        }
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let providers = &loaded.config.secret_providers;
         providers
@@ -154,6 +237,7 @@ impl Site {
         );
         Ok(Self {
             path: path.to_owned(),
+            envelope,
             posture,
             revision: loaded.effective_digest,
             config: loaded.config,
@@ -185,11 +269,7 @@ impl Site {
             {
                 return Err(Error::Incompatible);
             }
-            for (name, grant) in &provider.operations {
-                self.config
-                    .secret_providers
-                    .check_reference("tokenRef", grant.token_ref.as_str())
-                    .map_err(|_invalid_token_reference| Error::Invalid)?;
+            for name in provider.operations.keys() {
                 let binding = provider.binding(name.as_str(), &export)?;
                 bindings.insert(format!("{alias}.{name}"), binding);
             }
@@ -201,6 +281,12 @@ impl Site {
             );
         }
         Ok(Providers {
+            schedules: self
+                .config
+                .schedules
+                .iter()
+                .map(|(id, g)| (id.to_string(), g.state))
+                .collect(),
             owner,
             bindings,
             hooks,
@@ -227,7 +313,11 @@ impl Site {
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
         Ok(Arc::new(Credential {
             resolver: self.resolver.clone(),
-            reference: self.grant(operation)?.token_ref.clone(),
+            reference: self
+                .grant(operation)?
+                .token_ref
+                .clone()
+                .ok_or(Error::Denied)?,
         }))
     }
 
@@ -367,6 +457,7 @@ impl Site {
         }
         owner.validate()?;
         Ok(BoundOwner {
+            prior: None,
             owner,
             plan: runtime.plan.clone(),
         })
@@ -384,6 +475,9 @@ impl Site {
         let mut connections = BTreeMap::new();
         for (operation, binding) in &runtime.plan.package().bindings {
             let (alias, _) = operation.split_once('.').ok_or(Error::Invalid)?;
+            if self.grant(operation)?.external() || self.grant(operation)?.direct() {
+                continue;
+            }
             connections.insert(
                 operation.clone(),
                 Connection {
@@ -403,7 +497,6 @@ impl Site {
                 )
             }) {
                 let operation = plan.operation(step).ok_or(Error::Incompatible)?;
-                let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                 let grant = self.grant(&step.reference)?;
                 let variant = grant.selection(operation)?;
                 self.check_reviewed(plan, process, step, variant)?;
@@ -412,6 +505,56 @@ impl Site {
                     crate::components::check_notification(process, step, operation)?;
                     continue;
                 }
+                if let Some(external) = &variant.external {
+                    if plan.composition.is_none() {
+                        return Err(Error::Incompatible);
+                    }
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                    let origin = self
+                        .provider(alias)?
+                        .endpoint
+                        .as_ref()
+                        .ok_or(Error::Incompatible)?;
+                    let reader = external.install(
+                        runtime.plan.package(),
+                        &process.id,
+                        step,
+                        operation,
+                        origin,
+                        self.posture.posture,
+                    )?;
+                    owner.install_component(&process.id, step, Arc::new(reader))?;
+                    continue;
+                }
+                if let Some(config) = &variant.direct_http {
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                    let package = runtime.plan.package();
+                    let context = Context {
+                        plan,
+                        process,
+                        step,
+                        operation,
+                        binding: package.bindings.get(&step.reference).ok_or(Error::Denied)?,
+                        profile: grant.profile.to_string(),
+                        endpoint: self.provider(alias)?.endpoint.as_ref().map(|v| v.to_url()),
+                        token: config
+                            .protected()
+                            .then(|| self.token(&step.reference))
+                            .transpose()?,
+                        peer: PeerPolicy::from_posture(self.posture.posture),
+                        database,
+                        proposed,
+                        resolver: self.resolver.clone(),
+                        connections: &connections,
+                    };
+                    owner.install_component(
+                        &process.id,
+                        step,
+                        crate::external::install(config, package, context)?,
+                    )?;
+                    continue;
+                }
+                let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                 let context = Context {
                     plan,
                     process,
@@ -451,9 +594,7 @@ impl Site {
             .split_once('.')
             .ok_or(Error::Incompatible)?;
         let provider = self.provider(alias)?;
-        let current = cfg::RuntimeConfigLoader::new(ENVELOPE, self.posture)
-            .require_trusted_ownership()
-            .load::<Installation>(&self.path)
+        let current = crate::installation::selectors::load(&self.path, self.envelope, self.posture)
             .map_err(|error| {
                 if error
                     .diagnostics()
@@ -480,6 +621,7 @@ impl Site {
 }
 
 struct BoundOwner {
+    prior: Option<Box<Site>>,
     owner: ProductOwner,
     plan: Arc<registry_flow::InstalledPlan>,
 }
@@ -497,6 +639,9 @@ impl Dispatch {
             .ok_or(Error::Denied)?;
         let selected = crate::selection::select(bound.plan.checked(), request)?;
         self.site.still_installed(request)?;
+        if let Some(prior) = &bound.prior {
+            prior.still_installed(request)?;
+        }
         Ok((&bound.owner, selected))
     }
 }
@@ -506,11 +651,29 @@ impl Owner for Dispatch {
     fn completion_field(&self, request: &Invocation) -> Option<&str> {
         // Read the immutable binding of this invocation, including prior
         // deployments. Never consult the current selection on replay.
-        self.by_revision
-            .get()?
-            .get(&request.binding_revision)?
-            .owner
-            .completion_field(request)
+        let bound = self.by_revision.get()?.get(&request.binding_revision)?;
+        let selected = crate::selection::select(bound.plan.checked(), request).ok()?;
+        bound.owner.completion_field(&selected)
+    }
+
+    fn reconciliation_role(&self, request: &Invocation) -> Option<&str> {
+        // Require both the originally approved operation and its current installation.
+        self.owner(request).ok()?;
+        let bound = self.by_revision.get()?.get(&request.binding_revision)?;
+        let original = bound.prior.as_deref().unwrap_or(&self.site);
+        let role = original
+            .grant(&request.operation)
+            .ok()?
+            .reconciliation_role
+            .as_ref()?;
+        (self
+            .site
+            .grant(&request.operation)
+            .ok()?
+            .reconciliation_role
+            .as_ref()
+            == Some(role))
+        .then_some(role.as_str())
     }
 
     fn access_profile(&self, operation: &str) -> Option<&str> {
@@ -553,53 +716,118 @@ impl Owner for Dispatch {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         match self.owner(request) {
-            Ok((owner, selected)) => owner.observe(&selected, mode, accepted).await,
+            Ok((owner, selected)) => {
+                if mode == Mode::Dispatch {
+                    let Some(bound) = self
+                        .by_revision
+                        .get()
+                        .and_then(|b| b.get(&request.binding_revision))
+                    else {
+                        return Observation::Denied;
+                    };
+                    if crate::evidence::require_dependencies(
+                        bound.plan.checked(),
+                        &selected,
+                        chrono::Utc::now(),
+                    )
+                    .is_err()
+                    {
+                        return Observation::Invalid;
+                    }
+                }
+                owner.observe(&selected, mode, accepted).await
+            }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
         }
     }
 }
 
-/// Export authoring choices before a process exists. Never serialize the
-/// installation itself or open a connection to an owner on the editor's behalf.
-pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
-    let posture = declared(posture).map_err(|_invalid_posture| Error::Invalid)?;
-    cfg::require_trusted_runtime_path(service, posture.posture)
-        .map_err(|_untrusted_service_path| Error::Invalid)?;
-    let roles = cfg::service_roles::read_service_roles(service)
-        .map_err(|_private_role_diagnostics| Error::Invalid)?;
-    let site = Site::load(installation, posture)?;
-    for (alias, provider) in &site.config.providers {
-        if provider.endpoint.is_some() {
-            site.endpoint(alias.as_str())?;
-        }
-        for grant in provider.operations.values() {
-            site.config
-                .secret_providers
-                .check_reference("tokenRef", grant.token_ref.as_str())
-                .map_err(|_invalid_token_reference| Error::Invalid)?;
-        }
-    }
-    for hook in site.config.hooks.values() {
-        hook.fields()?;
-        for reference in std::iter::once(&hook.hmac_sha256_key_ref)
-            .chain(hook.previous_hmac_sha256_key_ref.iter())
-        {
-            site.config
-                .secret_providers
-                .check_reference("hmacSha256KeyRef", reference.as_str())
-                .map_err(|_invalid_key_reference| Error::Invalid)?;
-        }
-    }
-    site.config.catalogue(&roles, |provider| {
-        site.resolver
-            .resolve_public_document_reference(&provider.contract_ref)
-            .map(|v| v.expose_secret().to_vec())
-            .map_err(crate::unavailable_reference)
-    })
+mod catalogue;
+pub use catalogue::{catalogue, catalogue_target};
+
+pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
+    run_with_prior(cli, installation, &[]).await
 }
 
-pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
+/// A prior deployment retains its checked exports, never an old grant.
+/// Require today's same identities, recipients, routes and operation access.
+fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) -> Result<()> {
+    old.config
+        .validate_plan(prior.plan.checked(), current.service_roles())?;
+    for (alias, provider) in &old.config.providers {
+        let installed = active.provider(alias.as_str())?;
+        if installed.provider != provider.provider
+            || installed.audience != provider.audience
+            || installed.endpoint.as_ref().map(|u| u.to_url())
+                != provider.endpoint.as_ref().map(|u| u.to_url())
+        {
+            return Err(Error::Denied);
+        }
+        for (name, grant) in &provider.operations {
+            let present = installed.operations.get(name).ok_or(Error::Denied)?;
+            if grant.reconciliation_role != present.reconciliation_role
+                || grant.role != present.role
+                || grant.profile != present.profile
+                || grant.token_ref.as_ref().map(|r| r.as_str())
+                    != present.token_ref.as_ref().map(|r| r.as_str())
+            {
+                return Err(Error::Denied);
+            }
+        }
+    }
+    for process in prior.plan.checked().processes.values() {
+        for step in process.steps.values().filter(|s| {
+            matches!(
+                s.kind,
+                registry_flow_core::Kind::Service | registry_flow_core::Kind::User
+            )
+        }) {
+            let op = prior
+                .plan
+                .checked()
+                .operation(step)
+                .ok_or(Error::Incompatible)?;
+            let (alias, name) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
+            let now = current
+                .plan
+                .checked()
+                .contracts
+                .get(alias)
+                .and_then(|p| p.operations.get(name))
+                .and_then(|ops| ops.iter().find(|item| item.settings == op.settings))
+                .ok_or(Error::Denied)?;
+            if op.activity != now.activity
+                || op.purpose != now.purpose
+                || op.recipient != now.recipient
+            {
+                return Err(Error::Denied);
+            }
+            let installed = active.grant(&step.reference)?;
+            let original = old.grant(&step.reference)?;
+            if installed.direct() || original.direct() {
+                // An earlier request keeps its mapping, but cannot recover
+                // through a superseded method, destination or file grant.
+                if !installed.direct()
+                    || !original.direct()
+                    || serde_json::to_value(&installed.selection(now)?.direct_http)?
+                        != serde_json::to_value(&original.selection(op)?.direct_http)?
+                {
+                    return Err(Error::Denied);
+                }
+            } else if installed.variants.is_some() {
+                installed.selection(now)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_with_prior(
+    mut cli: Cli,
+    installation: &Path,
+    prior_installations: &[PathBuf],
+) -> Result<Value> {
     let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
         site: Site::load(installation, posture)?,
@@ -650,16 +878,33 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
         dispatch.site.bind(&runtime, database.as_ref(), proposed)?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
-    for path in cli.command.take_prior() {
-        let prior = load(&path)?;
-        // Prior sources still need today's authority. Never route a
-        // pending invocation to a newly configured destination.
-        dispatch
-            .site
-            .config
-            .validate_plan(prior.plan.checked(), runtime.service_roles())?;
+    let paths = cli.command.take_prior();
+    if !prior_installations.is_empty() && prior_installations.len() != paths.len() {
+        return Err(Error::Invalid);
+    }
+    for (i, path) in paths.into_iter().enumerate() {
+        let mut old = prior_installations
+            .get(i)
+            .map(|p| Site::load(p, posture))
+            .transpose()?;
+        if let Some(site) = &mut old {
+            site.resolver = dispatch.site.resolver.clone();
+        }
+        let site = old.as_ref().unwrap_or(&dispatch.site);
+        let prior = Runtime::load(
+            &path,
+            cli.posture.as_deref(),
+            site.providers(dispatch.clone())?,
+        )?;
+        if old.is_some() {
+            check_prior(&dispatch.site, site, &runtime, &prior)?;
+        } else {
+            site.config
+                .validate_plan(prior.plan.checked(), runtime.service_roles())?;
+        }
         let revision = prior.plan.package().binding_revision()?;
-        let bound = dispatch.site.bind(&prior, database.as_ref(), false)?;
+        let mut bound = site.bind(&prior, database.as_ref(), false)?;
+        bound.prior = old.map(Box::new);
         if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
         }

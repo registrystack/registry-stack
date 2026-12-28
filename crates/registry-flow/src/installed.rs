@@ -24,11 +24,15 @@ pub struct Deployment {
     pub bindings: BTreeMap<String, Binding>,
     pub providers: BTreeMap<String, String>,
     pub event_sources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schedules: BTreeMap<String, crate::schedule::State>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Artifact {
+    #[serde(default)]
+    limits: Option<Value>,
     deployment: Deployment,
     sources: BTreeMap<String, String>,
 }
@@ -51,6 +55,7 @@ pub struct InstalledPlan {
     package: Package,
     checked: core::Plan,
     event_sources: BTreeMap<String, String>,
+    pub(crate) schedules: BTreeMap<String, crate::schedule::State>,
 }
 
 // Offline diagnostics can contain project paths and example witnesses.
@@ -58,14 +63,19 @@ fn incompatible_project(_private_diagnostics: Vec<core::Diagnostic>) -> Error {
     Error::Incompatible
 }
 
-fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
+pub(crate) fn incompatible_projection(_private_diagnostic: core::Diagnostic) -> Error {
+    Error::Incompatible
+}
+
+pub(crate) fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
     Error::Invalid
 }
 
 fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     use core::Activity::*;
     let kind = match op.activity {
-        ReadRecord => Kind::Read,
+        ReadRecord | CheckEvidence | CheckCredentialStatus | AwaitProposal => Kind::Read,
+        CallExternal | HttpRequest if op.recovery.method == core::Method::Read => Kind::Read,
         AskAnOffice => Kind::Answer,
         RequestDecision => Kind::Review,
         RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
@@ -131,6 +141,15 @@ impl InstalledPlan {
             .map(|(name, source)| (name, source.into_bytes()))
             .collect();
         let project = core::load_sources(files).map_err(incompatible_project)?;
+        if archive.limits
+            != project
+                .plan
+                .composition
+                .as_ref()
+                .map(|_| json!(core::Bounds::LIMITS))
+        {
+            return Err(Error::Incompatible);
+        }
         if project.digest().map_err(incompatible_project)? != package.package_digest
             || !project.test().diagnostics.is_empty()
         {
@@ -157,76 +176,105 @@ impl InstalledPlan {
         {
             return Err(Error::Incompatible);
         }
+        if !core::schedule::incompatible(
+            plan,
+            deployment
+                .schedules
+                .iter()
+                .map(|(id, state)| (id.as_str(), *state)),
+        )
+        .is_empty()
+        {
+            return Err(Error::Denied);
+        }
         let mut exclusive = BTreeSet::new();
         let mut actions = BTreeMap::new();
         let mut destinations = BTreeMap::new();
         let mut operations = BTreeSet::new();
         let mut events = BTreeSet::new();
-        for process in plan.processes.values() {
-            if process.steps[&process.start].kind == core::Kind::Event {
-                if deployment
-                    .event_sources
-                    .get(&process.id)
-                    .is_none_or(String::is_empty)
-                {
-                    return Err(Error::Incompatible);
-                }
-                events.insert(&process.id);
-            }
-            for step in process
-                .steps
+        if plan
+            .processes
+            .values()
+            .all(|p| plan.callable(&p.id).is_some())
+        {
+            return Err(Error::Incompatible);
+        }
+        for root in plan
+            .processes
+            .values()
+            .filter(|p| plan.callable(&p.id).is_none())
+        {
+            let reachable = plan
+                .composition
+                .as_ref()
+                .map(|c| &c.requirements[&root.id].processes);
+            for process in plan
+                .processes
                 .values()
-                .filter(|s| matches!(s.kind, core::Kind::User | core::Kind::Service))
+                .filter(|p| reachable.map_or(p.id == root.id, |r| r.contains(&p.id)))
             {
-                let op = plan.operation(step).ok_or(Error::Incompatible)?;
-                let binding = deployment
-                    .bindings
-                    .get(&step.reference)
-                    .ok_or(Error::Incompatible)?;
-                let service = process
-                    .definition
-                    .as_service
-                    .as_ref()
-                    .ok_or(Error::Denied)?;
-                if service.role.as_str() != binding.role {
-                    return Err(Error::Denied);
-                }
-                check_binding(op, binding, process.timers.contains_key(&step.id))?;
-                if let Some(key) = &op.exclusive_key {
-                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
-                    let owner = &plan.contracts[alias].provider;
-                    let action = op
-                        .settings
-                        .get("action")
-                        .filter(|id| !id.is_empty())
-                        .ok_or(Error::Incompatible)?;
-                    // Two projections can select different checked origins of the
-                    // same native action. Its ownership spans all projections.
-                    let definition = op
-                        .native
-                        .as_ref()
-                        .and_then(|pin| pin.action_revision.as_ref());
-                    let occurrence = (&process.id, &step.reference, definition, key);
-                    let previous = actions.insert((owner, action), occurrence);
-                    let destination =
-                        destinations.insert((&binding.destination, action), occurrence);
-                    if binding.kind != Kind::Exclusive
-                        || previous != destination
-                        || previous.is_some_and(|prior| {
-                            plan.capability_version.is_none() || prior != occurrence
-                        })
+                if process.steps[&process.start].kind == core::Kind::Event {
+                    if deployment
+                        .event_sources
+                        .get(&process.id)
+                        .is_none_or(String::is_empty)
                     {
                         return Err(Error::Incompatible);
                     }
-                    exclusive.insert(ExclusiveTarget {
-                        trigger: process.id.clone(),
-                        provider: owner.clone(),
-                        action: action.clone(),
-                        destination: binding.destination.clone(),
-                        business_key: key.clone(),
-                    });
+                    events.insert(&process.id);
                 }
-                operations.insert(&step.reference);
+                for step in process
+                    .steps
+                    .values()
+                    .filter(|s| matches!(s.kind, core::Kind::User | core::Kind::Service))
+                {
+                    let op = plan.operation(step).ok_or(Error::Incompatible)?;
+                    let binding = deployment
+                        .bindings
+                        .get(&step.reference)
+                        .ok_or(Error::Incompatible)?;
+                    let service = root.definition.as_service.as_ref().ok_or(Error::Denied)?;
+                    if service.role.as_str() != binding.role {
+                        return Err(Error::Denied);
+                    }
+                    check_binding(op, binding, process.timers.contains_key(&step.id))?;
+                    if let Some(key) = &op.exclusive_key {
+                        let (alias, _) =
+                            step.reference.split_once('.').ok_or(Error::Incompatible)?;
+                        let owner = &plan.contracts[alias].provider;
+                        let action = op
+                            .settings
+                            .get("action")
+                            .filter(|id| !id.is_empty())
+                            .ok_or(Error::Incompatible)?;
+                        // Two projections can select different checked origins of the
+                        // same native action. Its ownership spans all projections.
+                        let definition = op
+                            .native
+                            .as_ref()
+                            .and_then(|pin| pin.action_revision.as_ref());
+                        let occurrence = (&root.id, &step.reference, definition, key);
+                        let previous = actions.insert((owner, action), occurrence);
+                        let destination =
+                            destinations.insert((&binding.destination, action), occurrence);
+                        if binding.kind != Kind::Exclusive
+                            || previous != destination
+                            || previous.is_some_and(|prior| {
+                                plan.capability_version.is_none() || prior != occurrence
+                            })
+                        {
+                            return Err(Error::Incompatible);
+                        }
+                        exclusive.insert(ExclusiveTarget {
+                            trigger: root.id.clone(),
+                            provider: owner.clone(),
+                            action: action.clone(),
+                            destination: binding.destination.clone(),
+                            business_key: key.clone(),
+                        });
+                    }
+                    operations.insert(&step.reference);
+                }
             }
         }
         if deployment.bindings.len() != operations.len()
@@ -246,8 +294,11 @@ impl InstalledPlan {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let bytes = canonicalize_json(&json!({"deployment":deployment,"sources":sources}))
-            .map_err(Error::invalid_canonical_input)?;
+        let mut archive = json!({"deployment":deployment,"sources":sources});
+        if plan.composition.is_some() {
+            archive["limits"] = json!(core::Bounds::LIMITS);
+        }
+        let bytes = canonicalize_json(&archive).map_err(Error::invalid_canonical_input)?;
         Ok(Self {
             exclusive,
             package: Package {
@@ -260,11 +311,22 @@ impl InstalledPlan {
             },
             checked: project.plan,
             event_sources: deployment.event_sources,
+            schedules: deployment.schedules,
         })
     }
 }
 
 impl Plan for InstalledPlan {
+    fn interpreter_version(&self) -> &'static str {
+        if self.checked.composition.is_some() {
+            INTERPRETER_VERSION_V2
+        } else {
+            INTERPRETER_VERSION
+        }
+    }
+    fn execution(&self) -> Option<&core::Plan> {
+        self.checked.composition.as_ref().map(|_| &self.checked)
+    }
     fn subsequent_business_keys(
         &self,
         trigger: &str,
@@ -311,7 +373,12 @@ impl Plan for InstalledPlan {
             else {
                 break;
             };
-            if origin != process.start {
+            let start = if process.steps[&process.start].kind == core::Kind::Callable {
+                "start"
+            } else {
+                &process.start
+            };
+            if origin != start {
                 break;
             }
             let Some(value) = input.get(field).filter(|v| !v.is_null()) else {
@@ -358,6 +425,12 @@ impl Plan for InstalledPlan {
 
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()> {
         self.authorize(trigger, role)?;
+        if let Some(plan) = self.execution() {
+            return plan
+                .begin("admission", trigger, input, 0)
+                .map(|_| ())
+                .map_err(invalid_projection);
+        }
         self.checked
             .advance(trigger, input, &BTreeMap::new())
             .map_err(invalid_projection)?;

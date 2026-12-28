@@ -525,7 +525,10 @@ fn guarded_display_reconstructs_frozen_files_from_the_submitted_snapshot() {
     let mut scalar = descriptor;
     scalar.as_object_mut().unwrap().remove("contextFiles");
     let other: Approval = serde_json::from_value(scalar).unwrap();
-    assert_ne!(pin.descriptor().unwrap(), other.descriptor().unwrap());
+    assert_ne!(
+        pin.descriptor(None).unwrap(),
+        other.descriptor(None).unwrap()
+    );
     let file = || {
         json!({"documentId":Uuid::new_v4(),"versionId":Uuid::new_v4(),
         "digest":ContentDigest::for_bytes(b"file"),"mediaType":"application/pdf","byteSize":4})

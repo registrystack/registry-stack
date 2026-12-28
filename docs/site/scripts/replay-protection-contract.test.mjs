@@ -19,7 +19,7 @@ const prose = replaySection.replace(/\s+/g, ' ');
 test('Evidence replay protection distinguishes credential replay from operation receipts', () => {
   assert.match(
     prose,
-    /Registry Evidence holds no credential or presentation replay state/,
+    /The Evidence assertion service holds no credential or presentation replay state/,
   );
   assert.match(
     prose,

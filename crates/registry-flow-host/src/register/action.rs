@@ -3,10 +3,16 @@
 //! condition. Receipt observation can only inspect that original command.
 use super::*;
 use registry_breg_client::{
-    BRegActionBinding, BRegActionInvocationRequest, BRegActionMode,
+    BRegActionBinding, BRegActionInvocationRequest, BRegActionMode, BRegActionSettlement,
     BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
     TransportKind,
 };
+
+fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bool {
+    mode == Mode::Dispatch
+        && status == Some(412)
+        && code == Some(BRegProblemCode::PreconditionFailed)
+}
 
 type Targets = BTreeMap<String, (String, u64)>;
 
@@ -176,7 +182,7 @@ impl Action {
         let approval = self
             .approval
             .as_ref()
-            .map(Approval::descriptor)
+            .map(|approval| approval.descriptor(host.group.as_ref()))
             .transpose()?;
         let description = metadata
             .action_metadata()
@@ -421,7 +427,27 @@ impl Action {
                     .observe_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                     .await
             }
-            Mode::Close | Mode::ResumeUpload => return Err(Error::Invalid),
+            Mode::Close => match host
+                .client
+                .settle_action_receipt(&binding, &frozen, &command.inputs, &command.key)
+                .await
+            {
+                Ok(response) => match response.value {
+                    BRegActionSettlement::Prevented => {
+                        return Ok(Observation::Closed {
+                            evidence: json!({"prevented":true,"key":request.operation_key}),
+                        })
+                    }
+                    BRegActionSettlement::Committed(receipt) => {
+                        Ok(registry_breg_client::BRegComplete {
+                            value: receipt,
+                            metadata: response.metadata,
+                        })
+                    }
+                },
+                Err(e) => Err(e),
+            },
+            Mode::ResumeUpload => return Err(Error::Invalid),
         };
         match response {
             Ok(response) => {
@@ -439,6 +465,9 @@ impl Action {
                     completed_at: None,
                 })
             }
+            Err(error) if refused(mode, error.status(), error.problem_code()) => {
+                Ok(Observation::ConditionRefused)
+            }
             Err(error)
                 if mode == Mode::Lookup
                     && error.problem_code() == Some(BRegProblemCode::ActionReceiptAbsent) =>
@@ -449,7 +478,9 @@ impl Action {
                 kind: TransportKind::Connect,
             }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
             Err(error) => Ok(match breg_error(error) {
-                Error::Unavailable if mode == Mode::Lookup => Observation::Pending,
+                Error::Unavailable if matches!(mode, Mode::Lookup | Mode::Close) => {
+                    Observation::Pending
+                }
                 Error::Unavailable => Observation::Unknown,
                 Error::Denied => Observation::Denied,
                 _ => Observation::Invalid,
@@ -477,4 +508,20 @@ fn supporting_instant_rechecks_the_projected_value_without_coercing_text() {
     ] {
         assert!(check_supporting(true, Some(&invalid), projected).is_err());
     }
+}
+
+#[test]
+fn refusal_needs_an_exact_owner_precondition_on_dispatch() {
+    let code = Some(BRegProblemCode::PreconditionFailed);
+    assert!(refused(Mode::Dispatch, Some(412), code));
+    for mode in [Mode::Close, Mode::Lookup] {
+        assert!(!refused(mode, Some(412), code));
+    }
+    assert!(!refused(Mode::Dispatch, Some(412), None));
+    assert!(!refused(Mode::Dispatch, Some(409), code));
+    assert!(!refused(
+        Mode::Dispatch,
+        Some(412),
+        Some(BRegProblemCode::MutationConflict)
+    ));
 }

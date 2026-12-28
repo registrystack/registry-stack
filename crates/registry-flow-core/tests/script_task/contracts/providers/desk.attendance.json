@@ -1,0 +1,15 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "desk.attendance",
+  "version": "1",
+  "requests": {
+    "report": {
+      "version": "1",
+      "fields": {
+        "days": {"type": "integer", "minimum": 0, "maximum": 31, "basis": "confirmed"},
+        "excused": {"type": "integer", "minimum": 0, "maximum": 31, "basis": "confirmed"}
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "account",
+  "input": {"days": 28, "excused": 5},
+  "events": [{"advanceSeconds": 1}],
+  "expect": {"calls": [], "end": "done", "output": {}, "values": {"credit.credited": 31, "record.days": 31}}
+}

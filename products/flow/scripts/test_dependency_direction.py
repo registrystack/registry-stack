@@ -85,6 +85,16 @@ class FlowDependencyTests(unittest.TestCase):
             with self.subTest(denied=denied):
                 self.assert_rejects(graph((HOST, "bridge", "dev"), ("bridge", denied)), denied)
 
+    def test_only_the_product_host_uses_evidence_through_its_maintained_client(self):
+        host, client, verifier = "registry-flow-host", "registry-evidence-client", "registry-evidence-verifier"
+        allowed = [(host, client), (client, verifier)]
+        members = (host, HOST, CORE, CLI)
+        self.assertEqual(check["violations"](graph(*allowed, members=members)), [])
+        for source, target in [(CORE, client), (HOST, client), (CLI, client),
+                               (host, "registry-evidence"), (host, verifier)]:
+            with self.subTest(source=source, target=target):
+                self.assert_rejects(graph(*allowed, (source, target), members=members), target)
+
     def test_product_core_must_come_through_its_client_on_every_path(self):
         self.assert_rejects(
             graph((ADAPTER, CLIENT), (CLIENT, POLICY), (ADAPTER, "bridge"), ("bridge", POLICY)),

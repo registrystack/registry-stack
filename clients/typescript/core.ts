@@ -899,7 +899,7 @@ export class Transport {
       }
       signal.throwIfAborted()
       const chooseKey = this.#options.writeIdempotencyKey
-      if (operation.keyed && operation.mutating && chooseKey) {
+      if (operation.keyed && operation.mutating && !operation.requiresExistingKey && chooseKey) {
         if (operation.operationId === undefined) throw new InputError('A keyed function write needs an operation ID')
         try {
           idempotencyKey = chooseKey(operation.operationId, idempotencyKey)

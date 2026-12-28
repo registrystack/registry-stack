@@ -5,7 +5,8 @@
         "enum": [
           "withdraw",
           "reconcile",
-          "cancel"
+          "cancel",
+          "close-unverified"
         ],
         "type": "string"
       },
@@ -124,6 +125,16 @@
           },
           "reasonCode": {
             "type": "string"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfficerReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -134,6 +145,11 @@
         ],
         "title": "Command",
         "type": "object"
+      },
+      "Digest": {
+        "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+        "pattern": "^sha256:[0-9a-f]{64}$",
+        "type": "string"
       },
       "EventSubject": {
         "anyOf": [
@@ -196,6 +212,86 @@
           }
         ],
         "description": "The product resource the triggering change landed on.\n\nRecord, Proposal and release subjects are separate closed wire shapes. A\nreceiver that reads a subject as one family refuses the others by name.\nThe enum is\nuntagged because the field names identify the shape without adding a\nshared product-semantic discriminator to the envelope."
+      },
+      "ExternalId": {
+        "description": "An identifier another system issues, written exactly as its issuer gives it.",
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+        "type": "string"
+      },
+      "HistorySlot": {
+        "additionalProperties": false,
+        "properties": {
+          "activationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "blockingRun": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blockingState": {
+            "description": "Current operator view of the run that blocked this slot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localDate": {
+            "format": "date",
+            "type": "string"
+          },
+          "nextAction": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offsetSeconds": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Recorded decision, including the original cause of a missed start.",
+            "type": "string"
+          },
+          "processId": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rulesRevision": {
+            "type": "string"
+          },
+          "runId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduledAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "localDate",
+          "scheduledAt",
+          "offsetSeconds",
+          "rulesRevision",
+          "recordedAt",
+          "activationId",
+          "processId",
+          "outcome"
+        ],
+        "type": "object"
       },
       "HookEnvelope": {
         "additionalProperties": false,
@@ -260,6 +356,222 @@
         },
         "type": "array"
       },
+      "OccurrenceAction": {
+        "enum": [
+          "await-dispatch",
+          "await-office",
+          "await-owner",
+          "await-lookup",
+          "await-closure",
+          "await-stop",
+          "await-operator",
+          "await-restore",
+          "reconcile"
+        ],
+        "type": "string"
+      },
+      "OccurrenceDisposition": {
+        "enum": [
+          "suppressed",
+          "abandoned",
+          "prevented",
+          "closed",
+          "committed",
+          "not-checked",
+          "unverified"
+        ],
+        "type": "string"
+      },
+      "OccurrenceState": {
+        "enum": [
+          "unsent",
+          "reserved",
+          "unknown",
+          "retryable",
+          "accepted",
+          "confirmed",
+          "closed"
+        ],
+        "type": "string"
+      },
+      "OccurrenceStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "cutoff": {
+            "description": "End of the current recovery window. Only the owner can prove expiry.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceDisposition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextAction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/OccurrenceState"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Local checked step ID when the original definition and request remain available."
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "OccurrenceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "byDisposition": {
+            "additionalProperties": false,
+            "description": "Counts only operations that have reached a disposition.",
+            "properties": {
+              "abandoned": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "closed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "committed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "not-checked": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prevented": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suppressed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unverified": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "byState": {
+            "additionalProperties": false,
+            "description": "Each reservation counts once, including retries of the same request.",
+            "properties": {
+              "accepted": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "closed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "confirmed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reserved": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retryable": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unknown": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unsent": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "details": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OccurrenceStatus"
+            },
+            "description": "Opaque correlation within this run. Keys cannot be used for owner calls.",
+            "maxProperties": 4096,
+            "propertyNames": {
+              "pattern": "^(hmac-)?sha256:[0-9a-f]{64}$"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "byState",
+          "byDisposition",
+          "details"
+        ],
+        "type": "object"
+      },
+      "OfficerReport": {
+        "additionalProperties": false,
+        "description": "An officer's report is never a receipt from the receiving system.",
+        "properties": {
+          "evidenceDigest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "occurrence": {
+            "$ref": "#/components/schemas/ExternalId"
+          },
+          "reportedDisposition": {
+            "$ref": "#/components/schemas/ReportedDisposition"
+          }
+        },
+        "required": [
+          "occurrence",
+          "evidenceDigest",
+          "reportedDisposition"
+        ],
+        "type": "object"
+      },
       "Problem": {
         "properties": {
           "code": {
@@ -314,6 +626,65 @@
         "title": "Reference",
         "type": "object"
       },
+      "ReportedDisposition": {
+        "enum": [
+          "unknown",
+          "committed",
+          "not-committed"
+        ],
+        "type": "string"
+      },
+      "ScheduleHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "nextBefore": {
+            "description": "Exclusive upper bound for the next page, absent on the oldest page.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduleId": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "slots": {
+            "description": "Most recent local date first.",
+            "items": {
+              "$ref": "#/components/schemas/HistorySlot"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "scheduleId",
+          "slots"
+        ],
+        "title": "History",
+        "type": "object"
+      },
+      "ScheduleQuery": {
+        "additionalProperties": false,
+        "description": "Read private operator history using the same closed request envelope as run lookup.",
+        "properties": {
+          "before": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduleId": {
+            "$ref": "#/components/schemas/LocalId"
+          }
+        },
+        "required": [
+          "scheduleId"
+        ],
+        "title": "ScheduleQuery",
+        "type": "object"
+      },
       "StartInput": {
         "description": "The exact typed input of this installed process. The principal is established by its signed token.",
         "type": "object"
@@ -363,6 +734,17 @@
               "string",
               "null"
             ]
+          },
+          "occurrences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "External work for a v2 run. Only single-run inspection with read-all\nincludes this projection. An occurrence never grants result access."
           },
           "outcome": {
             "type": [
@@ -417,6 +799,20 @@
           "admittedAt"
         ],
         "title": "Status",
+        "type": "object"
+      },
+      "Wake": {
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "description": "Delivery identity for an authorized hint. The host checks pending work at its owner.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId"
+        ],
         "type": "object"
       }
     },
@@ -956,6 +1352,204 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "Current permitted result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/wake": {
+      "post": {
+        "operationId": "wakeRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Wake"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Hint accepted. Duplicate deliveries do not create new work."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          }
+        }
+      }
+    },
+    "/v1/schedules/history": {
+      "post": {
+        "operationId": "scheduleHistory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleHistory"
                 }
               }
             },

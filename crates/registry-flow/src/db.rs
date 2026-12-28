@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{
-    ownership, Error, InstalledPlan, Package, Plan, Result, ENGINE_VERSION, INTERPRETER_VERSION,
-};
+pub(crate) mod upgrade;
+use crate::{ownership, Error, InstalledPlan, Package, Plan, Result};
 use deadpool_postgres::{Client, Manager, Pool};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
 use registry_platform_activation as activation;
@@ -31,7 +30,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -123,37 +122,6 @@ pub(crate) fn matches_activation(p: &Package, row: &tokio_postgres::Row) -> bool
 // Cancellation ends execution, but late receipt lookup still uses the original binding.
 pub(crate) const NEEDS_DEPLOYMENT: &str =
     "(r.ended_at IS NULL OR (r.state='cancelled' AND r.reason='delivery-unknown'))";
-
-/// Check each deployment once, including those still needed for reconciliation.
-pub(crate) async fn incompatible_priors(
-    client: &impl tokio_postgres::GenericClient,
-    current: &Package,
-    prior: &[Arc<dyn Plan>],
-) -> Result<Vec<Uuid>> {
-    let mut blocked = Vec::new();
-    for row in client
-        .query(
-            &format!(
-                "SELECT p.package,p.bindings,p.version,p.binding_revision,p.institution,p.project,
-                    a.package_digest,pending.runs
-             FROM flow_packages p JOIN flow_activations a USING (activation_id) JOIN
-             (SELECT activation_id, array_agg(run_id) AS runs FROM flow_runs r
-              WHERE {NEEDS_DEPLOYMENT} GROUP BY activation_id) pending USING (activation_id)"
-            ),
-            &[],
-        )
-        .await?
-    {
-        if !matches_activation(current, &row)
-            && !prior
-                .iter()
-                .any(|plan| matches_activation(plan.package(), &row))
-        {
-            blocked.extend(row.get::<_, Vec<Uuid>>("runs"));
-        }
-    }
-    Ok(blocked)
-}
 
 impl Database {
     /// Pin retention at activation. A schema-only or read-only connection
@@ -404,6 +372,22 @@ impl Database {
                 .await?;
             ownership::backfill_events(&tx).await?;
         }
+        if schema.applied.len() < 6 {
+            tx.batch_execute(include_str!("../migrations/006.sql"))
+                .await?;
+        }
+        if schema.applied.len() < 7 {
+            tx.batch_execute(include_str!("../migrations/007.sql"))
+                .await?;
+        }
+        if schema.applied.len() < 8 {
+            tx.batch_execute(include_str!("../migrations/008.sql"))
+                .await?;
+        }
+        if schema.applied.len() < 9 {
+            tx.batch_execute(include_str!("../migrations/009.sql"))
+                .await?;
+        }
         for migration in migrations {
             let expected = migration.digest()?;
             if let Some(row) = tx
@@ -434,40 +418,41 @@ impl Database {
     }
 
     pub async fn inspect(&self) -> Result<Inventory> {
+        self.inspect_for(None, &[]).await
+    }
+
+    pub(crate) async fn inspect_for(
+        &self,
+        current: Option<Arc<dyn Plan>>,
+        priors: &[Arc<dyn Plan>],
+    ) -> Result<Inventory> {
         self.provider(false).await?;
-        let client = self.client().await?;
-        let row = client
+        let mut client = self.client().await?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let row = tx
             .query_one("SELECT ledger_id,current_user::text FROM flow_ledger", &[])
             .await?;
-        let active = activation::active_activation(&**client, &layout())
+        let active = activation::active_activation(&*tx, &layout())
             .await
             .map_err(unverified_ledger)?;
-        let mut open = Vec::new();
-        let mut incompatible = Vec::new();
-        for run in client
-            .query(
-                &format!(
-                    "SELECT run_id,engine_version,interpreter_version FROM flow_runs r
-            WHERE {NEEDS_DEPLOYMENT} ORDER BY run_id"
-                ),
-                &[],
-            )
-            .await?
-        {
-            let id: Uuid = run.get(0);
-            open.push(id);
-            if run.get::<_, String>(1) != ENGINE_VERSION
-                || run.get::<_, String>(2) != INTERPRETER_VERSION
-            {
-                incompatible.push(id);
-            }
-        }
+        let plans = match current {
+            Some(plan) => Some(upgrade::deployments(&*tx, plan, priors).await?),
+            None => None,
+        };
+        let review = upgrade::assess(&tx, plans.as_ref(), false).await?;
+        tx.commit().await?;
         Ok(Inventory {
             ledger: row.get(0),
             role: row.get(1),
             active: active.map(|a| a.activation_id),
-            open,
-            incompatible,
+            open: review.open,
+            incompatible: review.incompatible,
+            blocked: review.blocked,
         })
     }
 
@@ -502,6 +487,29 @@ impl Database {
         operator_hash: &str,
         priors: &[Arc<dyn Plan>],
     ) -> Result<Uuid> {
+        self.activate_reviewed(
+            package,
+            binding_revision,
+            database_id,
+            expected,
+            operator_hash,
+            upgrade::Approval {
+                priors,
+                blocked: &[],
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn activate_reviewed(
+        &self,
+        package: &Package,
+        binding_revision: &str,
+        database_id: &str,
+        expected: Option<Uuid>,
+        operator_hash: &str,
+        approval: upgrade::Approval<'_>,
+    ) -> Result<Uuid> {
         if package.binding_revision()? != binding_revision
             || package.bytes.is_empty()
             || package.package_digest.is_empty()
@@ -512,7 +520,7 @@ impl Database {
         }
         let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
         policy.check(&package.bindings)?;
-        let verified = InstalledPlan::restore(package)?;
+        let verified = Arc::new(InstalledPlan::restore(package)?);
         self.provider(false).await?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
@@ -544,22 +552,7 @@ impl Database {
         if !observed.grants_current || observed.mode != activation::RoleMode::Single {
             return Err(Error::Denied);
         }
-        if tx
-            .query_opt(
-                &format!(
-                    "SELECT 1 FROM flow_runs r WHERE {NEEDS_DEPLOYMENT}
-            AND (engine_version <> $1 OR interpreter_version <> $2) LIMIT 1"
-                ),
-                &[&ENGINE_VERSION, &INTERPRETER_VERSION],
-            )
-            .await?
-            .is_some()
-        {
-            return Err(Error::Incompatible);
-        }
-        if !incompatible_priors(&*tx, package, priors).await?.is_empty() {
-            return Err(Error::Incompatible);
-        }
+        upgrade::apply(&tx, verified.clone(), approval, operator_hash).await?;
         if let Some(previous) = expected {
             if tx
                 .execute(
@@ -609,6 +602,7 @@ impl Database {
         )
         .await?;
         ownership::reserve(&tx, id, &verified, false).await?;
+        crate::schedule::activate(&tx, id, &verified, &verified.schedules).await?;
         tx.execute(
             "INSERT INTO flow_retention
                 (activation_id,payload_seconds,history_seconds,audit_seconds,backup_seconds)
@@ -684,5 +678,9 @@ pub struct Inventory {
     pub active: Option<Uuid>,
     /// Runs still requiring a deployment for execution or late receipt lookup.
     pub open: Vec<Uuid>,
+    /// The candidate would remove required settlement or lookup support.
     pub incompatible: Vec<Uuid>,
+    /// Apply can isolate these runs only with exact operator approval.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<upgrade::BlockedRun>,
 }

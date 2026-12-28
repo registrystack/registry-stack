@@ -1,0 +1,29 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:directory"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="search" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="web.catalogue"/></extensionElements>
+    </startEvent>
+    <serviceTask id="send" name="Search the catalogue">
+      <extensionElements>
+        <flow:call ref="web.request" request="search" version="1">
+          <flow:input name="item" from="start.item"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="result"/>
+    <endEvent id="listed"/>
+    <endEvent id="unavailable"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="send"/>
+    <sequenceFlow id="reply" sourceRef="send" targetRef="result"/>
+    <sequenceFlow id="found" sourceRef="result" targetRef="listed">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "listed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="exhausted" sourceRef="result" targetRef="unavailable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "not-checked"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

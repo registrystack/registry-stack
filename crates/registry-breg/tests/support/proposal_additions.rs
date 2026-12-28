@@ -1105,17 +1105,55 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
         missing.json::<Value>().await.unwrap()["code"],
         "precondition.required"
     );
-    let added = fixture
-        .http
-        .client
-        .add_proposal_form_entry(
+    let client = &fixture.http.client;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let blocked = key("prevent-form");
+    let late = client
+        .prepare_proposal_form_entry(
+            &submitted,
+            "household-details",
+            input.as_object().unwrap(),
+            &blocked,
+        )
+        .unwrap();
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegProposalSettlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
+    let attempt = client
+        .prepare_proposal_form_entry(
             &submitted,
             "household-details",
             input.as_object().unwrap(),
             &key("first-form"),
         )
-        .await
         .unwrap();
+    let added = client.execute_proposal(&attempt).await.unwrap();
+    for result in [
+        client
+            .observe_proposal_receipt(&get, &attempt, &key("first-form"))
+            .await,
+        client
+            .settle_proposal_receipt(&get, &attempt, &key("first-form"))
+            .await,
+    ] {
+        let registry_breg_client::BRegProposalSettlement::Committed(held) = result.unwrap().value
+        else {
+            panic!("missing form receipt");
+        };
+        assert_eq!(held.form_entry_id(), added.value.form_entry_id());
+    }
     let next = added.metadata.etag().unwrap().as_str().to_owned();
     assert_ne!(next, etag);
     assert!(added.value.form_entry_id().is_some());
@@ -1552,4 +1590,84 @@ fn assert_waits_for_the_application(document: &Value, add: &Value, why: &str) {
         );
         assert_eq!(availability["recovery"], "refresh", "{why}: {link}");
     }
+}
+
+#[tokio::test]
+async fn proposal_settlement_binds_addition_bytes_without_staging_a_second_upload() {
+    use registry_breg_client::BRegProposalSettlement as Settlement;
+    let fixture = fixture().await;
+    let client = &fixture.http.client;
+    let proposal = submitted_addition_proposal(&fixture, "upload-proof").await;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let attempt = |bytes: &[u8], name: &str| {
+        client
+            .prepare_proposal_addition(&proposal, "other", "text/plain", bytes, &key(name))
+            .unwrap()
+    };
+    let first = attempt(b"original", "upload");
+    let late = attempt(b"other", "upload-block");
+    assert!(!first.as_bytes().windows(8).any(|s| s == b"original"));
+    assert!(matches!(
+        client
+            .observe_proposal_receipt(&get, &first, &key("upload"))
+            .await
+            .unwrap()
+            .value,
+        Settlement::Absent
+    ));
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &key("upload-block"))
+            .await
+            .unwrap()
+            .value,
+        Settlement::Prevented
+    ));
+    assert!(client
+        .add_proposal_addition(
+            &proposal,
+            "other",
+            "text/plain",
+            b"other",
+            &key("upload-block")
+        )
+        .await
+        .is_err());
+    let committed = client
+        .add_proposal_addition(
+            &proposal,
+            "other",
+            "text/plain",
+            b"original",
+            &key("upload"),
+        )
+        .await
+        .unwrap()
+        .value;
+    assert!(client
+        .settle_proposal_receipt(&get, &attempt(b"changed", "upload"), &key("upload"))
+        .await
+        .is_err());
+    for result in [
+        client
+            .observe_proposal_receipt(&get, &first, &key("upload"))
+            .await,
+        client
+            .settle_proposal_receipt(&get, &first, &key("upload"))
+            .await,
+    ] {
+        let Settlement::Committed(held) = result.unwrap().value else {
+            panic!("missing addition receipt");
+        };
+        assert_eq!(held.revision(), committed.revision());
+    }
+    let final_read = client.read_proposal(&proposal).await.unwrap().value;
+    assert_eq!(final_read.addition_slot("other").unwrap().items().len(), 1);
+    fixture.finish().await;
 }

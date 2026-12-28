@@ -141,42 +141,49 @@ def launch(root, source, binaries, postgres, *, prepare_custody=None):
             issuer=ISSUER, audience=AUDIENCE, allowedClients=list(STAFF))
         write(owner.casework_config, runtime)
         owner.install({name: binaries / name for name in ("caseworkctl", "casework", "documentsctl", "documents")})
-        # rstack uses RS256 for an external BReg issuer. The separate
-        # Casework and Documents runtime fixtures have their own ES256 key.
-        register_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        with authority(source, owner, base, register_key) as review:
-            service = read(source / "service.yaml")
-            dev = read(source / "dev.yaml")
-            del service["products"]["casework"], dev["audiences"]["casework"], dev["bindings"]
-            service["roles"] = {key: role for key, role in service["roles"].items()
-                                if "breg" in role["accessProfiles"]}
-            dev["people"] = {key: person for key, person in dev["people"].items() if key not in STAFF}
-            dev["externalBreg"]["reviewAuthority"] = review
-            dev["externalJwksUri"] = review["tokenEndpoint"].removesuffix("/token") + "/keys"
-            scenario = read(source / "dev-journeys.yaml")
-            scenario["journeys"] = []
-            write(source / "dev-journeys.yaml", scenario)
-            write(source / "service.yaml", service)
-            headers = {p: {"Authorization": "Bearer " + token(base, owner, p)} for p in STAFF}
-            profiles = read(source / "breg/registry.yaml")["accessProfiles"]
-            for alias, person in dev["people"].items():
-                role, = person["roles"]
-                profile = profiles[role]
-                now = int(time.time())
-                bearer = jwt.encode(dict(
-                    iss=ISSUER, sub=person["subject"], client_id=person["client"], aud=dev["audiences"]["breg"],
-                    scope=" ".join(profile["requiredScopes"]), registry_actor_kind=profile["actorKind"],
-                    iat=now, exp=now+300, jti=str(uuid.uuid4()),
-                    registry_posture="development"), register_key, algorithm="RS256",
-                    headers={"typ": "at+jwt", "kid": "register-test"})
-                headers[alias] = {"Authorization": "Bearer " + bearer}
-            base.private_file(source / "fixture/inspector-header",
-                              "Authorization: " + headers["inspector"]["Authorization"] + "\n")
-            dev["externalBreg"]["schemaTestHeaders"] = {"inspector": "secret:file/inspector-header"}
-            write(source / "dev.yaml", dev)
-            yield owner.casework_origin, headers
+        with enrollment(source, owner, base) as binding:
+            yield binding
     finally:
         owner.close()
         if hasattr(owner, "outside"):
             owner.outside.shutdown()
             owner.outside.server_close()
+
+
+@contextmanager
+def enrollment(source, owner, base):
+    """Register the real Casework review endpoint on this private BReg run."""
+    # rstack uses RS256 for an external BReg issuer. The separate
+    # Casework and Documents runtime fixtures have their own ES256 key.
+    register_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    with authority(source, owner, base, register_key) as review:
+        service = read(source / "service.yaml")
+        dev = read(source / "dev.yaml")
+        del service["products"]["casework"], dev["audiences"]["casework"], dev["bindings"]
+        service["roles"] = {key: role for key, role in service["roles"].items()
+                            if "breg" in role["accessProfiles"]}
+        dev["people"] = {key: person for key, person in dev["people"].items() if key not in STAFF}
+        dev["externalBreg"]["reviewAuthority"] = review
+        dev["externalJwksUri"] = review["tokenEndpoint"].removesuffix("/token") + "/keys"
+        scenario = read(source / "dev-journeys.yaml")
+        scenario["journeys"] = []
+        write(source / "dev-journeys.yaml", scenario)
+        write(source / "service.yaml", service)
+        headers = {p: {"Authorization": "Bearer " + token(base, owner, p)} for p in STAFF}
+        profiles = read(source / "breg/registry.yaml")["accessProfiles"]
+        for alias, person in dev["people"].items():
+            role, = person["roles"]
+            profile = profiles[role]
+            now = int(time.time())
+            bearer = jwt.encode(dict(
+                iss=ISSUER, sub=person["subject"], client_id=person["client"], aud=dev["audiences"]["breg"],
+                scope=" ".join(profile["requiredScopes"]), registry_actor_kind=profile["actorKind"],
+                iat=now, exp=now+300, jti=str(uuid.uuid4()),
+                registry_posture="development"), register_key, algorithm="RS256",
+                headers={"typ": "at+jwt", "kid": "register-test"})
+            headers[alias] = {"Authorization": "Bearer " + bearer}
+        base.private_file(source / "fixture/inspector-header",
+                          "Authorization: " + headers["inspector"]["Authorization"] + "\n")
+        dev["externalBreg"]["schemaTestHeaders"] = {"inspector": "secret:file/inspector-header"}
+        write(source / "dev.yaml", dev)
+        yield owner.casework_origin, headers

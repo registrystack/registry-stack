@@ -422,6 +422,9 @@ payload!(ExplainPolicy {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[cfg_attr(feature="schema",schemars(schema_with = "required_review_answers_schema"))]
     required_answers: std::collections::BTreeMap<String, RequiredReviewAnswer>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(feature="schema",schemars(schema_with = "review_answer_roles_schema"))]
+    answer_roles: std::collections::BTreeMap<String, ReviewAnswerRole>,
     stages: Vec<ExplainStage>,
     outcomes: Vec<ReviewOutcomePolicy>,
     routing: Vec<RoutingRule>,

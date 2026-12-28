@@ -398,6 +398,7 @@ fn project(issuer: &str) -> CaseworkProject {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
             required_answers: Default::default(),
+            answer_roles: Default::default(),
             id: "payment-batch".to_owned(),
             label: None,
             version: "1".to_owned(),

@@ -63,6 +63,8 @@ ENDPOINTS = [
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
     Endpoint("GET","/v1/review-requests/{request_id}","getReviewRequest","ReviewRequestView",query="ReviewRequestQuery",review=True),
     Endpoint("GET","/v1/review-submissions/acceptance","lookupReviewAcceptance","ReviewAcceptance",idempotency=True,review=True),
+    Endpoint("POST","/v1/review-submissions/work","createOrRecoverReviewWork","ReviewAcceptance","ReviewWorkSubmission",idempotency=True,review=True),
+    Endpoint("POST","/v1/review-submissions/close","closeReviewSubmission","ReviewSubmissionClosure","ReviewCloseRequest",idempotency=True,review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/acceptance","getReviewAcceptance","ReviewAcceptance",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result","getReviewResult","ReviewResult",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result/file","openReviewResultFile",download=True),
@@ -361,7 +363,7 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.query:parameters+=query_parameters(endpoint.query,schemas)
         if endpoint.revision:parameters.append(parameter("If-Match","header",{"type":"string","pattern":'^"[1-9][0-9]*"$' if endpoint.revision=="positive" else '^"(?:0|[1-9][0-9]*)"$'},True,"Quoted current revision."))
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
-        if endpoint.operation_id == "lookupReviewAcceptance":
+        if endpoint.operation_id in ("lookupReviewAcceptance", "createOrRecoverReviewWork", "closeReviewSubmission"):
             parameters.append(parameter("Registry-Review-Submission-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"Exact digest of the original submission, including the elapsed deadline if one was supplied."))
         if endpoint.path == "/v1/review-tasks/{task_id}/file":
             parameters.append(parameter("Registry-Review-File-Field", "header",
@@ -388,15 +390,31 @@ def document(contract: dict, wire: dict) -> dict:
             if status in (404,410):
                 responses[str(status)]["x-registry-empty-answer"] = True
         if endpoint.operation_id == "getReviewPolicy":
+            responses["200"]["headers"]["Registry-Review-Group"] = {
+                "description":"Present for a grouped decision or one of its answer policies when the owner has a membership reader for that decision.",
+                "schema":{"const":"registry.review.group.v1"},
+            }
+            responses["200"]["headers"]["Registry-Review-Return"] = {
+                "description":"Present when the policy enables formal returns and its filing reader matches the configured procedure and step.",
+                "schema":{"const":"registry.review.return.v1"},
+            }
+            responses["200"]["headers"]["Registry-Review-Work"] = {
+                "description":"Present for a policy that accepts independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline.",
+                "schema":{"const":"registry.review.work.v1"},
+            }
+            responses["200"]["headers"]["Registry-Review-Close"] = {
+                "description":"The provider serialises withdrawal with creation under the original submission key.",
+                "required":True, "schema":{"const":"registry.review.close.v1"},
+            }
             responses["200"]["headers"]["Registry-Review-Expiry"] = {
                 "description":"The provider accepts immutable elapsed deadlines on this policy.",
                 "required":True, "schema":{"const":"registry.review.expiry.v1"},
             }
-        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewCorrection") or endpoint.operation_id == "lookupReviewAcceptance":
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewWorkSubmission","ReviewCorrection") or endpoint.operation_id in ("lookupReviewAcceptance", "closeReviewSubmission"):
             for status in ("200", "201"):
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
-                    if endpoint.body in ("TimedReviewCreateRequest","ReviewCorrection") or endpoint.operation_id == "lookupReviewAcceptance":
+                    if endpoint.body in ("TimedReviewCreateRequest","ReviewWorkSubmission","ReviewCorrection") or endpoint.operation_id in ("lookupReviewAcceptance", "closeReviewSubmission"):
                         header = responses[status]["headers"]["Registry-Review-Producer"]
                         header["required"] = True
                         header["description"] = "Authenticated producer identity used to verify the submission digest."
@@ -415,6 +433,20 @@ def document(contract: dict, wire: dict) -> dict:
             operation["description"]="Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces only the selected slot."
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
+        if endpoint.operation_id == "createOrRecoverReviewWork":
+            operation["description"] = (
+                "Use a fresh non-nil UUID and the actual filing subject. Pin the policy and supply the procedure, "
+                "step and round 1 without a comparison or correction. "
+                "For a grouped policy, submit a ReviewGroupSnapshot in request.context.snapshot. "
+                "An authorized revisit supplies the exact previous answer and uses a fresh work ID. "
+                "The submission digest binds the complete envelope. Keep the original creation key for recovery."
+            )
+        if endpoint.operation_id == "closeReviewSubmission":
+            operation["description"] = (
+                "Withdraw using the original producer, policy, source, key and digest. "
+                "Permanently block creation on that key or return the exact admission and terminal result. "
+                "Repeat the same close after a lost reply. A 410 supplies no terminal evidence."
+            )
         if endpoint.operation_id == "lookupReviewAcceptance":
             operation["description"] = (
                 "Read a retained acceptance with the original producer, key and submission digest. "
@@ -432,7 +464,7 @@ def document(contract: dict, wire: dict) -> dict:
                 "and returns the retained winner on every repeat. Only a 200 result with status expired "
                 "proves timeout. The producer supplies no current time or status."
             )
-        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewCorrection","ReviewTaskDecisionRequest","TaskApprovalRequest"):
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewWorkSubmission","ReviewCorrection","ReviewTaskDecisionRequest","TaskApprovalRequest"):
             headers=responses.get("400",{}).get("headers",{})
             prefix="Registry-Review" if endpoint.review else "Registry-Casework"
             headers[prefix+"-Validation-Path"]={"description":"Bounded value-free JSON path; present together with the validation reason.","schema":{"type":"string","maxLength":256}}

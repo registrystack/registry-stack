@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { Transport } from '../core.ts'
 import { generate, checkOutput } from '../generate.ts'
+import { settlementSource } from './fixtures/breg-settlement.ts'
 import { Client as Adapter } from '../generated/adapter-dhis2-tracker.ts'
 
 function document(schema: object) {
@@ -330,6 +331,20 @@ test('Casework answer sources type both field maps and reject unexpected pattern
   assert.throws(() => generate(JSON.stringify(source)), /AnswerSource\/properties\/extra\/patternProperties: unsupported pattern map/u)
 })
 
+test('Casework grouped answers type both field maps and reject unexpected pattern sites', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/casework/generated/registry-casework.openapi.json', import.meta.url), 'utf8'))
+  const output = generate(JSON.stringify(source))
+  assert.match(output, /type Schema_ReviewAnswerRole = .*"question"\?: .*Record<string, Schema_ExternalId>.*"result"\?: .*Record<string, Schema_ExternalId>/u)
+  assert.match(output, /type Schema_ReviewGroupSnapshot = .*"display": JsonValue/u)
+  const group = source.components.schemas.ReviewGroupSnapshot.properties
+  group.unlisted = group.display
+  assert.throws(() => generate(JSON.stringify(source)), /ReviewGroupSnapshot\/properties\/unlisted: unconstrained schema/u)
+  delete group.unlisted
+  const fields = source.components.schemas.ReviewAnswerRole.properties
+  fields.extra = fields.question
+  assert.throws(() => generate(JSON.stringify(source)), /ReviewAnswerRole\/properties\/extra\/patternProperties: unsupported pattern map/u)
+})
+
 test('page helpers are generated only for read operations', () => {
   const page = {
     parameters: [{ name: 'cursor', in: 'query', schema: { type: 'string' } }],
@@ -395,6 +410,8 @@ client.call('actions.update-contact-email.invoke', { body: { observeReceipt: com
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command } })
 // @ts-expect-error an observation cannot also look up a receipt
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, lookupReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error the project contract does not advertise settlement
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error a receipt lookup requires the original key
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command } })
 // @ts-expect-error a lookup must repeat the conditions too
@@ -408,9 +425,37 @@ test('a lookup-only Action does not acquire an observation operation', () => {
   const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
   const action = source.paths['/v1/actions/update-contact-email'].post
   action.requestBody.content['application/json'].schema.oneOf.pop()
-  const output = generate(JSON.stringify(source), { breg: true })
-  assert.match(output, /lookupReceipt:/u)
-  assert.doesNotMatch(output, /observeReceipt/u)
+  checkGeneratedTypes(JSON.stringify(source), `
+declare const client: Client
+const input = { contactId: 'contact', email: 'alice@example.org' }
+const command = { input, preconditions: { contactId: { ifMatch: 'condition' } } }
+client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error this Action supports only lookup
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error this Action does not advertise settlement either
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
+`)
+})
+
+test('a BReg Action advertising settlement takes its original key, input and conditions', () => {
+  checkGeneratedTypes(settlementSource(), `
+declare const client: Client
+const input = { contactId: 'contact', email: 'alice@example.org' }
+const command = { input, preconditions: { contactId: { ifMatch: 'condition' } } }
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+const answer = await client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error settlement cannot mint a new key
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command } })
+// @ts-expect-error a read and a settlement cannot share a request
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, settleReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error a settlement must repeat the target conditions too
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: { input } }, idempotencyKey: 'original' })
+if ('settlement' in answer.data) {
+  const state: 'prevented' = answer.data.settlement
+} else {
+  const action: 'update-contact-email' = answer.data.action
+}
+`)
 })
 
 test('a BReg receipt lookup must wrap the same command under a required key', () => {
@@ -427,6 +472,17 @@ test('a BReg receipt lookup must wrap the same command under a required key', ()
   observe.properties.observeReceipt = original
   action.parameters = action.parameters.filter((entry: { name: string }) => entry.name.toLowerCase() !== 'idempotency-key')
   assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup needs a required Idempotency-Key/u)
+})
+
+test('a BReg settlement must wrap exactly the original Action command once', () => {
+  const source = JSON.parse(settlementSource())
+  const branches = source.paths['/v1/actions/update-contact-email'].post.requestBody.content['application/json'].schema.oneOf
+  const settle = branches.find((branch: { properties?: { settleReceipt?: unknown } }) => branch.properties?.settleReceipt)
+  branches.push(settle)
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt/u)
+  branches.pop()
+  settle.properties.settleReceipt = { type: 'string' }
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup must wrap the Action command/u)
 })
 
 test('availability requires the selected reference to be non-null and allows other references to be null', () => {

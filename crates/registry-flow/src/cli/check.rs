@@ -3,7 +3,7 @@
 
 use registry_cli_report::{install_panic_hook, Identity, Report, Status};
 use registry_platform_config::{RuntimeConfigLoader, RuntimeEnvelope, DEFAULT_STAND_IN};
-use registry_platform_posture::declared;
+use registry_platform_posture::{declared, DeclaredPosture};
 use registry_platform_yaml::{Diagnostic, LocalId, Report as Diagnostics};
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -40,6 +40,27 @@ impl Check {
         posture: Option<&str>,
         local_id_map: fn(&str) -> bool,
     ) -> ExitCode {
+        self.run_with(
+            binary,
+            envelope.kind,
+            posture,
+            local_id_map,
+            |posture, environment| {
+                RuntimeConfigLoader::new(envelope, posture)
+                    .require_trusted_ownership()
+                    .check_offline::<T>(path, environment, |_| DEFAULT_STAND_IN)
+            },
+        )
+    }
+
+    pub fn run_with<T>(
+        self,
+        binary: &'static str,
+        kind: &'static str,
+        posture: Option<&str>,
+        local_id_map: fn(&str) -> bool,
+        read: impl FnOnce(DeclaredPosture, bool) -> registry_platform_config::RuntimeFileCheck<T>,
+    ) -> ExitCode {
         let id = Identity {
             binary,
             api_version: "id.registrystack.org/formats/flow/report/v1alpha1",
@@ -55,10 +76,8 @@ impl Check {
                 return self.output(id, Diagnostics::new(vec![diagnostic]), 2);
             }
         };
-        let check = RuntimeConfigLoader::new(envelope, posture)
-            .require_trusted_ownership()
-            .check_offline::<T>(path, self.environment, |_| DEFAULT_STAND_IN);
-        let mut report = check.report_with(envelope.kind, []);
+        let check = read(posture, self.environment);
+        let mut report = check.report_with(kind, []);
         // Serde decodes a map key as a scalar. In a closed LocalId mapping
         // an invalid name is an unknown key, preserving the reader's span.
         for diagnostic in report.diagnostics_mut() {

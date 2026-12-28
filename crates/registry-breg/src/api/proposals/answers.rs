@@ -53,7 +53,7 @@ pub(in crate::api) async fn answer(
         let etag = single_header(&headers, "if-match")
             .filter(|etag| valid_if_match(etag))
             .ok_or_else(precondition_required)?;
-        let bytes = bounded_body_to(body, 16_384)
+        let (bytes, receipt) = receipts::command_body(body, 16_384, action, false)
             .await
             .map_err(|_| invalid_request())?;
         let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
@@ -77,10 +77,10 @@ pub(in crate::api) async fn answer(
                 _ => invalid_request(),
             }
         })?;
-        Ok((key, etag, answer))
+        Ok((key, etag, answer, receipt))
     }
     .await;
-    let (key, etag, body) = match refusal {
+    let (key, etag, body, receipt) = match refusal {
         Ok(values) => values,
         Err(response) => {
             return admitted_http_refusal(
@@ -95,6 +95,7 @@ pub(in crate::api) async fn answer(
     };
     match mutations
         .proposal_mutation(ProposalMutationInput {
+            receipt,
             action_id: &action.id,
             proposal_id: Some(id),
             operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer),

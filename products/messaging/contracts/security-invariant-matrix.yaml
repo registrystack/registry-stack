@@ -25,7 +25,7 @@ invariants:
       identity or content, or an operator profile submits messages.
     enforcementPoint: >-
       The core's authorize_submission decision over the caller's resolved
-      access profile, applied by POST /v1/messages after authentication and
+      access profile, applied by POST /v1/messages and POST /v1/messages/settle after authentication and
       before the store is reached: the sender profile and the template must
       each be listed, direct content needs the profile's explicit opt-in, and
       only the sender role submits. Authentication, role checks, and per-caller
@@ -127,7 +127,9 @@ invariants:
       message up by its submitter too, so visibility is decided before the
       attempts are read. Original receipt lookup requires
       the exact submitter issuer and subject, original key, and canonical request
-      hash; a different principal never gains receipt ownership.
+      hash; a different principal never gains receipt ownership. Settlement
+      can close only the authenticated sender's own matching key and cannot
+      withdraw a message already accepted.
       The verified context cannot change the bearer principal, profile or
       receipt owner on any of these routes. A message identifier can be
       computed from the submitter's issuer, subject and key, so the decision
@@ -218,7 +220,10 @@ invariants:
     enforcementPoint: >-
       Audit records carry operation, caller pseudonym, sender profile,
       template reference, correlation, outcome class, and a keyed recipient
-      reference; log fields never carry payload values; metric labels are
+      reference. Settlement records carry the caller pseudonym, profile,
+      package, outcome and any accepted message ID or refusal code, never
+      the submission key, request, contact or binding. Log fields never
+      carry payload values; metric labels are
       closed sets fixed in code. Authentication refusal diagnostics use only
       a fixed failed-check label and static remedy keys, at most five lines
       per check per minute, with every refusal counted by its check. This
@@ -310,6 +315,11 @@ invariants:
       update, and so does the record deletion after recordRetentionDays. The
       messaging_idempotency_caller constraint holds all three non-empty
       while the receipt stands and all three NULL once it is erased.
+      An explicit prevention inserts an already spent key under the same
+      unique constraint as acceptance. It retains only the key reference
+      and an opaque digest binding that reference and key to the canonical request,
+      without storing a message, receipt, raw caller, raw key or contact.
+      Ordinary expiry or erasure cannot create this marker.
     refusal: >-
       Keep the digest row indefinitely, so the same caller's retry after the
       horizon is refused and sends nothing, whatever audit key the runtime
@@ -319,6 +329,9 @@ invariants:
       another caller's identical key as a fresh submission; refuse at the
       schema any erased row that keeps part of its caller or any live row
       that lacks it; touch no row whose receipt is still inside its period.
+      Settlement answers 409 receipt.unresolved on a different request or
+      an expired acceptance. A late submission under a prevented key
+      answers 410 idempotency.expired.
     negativeTest:
       path: crates/registry-messaging/tests/postgres_retention.rs
       name: a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent

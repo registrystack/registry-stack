@@ -68,7 +68,7 @@ impl Evidence<'_> {
                 .query_opt(
                     &request_query(
                         "producer_id=$1 AND request_id=$2 AND policy_id=$3
-                    AND lifecycle='answered' AND result_erased_at IS NULL FOR SHARE",
+                    AND work_id='00000000-0000-0000-0000-000000000000' AND lifecycle='answered' AND result_erased_at IS NULL FOR SHARE",
                     ),
                     &[&self.producer.id, &proof.request_id, &target],
                 )
@@ -95,7 +95,7 @@ impl Evidence<'_> {
                     "SELECT 1 FROM casework_review_requests
                      WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                        AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
-                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9
+                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9 AND work_id='00000000-0000-0000-0000-000000000000'
                        AND CASE
                          WHEN subject_version=$10 THEN work_round>$11 OR subject_digest<>$12
                          WHEN subject_version ~ '^[1-9][0-9]{0,19}$' AND $10 ~ '^[1-9][0-9]{0,19}$'

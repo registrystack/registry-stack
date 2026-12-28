@@ -96,3 +96,72 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
     }
     assert!(doc["$defs"]["RegisterConfig"]["properties"]["read"]["description"].is_string());
 }
+
+#[test]
+fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
+    let v1: serde_json::Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    let v2 = registry_flow_host::installation::schema_v2().unwrap();
+    let checked = std::fs::read(
+        "../../products/flow/generated/installation/installation.v1alpha2.schema.json",
+    )
+    .unwrap();
+    assert!(v2 == checked, "refresh the extended installation schema");
+    let doc: serde_json::Value = serde_json::from_slice(&v2).unwrap();
+    assert_eq!(
+        doc["properties"]["apiVersion"]["const"],
+        "id.registrystack.org/formats/flow/installation/v1alpha2"
+    );
+    let choices = doc["$defs"]["Variant"]["oneOf"].as_array().unwrap();
+    assert_eq!(choices.len(), 10);
+    for kind in [
+        "external",
+        "function",
+        "directHttp",
+        "adapter",
+        "commands",
+        "evidence",
+    ] {
+        assert!(v1["$defs"]["Variant"]["properties"].get(kind).is_none());
+        assert!(choices.contains(&serde_json::json!({"required":[kind]})));
+    }
+    assert_eq!(
+        doc["$defs"]["Grant"]["else"]["else"]["required"],
+        serde_json::json!(["tokenRef"])
+    );
+    assert_eq!(
+        doc["$defs"]["Hook"]["properties"]["predecessorField"]["$ref"],
+        "#/$defs/ExternalId"
+    );
+    let changes = serde_json::json!("changes-requested");
+    assert!(doc["$defs"]["Settlement"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&changes));
+    assert!(!v1["$defs"]["Settlement"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&changes));
+    assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
+    assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());
+}
+
+#[test]
+fn v2_publishes_operator_controls_without_extending_the_original_installer() {
+    for (bytes, extended) in [
+        (registry_flow_host::installation::schema().unwrap(), false),
+        (registry_flow_host::installation::schema_v2().unwrap(), true),
+    ] {
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for field in ["schedules", "allowLocalScripts"] {
+            assert_eq!(doc["properties"].get(field).is_some(), extended, "{field}");
+        }
+        if extended {
+            assert_eq!(
+                doc["properties"]["schedules"]["propertyNames"]["$ref"],
+                "#/$defs/LocalId"
+            );
+            assert_eq!(doc["properties"]["allowLocalScripts"]["default"], true);
+        }
+    }
+}

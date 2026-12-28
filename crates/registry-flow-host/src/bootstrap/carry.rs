@@ -71,6 +71,23 @@ fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
         .to_string(),
     )
     .unwrap();
+    let runtime = machine_runtime(
+        root,
+        version,
+        &package,
+        &digest,
+        json!({"counter":{"role":"counter","scopes":{"inspect":"read-all"}}}),
+    );
+    (runtime, installation)
+}
+
+fn machine_runtime(
+    root: &Path,
+    version: &str,
+    package: &Path,
+    digest: &str,
+    clients: Value,
+) -> PathBuf {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let runtime = root.join(format!("runtime-{version}.yaml"));
     fs::write(&runtime, json!({
@@ -80,12 +97,12 @@ fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
         "databaseId":"address","institution":"town","package":{"root":package,"expectedDigest":digest},
         "service":root.join("service.yaml"),"listener":{"bind":listener.local_addr().unwrap().to_string(),"tlsTermination":"development-loopback"},
         "authentication":{"issuer":"https://issuer.example/flow","audience":"flow","jwksSource":{"type":"static","documentRef":"secret:file/jwks.json"}},
-        "clients":{"counter":{"role":"counter","scopes":{"inspect":"read-all"}}},
+        "clients":clients,
         "audit":{"hashKeyRef":"secret:file/audit"},"auditFile":root.join(format!("journal-{version}")),
         "sweepSeconds":1,"maximumDelaySeconds":10,
         "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
     }).to_string()).unwrap();
-    (runtime, installation)
+    runtime
 }
 
 async fn host(paths: &(PathBuf, PathBuf), command: Operation) -> Result<Value> {
@@ -222,6 +239,7 @@ async fn request_withdrawal(api: &Api, user: &Principal, run: uuid::Uuid) {
                 command_id: uuid::Uuid::new_v4(),
                 expected_revision: api.flow.status(user, run).await.unwrap().revision,
                 reason_code: "requested".into(),
+                report: None,
             },
         )
         .await
@@ -506,4 +524,170 @@ fn signed_event_projection_can_select_one_explicit_filing_value() {
             "{selector}"
         );
     }
+}
+
+// The peer listens only on this private interface. The effect ledger and the
+// peer's request count are independent observations of the dispatch budget.
+#[tokio::test]
+#[ignore = "requires fresh loopback FLOW_TEST_DATABASE_URL and isolated private FLOW_TEST_EXTERNAL_IP"]
+async fn installed_external_read_uses_the_approved_budget() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ip: std::net::IpAddr = std::env::var("FLOW_TEST_EXTERNAL_IP")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(registry_platform_httputil::loopback::private_address_eligible(ip));
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+    let dir = fixture();
+    let root = dir.path();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/examples");
+    let project = registry_flow_core::load(examples.join("district-hours")).unwrap();
+    let package = root.join("directory");
+    let digest = project.build(&package).unwrap();
+    let runtime = machine_runtime(
+        root,
+        "1",
+        &package,
+        &digest,
+        json!({"enquirer":{"role":"enquirer","scopes":{"intake":"start","inspect":"read-own"}}}),
+    );
+    let paths = (runtime, root.join("installation.yaml"));
+    fs::copy(
+        examples.join("installation-v2/service.yaml"),
+        root.join("service.yaml"),
+    )
+    .unwrap();
+    let provider = "contracts/providers/partner.hours.json";
+    fs::write(root.join("hours.json"), &project.sources()[provider]).unwrap();
+    let config = json!({
+        "apiVersion":ENVELOPE_V2.api_version, "kind":ENVELOPE_V2.kind,"capabilityVersion":2,
+        "secretProviders":{"file":{"root":root}},
+        "providers":{"directory":{"provider":"partner.hours","contractRef":"secret:file/hours.json",
+            "expectedDigest":project.plan.provider_digests["directory"],
+            "endpoint":format!("http://{}",listener.local_addr().unwrap()),"audience":"partner",
+            "operations":{"hours":{"role":"hours-reader","profile":"hours","attemptTimeoutMilliseconds":3000,
+            "variants":[{"settings":{"version":"1"},"external":{"allowedPrivateCidrs":[format!("{ip}/{}",if ip.is_ipv4(){32}else{128})],"maximumResponseBytes":4096}}]}}}},
+        "hooks":{}});
+    fs::write(&paths.1, config.to_string()).unwrap();
+    let old = change(&paths.1, "/apiVersion", ENVELOPE.api_version);
+    assert!(load(&paths.0, &old).is_err());
+    let missing = change(
+        &paths.1,
+        "/providers/directory/operations/hours/profile",
+        "missing",
+    );
+    assert!(matches!(load(&paths.0, &missing), Err(Error::Denied)));
+    host(&paths, Operation::Migrate).await.unwrap();
+    let check = host(&paths, plan(&[])).await.unwrap();
+    host(&paths, apply(&check, &[])).await.unwrap();
+    let deployment = load(&paths.0, &paths.1).unwrap();
+    let db = deployment.database(false).await.unwrap();
+    let api = deployment.api(db.clone(), vec![]).await.unwrap();
+    let caller = Principal {
+        subject: "resident".into(),
+        role: "enquirer".into(),
+        permissions: vec![Permission::Start, Permission::ReadOwn],
+    };
+    let scenarios = [
+        (
+            "north",
+            "listed",
+            "200 OK",
+            r#"{"available":true,"private":"omit"}"#,
+            1,
+        ),
+        ("central", "unlisted", "404 Not Found", "", 1),
+        ("east", "follow_up", "503 Service Unavailable", "", 2),
+    ];
+    let mut starts = BTreeMap::new();
+    for (district, ..) in scenarios {
+        let input = json!({"district":district,"period":"am"});
+        let start = api
+            .flow
+            .admit(&caller, "opening", district, input.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            api.flow
+                .admit(&caller, "opening", district, input, None)
+                .await
+                .unwrap()
+                .run,
+            start.run
+        );
+        starts.insert(district, start.run);
+    }
+    // A worker is the sole writer to its audit journal. Leave starts
+    // pending for the installed host to recover after admission stops.
+    drop(api);
+    let run = async {
+        let session = db.protected_session().await.unwrap();
+        let mut observed = BTreeMap::new();
+        for _ in 0..scenarios.iter().map(|(_, _, _, _, n)| n).sum::<i16>() {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut wire = Vec::new();
+            while !wire.ends_with(b"\r\n\r\n") {
+                assert!(wire.len() < 8192);
+                wire.push(socket.read_u8().await.unwrap());
+            }
+            let message = std::str::from_utf8(&wire).unwrap();
+            let (district, _, code, body, _) = scenarios
+                .into_iter()
+                .find(|(district, ..)| {
+                    message.starts_with(&format!(
+                        "GET /availability/{district}?period=am HTTP/1.1\r\n"
+                    ))
+                })
+                .unwrap();
+            *observed.entry(district).or_insert(0i16) += 1;
+            assert!(message.lines().skip(1).all(|s| s.is_empty()
+                || matches!(
+                    s.split_once(':').unwrap().0.to_ascii_lowercase().as_str(),
+                    "accept" | "host"
+                )));
+            socket.write_all(format!("HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        for (district, end, _, _, count) in scenarios {
+            assert_eq!(observed[district], count);
+            let id = starts[district];
+            loop {
+                let row=session.query_one("SELECT outcome,state,terminal_receipt IS NOT NULL FROM flow_runs WHERE run_id=$1",&[&id]).await.unwrap();
+                if row.get::<_, bool>(2) {
+                    assert_eq!(row.get::<_, &str>(1), "completed");
+                    assert_eq!(row.get::<_, &str>(0), end);
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+            let effect = session
+                .query_one(
+                    "SELECT attempts,disposition,output,evidence FROM flow_effects WHERE run_id=$1",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            assert_eq!(effect.get::<_, i16>(0), count);
+            assert_eq!(
+                effect.get::<_, &str>(1),
+                if count == 2 {
+                    "not-checked"
+                } else {
+                    "committed"
+                }
+            );
+            assert!(!effect.get::<_, Value>(2).to_string().contains("private"));
+            assert!(!effect.get::<_, Value>(3).to_string().contains("omit"));
+            println!(
+                "Approved directory path {end} had {count} GET attempts and one terminal receipt."
+            );
+        }
+        assert!(timeout(Duration::from_millis(150), listener.accept())
+            .await
+            .is_err());
+    };
+    tokio::select! {
+        result = host(&paths,Operation::Serve{prior:vec![]})=>panic!("host exited early: {result:?}"),
+        result = timeout(Duration::from_secs(60),run)=>result.unwrap(),
+    }
+    fs::remove_dir_all(root).unwrap();
 }

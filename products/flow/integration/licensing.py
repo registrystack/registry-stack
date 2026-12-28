@@ -2,9 +2,13 @@
 """Installed, operator-approved licensing service and independent owner checks."""
 
 import json
+import re
 import shutil
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import NamedTuple
 
 import business_runs as business
 import human_runs as office
@@ -15,6 +19,36 @@ from receiver import wait_for
 
 SUPPORTED = ("renewal-business", "decision")
 PROJECTS = (*SUPPORTED, "renewal-files", "renewal", "renewal-class", "enquiry", "renewal-findings", "renewal-visits")
+
+
+class RenewalBindings(NamedTuple):
+    register: str = "register"
+    office: str = "offices"
+    trigger: str = "renewal"
+
+
+# The direct BReg delivery path is configured during launch, before Flow is installed.
+_renewal = ContextVar("renewal", default=RenewalBindings())
+
+
+@contextmanager
+def renewal_bindings(*names):
+    """Use the operator's aliases for both native setup and host checks in one run."""
+    if len(names) not in (0, 3):
+        raise ValueError("Provide both renewal aliases and the hook ID together")
+    bindings = RenewalBindings(*names)
+    if bindings.register == bindings.office or not all(re.fullmatch("[a-z][a-z0-9_-]{0,63}", n)
+                                                        for n in bindings):
+        raise ValueError("Provide two distinct local aliases and a local renewal hook ID")
+    token = _renewal.set(bindings)
+    try:
+        yield bindings
+    finally:
+        _renewal.reset(token)
+
+
+def _names(variant):
+    return _renewal.get() if variant == "renewal" else RenewalBindings(trigger=variant.replace("-", "_"))
 
 
 def report(binary, *args):
@@ -165,7 +199,7 @@ def project(root, variant, origin, bin_dir):
         business.extend_office(root)
     policy = policies(root, bin_dir)["licence_renewal"]
     register.licensing(root, origin, service, dev, policy["digest"], with_class=classified,
-                       trigger=variant.replace("-", "_"), answers=FINDINGS if findings else ())
+                       trigger=_names(variant).trigger, answers=FINDINGS if findings else ())
     if signed:
         signed_runs.terms(root)
         probe = ("breg", "inspector", "/v1/records/licences?accessProfile=licensing_inspector")
@@ -180,8 +214,9 @@ def hook_binding(variant, service):
     events = report(service.bin_dir / "bregctl", "explain", "events", service.source / "breg")
     [event] = events["explanation"]["deliveries"]
     assert event["destinationId"] == "submissions" and event["eventId"] == "renewal_filed"
-    return variant.replace("-", "_"), dict(
-        provider="register", source=f"urn:registrystack:registry:licensing:instance:dev-{service.run}-breg",
+    bindings = _names(variant)
+    return bindings.trigger, dict(
+        provider=bindings.register, source=f"urn:registrystack:registry:licensing:instance:dev-{service.run}-breg",
         eventType=event["eventId"], schema=event["dataSchema"], objectType="licence",
         projection={"recordId": "data.recordId", "revision": "revision"},
         hmacSha256KeyRef="secret:env/EVENT_KEY", replaySeconds=86400)
@@ -220,7 +255,7 @@ def configure(variant, service, env, provider, grant, role):
         breg["read"]["variants"].append(business.read_bindings(lookup, apply))
     if approval and variant != "decision":
         breg["action"] = pin("licensing_write", "write-worker", "WRITE_TOKEN", apply)
-    provider("register", "breg.licensing", endpoint=service.origins["breg"],
+    provider(_names(variant).register, "breg.licensing", endpoint=service.origins["breg"],
              audience=dev["audiences"]["breg"], operations=breg)
     name = "licence_renewal" if approval else "premises_inspection"
     human = office.human_variant(bindings[name], with_class=classified, signed=signed)
@@ -240,7 +275,7 @@ def configure(variant, service, env, provider, grant, role):
             preliminary["human"]["policy"] = bindings["technical_clearance"]
             ops["review"]["variants"].append(preliminary)
         ops["ask"] = dict(ops["review"], variants=questions)
-    provider("offices", "casework.licensing", endpoint=service.origins["casework"],
+    provider(_names(variant).office, "casework.licensing", endpoint=service.origins["casework"],
              audience=signed_runs.AUDIENCE if signed else dev["audiences"]["casework"], operations=ops)
     return role(breg=[operation["profile"] for operation in breg.values()], casework=["licensing_producer"])
 
@@ -297,11 +332,101 @@ def enquiry_ends(plan):
     return ends
 
 
+class RenewalRoute(NamedTuple):
+    read: str
+    review: str
+    action: str
+    approved: str
+    rejected: str
+
+
+def renewal_route(plan):
+    """Resolve local IDs in a checked package, keeping owner operations and sources fixed."""
+    registry, office_alias, trigger = _renewal.get()
+    providers = {registry: "breg.licensing", office_alias: "casework.licensing"}
+    if ({name: c["provider"] for name, c in plan["contracts"].items()} != providers
+            or set(plan["processes"]) != {trigger}):
+        raise ValueError("Renewal requires the operator's two licensing providers and filing hook")
+    process = plan["processes"][trigger]
+    grant = process["definition"].get("asService", {})
+    if grant.get("role") != office.WORKER or sorted(grant.get("products", [])) != sorted(providers):
+        raise ValueError("Renewal requires the licensing worker for both providers")
+    steps, routes = process["steps"], process["routes"]
+
+    def call(kind, ref, settings, **inputs):
+        matches = [s for s in steps.values() if s["reference"] == ref]
+        if (len(matches) != 1 or matches[0]["kind"] != kind or matches[0]["settings"] != settings
+                or matches[0]["inputs"] != {key: {"from": source} for key, source in inputs.items()}):
+            raise ValueError(f"Expected one {ref} with the registered settings and filing sources")
+        return matches[0]["id"]
+
+    def successor(step):
+        edges = steps[step]["outgoing"]
+        if len(edges) != 1 or "condition" in routes[edges[0]]:
+            raise ValueError("Expected one direct route between renewal operations")
+        return routes[edges[0]]["target"]
+
+    event = call("event", registry + ".renewal_filed", dict(version="1"))
+    lookup = call("service", registry + ".read", dict(projection="renewal"),
+                  recordId=event + ".recordId", revision=event + ".revision")
+    review = call("user", office_alias + ".review", dict(policy="licence_renewal", office="licensing", version="1"),
+                  subject=lookup + ".subject", registrationNumber=lookup + ".registrationNumber",
+                  currentExpiry=lookup + ".currentExpiry", newExpiry=lookup + ".proposedExpiry")
+    action = call("service", registry + ".action", dict(action="renew_licence"),
+                  licence=lookup + ".licence", subject=lookup + ".subject",
+                  approval=review + ".receipt", newExpiry=lookup + ".proposedExpiry")
+    split = successor(review)
+    if (process["start"] != event or successor(event) != lookup or successor(lookup) != review
+            or steps[review].get("initiator") != lookup + ".initiator" or steps[split]["kind"] != "split"):
+        raise ValueError("Expected the filed revision, its original initiator and one review before routing")
+
+    def branches(gateway, field, outcomes):
+        targets = {}
+        for edge in steps[gateway]["outgoing"]:
+            if edge == steps[gateway].get("default"):
+                continue
+            route = routes[edge]
+            condition = route.get("condition", {})
+            code = condition.get("code")
+            if condition.get("field") != review + "." + field or code not in outcomes or code in targets:
+                raise ValueError("Renewal must route by the licensing decision " + field)
+            targets[code] = route["target"]
+        if default := steps[gateway].get("default"):
+            for code in outcomes - targets.keys():
+                targets[code] = routes[default]["target"]
+        if targets.keys() != outcomes:
+            raise ValueError("Missing licensing decision route")
+        return targets
+
+    targets = branches(split, "status", {"approved", "rejected", "cancelled", "superseded"})
+    granting = targets.pop("approved")
+    allowed = {event, lookup, review, split, action}
+    if steps[granting]["kind"] == "split":
+        # An author may also require the officer's positive outcome. An
+        # inconsistent pair must terminate without visiting the write.
+        allowed.add(granting)
+        answers = branches(granting, "outcome", {"renew", "decline"})
+        targets["inconsistent"] = answers["decline"]
+        granting = answers["renew"]
+    if granting != action:
+        raise ValueError("The approved route must apply the renewal")
+    approved = successor(action)
+    ends = {approved, *targets.values()}
+    if any(steps[name]["kind"] != "end" for name in ends) or set(steps) != allowed | ends:
+        raise ValueError("Only approval may write and each renewal outcome must end directly")
+    return RenewalRoute(lookup, review, action, approved, targets["rejected"])
+
+
 def exercise(variant, host, service, committed_record, recovery=None, restart=None, *, different=False,
-             ends=None):
+             ends=None, renewal=None, observe=None):
     approval = variant != "enquiry"
     bindings = policies(service.source, service.bin_dir)
-    office.staff_office(service)
+    previous = {}
+    if renewal:
+        filer = read(service.source / "dev.yaml")["people"]["clerk"]["subject"]
+        office.staff_queue(service, "licensing", "licensing-office", ["staff", "relief", filer])
+    else:
+        office.staff_office(service)
     policy = bindings["licence_renewal" if approval else "premises_inspection"]
     cases = list(register.CASES)
     if approval or different:
@@ -311,7 +436,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
         name = "North Workshop " + number
         company = business.company(service, number, name) if variant in SUPPORTED else None
         record = register.file_renewal(service, number, category, proposed, business=company)
-        _, reference, revision = committed_record(service, host.hook["eventType"], index)
+        event, reference, revision = committed_record(service, host.hook["eventType"], index)
         assert revision == 2
         admission = host.admitted(reference)
 
@@ -331,6 +456,25 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
         requests.add(task["requestId"])
         service.request("casework", "/v1/review-requests/" + task["requestId"] + "/result",
                         office.WORKER, expected=(202,))
+        if renewal:
+            # Both members are on the same active roster. Only the filing
+            # initiator must be excluded from claiming this specific task.
+            _, refusal, _ = service.request(
+                "casework", "/v1/review-tasks/" + task["taskId"] + "/claim", "clerk", method="POST",
+                key="own-filing-" + task["taskId"], revision=task["revision"], expected=(403,))
+            assert refusal["code"] == "review.initiator-excluded"
+            print("Casework excluded the filing initiator from self-review.", flush=True)
+            # The reader is authorized for the current version only. Observe
+            # the filing while the review is open, before anyone may decide.
+            submission = service.request(
+                "breg", "/v1/records/licences/" + record + "?accessProfile=licensing_read",
+                "read-worker")[1]["data"]
+            filed = register.inspect_licence(service, record)
+            assert filed["recordId"] == record and int(filed["revisionId"]) == revision
+            fields = filed["domainData"]
+            assert fields["status"] == "filed" and fields["currentExpiry"] == register.CURRENT
+            assert fields["proposedExpiry"] == proposed
+            assert not fields.get("approvalRequestId") and not fields.get("approvalResultId")
         display = dict(registrationNumber=number)
         if company:
             display["businessName"] = name
@@ -367,9 +511,11 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
             if variant == "renewal-class":
                 display["class"] = "ordinary" if category == "retail" else "special"
             if index < (1 if findings else 2):
+                if renewal:
+                    expected = renewal.approved
                 decision = dict(type="approve", outcome="renew")
             else:
-                expected = "review_rejected"
+                expected = renewal.rejected if renewal else "review_rejected"
                 decision = dict(type="reject", outcome="decline",
                                 reason="Staff note stays private", publicReason="Eligibility declined")
         elif different:
@@ -404,7 +550,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
         data = row["data"]["domainData"]
         if company:
             assert data["businessId"] == company
-        updated = approval and variant != "decision" and expected == "done"
+        updated = approval and variant != "decision" and decision["type"] in ("approve", "approve-form")
         assert int(row["data"]["revisionId"]) == (3 if updated else 2)
         assert data["registrationNumber"] == number and data["category"] == category
         assert data["currentExpiry"] == (proposed if updated else register.CURRENT)
@@ -412,12 +558,22 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
         if updated:
             assert data["approvalRequestId"] == result["requestId"]
             assert data["approvalResultId"] == result["resultId"]
+        if renewal:
+            assert result["status"] == ("approved" if updated else "rejected")
+            if not updated:
+                assert not data.get("approvalRequestId") and not data.get("approvalResultId")
+            observe(admission["run"], event, reference, host.hook["source"], record, proposed, result, submission)
+            assert record not in previous
+            previous[record] = (row["data"]["revisionId"], data)
         assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
         if repeated:
             assert first["requestId"] != result["requestId"] and first["resultId"] != result["resultId"]
         count = 4 if repeated else 3 if findings else 1
         print("Owner proof", variant, result["outcome"], f"requests={count}",
               f"signatures={len(signers)}", f"writes={int(updated)}", flush=True)
+    for record, expected_record in previous.items():
+        actual = register.inspect_licence(service, record)
+        assert (actual["revisionId"], actual["domainData"]) == expected_record
     if recovery:
         check_recovery(recovery, requests)
         print("Recovered", len(requests), "distinct owner receipts by original key", flush=True)

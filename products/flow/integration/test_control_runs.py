@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run the installed authoring tools, then exercise the same package on a local host."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -25,6 +26,35 @@ class ControlSources(unittest.TestCase):
 
     def check(self, error=None):
         return controls.flow(BIN, "check", self.source, error=error)
+
+    def simulate(self):
+        report = controls.flow(BIN, "test", self.source)
+        controls.check_examples(self.source, report)
+        return report["examples"]
+
+    def expected_values(self, name):
+        return read(self.source / f"examples/{name}.json")["expect"]["values"]
+
+    def reject_expectation(self, name, field, changed, *, section="values"):
+        # Challenge the native comparison before its report redacts private values.
+        file = f"examples/{name}.json"
+        path = self.source / file
+        original = path.read_bytes()
+        case = read(path)
+        case["expect"][section][field] = changed
+        try:
+            path.write_text(json.dumps(case, ensure_ascii=False) + "\n", encoding="utf-8")
+            report = controls.flow(BIN, "test", self.source, error="flow.example.mismatch")
+        finally:
+            path.write_bytes(original)
+        diagnostic, = report["diagnostics"]
+        self.assertEqual(diagnostic["file"], file)
+        self.assertEqual(diagnostic["field"], field if section == "values" else field + ".rule")
+        self.assertEqual(report["simulation"]["failed"], 1)
+        self.assertEqual(report["examples"][file]["values"], {})
+        self.assertEqual(report["examples"][file]["output"], {})
+        for note in (controls.NOTE, controls.OTHER_NOTE):
+            self.assertNotIn(note, str(report))
 
     def test_branch_only_and_private_values_cannot_be_published(self):
         self.check()
@@ -64,8 +94,8 @@ class ControlSources(unittest.TestCase):
                 self.check("flow.local.invalid")
 
     def test_project_item_and_outer_fields_then_drop_private_fields(self):
-        report = controls.flow(BIN, "test", self.source)
-        values = report["examples"]["examples/many.json"]["values"]
+        self.simulate()
+        values = self.expected_values("many")
         self.assertEqual(values["details.rows"], [
             {"finding": name, "note": controls.NOTE} for name in ("alert", "clear", "alert", "clear")
         ])
@@ -77,14 +107,17 @@ class ControlSources(unittest.TestCase):
         self.check("flow.local.invalid")
 
     def test_counter_and_existence_follow_their_own_named_inputs(self):
-        examples = controls.flow(BIN, "test", self.source)["examples"]
+        examples = self.simulate()
         rows = []
         for name, count, any_match, verdict in [("false", 0, False, "clear"),
                                                 ("hold-clear", 2, False, "incomplete"),
                                                 ("signal-clear", 0, True, "flagged")]:
             book = examples[f"examples/{name}.json"]
-            self.assertEqual(book["values"]["summary.held"], count)
-            self.assertIs(book["values"]["summary.flagged"], any_match)
+            values = self.expected_values(name)
+            self.assertEqual(values["summary.held"], count)
+            self.assertIs(values["summary.flagged"], any_match)
+            self.reject_expectation(name, "summary.held", count + 1)
+            self.reject_expectation(name, "summary.flagged", not any_match)
             self.assertEqual(book["output"], {"verdict": verdict})
             if name != "false":
                 rows.append(read(self.source / f"examples/{name}.json")["input"]["entries"])
@@ -96,21 +129,22 @@ class ControlSources(unittest.TestCase):
             self.check("flow.local.invalid")
 
     def test_item_and_outer_decision_preserves_order_rule_ids_and_only_selected_fields(self):
-        examples = controls.flow(BIN, "test", self.source)["examples"]
+        examples = self.simulate()
         original = examples["examples/many.json"]
         reversed_policy = examples["examples/reverse.json"]
-        self.assertEqual(original["values"]["classes.items"], reversed_policy["values"]["classes.items"])
+        reversed_values = self.expected_values("reverse")
+        self.assertEqual(self.expected_values("many")["classes.items"], reversed_values["classes.items"])
         self.assertEqual([original["rule"][f"policy[{i}]"] for i in range(4)],
                          ["normal_alert", "normal_clear", "normal_alert", "normal_clear"])
         self.assertEqual([reversed_policy["rule"][f"policy[{i}]"] for i in range(4)],
                          ["reverse_alert", "reverse_clear", "reverse_alert", "reverse_clear"])
-        self.assertEqual(reversed_policy["values"]["details.rows"], [
+        self.assertEqual(reversed_values["details.rows"], [
             {"finding": name, "note": "field-only"} for name in ("clear", "alert", "clear", "alert")
         ])
-        self.assertEqual(reversed_policy["values"]["summary.alerts"], [{"finding": "alert"}] * 2)
-        self.assertEqual(reversed_policy["values"]["selection.identities"],
+        self.assertEqual(reversed_values["summary.alerts"], [{"finding": "alert"}] * 2)
+        self.assertEqual(reversed_values["selection.identities"],
                          [{"id": key} for key in ("z", "a", "b", "d")])
-        self.assertEqual(examples["examples/mixed.json"]["values"]["selection.identities"],
+        self.assertEqual(self.expected_values("mixed")["selection.identities"],
                          [{"id": "x"}, {"id": "z"}])
         self.assertEqual([examples["examples/mixed.json"]["rule"][f"policy[{i}]"] for i in range(3)],
                          ["normal_alert", "keep_deferred", "keep_missing"])
@@ -121,28 +155,16 @@ class ControlSources(unittest.TestCase):
             self.check("flow.local.invalid")
 
     def test_replay_rejects_reordering_changed_rule_and_unselected_fields(self):
-        import copy
-
-        report = controls.flow(BIN, "test", self.source)
-        fixture = read(self.source / "examples/reverse.json")
-        observed = report["examples"]["examples/reverse.json"]
-        controls.check_result("reverse", observed, fixture["expect"])
+        self.simulate()
         for field in ("policy.items", "classes.items", "selection.identities", "details.rows"):
-            altered = copy.deepcopy(observed)
-            altered["values"][field].reverse()
-            with self.assertRaises(AssertionError):
-                controls.check_result("reverse", altered, fixture["expect"])
+            self.reject_expectation("reverse", field, self.expected_values("reverse")[field][::-1])
         for field, leaked in (("summary.alerts", {"note": controls.OTHER_NOTE}),
                               ("details.rows", {"note": controls.NOTE}),
                               ("selection.identities", {"flag": True})):
-            altered = copy.deepcopy(observed)
-            altered["values"][field][0].update(leaked)
-            with self.assertRaises(AssertionError):
-                controls.check_result("reverse", altered, fixture["expect"])
-        altered = copy.deepcopy(observed)
-        altered["rule"]["policy[0]"] = "normal_clear"
-        with self.assertRaises(AssertionError):
-            controls.check_result("reverse", altered, fixture["expect"])
+            rows = self.expected_values("reverse")[field]
+            rows[0].update(leaked)
+            self.reject_expectation("reverse", field, rows)
+        self.reject_expectation("reverse", "policy[0]", "normal_clear", section="rule")
 
     def test_persisted_inputs_must_match_the_filing_and_original_order(self):
         digest = self.check()["digest"]
@@ -186,8 +208,6 @@ class ControlSources(unittest.TestCase):
         self.check("flow.local.invalid")
 
     def test_multibyte_projection_has_its_own_output_limit(self):
-        import json
-
         path = self.source / "examples/many.json"
         case = read(path)
         note = "𠮷" * 10
@@ -203,7 +223,8 @@ class ControlSources(unittest.TestCase):
         self.assertLess(size(case["input"]["entries"]), 256)
         self.assertGreater(size(rows), 256)
         result = controls.flow(BIN, "test", self.source)
-        self.assertEqual(result["examples"]["examples/many.json"]["values"]["details.rows"], rows)
+        self.assertEqual(result["examples"]["examples/many.json"]["values"], {})
+        self.reject_expectation("many", "details.rows", rows[:-1])
         self.model.write_text(self.original.replace('maxBytes="373"', 'maxBytes="256"'))
         self.check("flow.local.invalid")
 

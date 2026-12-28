@@ -25,6 +25,7 @@ const AAD_DOMAIN: &str = "oid4vci.prepared-request";
 pub(crate) enum Purpose {
     Offer,
     AccessToken,
+    Instruction,
 }
 
 impl Purpose {
@@ -32,6 +33,7 @@ impl Purpose {
         match self {
             Self::Offer => "offer",
             Self::AccessToken => "access-token",
+            Self::Instruction => "instruction",
         }
     }
 }

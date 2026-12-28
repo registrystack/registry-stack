@@ -1,0 +1,34 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:hours"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="opening" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="directory.enquire"/></extensionElements>
+    </startEvent>
+    <serviceTask id="lookup" name="Check district hours">
+      <extensionElements>
+        <flow:call ref="directory.hours" version="1">
+          <flow:input name="district" from="start.district"/>
+          <flow:input name="period" from="start.period"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="route"/>
+    <endEvent id="listed"/>
+    <endEvent id="unlisted"/>
+    <endEvent id="follow_up"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="lookup"/>
+    <sequenceFlow id="checked" sourceRef="lookup" targetRef="route"/>
+    <sequenceFlow id="known" sourceRef="route" targetRef="listed">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">lookup.status = "found"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="missing" sourceRef="route" targetRef="unlisted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">lookup.status = "absent"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unavailable" sourceRef="route" targetRef="follow_up">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">lookup.status = "not-checked"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

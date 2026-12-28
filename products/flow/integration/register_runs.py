@@ -430,7 +430,7 @@ def exercise_stocktaking(args):
     _exercise_register(args, "stocktaking")
 
 
-def _exercise_register(args, variant):
+def _exercise_register(args, variant, *, project=None):
     """Exercise the installed binary and its enrolled BReg instance without Casework."""
     import os
     import secrets
@@ -456,7 +456,7 @@ def _exercise_register(args, variant):
                if name in os.environ}
         env.update(hosted.operator(documents=True), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
-        project = Path(__file__).resolve().parents[1] / "examples" / variant
+        project = project or Path(__file__).resolve().parents[1] / "examples" / variant
         report = hosted.run([args.flow_bin_dir / "flow", "build", project, "--output", root / "package",
                              "--format", "json"], env)
         if args.expected_digest and args.expected_digest != report["digest"]:

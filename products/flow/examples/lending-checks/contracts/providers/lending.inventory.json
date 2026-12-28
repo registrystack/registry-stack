@@ -1,0 +1,31 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "lending.inventory",
+  "version": "1",
+  "operations": {
+    "inspect": [{
+      "activity": "read-record",
+      "recipient": "inventory",
+      "purpose": "check_availability",
+      "inputs": {
+        "tag": {"type": "string", "maximumLength": 16, "basis": "confirmed"}
+      },
+      "origins": {},
+      "outputs": {
+        "status": {"type": "code", "codes": ["shelved", "lent", "servicing"], "basis": "confirmed"},
+        "tag": {"type": "string", "maximumLength": 16, "basis": "confirmed"},
+        "bin": {"type": "string", "maximumLength": 24, "basis": "confirmed"}
+      },
+      "correlates": {"tag": "tag"},
+      "recovery": {
+        "method": "read",
+        "protection": "none",
+        "maximumAttempts": 2,
+        "retryDelaySeconds": 5,
+        "windowSeconds": 30,
+        "evidenceSeconds": 60
+      }
+    }]
+  }
+}

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Read-only native Proposal context provider. No discovery, events or source writes.
+//! Read-only native Proposal context and authenticated group membership. No source writes.
 mod config;
+mod group;
+pub use group::{BregGroupBinding, GroupObservation, GroupReader};
 mod served;
 use async_trait::async_trait;
 pub use config::*;

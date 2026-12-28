@@ -1,0 +1,48 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: site_renewal, version: "1"}
+processes:
+  renewal:
+    file: processes/service.bpmn
+    asService: {role: licensing-worker, products: [register, offices]}
+  check_file:
+    file: processes/check_file.bpmn
+    callable:
+      inputs:
+        subject: {type: reference, basis: confirmed}
+        registrationNumber: {type: string, maximumLength: 64, basis: confirmed}
+        initiator: {type: reference, basis: confirmed}
+      returns:
+        clear: {sources: {finding: {step: ask}}}
+        blocked: {}
+        unavailable: {}
+  visit:
+    file: processes/visit.bpmn
+    callable:
+      inputs:
+        subject: {type: reference, basis: confirmed}
+        registrationNumber: {type: string, maximumLength: 64, basis: confirmed}
+        initiator: {type: reference, basis: confirmed}
+        name: {type: string, maximumLength: 64, basis: confirmed}
+      returns:
+        clear: {sources: {finding: {step: ask}}}
+        blocked: {}
+        unavailable: {}
+        revisit: {}
+  inspect_site:
+    file: processes/inspect_site.bpmn
+    callable:
+      inputs:
+        subject: {type: reference, basis: confirmed}
+        registrationNumber: {type: string, maximumLength: 64, basis: confirmed}
+        initiator: {type: reference, basis: confirmed}
+        name: {type: string, maximumLength: 64, basis: confirmed}
+      returns:
+        clear: {sources: {finding: {step: reassess, source: finding}}}
+        blocked: {}
+        unavailable: {}
+        limit_reached: {}
+connections:
+  register: breg.licensing
+  offices: casework.licensing
+decisions: [decisions/readiness.dmn]

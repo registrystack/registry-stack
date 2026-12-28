@@ -1625,6 +1625,22 @@ class LoadRegistryTest(unittest.TestCase):
         formats = self.load(REGISTRY_TEXT.replace(self.TARGET, current + self.TARGET, 1))
         self.assertEqual(formats["demo/project"].kind, "Project")
 
+    def test_conformance_selects_each_supported_version_independently(self) -> None:
+        second = """
+    additionalVersions:
+      - target: {apiVersion: id.registrystack.org/formats/demo/project/v1alpha2, kind: DemoProject}
+        current: {apiVersion: id.registrystack.org/formats/demo/project/v1alpha2, kind: DemoProject}
+        example: products/demo/example-v2/project.yaml
+        schema: {path: products/demo/project-v2.json}
+"""
+        formats = self.load(REGISTRY_TEXT.replace(self.TARGET, self.TARGET + second, 1))
+        first = formats["demo/project"]
+        other = formats["demo/project@v1alpha2"]
+        self.assertEqual(first.check, other.check)
+        self.assertNotEqual(first.example, other.example)
+        self.assertEqual(other.example, "products/demo/example-v2/project.yaml")
+        self.assertTrue(other.schema.endswith("products/demo/project-v2.json"))
+
     def test_expected_artifact_is_the_target_kind_without_a_current_kind(self) -> None:
         current = "    current: {apiVersion: none, kind: none}\n"
         formats = self.load(REGISTRY_TEXT.replace(self.TARGET, current + self.TARGET, 1))

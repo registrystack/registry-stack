@@ -1,0 +1,46 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<bpmndi:BPMNDiagram xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="ServiceDiagram">
+  <bpmndi:BPMNPlane id="ServicePlane" bpmnElement="accept">
+    <bpmndi:BPMNShape id="shape_start" bpmnElement="start">
+      <dc:Bounds x="42" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_assess" bpmnElement="assess">
+      <dc:Bounds x="170" y="280" width="100" height="80"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_choose" bpmnElement="choose" isMarkerVisible="true">
+      <dc:Bounds x="345" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_objection_period" bpmnElement="objection_period">
+      <dc:Bounds x="542" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_accepted" bpmnElement="accepted">
+      <dc:Bounds x="732" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_referred" bpmnElement="referred">
+      <dc:Bounds x="542" y="442" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_entered" bpmnElement="entered">
+      <di:waypoint x="78" y="320"/>
+      <di:waypoint x="170" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_reviewed" bpmnElement="reviewed">
+      <di:waypoint x="270" y="320"/>
+      <di:waypoint x="345" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_ok" bpmnElement="ok">
+      <di:waypoint x="395" y="320"/>
+      <di:waypoint x="542" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_manual" bpmnElement="manual">
+      <di:waypoint x="370" y="345"/>
+      <di:waypoint x="370" y="460"/>
+      <di:waypoint x="542" y="460"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_elapsed" bpmnElement="elapsed">
+      <di:waypoint x="578" y="320"/>
+      <di:waypoint x="732" y="320"/>
+    </bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane>
+</bpmndi:BPMNDiagram>

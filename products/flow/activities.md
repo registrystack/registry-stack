@@ -23,12 +23,12 @@ maintainer supplies the adapters compiled into the installed binary.
    an application may be proposed. It cannot establish the registered
    value, identity of an officer or authority for a write. Constants
    require an input that explicitly allows them.
-4. The operator binds every operation to a service role, profile, issuer,
-   audience, endpoint and credential reference outside the project. Give
-   operations with different grants or recovery rules different names.
-   Use [the installation schema](generated/installation/installation.v1alpha1.schema.json)
-   to check the allowed fields. Keep the approved provider digest next
-   to its reference.
+4. The operator binds each operation to a service role and profile. Keep
+   issuer, audience, fixed endpoint and credential settings in the installation.
+   Give operations with different grants or recovery rules different names.
+   Check the installation against its [v1alpha1](generated/installation/installation.v1alpha1.schema.json)
+   or [v1alpha2](generated/installation/installation.v1alpha2.schema.json)
+   schema. Keep the approved provider digest next to its reference.
 5. Compare `flow-host catalogue` with `flow-host capabilities`. The
    catalogue lists the operator's offers. Capabilities reports the selected
    steps after installation checks. A step marked `installed` has a local
@@ -68,6 +68,20 @@ the signed submission, verified party and exact target select one question.
 Another submission has independent work. The enquiry grants no permission
 to apply a Proposal.
 
+### Wait for a reviewed change
+
+In the [address example](integration/proposal_address/README.md), a signed
+submission starts one run. Carry the Proposal ID, submission version and
+revision from the same read. `await-proposal` checks settlement with BReg
+even if the applied event never arrives. A wake alone proves no change.
+
+For automatic application, wait for `applied`. For manual application, only
+a caller with a separate Apply grant can act on `ready-to-apply`. Select
+`proposal-operation` with `command: apply`. The host checks BReg's current
+Apply link. Check settlement again. A read-only service keeps waiting while
+an authorized clerk applies the change. Send the resident's notice only
+after `applied`.
+
 ## Ask an office or request a decision
 
 `ask-an-office` and `request-decision` select one installed Casework policy
@@ -90,9 +104,6 @@ guard. Private notes stay with the owner. An optional public reason may
 be omitted. Only an authorized result with a guaranteed field may make
 that field mandatory at an end event.
 
-An open supplement keeps its original assignment and deadline. A changed
-basis needs a new, linked submission. Flow refuses a separate
-`changes-requested` settlement that would begin a resubmission process.
 The approval reference must be the configured receipt field. When named
 `receipt`, it remains reserved for that use. The installation checks its
 projected codes against the policy’s actual approval outcomes. Withdrawal, replacement and expiry
@@ -101,6 +112,38 @@ Casework acceptance before polling the exact request. Only a verified
 owner expiry can take a timer boundary. A contract or identity mismatch
 blocks the run. See [the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).
+
+### Return a filing for correction
+
+An open supplement keeps its assignment and deadline. A formal return
+settles the review as `changes-requested` under an explicit Casework policy.
+In the [licence example](integration/formal_return.py), Messaging sends the
+public reason, approved instructions and any examples to the verified
+initiator. Keep private notes with Casework. This route ends without a
+licence write.
+
+Set the v1alpha2 hook's `predecessorField` to the projected registry field ID
+(`replaces-revision` here). The record API spells it `replacesRevision`.
+The signed value is null for the first filing and the returned revision
+number for a correction. An absent field cannot establish a first filing.
+The corrected filing starts a new run and the next round of the same work,
+preserving the initiator and first submission time. Casework enforces the
+return limit and escalation queue. Only a fresh approval for the corrected
+subject can support a write.
+
+## Check evidence or request a credential
+
+Bind the issuer, audience, purpose and filing to the verified applicant.
+The [Evidence example](integration/evidence_journey/README.md) uses four
+separately granted operations. Keep credentials and private proofs out of
+process outputs.
+
+| Operation | How to interpret the result |
+| --- | --- |
+| `check-evidence` | Only `verified` supplies a Boolean answer and its validity interval. A verified false answer differs from `not-established`. If the source stays unavailable, this example blocks after two attempts. |
+| `request-presentation` | Wait for the holder. Handle `declined`, `not-verified` and `presentation-expired` separately from `verified`. |
+| `offer-credential` | With `until: issued`, wait for `issued` or `offer-expired`. An `offered` result alone proves no issuance. After a lost reply, look up the original operation. |
+| `check-credential-status` | Check the selected credential again after a wait. Branch on `current`, `suspended` or `revoked`. Missing evidence cannot establish that the credential is current. |
 
 ## Run a register action
 
@@ -125,6 +168,23 @@ If a response is lost, look up the original command. A repeat requires
 confirmed absence, durable owner uniqueness and remaining time and
 attempts. A refused identity stays spent. Never change the key to
 escape an uncertain result. Verify the original receipt before resuming.
+
+## Make a project-defined HTTP request
+
+Define the request in `httpRequests` and select it with `http-request`.
+The operator must enable the matching `directHttp` variant and review the
+recipient, purpose, effect, methods, network and limits. An `unrestricted`
+destination lets the project choose the URL within that policy. It cannot
+use the host's bearer token. Bearer authentication requires a fixed
+destination and verified TLS.
+
+The [search](integration/http_requests/search/flow.yaml) example sends
+multipart data and maps a bounded JSON response. Its read budget can end
+in `not-checked`. The [submission](integration/http_requests/submit/flow.yaml)
+example maps a URL, method and JSON fields. Its manual write gets one send.
+Both examples return proposed values. A remote field called `approval`
+cannot authorize a registry change. For an unresolved write, follow the
+[officer procedure](README.md#close-an-unverified-write).
 
 ## Notify a system
 

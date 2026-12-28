@@ -37,6 +37,16 @@ fn output_accepts(field: &Field, source: &Value) -> bool {
 
 fn display_accepts(schema: &Value, field: &Field) -> bool {
     match (schema["type"].as_str(), field.kind) {
+        (Some("array"), Type::Collection) => {
+            let Some(mut approved) =
+                registry_flow_core::export::display_collection(schema, field.basis)
+            else {
+                return false;
+            };
+            // Presence of a top-level property is checked by check_policy.
+            approved.optional = field.optional;
+            json!(approved) == json!(field)
+        }
         (Some("string"), Type::String) => {
             schema.get("enum").is_none()
                 && schema.get("format").is_none()
@@ -70,7 +80,60 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
 }
 
 impl Config {
-    pub(super) fn check_operation(&self, op: &Operation) -> Result<()> {
+    pub(super) fn formal_return(&self) -> bool {
+        self.outcomes
+            .values()
+            .any(|o| o.settlement == Settlement::ChangesRequested)
+    }
+
+    fn check_return(&self, op: &Operation) -> Result<()> {
+        let by_key = op.recovery.settlement == Some(registry_flow_core::Settlement::ByKey);
+        let returns = self.formal_return();
+        if !returns && !by_key {
+            return Ok(());
+        }
+        if self.outcomes.values().any(|o| {
+            (o.settlement == Settlement::ChangesRequested)
+                != (o.code.as_str() == Settlement::RETURN_CODE)
+        }) {
+            return Err(Error::Incompatible);
+        }
+        if !returns {
+            return Ok(());
+        }
+        let active = |f: &Field| {
+            f.on.is_empty() || f.on.iter().any(|c| c.as_str() == Settlement::RETURN_CODE)
+        };
+        let required = |key: &Option<ExternalId>, kind| {
+            key.as_ref()
+                .and_then(|k| op.outputs.get(k.as_str()))
+                .is_some_and(|f| f.kind == kind && !f.optional && active(f))
+        };
+        // The returned result remains protected. Its public release consists
+        // only of the checked settlement, outcome, time and selected reason.
+        if !by_key
+            || op.activity != Activity::RequestDecision
+            || self.approval_form
+            || !self.answers.is_empty()
+            || !self.shown_files.is_empty()
+            || !self.file_versions.is_empty()
+            || !self.results.is_empty()
+            || !required(&self.completed_at, Type::Instant)
+            || !required(&self.outcome, Type::Code)
+            || self
+                .receipt
+                .iter()
+                .map(|k| k.as_str())
+                .chain(op.correlates.keys().map(String::as_str))
+                .any(|k| op.outputs.get(k).is_some_and(active))
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_operation(&self, op: &Operation) -> Result<()> {
+        self.check_return(op)?;
         let binding = self.binding()?;
         let answer = op.activity == Activity::AskAnOffice;
         let mut inputs = BTreeSet::from([self.subject.as_str()]);
@@ -212,6 +275,10 @@ impl Config {
         if let (Some(name), Some(reason)) = (&self.public_reason, &result.public_reason) {
             output[name.as_str()] = json!(reason)
         }
+        if status == ReviewResultStatus::ChangesRequested {
+            require(mapped.code.as_str() == Settlement::RETURN_CODE)?;
+            return Ok(output);
+        }
         if status == ReviewResultStatus::Approved {
             if let Some(name) = &self.receipt {
                 output[name.as_str()] = json!(result.result_id)
@@ -251,6 +318,8 @@ impl Office {
             ReviewPurpose::Approval
         };
         if policy.binding() != conf.binding()?
+            || conf.formal_return() != policy.formal_return().is_some()
+            || (conf.formal_return() && self.group.is_some())
             || policy.purpose != purpose
             || policy.context != ReviewContextPolicy::Submitted
             || policy.stages.is_empty()
@@ -280,6 +349,12 @@ impl Office {
                 .map(String::as_str)
                 .eq(conf.answers.keys().map(|k| k.as_str())),
         )?;
+        match &self.group {
+            Some(group::Group::Decision(roles)) => {
+                require(json!(roles) == json!(policy.answer_roles))?
+            }
+            _ => require(policy.answer_roles.is_empty())?,
+        }
         for (role, requirement) in &policy.required_answers {
             if let Some(source) = &requirement.from {
                 let key = LocalId::new(role).map_err(|_invalid_role_id| Error::Invalid)?;

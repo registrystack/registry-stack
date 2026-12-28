@@ -210,7 +210,7 @@ impl ReviewPolicy {
 
 // Only exact required fields can be carried into an explicit role. The
 // recipient must declare the same shape, including any file limits.
-fn selected(
+pub(super) fn selected(
     schema: &Value,
     mapping: &BTreeMap<registry_platform_yaml::ExternalId, registry_platform_yaml::ExternalId>,
     display: &Value,

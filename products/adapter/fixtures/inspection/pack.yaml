@@ -1,0 +1,73 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/pack/pack.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: visits
+version: "1"
+testedVersions: ["1"]
+endpoints:
+  - id: partner
+    component: http
+    authentication: {type: basic}
+    requestHeaders: [Idempotency-Key]
+    attemptTimeoutMilliseconds: 3000
+    maximumResponseBytes: 8192
+    operations:
+      - {id: create, idempotentUpstream: true}
+      - {id: lookup}
+      - {id: settle, idempotentUpstream: true}
+routes:
+  - id: create
+    from: {uri: "direct:create"}
+    steps:
+      - idempotentConsumer:
+          expression: {header: Idempotency-Key}
+          steps:
+            - to:
+                uri: http:partner
+                parameters:
+                  httpMethod: POST
+                  operation: create
+                  path: /visits
+                  body:
+                    rhai: {file: scripts/receipt.rhai, entrypoint: create}
+                  okStatusCodeRange: "201,409"
+            - setBody:
+                rhai: {file: scripts/receipt.rhai, entrypoint: project}
+  - id: lookup
+    from: {uri: "direct:lookup"}
+    steps:
+      - to:
+          uri: http:partner
+          parameters:
+            httpMethod: GET
+            operation: lookup
+            path: "/visits/by-request/{{key}}"
+            pathParameters: {key: {header: recordId}}
+            okStatusCodeRange: "200,404"
+      - setBody:
+          rhai: {file: scripts/receipt.rhai, entrypoint: project}
+  - id: settle
+    from: {uri: "direct:settle"}
+    steps:
+      - idempotentConsumer:
+          expression: {header: Idempotency-Key}
+          steps:
+            - to:
+                uri: http:partner
+                parameters:
+                  httpMethod: POST
+                  operation: settle
+                  path: "/visits/by-request/{{key}}/settle"
+                  pathParameters: {key: {header: recordId}}
+                  body:
+                    rhai: {file: scripts/receipt.rhai, entrypoint: close}
+                  okStatusCodeRange: "200,410"
+            - setBody:
+                rhai: {file: scripts/receipt.rhai, entrypoint: project}
+scripts:
+  - path: scripts/receipt.rhai
+    digest: sha256:fbd82d99bb884e6366e8bd8f88a00db2175f5272f83af30146fd7adde6667019
+capabilities:
+  components: [http]
+  languages: [header, rhai]
+  eips: [idempotentConsumer, to, setBody]

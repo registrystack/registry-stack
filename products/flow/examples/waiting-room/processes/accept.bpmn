@@ -1,0 +1,29 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:waiting-room"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="accept" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="office.submit"/></extensionElements>
+    </startEvent>
+    <callActivity id="assess" calledElement="classify">
+      <extensionElements><flow:input name="finding" from="start.finding"/></extensionElements>
+    </callActivity>
+    <exclusiveGateway id="choose"/>
+    <intermediateCatchEvent id="objection_period">
+      <timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <endEvent id="accepted"/>
+    <endEvent id="referred"/>
+    <sequenceFlow id="entered" sourceRef="start" targetRef="assess"/>
+    <sequenceFlow id="reviewed" sourceRef="assess" targetRef="choose"/>
+    <sequenceFlow id="ok" sourceRef="choose" targetRef="objection_period">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "pass"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="manual" sourceRef="choose" targetRef="referred">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "refer"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="elapsed" sourceRef="objection_period" targetRef="accepted"/>
+  </process>
+</definitions>

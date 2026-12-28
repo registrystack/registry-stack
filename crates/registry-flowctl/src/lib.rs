@@ -20,7 +20,14 @@ pub enum Format {
     Json,
 }
 #[derive(Parser)]
-#[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.")]
+#[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.",
+after_help="Begin with flow init draft, then flow test draft and flow inspect draft.
+Open v1alpha1 or v1alpha2 projects. Commands return FlowReport v1alpha2.
+Use flow inspect draft --at PROCESS ID --scaffold ALIAS.NAME to preview native edits.
+Use flow inspect draft --from 2027-01-01T00:00:00Z to preview calendar starts.
+Local exports describe choices. Examples use invented responses and send nothing.
+Review changes with flow review draft. Use flow check draft --target FILE to compare
+a host snapshot. The operator and product owners still check live authority.")]
 pub struct Cli {
     /// Select readable output or a structured report.
     #[arg(long, global = true, value_enum, default_value = "text")]
@@ -60,27 +67,56 @@ pub enum Action {
         /// Project directory or flow.yaml file to check.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Compare the local project with a service-scoped operator snapshot.
+        #[arg(long, value_name = "FILE")]
+        target: Option<PathBuf>,
     },
-    /// Inspect checked operations, eligible inputs, recipients and consumers.
+    /// Inspect checked operations, eligible inputs, recipients, consumers and schedules.
     Inspect {
         /// Project directory or flow.yaml file to inspect.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Inspect the incoming state at a node or the state on a named edge.
+        #[arg(long,num_args=2,value_names=["PROCESS","ID"])]
+        at: Vec<String>,
+        /// Preview each schedule's next 10 slots and 366 days of clock changes from this RFC3339 instant (inclusive).
+        #[arg(long, value_name = "INSTANT")]
+        from: Option<String>,
+        /// Show reviewed native edits without changing any source files.
+        #[arg(long, value_name = "ALIAS.NAME")]
+        scaffold: Option<String>,
     },
     /// Simulate at least one invented example and check decisions, calls and endings offline.
     Test {
         /// Project directory or flow.yaml file to simulate.
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Explain each step and wait in the v1alpha2 examples.
+        #[arg(long)]
+        trace: bool,
     },
-    /// Compare behaviour with another project on disk.
+    /// Share a reviewed procedure offline or pin a local copy for review.
+    Procedure {
+        #[command(subcommand)]
+        action: Procedure,
+    },
+    /// Explain who can start, act and see information in each service.
+    Summary {
+        /// Checked project directory or flow.yaml file.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Include changes from this explicitly selected earlier project.
+        #[arg(long, value_name = "PROJECT")]
+        against: Option<PathBuf>,
+    },
+    /// Review a complete procedure and optionally compare a previous draft.
     Review {
         /// Draft project directory or flow.yaml file.
         #[arg(default_value = ".")]
         project: PathBuf,
         /// Previous project to compare with this draft.
         #[arg(long, value_name = "PROJECT")]
-        against: PathBuf,
+        against: Option<PathBuf>,
     },
     /// Write a checked package and report its approval digest.
     Build {
@@ -98,6 +134,37 @@ pub enum Action {
         /// Approved sha256 digest with its prefix.
         #[arg(long)]
         digest: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Procedure {
+    /// Write one checked source package for local review.
+    Export {
+        /// Project directory or flow.yaml file containing the procedure.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// New package file outside the source project.
+        #[arg(long, value_name = "FILE.flowpkg")]
+        output: PathBuf,
+    },
+    /// Resolve a local call and save the proposed pin in a new project.
+    Import {
+        /// Calling project directory or flow.yaml file.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Local package from flow procedure export.
+        #[arg(long, value_name = "FILE.flowpkg")]
+        source: PathBuf,
+        /// Callable process ID in the supplier package.
+        #[arg(long, value_name = "ID")]
+        process: String,
+        /// Call target used by the importing project's BPMN.
+        #[arg(long, value_name = "ID")]
+        alias: String,
+        /// New project directory outside the original.
+        #[arg(long, value_name = "DIRECTORY")]
+        output: PathBuf,
     },
 }
 

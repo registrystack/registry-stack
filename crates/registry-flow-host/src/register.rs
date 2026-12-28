@@ -22,8 +22,12 @@ use config::*;
 mod action;
 mod approval;
 mod collection;
+pub(crate) mod commands;
+#[cfg(test)]
+mod group_tests;
 mod proposal;
 mod read;
+pub(crate) use read::subject_digest;
 #[cfg(test)]
 mod tests;
 
@@ -98,6 +102,7 @@ struct Register {
     binding: Binding,
     profile: String,
     client: BaseRegistryClient,
+    group: Option<approval::Group>,
     proofs: BTreeMap<String, Proof>,
     readers: BTreeMap<String, Reader>,
 }
@@ -132,20 +137,10 @@ impl Proof {
     }
 }
 
-pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
-    let op = ctx.operation;
-    let provider = ctx.binding.destination.as_str();
-    require(ctx.step.settings == op.settings && !op.enforces_expiry)?;
-    let build = |url, token| {
-        BaseRegistryClient::new(
-            BaseRegistryClientConfig::new(url, ctx.peer)
-                .with_token_provider(token)
-                .with_maximum_mutation_retries(0),
-        )
-        .map_err(|_invalid_register_connection| Error::Incompatible)
-    };
-    let mut proofs = BTreeMap::new();
-    let mut readers = BTreeMap::new();
+/// Verify the selected register handler against its immutable export.
+/// Both catalogue snapshots and installation call this before any client exists.
+pub(crate) fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {
+    require(!op.enforces_expiry)?;
     require(config.has_one_operation())?;
     match (op.activity, &config.read, &config.action) {
         (Activity::ReadRecord, None, None) if op.recovery.method == Method::Read => {
@@ -187,88 +182,107 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                     )?;
                 }
             }
-            for (api, target) in &action.targets {
-                let key = action.inputs[api].as_str();
-                let proof = source(&ctx, key, Activity::ReadRecord)?;
-                let connection = ctx
-                    .connections
-                    .get(&proof.operation)
-                    .ok_or(Error::Incompatible)?;
-                require(
-                    connection.endpoint == ctx.endpoint
-                        && connection.binding.destination == ctx.binding.destination
-                        && connection.binding.audience == ctx.binding.audience,
-                )?;
-                let producer = ctx
-                    .plan
-                    .operation(&ctx.process.steps[&proof.step])
-                    .ok_or(Error::Incompatible)?;
-                check_resource(
-                    &producer.outputs[&proof.field],
-                    provider,
-                    target.record_type.as_str(),
-                )?;
-                readers.insert(
-                    api.to_string(),
-                    Reader {
-                        client: build(connection.endpoint.clone(), connection.token.clone())?,
-                        profile: connection.profile.clone(),
-                    },
-                );
-                proofs.insert(key.to_owned(), proof);
-            }
-            if let Some(approval) = &action.approval {
-                let subject = source(&ctx, approval.subject.as_str(), Activity::ReadRecord)?;
-                let target = &proofs[action.inputs[&approval.target].as_str()];
-                require(
-                    subject.step == target.step
-                        && subject.group == target.group
-                        && subject.field != target.field,
-                )?;
-                proofs.insert(approval.subject.to_string(), subject);
-                let receipt = approval.receipt.as_str();
-                let proof = source(&ctx, receipt, Activity::RequestDecision)?;
-                let review = &ctx.process.steps[&proof.step];
-                require(
-                    review.settings.get("policy").map(String::as_str)
-                        == Some(approval.policy.id.as_str())
-                        && review.settings.get("version").map(String::as_str)
-                            == Some(approval.policy.version.as_str()),
-                )?;
-                proofs.insert(receipt.to_owned(), proof);
-                for role in approval.answers.values() {
-                    let mut matching = op
-                        .requires
-                        .iter()
-                        .zip(ctx.step.evidence_sources())
-                        .filter(|(origin, _)| origin.group == *role);
-                    let (_, mapped) = matching.next().ok_or(Error::Incompatible)?;
-                    let (step, field) = mapped.split_once('.').ok_or(Error::Incompatible)?;
-                    let producer = ctx.process.steps.get(step).ok_or(Error::Incompatible)?;
-                    require(
-                        matching.next().is_none()
-                            && ctx
-                                .plan
-                                .operation(producer)
-                                .is_some_and(|op| op.activity == Activity::AskAnOffice),
-                    )?;
-                    require(
-                        proofs
-                            .insert(
-                                role.to_string(),
-                                Proof {
-                                    step: step.to_owned(),
-                                    field: field.to_owned(),
-                                    operation: producer.reference.clone(),
-                                    group: role.to_string(),
-                                },
-                            )
-                            .is_none(),
-                    )?;
-                }
-            }
         }
         _ => return Err(Error::Incompatible),
+    }
+    Ok(())
+}
+
+pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+    let op = ctx.operation;
+    let provider = ctx.binding.destination.as_str();
+    require(ctx.step.settings == op.settings)?;
+    check_contract(config, op, provider)?;
+    let build = |url, token| {
+        BaseRegistryClient::new(
+            BaseRegistryClientConfig::new(url, ctx.peer)
+                .with_token_provider(token)
+                .with_maximum_mutation_retries(0),
+        )
+        .map_err(|_invalid_register_connection| Error::Incompatible)
+    };
+    let mut proofs = BTreeMap::new();
+    let mut readers = BTreeMap::new();
+    let mut group = None;
+    if let Some(action) = &config.action {
+        for (api, target) in &action.targets {
+            let key = action.inputs[api].as_str();
+            let proof = source(&ctx, key, Activity::ReadRecord)?;
+            let connection = ctx
+                .connections
+                .get(&proof.operation)
+                .ok_or(Error::Incompatible)?;
+            require(
+                connection.endpoint == ctx.endpoint
+                    && connection.binding.destination == ctx.binding.destination
+                    && connection.binding.audience == ctx.binding.audience,
+            )?;
+            let producer = ctx
+                .plan
+                .operation(&ctx.process.steps[&proof.step])
+                .ok_or(Error::Incompatible)?;
+            check_resource(
+                &producer.outputs[&proof.field],
+                provider,
+                target.record_type.as_str(),
+            )?;
+            readers.insert(
+                api.to_string(),
+                Reader {
+                    client: build(connection.endpoint.clone(), connection.token.clone())?,
+                    profile: connection.profile.clone(),
+                },
+            );
+            proofs.insert(key.to_owned(), proof);
+        }
+        if let Some(approval) = &action.approval {
+            let subject = source(&ctx, approval.subject.as_str(), Activity::ReadRecord)?;
+            let target = &proofs[action.inputs[&approval.target].as_str()];
+            require(
+                subject.step == target.step
+                    && subject.group == target.group
+                    && subject.field != target.field,
+            )?;
+            proofs.insert(approval.subject.to_string(), subject);
+            let receipt = approval.receipt.as_str();
+            let proof = source(&ctx, receipt, Activity::RequestDecision)?;
+            let review = ctx
+                .plan
+                .operation(&ctx.process.steps[&proof.step])
+                .ok_or(Error::Incompatible)?;
+            group = approval.group(review, op)?;
+            proofs.insert(receipt.to_owned(), proof);
+            for role in approval.answers.values() {
+                let mut matching = op
+                    .requires
+                    .iter()
+                    .zip(ctx.step.evidence_sources())
+                    .filter(|(origin, _)| origin.group == *role);
+                let (_, mapped) = matching.next().ok_or(Error::Incompatible)?;
+                let (step, field) = mapped.split_once('.').ok_or(Error::Incompatible)?;
+                let producer = ctx.process.steps.get(step).ok_or(Error::Incompatible)?;
+                require(
+                    matching.next().is_none()
+                        && ctx
+                            .plan
+                            .operation(producer)
+                            .is_some_and(|op| op.activity == Activity::AskAnOffice),
+                )?;
+                require(
+                    proofs
+                        .insert(
+                            role.to_string(),
+                            Proof {
+                                step: step.to_owned(),
+                                field: field.to_owned(),
+                                operation: producer.reference.clone(),
+                                group: role.to_string(),
+                            },
+                        )
+                        .is_none(),
+                )?;
+            }
+        }
     }
     Ok(Arc::new(Register {
         config: config.clone(),
@@ -279,6 +293,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         binding: ctx.binding.clone(),
         profile: ctx.profile,
         client: build(ctx.endpoint, ctx.token)?,
+        group,
         proofs,
         readers,
     }))
@@ -353,11 +368,17 @@ impl Register {
     }
 
     async fn metadata(&self, client: &BaseRegistryClient, profile: &str) -> Result<BRegMetadata> {
-        let meta = client
+        let response = client
             .registry_contract(Some(profile))
             .await
-            .map_err(breg_error)?
-            .value;
+            .map_err(breg_error)?;
+        if self.config.action.is_some()
+            && self.export.recovery.settlement == Some(registry_flow_core::Settlement::ByKey)
+            && !response.metadata.supports_action_settlement()
+        {
+            return Err(Error::Incompatible);
+        }
+        let meta = response.value;
         if meta.registry_identifier() != self.config.source.as_str()
             || meta.registry_revision() != self.config.registry_revision.as_str()
         {
@@ -372,7 +393,14 @@ impl Register {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
-        require(matches!(mode, Mode::Dispatch | Mode::Lookup) && accepted.is_none())?;
+        require(
+            (matches!(mode, Mode::Dispatch | Mode::Lookup)
+                || mode == Mode::Close
+                    && self.config.action.is_some()
+                    && self.export.recovery.settlement
+                        == Some(registry_flow_core::Settlement::ByKey))
+                && accepted.is_none(),
+        )?;
         let values = self.values(request)?;
         let mut result = if let Some(action) = &self.config.action {
             action.observe(self, request, mode).await?
@@ -506,7 +534,9 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
+            Err(Error::Unavailable) if matches!(mode, Mode::Lookup | Mode::Close) => {
+                Observation::Pending
+            }
             Err(Error::Unavailable) if self.config.action.is_some() => Observation::NotDispatched,
             Err(error) => crate::failed_attempt(error),
         }

@@ -1,0 +1,13 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:schedule">
+  <process id="assess" isExecutable="true">
+    <startEvent id="begin"/>
+    <businessRuleTask id="fee">
+      <extensionElements><flow:decision ref="classify">
+        <flow:input name="level" from="start.level"/>
+      </flow:decision></extensionElements>
+    </businessRuleTask>
+    <endEvent id="classified"/>
+    <sequenceFlow id="s0" sourceRef="begin" targetRef="fee"/>
+    <sequenceFlow id="s1" sourceRef="fee" targetRef="classified"/>
+  </process>
+</definitions>

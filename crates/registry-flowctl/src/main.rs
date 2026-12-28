@@ -1,28 +1,98 @@
 // SPDX-License-Identifier: Apache-2.0
 mod display;
+mod guidance;
 
 use clap::{error::ErrorKind, Parser};
 use registry_cli_report::{install_panic_hook, json_requested, Identity, Report};
-use registry_flow_core::{load, load_sources, verify, Diagnostic};
-use registry_flowctl::{command, Action, Cli, Format, STARTERS};
+use registry_flow_core::{load, load_sources, verify, Diagnostic, Project};
+use registry_flowctl::{command, Action, Cli, Format, Procedure, STARTERS};
 use registry_platform_buildinfo::DISPLAY_VERSION;
 use registry_platform_yaml::Diagnostic as Finding;
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
+    path::Path,
     process::ExitCode,
 };
 
 const ID: Identity = Identity {
     binary: "flow",
-    api_version: "id.registrystack.org/formats/flow/report/v1alpha1",
+    api_version: ID_V2,
     kind: "FlowReport",
     version: DISPLAY_VERSION,
 };
+const ID_V2: &str = "id.registrystack.org/formats/flow/report/v1alpha2";
 
-fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
-    let require_examples = matches!(action, Action::Test { .. });
+fn parent_or_here(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn procedure(action: Procedure, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    body["apiVersion"] = json!(ID_V2);
     match action {
+        Procedure::Export { project, output } => {
+            body["digest"] = json!(load(project)?.export_callable(&output)?);
+        }
+        Procedure::Import {
+            project,
+            source,
+            process,
+            alias,
+            output,
+        } => {
+            let root = if project.file_name().is_some_and(|s| s == "flow.yaml") {
+                parent_or_here(&project)
+            } else {
+                project.as_path()
+            };
+            let draft = Project::import_callable(root, &source, &process, &alias)?;
+            let errors = draft.test().diagnostics;
+            if !errors.is_empty() {
+                return Ok(errors);
+            }
+            let digest = draft.digest()?;
+            let destination = |error: io::Error| {
+                let code = match error.kind() {
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidInput => {
+                        "flow.procedure.destination"
+                    }
+                    _ => "flow.io.destination",
+                };
+                vec![Finding::error(
+                    code,
+                    "",
+                    "The proposed project could not be saved.",
+                    "Choose a new directory outside the original with a writable parent.",
+                )
+                .into()]
+            };
+            let parent = parent_or_here(&output)
+                .canonicalize()
+                .map_err(destination)?;
+            if parent.starts_with(root.canonicalize().map_err(destination)?) {
+                return Err(destination(io::ErrorKind::InvalidInput.into()));
+            }
+            // Atomically reserve a new name. Even an empty existing directory
+            // might belong to another project or to a concurrent importer.
+            std::fs::create_dir(&output).map_err(destination)?;
+            draft.save_sources(&output).map_err(destination)?;
+            body["digest"] = json!(digest);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn run(action: Action, body: &mut Value, text: bool) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    match action {
+        Action::Procedure { action } => procedure(action, body),
+        Action::Summary { project, against } => {
+            body["apiVersion"] = json!(ID_V2);
+            let (p, prior) = guidance::comparison(&project, against.as_deref(), body)?;
+            body["summary"] = json!(p.plan.owner_summary(prior.as_ref().map(|p| &p.plan)));
+            Ok(Vec::new())
+        }
         Action::Init {
             directory,
             template,
@@ -49,28 +119,13 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
                 })?;
                 body["digest"] = json!(p.digest()?);
             }
+            if errors.is_empty() {
+                body["starter"] = json!({"template":template,"examples":p.examples.keys().collect::<Vec<_>>(),"ends":p.examples.values().map(|e|e.expect.end.as_str()).collect::<std::collections::BTreeSet<_>>(),"next":format!("flow test {}",directory.display())});
+            }
             Ok(errors)
         }
-        Action::Check { project } | Action::Inspect { project } | Action::Test { project } => {
-            body["simulated"] = json!(false);
-            let p = load(project)?;
-            body["digest"] = json!(p.digest()?);
-            body["plan"] = json!(p.plan);
-            body["objects"] = json!(p.objects());
-            let r = p.test();
-            body["examples"] = json!(r.examples);
-            // Every loaded example is attempted, even if it fails before returning a trace.
-            body["simulated"] = json!(!p.examples.is_empty());
-            if require_examples && p.examples.is_empty() {
-                return Err(vec![Finding::error(
-                    "flow.test.no-examples",
-                    "",
-                    "This project has no examples to simulate.",
-                    "Save a FlowExample with invented input and an expected ending in examples/request.json. Run flow test again.",
-                )
-                .into()]);
-            }
-            Ok(r.diagnostics)
+        Action::Check { .. } | Action::Inspect { .. } | Action::Test { .. } => {
+            unreachable!("analysis handled separately")
         }
         Action::Export {
             mapping,
@@ -89,16 +144,22 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
             Ok(Vec::new())
         }
         Action::Build { project, output } => {
-            body["digest"] = json!(load(project)?.build(output)?);
+            let p = load(project)?;
+            body["digest"] = json!(p.build(output)?);
             Ok(Vec::new())
         }
         Action::Verify { directory, digest } => {
-            body["digest"] = json!(verify(directory, &digest)?.digest()?);
+            let p = verify(directory, &digest)?;
+            body["digest"] = json!(p.digest()?);
             Ok(Vec::new())
         }
         Action::Review { project, against } => {
-            let p = load(project)?;
-            body["review"] = json!(p.review(&load(against)?));
+            let (p, previous) = guidance::comparison(&project, against.as_deref(), body)?;
+            let proposal = registry_flow_core::owner_review::proposal(&p, previous.as_ref())?;
+            if text {
+                body["proposalText"] = json!(proposal.text());
+            }
+            body["review"] = json!(proposal);
             Ok(p.test().diagnostics)
         }
     }
@@ -120,7 +181,9 @@ fn output(
             2 => "usage-error",
             _ => "operational-failure",
         });
-        body["apiVersion"] = json!(ID.api_version);
+        if body.get("apiVersion").is_none() {
+            body["apiVersion"] = json!(ID.api_version);
+        }
         body["kind"] = json!(ID.kind);
         // Only Flow's own findings carry process, mapping and simulation context.
         body["diagnostics"] = Value::Array(
@@ -149,15 +212,20 @@ fn output(
 }
 fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result<()> {
     let mut out = io::stdout().lock();
+    guidance::render(&mut out, body)?;
     if command == "inspect" {
         display::inspect(&mut out, body)?;
     }
-    if let Some(review) = body.get("review") {
-        display::review(&mut out, review)?;
+    if let Some(summary) = body.get("summary") {
+        return display::summary(&mut out, summary);
     }
-    if let Some(examples) = body["examples"].as_object() {
-        display::examples(&mut out, examples, diagnostics)?;
+    if let Some(proposal) = body["proposalText"].as_str() {
+        writeln!(out, "{proposal}")?;
+        if body["review"].get("baselineDigest").is_some() {
+            display::review(&mut out, &body["review"])?;
+        }
     }
+    display::examples(&mut out, body, diagnostics)?;
     if let Some(changed) = body["export"]["changed"].as_bool() {
         writeln!(out, "Provider export changed {changed}")?;
         if let Some(keys) = body["export"]["changedOperations"].as_array() {
@@ -203,7 +271,12 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string(&catalog).unwrap());
             return ExitCode::SUCCESS;
         }
-        Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => e.exit(),
+        Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => {
+            if e.exit_code() == 2 {
+                eprintln!("error[flow.cli.usage] The command is incomplete or invalid.");
+            }
+            e.exit()
+        }
         Err(_may_quote_argument) => {
             return output(
                 true,
@@ -226,12 +299,28 @@ fn main() -> ExitCode {
         Action::Check { .. } => "check",
         Action::Inspect { .. } => "inspect",
         Action::Test { .. } => "test",
+        Action::Summary { .. } => "summary",
+        Action::Procedure {
+            action: Procedure::Export { .. },
+        } => "procedure export",
+        Action::Procedure {
+            action: Procedure::Import { .. },
+        } => "procedure import",
         Action::Build { .. } => "build",
         Action::Verify { .. } => "verify",
         Action::Review { .. } => "review",
     };
     let mut body = json!({});
-    let diagnostics = run(args.action, &mut body).unwrap_or_else(|d| d);
-    let exit = u8::from(!diagnostics.is_empty());
+    let diagnostics = match &args.action {
+        Action::Check { project, .. }
+        | Action::Inspect { project, .. }
+        | Action::Test { project, .. } => guidance::inspect(&args.action, project, &mut body),
+        _ => run(args.action, &mut body, args.format != Format::Json).unwrap_or_else(|d| d),
+    };
+    let exit = if diagnostics.iter().any(guidance::operational) {
+        3
+    } else {
+        u8::from(!diagnostics.is_empty())
+    };
     output(args.format == Format::Json, name, body, diagnostics, exit)
 }

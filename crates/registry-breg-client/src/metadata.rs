@@ -655,8 +655,11 @@ pub struct BRegMetadataOperation {
 }
 
 impl BRegMetadataOperation {
-    /// Canonical public names of the issuer, claim, human subject and
-    /// request time, attested on a caller-readable Get operation.
+    /// Digests of caller-readable v1 filing descriptors on a direct Get.
+    /// The fields are the issuer, claim, human subject and first filing time
+    /// in order. A separate descriptor with `previousRevision` also attests
+    /// the protected, system-recorded predecessor. Check its actual value and
+    /// the Record revision before accepting a specific replacement.
     pub fn trusted_filing_digests(&self) -> &[String] {
         &self.trusted_filing_digests
     }
@@ -1410,6 +1413,7 @@ pub struct BRegMetadata {
     proposal_actions: Vec<BRegProposalActionDescriptor>,
     actions: Vec<BRegActionDescriptor>,
     source_binding: Option<String>,
+    pub(crate) proposal_settlement: bool,
 }
 
 impl BRegMetadata {
@@ -1651,6 +1655,7 @@ impl BRegMetadata {
             ));
         }
         Ok(BRegActionBinding::from_descriptor(
+            self.proposal_settlement,
             self.revision.clone(),
             source_binding.clone(),
             action,
@@ -2419,6 +2424,7 @@ impl BRegActionInputBinding {
 /// Opaque executable binding for one exact caller-visible immediate action.
 #[derive(Clone, PartialEq)]
 pub struct BRegActionBinding {
+    pub(crate) proposal_settlement: bool,
     action_identifier: String,
     mode: BRegActionMode,
     registry_revision: String,
@@ -2440,11 +2446,13 @@ pub struct BRegActionBinding {
 
 impl BRegActionBinding {
     fn from_descriptor(
+        proposal_settlement: bool,
         registry_revision: String,
         source_binding: String,
         action: &BRegActionDescriptor,
     ) -> Self {
         Self {
+            proposal_settlement: proposal_settlement && action.mode == BRegActionMode::Proposal,
             action_identifier: action.id.clone(),
             mode: action.mode,
             registry_revision,
@@ -2938,6 +2946,7 @@ fn parse_metadata(value: Value) -> Result<BRegMetadata, BRegMetadataError> {
         proposal_actions,
         actions,
         source_binding: None,
+        proposal_settlement: false,
     })
 }
 

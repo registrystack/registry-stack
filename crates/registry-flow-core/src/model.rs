@@ -26,6 +26,8 @@ pub(crate) const CALL_SETTINGS: &[&str] = &[
     "recordType",
     "selector",
     "documentType",
+    "request",
+    "operationName",
     "granteeKind",
 ];
 
@@ -115,6 +117,23 @@ pub struct Trigger {
 #[serde(rename_all = "kebab-case")]
 pub enum Activity {
     ReadRecord,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CallExternal,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    HttpRequest,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CheckEvidence,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    RequestPresentation,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    OfferCredential,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CheckCredentialStatus,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ProposalOperation,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    AwaitProposal,
+
     AskAnOffice,
     RequestDecision,
     RunRegistryAction,
@@ -137,6 +156,21 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<crate::export::Native>,
     pub activity: Activity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub http: Option<crate::external::Http>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function: Option<crate::external::Function>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub evidence: Option<crate::evidence::Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub proposal: Option<crate::proposal::Command>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub wait: Option<crate::proposal::Wait>,
     pub recipient: LocalId,
     pub purpose: LocalId,
     #[serde(default)]
@@ -154,6 +188,10 @@ pub struct Operation {
     pub initiator: Option<Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusive_key: Option<String>,
+    /// An owner-approved exclusive action once per verified row identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub per_item: bool,
     #[serde(default)]
     pub enforces_expiry: bool,
     /// This binding needs an owner-enforced deadline on every use.
@@ -205,7 +243,7 @@ pub struct Origin {
 
 /// A provider may constrain start fields to the declared trigger, even if a
 /// second installed source offers an identical projection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TriggerOrigin {
@@ -221,6 +259,12 @@ pub struct TriggerOrigin {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recovery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub settlement: Option<Settlement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub reconciliation_interval_seconds: Option<BoundedU32<1, 31536000>>,
     pub method: Method,
     pub protection: Protection,
     pub maximum_attempts: BoundedU32<1, 100>,
@@ -286,6 +330,10 @@ pub enum Basis {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Field {
+    /// Checked conditional return. An owner output called outcome still
+    /// uses its declared status discriminator.
+    #[serde(skip)]
+    pub on_outcome: bool,
     #[serde(rename = "type")]
     pub kind: Type,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,6 +460,9 @@ pub struct Call {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub composition: Option<crate::Composition>,
     /// Omit for the original scalar capability set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_version: Option<BoundedU32<2, 2>>,
@@ -444,6 +495,11 @@ pub struct Process {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub control: Option<Control>,
+    #[serde(skip)]
+    pub(crate) item_identity: Option<String>,
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub label: String,
@@ -453,10 +509,22 @@ pub struct Step {
     pub inputs: Index<Mapping>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub sources: Index<String>,
+    /// Named private source on the producer identified by `sources[role]`.
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub source_names: Index<String>,
+    /// A standalone wait has no owner task or interrupting boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub wait: Option<Wait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local: Option<crate::local::Local>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub local_outputs: Fields,
+    /// The domain proved at this use, for the authoring view only. A shared
+    /// table may have different domains at a procedure and a per-item use.
+    #[serde(skip)]
+    pub(crate) decision_inputs: Fields,
     /// Producer occurrences computed by the checker, never provided as call data.
     #[serde(skip)]
     pub roles: Index<String>,
@@ -476,11 +544,48 @@ pub struct Step {
     pub(crate) exit_codes: Index<UniqueList<LocalId>>,
 }
 
+/// A checked decoration on one callable activity. The operator never grants
+/// control flow an identity or the ability to dispatch work of its own.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Control {
+    Items {
+        source: String,
+        item: String,
+        output: String,
+        concurrency: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum_items: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum_bytes: Option<u32>,
+    },
+    Repeat {
+        while_outcome: String,
+        delay_days: u32,
+        maximum: u32,
+        exhausted: String,
+    },
+}
+
 impl Step {
+    /// Identity of a row in the checked, frozen collection, if applicable.
+    pub fn item_identity(&self) -> Option<&str> {
+        self.item_identity.as_deref()
+    }
+
     pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
         self.inputs
             .values()
             .filter_map(Mapping::source)
+            .chain(match &self.wait {
+                Some(Wait::Field(path)) => Some(path.as_str()),
+                _ => None,
+            })
             .chain(self.initiator.as_deref())
             .chain(self.evidence_sources.iter().map(String::as_str))
     }
@@ -499,12 +604,21 @@ impl Step {
 }
 
 impl Process {
+    /// The argument scope of a callable is always named start. Its
+    /// BPMN none start need not have that XML ID.
+    pub(crate) fn source_step(&self, id: &str) -> Option<&Step> {
+        if id == "start" && self.steps.get(&self.start)?.kind == Kind::Callable {
+            return self.steps.get(&self.start);
+        }
+        self.steps.get(id)
+    }
+
     /// Return the original field after zero or more one-to-one projections.
     /// Filters, aggregates, decisions and iterations remain distinct producers.
     pub fn direct_source<'a>(&'a self, mut path: &'a str) -> Option<&'a str> {
         for _ in 0..=self.steps.len() {
             let (id, key) = path.split_once('.')?;
-            let step = self.steps.get(id)?;
+            let step = self.source_step(id)?;
             let Some(crate::local::Local::Prepare(ops)) = &step.local else {
                 return Some(path);
             };
@@ -526,7 +640,7 @@ impl Process {
             for source in step.sources() {
                 let (name, _) = source.split_once('.')?;
                 if seen.insert(name) {
-                    let producer = self.steps.get(name)?;
+                    let producer = self.source_step(name)?;
                     if matches!(producer.kind, Kind::Service | Kind::User) {
                         sources.insert(name, producer);
                     }
@@ -549,8 +663,28 @@ pub enum Kind {
     Local,
     Split,
     Merge,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Fork,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Join,
     End,
     Timer,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Callable,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Call,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Wait,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Wait {
+    #[serde(rename = "waitForSeconds")]
+    Delay(#[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))] u64),
+    Instant(String),
+    Field(String),
 }
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -593,4 +727,13 @@ impl Mapping {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Settlement {
+    ByKey,
+    AfterCutoff,
+    Manual,
 }

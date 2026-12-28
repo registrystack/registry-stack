@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: routing_supplier, version: "1"}
+processes:
+  renewal:
+    file: processes/service.bpmn
+    asService: {role: licensing-worker, products: [register, offices]}
+  assessment:
+    file: processes/assessment.bpmn
+    callable:
+      inputs:
+        recordId: {type: reference, basis: confirmed}
+        revision: {type: integer, minimum: 1, maximum: 9007199254740991, basis: confirmed}
+      returns:
+        routine: {}
+        follow_up: {}
+        declined: {}
+        expired: {}
+connections:
+  register: breg.licensing
+  offices: casework.licensing

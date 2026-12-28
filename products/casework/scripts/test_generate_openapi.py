@@ -43,6 +43,15 @@ class PublishedReleaseContractTests(unittest.TestCase):
             headers={item["name"] for item in paths[path]["get"]["parameters"]}
             self.assertIn("Registry-Review-File-Version", headers)
 
+    def test_formal_return_capability_is_optional_on_the_review_policy(self):
+        paths = json.loads(GEN.OUTPUT.read_text())["paths"]
+        response = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]
+        header = response["headers"]["Registry-Review-Return"]
+        self.assertEqual(header["schema"]["const"], "registry.review.return.v1")
+        self.assertFalse(header.get("required", False))
+        self.assertEqual(response["content"]["application/json"]["schema"],
+                         GEN.ref("ReviewPolicyClosure"))
+
     def test_timed_review_uses_owner_evidence_and_distinguishes_retention_loss(self):
         doc = json.loads(GEN.OUTPUT.read_text())
         paths = doc["paths"]

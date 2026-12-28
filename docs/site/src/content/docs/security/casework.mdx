@@ -67,6 +67,16 @@ reason. Check delivery separately even if the command succeeds.
   Removing either permission also invalidates cursors for those entries.
   When a create response is lost, `GET /v1/review-submissions/acceptance` requires the original profile, idempotency key and submission digest.
   Casework releases a matching receipt only after audit. A missing receipt leaves the submission unresolved.
+- **Independent work on one filing** uses a fresh opaque UUID for each request.
+  Casework authenticates the producer and binds that ID in the submission digest.
+  The original key is required for recovery.
+  IDs cannot replace earlier work, advance a round or serve as evidence in a legacy answer policy (`CASEWORK-SEC-67`).
+  {/* Evidence: crates/registry-casework/tests/support/work_id_http.rs, separate_work_ids_keep_the_same_filing_and_policy_while_legacy_work_remains_open. */}
+- **Closing by creation key** requires the trusted producer, current source and policy grants, the original key and the submission digest.
+  Casework serialises closes with creation and checks the retained admission before closing an open review.
+  A close that arrives first permanently prevents that producer from creating work under that key.
+  Casework keeps digests and a closure event after ordinary erasure so delayed requests cannot open work.
+  Use random keys without personal data, and [reconcile lost replies](../../operate/casework-retention/#withdraw-a-submission-without-its-acceptance) before the evidence expires.
 - **Repeated reviews** use `work` to name a procedure, step and round.
   Casework keeps each step's history and deadline separate for the same producer identity, subject and policy (`CASEWORK-SEC-58`).
   Keep personal data out of procedure and step names. Casework retains these identifiers after erasure.
@@ -83,6 +93,15 @@ reason. Check delivery separately even if the command succeeds.
   The submission digest covers the display and the protected references. Reviewers see only the declared display.
   Casework checks each distinct answer against the producer, initiator, subject revision, first filing time and displayed values on admission and before each approval.
   Keep the answers available through the decision. A superseded or unavailable answer blocks approval (`CASEWORK-SEC-62`, `CASEWORK-SEC-65`).
+- **Grouped findings** require an independent BReg reader for each decision policy (`CASEWORK-SEC-68`).
+  Give that profile access to every active member of the intended relationship and only the fields needed to check the filing.
+  A filtered grant could omit a member while returning a complete page. Pin the registry revision and review the grant with the register operator.
+  Casework checks the filing, initiator, original submission time and exact member versions on admission and before each signature.
+  A revisit consumes the latest eligible answer once and counts toward the policy limit.
+  Only the holder receives the selected final findings. Raw answer proofs stay out of task displays and grants.
+  Keep final answers available until signing. The register must recheck membership at commit because membership can change after the last signature.
+  Casework retains digests and pass numbers after erasure so delayed requests cannot reopen a slot or issue a second successor.
+  {/* Evidence: crates/registry-casework/src/review/group.rs, before_signature, reserve, reviewer_findings. */}
 - **Follow-up questions** let the current holder request a supplement while the review remains open (`CASEWORK-SEC-64`).
   With `x-registry-office`, pin the question to its stage and bind the direct initiator through `initiatorProfile`.
   Casework checks the original and current authority. The initiator can decline only an optional question.
@@ -110,6 +129,11 @@ reason. Check delivery separately even if the command succeeds.
 - **Blocked reviews** ([resolve blocked open work](../../operate/casework/#resolve-blocked-open-work)): Casework verifies a stored policy over the stored document and never decides one it cannot fully read. The review is blocked, and other reviews go on (`CASEWORK-SEC-53`). An operator can only cancel a blocked review, with the migration credential. The check runs again on the locked review (`CASEWORK-SEC-52`).
 - **Posture**: run one posture stack-wide. Development adds `Registry-Posture: development`, `posture` audit fields, and `registry_posture: "development"` on task assertions. Production refuses development-marked primary/source tokens (`401`, or `404` on single-target pair reads) and development-marked completion responses.
 
+{/* Evidence: crates/registry-casework/tests/support/submission_close_http.rs,
+    closing_refuses_wrong_authority_policy_digest_and_ambiguous_headers_without_changes,
+    closing_uses_owner_time_and_recovers_lost_audit_and_commit_acknowledgements,
+    locked_create_and_close_serialize_in_both_commit_orders;
+    crates/registry-casework/migrations/0213_review_submission_closures.sql */}
 {/* Evidence: crates/registry-casework/tests/support/office_work.rs,
     procedures_and_steps_that_share_a_policy_keep_their_own_open_task,
     delayed_filing_and_earlier_round_never_displace_newer_work,

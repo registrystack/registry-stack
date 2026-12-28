@@ -345,6 +345,8 @@ struct ReviewPolicyWire {
     correctable: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     required_answers: BTreeMap<String, registry_casework_core::RequiredReviewAnswer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    answer_roles: BTreeMap<String, registry_casework_core::ReviewAnswerRole>,
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
@@ -1342,6 +1344,8 @@ enum ReviewTaskContextDataWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewTaskContextWire {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    findings: BTreeMap<String, Vec<registry_casework_core::ReviewFinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_form: Option<registry_casework_core::SignedReviewForm>,
     task_id: uuid::Uuid,

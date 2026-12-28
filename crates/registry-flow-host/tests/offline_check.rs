@@ -151,3 +151,11 @@ fn installation_check_needs_no_runtime_and_rejects_other_documents() {
         }
     }
 }
+
+#[test]
+fn installation_check_accepts_the_published_second_version_only_with_its_declared_envelope() {
+    let example = include_str!("../../../products/flow/examples/installation-v2/installation.yaml");
+    assert_eq!(check_source(example, 0)["ok"], true);
+    let unknown = example.replace("installation/v1alpha2", "installation/v9");
+    assert_eq!(invalid(&unknown)["code"], "config.unsupported-api-version");
+}

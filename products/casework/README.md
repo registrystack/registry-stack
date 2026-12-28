@@ -128,6 +128,102 @@ Keep the submission unresolved after a missing response, refusal or missing
 receipt. A concurrent create might still commit. Use a successful receipt to
 read the exact result by request ID. A 410 reports lost evidence.
 
+### Ask for independent reviews of the same filing
+
+Use `CaseworkClient::work_review_policy` to check the pinned policy and its
+`Registry-Review-Work: registry.review.work.v1` capability. A policy with
+legacy `requiredAnswers` or formal corrections cannot accept this contract.
+
+Create a `ReviewWorkSubmission` for each request. Keep the official filing
+in the subject and supply the actual procedure and step with round 1. Choose
+a fresh opaque UUID in `workId` and a fresh random creation key. The optional
+`expiresAfterSeconds` starts at owner admission. Compute `work_submission_digest`
+over the whole submission, including the ID and any deadline. Supply it
+in `Registry-Review-Submission-Digest` with the original `Idempotency-Key`.
+Casework checks the digest before admission. Independent requests for the
+same filing version, policy and step must carry the same subject digest.
+
+Call `create_or_recover_review_work` with that submission, key and digest.
+The route `POST /v1/review-submissions/work` returns the admission and
+recovery window. Use `lookup_review_work_acceptance` to read it without
+redelivery. Use `close_review_work` with the original producer and inputs to
+withdraw. The same key and work ID stay reserved after erasure, so do not
+put personal data in either one. Apply migration 0214 and upgrade every
+replica before submitting independent work.
+
+### Decide from a complete set of findings
+
+An approval can depend on a single finding and a finding for every member
+of a relationship. Apply migration 0215 and restart all replicas. Use
+`CaseworkClient::group_review_policy` to check for
+`Registry-Review-Group` with value `registry.review.group.v1` on each
+authenticated policy response.
+
+1. Add `answerRoles` to a submitted approval. Give each role a pinned
+   `policy` with the exact `id`, `version` and `digest` from
+   `caseworkctl check`, a distinct `procedure` and `step`, and the set of
+   final `outcomes`. Exclude the initiator at every stage. Use
+   `cardinality: one` for one answer. For `cardinality: each`, set
+   `relationship` to the BReg read path ID and `maximumItems` to the
+   maximum number of active members, from 1 to 64.
+2. Map required answer display fields to approval display fields in
+   `question`. Casework checks those values for equality. In `result`, map
+   only the required fields a decision holder may see under the role's
+   `findings`. Keep that name out of the submitted display. The owner
+   supplies the outcome and member key and version separately for each item.
+3. In the runtime file, configure `groupSources` under the approval policy ID.
+   Set `baseUrl`, `tokenRef`, `profile`, `source`, `registryRevision` and
+   `recordType` for the register. Pin the approval's `procedure` and `step`.
+   Use the same `subjectFields`, `issuerField`, `claimField`, `subjectField`
+   and `firstSubmittedAt` as the trusted filing. Give the profile complete
+   access to the intended membership through each read path, with one
+   non-sensitive readable scalar on its target. Casework uses the record
+   IDs and revisions. It refuses an empty, unordered or paginated answer.
+4. Send a `ReviewGroupSnapshot` as the work request's submitted snapshot.
+   Include `display`, the pinned `decisionPolicy` and `work`. For an
+   `answer`, name the role and supply an `item` with its exact `key` and
+   `version` for an each role. For a `decision`, supply `answers` by role.
+   Include the relationship for each role that has one and the exact
+   `entries` in ascending member key order. Each entry holds the same
+   item and the final `proof` containing the work ID, round, request ID,
+   result ID and submission digest.
+
+A role can also allow a `revisit`. Set its `outcome` separately from the
+final outcomes and set `maximumPasses` from 2 to 64, including the first
+pass. Only the latest eligible result can authorize one successor. Put
+that exact proof in `previous` and use a fresh work ID and creation key
+with round 1. Recover a lost reply using the original submission. An
+unavailable answer or changed membership blocks approval. The register
+must recheck the membership at commit because it can change after signing.
+
+### Stop a submission whose acceptance may be lost
+
+Before sending new work, use `CaseworkClient::closable_review_policy` to verify
+`Registry-Review-Close: registry.review.close.v1` on the authenticated policy
+read. Keep the original request, producer ID, key and digest. Choose a random
+opaque key and never reuse it for another submission.
+
+If you decide to withdraw, call `close_review_submission` or
+`close_timed_review_submission` with that producer ID and those original
+values. The client checks the digest locally. It sends the producer, source
+namespace and policy selector to `POST /v1/review-submissions/close` with the
+original key and digest headers. No snapshot or subject identifier is sent.
+
+- `prevented` seals this producer's key against delayed creation. It makes no
+  task and supplies no decision.
+- `cancelled` closes the open request and returns its acceptance and cancellation.
+- `already-terminal` returns the existing winner, including an expiry when
+  Casework's deadline won. Do not treat a human decision as withdrawn.
+
+Keep the closure receipt. If you lose the response, repeat the same close.
+A refusal, an unavailable owner or missing evidence leaves the outcome
+unresolved. HTTP 410 cannot prove cancellation. Close only within the
+original receipt and evidence windows. A legacy key whose entire history
+was erased before the first close cannot establish what happened earlier.
+Apply migration 0213 and upgrade every serving replica before relying on
+this operation. After a restore, reconcile closes made since the backup
+before admitting new work.
+
 ### Limit a public refusal reason
 
 The [certificate review example](examples/certificate-review/casework.yaml)

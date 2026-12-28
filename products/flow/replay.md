@@ -1,0 +1,154 @@
+# Verify an execution upgrade
+
+Use this check before replacing a worker that has queued starts, active waits
+or operations awaiting owner evidence. Follow the [installation upgrade
+procedure](../../crates/registry-flow/README.md#upgrading-an-installation) for
+the actual ledger. Run the tests below only on disposable loopback databases.
+They deliberately fail an activity acknowledgement and record protected test
+state. Use invented inputs and a private output directory.
+
+## Review and recover held runs
+
+Review `inventory.open`, `inventory.incompatible` and `inventory.blocked`
+alongside the package and binding digests. A missing prior for an unresolved
+operation, withdrawal or late delivery lookup prevents activation. Supply
+the original authorized runtime with `--prior` or settle the work on the
+existing deployment. The runtime cannot borrow a grant from an older role.
+
+A reviewed hold gives the run ID, revision, reason and `canCancel`. Apply
+checks that exact set again after fencing admissions. If another run now
+needs a hold, obtain a fresh plan. An approved hold keeps the original
+admission, definition and owner operation identity. Other compatible runs
+can proceed.
+
+For `operator-restore`, restore the exact supported handler, original checked
+deployment, grants and protected data. With the verified prior loaded,
+issue an authorized `reconcile` command for the observed revision. This
+starts a new generation and fences the previous worker. An unstarted held
+run with `canCancel` can instead be cancelled by an authorized operator.
+Any business claim, effect or pending stop rules out direct cancellation.
+
+If a decision table applied the wrong rule, pause new admissions while the
+owner reviews the affected filings. There is no command to restart an open
+filing under a replacement rule. Reconciliation keeps the original package,
+filing time and operation keys. Resolve outstanding owner effects before
+choosing an authorized exit. Review and approve the corrected definition for
+new work. Do not resubmit an affected filing to trigger a second decision.
+
+## Prepare the previous writer
+
+Use the repository's Rust toolchain, PostgreSQL 17 tools and Python 3.
+Select the previous supported **source revision** in `PREVIOUS_WRITER`.
+Set `FLOW_TEST_SERVER_URL` to a numeric loopback URL including the local test
+role and port, without a trailing slash or database name. Configure the
+PostgreSQL tools for that same server and role using their normal connection
+settings. Keep credentials out of the command line and logs. Start with
+four distinct, unused database names. Run from the repository root.
+
+```sh
+set -eu
+umask 077
+: "${FLOW_TEST_SERVER_URL:?local test server required}"
+previous="$(git rev-parse --verify "${PREVIOUS_WRITER:?previous source revision required}^{commit}")"
+current="$(git rev-parse --verify HEAD)"
+run="$(mktemp -d)"
+export FLOW_TEST_REPLAY_DIR="$run/captures"
+export FLOW_TEST_V1_CHECKPOINT="$run/original.json"
+mkdir "$run/previous" "$FLOW_TEST_REPLAY_DIR"
+for db in flow_source flow_reference flow_upgrade flow_current
+do
+    createdb "$db"
+done
+git archive --format=tar "$previous" | tar -C "$run/previous" -xf -
+cp crates/registry-flow/tests/postgres_replay.rs "$run/previous/crates/registry-flow/tests/"
+replay_test() {
+    cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+        -p registry-flow --features postgres-test "$@"
+}
+(
+    cd "$run/previous"
+    sha256sum crates/registry-flow/Cargo.lock crates/registry-flow/tests/postgres_replay.rs
+    export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_source"
+    replay_test --test postgres_replay -- --ignored --exact previous_supported_writer
+)
+pg_dump -Fc -f "$run/source.dump" flow_source
+sha256sum "$run/source.dump" "$FLOW_TEST_V1_CHECKPOINT"
+```
+
+Only the test driver is copied. The writer uses the old production sources
+and locked engine and PostgreSQL provider versions. Retain the source
+revision, lockfile, driver and binary digests with the dump and checkpoint.
+The writer creates an uninterrupted control, a blocked notification reply
+with a 24-hour appointment, and an admitted, unstarted run. It verifies
+that PostgreSQL redelivers the same activity after the lost acknowledgement
+and the receiver sees a single dispatch. Ten idle sweeps leave history
+unchanged. Complete the next check before the appointment. Use a fresh
+writer if it expires.
+
+## Compare both readers
+
+Each reader starts from its own complete copy of the old database. Leave
+the writer database untouched. The two tests resume the wait by lookup,
+handle duplicate wakes, start the queued ticket and assert that the original
+receipts, operation identities, bindings and versions survive.
+
+```sh
+for db in flow_reference flow_upgrade
+do
+    pg_restore --single-transaction --exit-on-error --no-owner --no-acl \
+        -d "$db" "$run/source.dump"
+done
+export FLOW_TEST_V1_REFERENCE_URL="$FLOW_TEST_SERVER_URL/flow_reference"
+(
+    cd "$run/previous"
+    export FLOW_TEST_DATABASE_URL="$FLOW_TEST_V1_REFERENCE_URL"
+    replay_test --test postgres_replay -- --exact versioned_starts_wait_replay_and_cached_redelivery
+)
+export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_upgrade"
+replay_test --test postgres_replay -- --exact versioned_starts_wait_replay_and_cached_redelivery
+export FLOW_TEST_WRITER_REVISION="$previous"
+replay_test --lib -- --ignored --exact engine::replay_capture::previous_writer
+```
+
+The previous reader supplies the recorded observations, timer deadlines
+and opaque completion receipts. The upgraded reader must independently
+produce the same tickets, admission identities, operation keys, request
+digests, protected commands and owner evidence. Fresh wall-clock readings
+and new terminal UUIDs belong to each separate live run. Replay uses the
+exact original observed times and receipts. It never substitutes a new
+time for an existing appointment.
+
+## Check the current writer and restart boundaries
+
+```sh
+export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_current"
+export FLOW_TEST_WRITER_REVISION="$current"
+replay_test --lib -- --ignored --exact engine::replay_capture::current_writer
+for version in v1 v2
+do
+    folder="$FLOW_TEST_REPLAY_DIR/$version"
+    python3 products/flow/integration/execution_replay.py \
+        "$folder/expected.json" "$folder/actual.json" --restart-dir "$folder/restarts"
+done
+```
+
+The current writer uses the checked [waiting-room project](examples/waiting-room/flow.yaml).
+A PostgreSQL test trigger records each business projection in its own
+commit transaction. The cases cover admission with a protected machine
+producer, a child returning to its parent, and a 14-day wait. The test
+stops after the actual appointment is durable. It does not claim that 14
+days elapsed.
+
+At each decision boundary the reference comes from PostgreSQL. The reader
+restores the recorded package, checks the input and producer digest, invokes
+the registered handler through Duroxide replay, and reruns the checked
+business decision. A subscription and timer committed together form one
+wait boundary. Each restart file reruns an inclusive suffix independently.
+A mismatch in an intermediate decision fails the check even if the final
+outcome matches.
+
+Keep the capture files private. They include the synthetic inputs,
+operation requests and verified responses needed for replay. Use the
+checker diagnostics, counts and artifact digests for reporting. This
+test receiver demonstrates worker recovery. Verify real product owner
+effects separately.

@@ -26,6 +26,10 @@ pub use asks::{
     BRegProposalAnswerRequest, BRegProposalAsk, BRegProposalAskAnswer, BRegProposalAskState,
     BRegProposalAskWant,
 };
+mod observation;
+mod receipts;
+pub use observation::{BRegProposalDisposition, BRegProposalObservation};
+pub use receipts::BRegProposalSettlement;
 mod response;
 mod review_asks;
 mod review_document;
@@ -1474,6 +1478,8 @@ struct PreparedEvidence {
     submission_version: u32,
     revision: u64,
     state: BRegProposalState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frozen_effect: Option<String>,
     link: BRegProposalLink,
     body: String,
     key: String,
@@ -1509,7 +1515,7 @@ impl BRegPreparedProposal {
         validate_link(&data.link)?;
         BRegIdempotencyKey::parse(&data.key).map_err(|_| refusal())?;
         let body = crate::strict_json::from_slice(data.body.as_bytes()).map_err(|_| refusal())?;
-        validate_body(&data.link.operation, &body)?;
+        receipts::check_saved(&data, &body)?;
         Ok(Self {
             bytes: Zeroizing::new(bytes.to_vec()),
             executable: false,
@@ -2211,15 +2217,37 @@ impl BaseRegistryClient {
         {
             return Err(refusal());
         }
+        self.prepare_proposal_link(proposal, link, body, key)
+    }
+
+    fn prepare_proposal_link(
+        &self,
+        proposal: &BRegProposal,
+        link: &BRegProposalLink,
+        body: Value,
+        key: &BRegIdempotencyKey,
+    ) -> Result<BRegPreparedProposal, BaseRegistryClientError> {
+        if proposal.source.as_deref() != Some(self.source_binding().as_str()) {
+            return Err(refusal());
+        }
+        if let Some(unavailable_link) = link.availability.as_ref().filter(|a| !a.available) {
+            return Err(unavailable(unavailable_link));
+        }
         let evidence = PreparedEvidence {
             version: 2,
             source: self.source_binding(),
             proposal_id: proposal.id.clone(),
             action_id: proposal.action_id.clone(),
-            action_revision: proposal.action_revision.clone(),
+            action_revision: proposal
+                .submitted_action_revision
+                .clone()
+                .unwrap_or_else(|| proposal.action_revision.clone()),
             submission_version: proposal.submission_version,
             revision: proposal.revision,
             state: proposal.state,
+            frozen_effect: matches!(link.operation.as_str(), "message" | "answer" | "add")
+                .then(|| proposal.effect_digest.clone())
+                .flatten(),
             link: link.clone(),
             body: serde_json::to_string(&body).map_err(|_| refusal())?,
             key: key.as_str().to_owned(),
@@ -2436,21 +2464,37 @@ impl BaseRegistryClient {
             || current.revision < evidence.revision
             || !answers_to_held_revision(&evidence.action_revision, current) && !rebased_draft
             || !(same_version || advanced_draft)
-            || !current.links.values().any(|link| {
-                link.path == evidence.link.path
-                    && link.method == evidence.link.method
-                    && link.access_profile == evidence.link.access_profile
-                    && link.operation == evidence.link.operation
-                    && (link == &evidence.link
-                        || successor
-                            && link
-                                .availability
-                                .as_ref()
-                                .is_some_and(|availability| availability.available)
-                        || link.availability.as_ref().is_some_and(|availability| {
-                            availability.recovery == Some(BRegRecoveryHint::ReceiptOnly)
-                        }))
-            })
+            || !current
+                .links
+                .values()
+                .chain(
+                    current
+                        .additional_forms
+                        .values()
+                        .flat_map(|form| form.links.values()),
+                )
+                .chain(current.asks.iter().flat_map(|ask| ask.links.values()))
+                .chain(
+                    current
+                        .messages
+                        .iter()
+                        .flat_map(|thread| thread.links.values()),
+                )
+                .any(|link| {
+                    link.path == evidence.link.path
+                        && link.method == evidence.link.method
+                        && link.access_profile == evidence.link.access_profile
+                        && link.operation == evidence.link.operation
+                        && (link == &evidence.link
+                            || successor
+                                && link
+                                    .availability
+                                    .as_ref()
+                                    .is_some_and(|availability| availability.available)
+                            || link.availability.as_ref().is_some_and(|availability| {
+                                availability.recovery == Some(BRegRecoveryHint::ReceiptOnly)
+                            }))
+                })
         {
             return Err(refusal());
         }
@@ -2479,6 +2523,7 @@ fn transition_successor(evidence: &PreparedEvidence, current: &BRegProposal) -> 
             evidence.revision,
             current,
         )
+        && receipts::matches_extra(evidence, current)
         && (operation != "apply"
             || crate::strict_json::from_slice(evidence.body.as_bytes()).is_ok_and(|body| {
                 body["effectDigest"].as_str() == current.effect_digest.as_deref()
@@ -2509,6 +2554,8 @@ fn transition_target(
         ("revise" | "rebase", Submitted) => Some((Draft, prior_version.checked_add(1)?)),
         ("cancel", Draft | Submitted) => Some((Cancelled, prior_version)),
         ("apply", Submitted) => Some((Applied, prior_version)),
+        ("add" | "answer" | "message", Submitted) => Some((Submitted, prior_version)),
+        ("message", Draft) => Some((Draft, prior_version)),
         _ => None,
     }
 }
@@ -3472,6 +3519,114 @@ mod tests {
         link["availability"]["observedRevision"] = json!(revision);
         value["links"] = json!({operation:link});
         value
+    }
+
+    #[tokio::test]
+    async fn proposal_observation_refuses_another_version_mixed_evidence_and_unresolved_settlement()
+    {
+        let base = json!({"id":ID,"actionId":"correct-address","actionRevision":REVISION,
+            "effectDigest":REVISION,"revision":3,"submissionVersion":1,"disposition":"pending"});
+        let (client, reply, server) = proposal_response_client(base.clone()).await;
+        let binding = BRegProposalGetBinding {
+            source: client.source_binding(),
+            profile: "author".into(),
+            path: "/v1/proposals/{proposal_id}".into(),
+        };
+        let watch = || client.observe_proposal_submission(&binding, "correct-address", ID, 1);
+        assert_eq!(
+            watch().await.unwrap().value.disposition,
+            BRegProposalDisposition::Pending
+        );
+        for (field, wrong) in [
+            ("id", json!("invalid")),
+            ("actionId", json!("another")),
+            ("actionRevision", json!("missing")),
+            ("submissionVersion", json!(2)),
+            ("effectDigest", json!("changed")),
+            ("disposition", json!("open-ask")),
+            ("askId", json!(ID)),
+            ("disposition", json!("changes-requested")),
+            (
+                "results",
+                json!([{"recordType":"example","recordId":ID,"revision":1}]),
+            ),
+            ("application", json!({"state":"applied"})),
+        ] {
+            let mut changed = base.clone();
+            changed[field] = wrong;
+            *reply.lock().unwrap() = changed;
+            assert!(watch().await.is_err(), "{field}");
+        }
+        let key = BRegIdempotencyKey::parse("root-key").unwrap();
+        let held = proposal(&client, document());
+        let attempt = client
+            .prepare_proposal(
+                &held,
+                "apply",
+                json!({"submissionVersion":1,"effectDigest":REVISION}),
+                &key,
+            )
+            .unwrap();
+        for wrong in [
+            json!({"settlement":"absent"}),
+            json!({"settlement":"prevented","id":ID}),
+            document(),
+        ] {
+            *reply.lock().unwrap() = wrong;
+            assert!(client
+                .settle_proposal_receipt(&binding, &attempt, &key)
+                .await
+                .is_err());
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn only_a_single_supported_capability_header_enables_each_guarantee() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let read = |headers: &reqwest::header::HeaderMap| {
+            crate::BRegResponseMetadata::new(
+                registry_platform_httpsec::TraceId::parse("0123456789abcdef0123456789abcdef")
+                    .unwrap(),
+                None,
+            )
+            .with_action_settlement(headers)
+        };
+        assert!(!read(&headers).supports_proposal_observation());
+        assert!(!read(&headers).supports_proposal_settlement());
+        headers.append("registry-proposal-status", "submission-v1".parse().unwrap());
+        headers.append("registry-proposal-settlement", "by-key-v1".parse().unwrap());
+        assert!(read(&headers).supports_proposal_observation());
+        assert!(read(&headers).supports_proposal_settlement());
+        headers.append("registry-proposal-status", "submission-v1".parse().unwrap());
+        headers.append("registry-proposal-settlement", "by-key-v2".parse().unwrap());
+        assert!(!read(&headers).supports_proposal_observation());
+        assert!(!read(&headers).supports_proposal_settlement());
+    }
+    #[test]
+    fn prepared_receipt_cannot_redirect_a_saved_command_or_change_the_version() {
+        let client = client("https://registry.example/");
+        let attempt = client
+            .prepare_proposal(
+                &proposal(&client, document()),
+                "apply",
+                json!({"submissionVersion":1,"effectDigest":REVISION}),
+                &BRegIdempotencyKey::parse("original-key").unwrap(),
+            )
+            .unwrap();
+        for (field, replacement) in [
+            ("/link/path", json!("/v1/records/private")),
+            ("/link/method", json!("GET")),
+            ("/submission_version", json!(2)),
+            ("/link/availability/available", json!(false)),
+        ] {
+            let mut value: Value = serde_json::from_slice(attempt.as_bytes()).unwrap();
+            *value.pointer_mut(field).unwrap() = replacement;
+            assert!(
+                BRegPreparedProposal::from_slice(&serde_json::to_vec(&value).unwrap()).is_err(),
+                "{field}"
+            );
+        }
     }
 
     #[tokio::test]

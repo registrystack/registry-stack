@@ -4,7 +4,7 @@
 
 use crate::{
     decode,
-    http::{COMMAND, LOOKUP, START, STATUS},
+    http::{COMMAND, LOOKUP, START, STATUS, WAKE},
     Admission, Command, Error, Reference, Result, Status,
 };
 use registry_platform_httpsec::{
@@ -89,6 +89,16 @@ impl FlowClient {
         validate_response_headers(response.headers(), self.peer)
             .map_err(|_untrusted_response_headers| Error::Unavailable)?;
         let status = response.status();
+        if status == expected && expected == StatusCode::NO_CONTENT {
+            let bytes = read_bounded(response, 1)
+                .await
+                .map_err(unreadable_response)?;
+            if !bytes.is_empty() {
+                return Err(Error::Unavailable);
+            }
+            return serde_json::from_value(Value::Null)
+                .map_err(|_unexpected_empty_reply_type| Error::Unavailable);
+        }
         let mime = single_header(response.headers(), "content-type")
             .map_err(|_ambiguous_content_type| Error::Unavailable)?
             .and_then(|v| v.split(';').next())
@@ -174,6 +184,43 @@ impl FlowClient {
         }
         Ok(status)
     }
+    pub async fn schedule_history(
+        &self,
+        token: &BearerToken,
+        schedule: &str,
+        before: Option<chrono::NaiveDate>,
+    ) -> Result<crate::schedule::History> {
+        let query = crate::http::ScheduleQuery {
+            schedule_id: LocalId::new(schedule).map_err(|_invalid_schedule_id| Error::Invalid)?,
+            before,
+        };
+        let page: crate::schedule::History = self
+            .request(
+                token,
+                crate::http::SCHEDULE_HISTORY,
+                Some(&serde_json::to_value(&query)?),
+                None,
+                StatusCode::OK,
+            )
+            .await?;
+        if page.schedule_id != query.schedule_id
+            || page.slots.len() > crate::schedule::PAGE
+            || page
+                .slots
+                .first()
+                .is_some_and(|s| before.is_some_and(|until| s.local_date >= until))
+            || page
+                .slots
+                .windows(2)
+                .any(|s| s[1].local_date >= s[0].local_date)
+            || page
+                .next_before
+                .is_some_and(|date| page.slots.last().is_none_or(|s| s.local_date != date))
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(page)
+    }
     pub async fn lookup(&self, token: &BearerToken, reference: &Reference) -> Result<Vec<Status>> {
         self.request(
             token,
@@ -184,6 +231,18 @@ impl FlowClient {
         )
         .await
     }
+    /// Hint that an accepted request may now have an owner result.
+    pub async fn wake(&self, token: &BearerToken, id: Uuid, event_id: Uuid) -> Result<()> {
+        self.request(
+            token,
+            &WAKE.replace("{run}", &id.to_string()),
+            Some(&serde_json::json!({"eventId":event_id})),
+            None,
+            StatusCode::NO_CONTENT,
+        )
+        .await
+    }
+
     pub async fn command(
         &self,
         token: &BearerToken,

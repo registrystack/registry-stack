@@ -82,3 +82,128 @@ fn installed_wire_hook_has_an_empty_ack_and_event_receipts_remain_available() {
         assert_eq!(hook[name], submit[name]);
     }
 }
+
+#[test]
+fn operator_occurrence_details_are_optional_and_bounded_on_the_status_route() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let types = &api["components"]["schemas"];
+    let details = &types["OccurrenceSummary"]["properties"]["details"];
+    assert_eq!(
+        details["maxProperties"],
+        registry_flow_core::Bounds::LIMITS.requests
+    );
+    assert_eq!(
+        details["propertyNames"]["pattern"],
+        "^(hmac-)?sha256:[0-9a-f]{64}$"
+    );
+    assert_eq!(
+        details["additionalProperties"]["$ref"],
+        "#/components/schemas/OccurrenceStatus"
+    );
+    let status = &types["Status"];
+    assert!(status["properties"]["occurrences"].is_object());
+    assert!(!status["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|name| name == "occurrences"));
+    assert_eq!(types["OccurrenceStatus"]["additionalProperties"], false);
+    assert_eq!(
+        api["paths"]["/v1/runs/{run}"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]["$ref"],
+        "#/components/schemas/Status"
+    );
+}
+
+#[test]
+fn legacy_status_with_a_named_last_step_round_trips_without_new_fields() {
+    let value = serde_json::json!({
+        "statusLink":"/v1/runs/00000000-0000-0000-0000-000000000001",
+        "waitingFor":"office","lastConfirmedAt":null,
+        "run":"00000000-0000-0000-0000-000000000001","revision":5,"version":"1",
+        "state":"waiting","reason":null,"outcome":null,"lastConfirmedStep":"read",
+        "admittedAt":"2026-03-04T00:00:00Z","checkedAt":null,"checkExpectedAt":null,
+        "dueAt":null,"receipt":null,"nextAction":"await-owner"
+    });
+    let wire: registry_flow::Status = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(wire).unwrap(), value);
+}
+
+#[test]
+fn the_largest_pending_summary_fits_the_existing_machine_client() {
+    use registry_flow::{
+        decode, OccurrenceAction, OccurrenceState, OccurrenceStatus, OccurrenceSummary,
+    };
+    let limit = registry_flow_core::Bounds::LIMITS.requests;
+    let summary = OccurrenceSummary {
+        by_state: [(OccurrenceState::Retryable, limit as u32)].into(),
+        by_disposition: Default::default(),
+        details: (0..limit)
+            .map(|id| {
+                (
+                    format!("hmac-sha256:{id:064x}"),
+                    OccurrenceStatus {
+                        step: Some("a".repeat(64)),
+                        state: OccurrenceState::Retryable,
+                        disposition: None,
+                        next_action: Some(OccurrenceAction::AwaitDispatch),
+                        cutoff: Some("2036-12-27T22:52:00.123456Z".parse().unwrap()),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let envelope = serde_json::json!({
+        "statusLink":"/v1/runs/00000000-0000-0000-0000-000000000001",
+        "run":"00000000-0000-0000-0000-000000000001","revision":5,"version":"2",
+        "state":"waiting","waitingFor":"owner","admittedAt":"2026-03-04T00:00:00Z",
+        "occurrences":summary,
+    });
+    let wire = serde_json::to_vec(&envelope).unwrap();
+    let decoded: registry_flow::Status = serde_json::from_value(decode(&wire).unwrap()).unwrap();
+    assert_eq!(decoded.occurrences.unwrap().details.len() as u64, limit);
+}
+
+#[test]
+fn authenticated_wake_only_accepts_a_delivery_identifier() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let wake = &api["paths"]["/v1/runs/{run}/wake"]["post"];
+    assert_eq!(wake["operationId"], "wakeRun");
+    assert!(wake["responses"]["204"].get("content").is_none());
+    let schema = &api["components"]["schemas"]["Wake"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["eventId"]["format"], "uuid");
+    assert_eq!(schema["required"], serde_json::json!(["eventId"]));
+}
+
+#[test]
+fn operator_calendar_history_has_a_bounded_date_cursor_and_no_run_payload() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let path = &api["paths"]["/v1/schedules/history"]["post"];
+    assert_eq!(path["operationId"], "scheduleHistory");
+    let schemas = &api["components"]["schemas"];
+    let request = &schemas["ScheduleQuery"];
+    assert_eq!(request["additionalProperties"], false);
+    assert_eq!(request["required"], serde_json::json!(["scheduleId"]));
+    let slots = &schemas["ScheduleHistory"]["properties"]["slots"];
+    assert_eq!(slots["maxItems"], 64);
+    let slot = &schemas["HistorySlot"]["properties"];
+    for field in [
+        "localDate",
+        "offsetSeconds",
+        "outcome",
+        "blockingRun",
+        "nextAction",
+    ] {
+        assert!(slot.get(field).is_some(), "{field}");
+    }
+    for field in ["input", "output", "receipt", "subject"] {
+        assert!(slot.get(field).is_none());
+    }
+}

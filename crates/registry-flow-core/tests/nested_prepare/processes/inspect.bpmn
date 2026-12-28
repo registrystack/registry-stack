@@ -1,0 +1,52 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:facilities"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="inspect" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="office.inspect"/></extensionElements>
+    </startEvent>
+    <task id="prep">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="buildings" from="start.buildings"/>
+          <flow:flatten items="buildings" child="exits" output="exitRows" maximumItems="96" maximumBytes="98304">
+            <flow:input name="buildingRef" from="parent.building"/>
+            <flow:input name="exitRef" from="child.exit"/>
+            <flow:input name="accessible" from="child.accessible"/>
+          </flow:flatten>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <task id="groups">
+      <extensionElements>
+        <flow:each items="start.buildings" item="site" output="byBuilding" maxItems="3" maxBytes="32768">
+          <flow:prepare>
+            <flow:input name="siteRef" from="site.building"/>
+            <flow:input name="exits" from="site.exits"/>
+            <flow:project name="building" from="siteRef"/>
+            <flow:count name="total" items="exits"/>
+            <flow:count name="accessible" items="exits" field="accessible" value="true"/>
+            <flow:filter name="open" items="exits" field="accessible" value="true">
+              <flow:keep name="accessible"/>
+            </flow:filter>
+          </flow:prepare>
+        </flow:each>
+      </extensionElements>
+    </task>
+    <task id="selected">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="rows" from="prep.exitRows"/>
+          <flow:filter name="open" items="rows" field="accessible" value="true">
+            <flow:keep name="accessible"/>
+          </flow:filter>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <endEvent id="done"/>
+    <sequenceFlow id="entered" sourceRef="start" targetRef="prep"/>
+    <sequenceFlow id="flattened" sourceRef="prep" targetRef="groups"/>
+    <sequenceFlow id="grouped" sourceRef="groups" targetRef="selected"/>
+    <sequenceFlow id="finished" sourceRef="selected" targetRef="done"/>
+  </process>
+</definitions>

@@ -5,8 +5,8 @@
   "input": {},
   "responses": {},
   "expect": {
-    "route": ["start", "received"],
     "calls": [],
+    "route": ["start", "received"],
     "end": "received",
     "output": {}
   }

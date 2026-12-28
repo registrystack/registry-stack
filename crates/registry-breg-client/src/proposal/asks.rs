@@ -62,7 +62,7 @@ impl fmt::Debug for BRegProposalAnswerRequest {
     }
 }
 
-fn valid_answer(
+pub(super) fn valid_answer(
     text: Option<&str>,
     additions: &[String],
     forms: &[String],

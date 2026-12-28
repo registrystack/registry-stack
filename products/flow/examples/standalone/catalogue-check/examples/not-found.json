@@ -1,0 +1,27 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "pickup",
+  "input": {"title": "almanac"},
+  "events": [
+    {"step": "check[1]/fetch", "response": {"status": "absent"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "check[1]/fetch", "operation": "books.lookup", "values": {"title": "almanac"}}
+    ],
+    "disclosures": {
+      "check[1]/fetch": {
+        "operation": "books.lookup", "recipient": "library-catalogue", "purpose": "check-availability",
+        "settings": {"version": "1"}, "fields": ["title"], "verifiedInitiator": false
+      }
+    },
+    "route": [
+      "start", "check",
+      "check[1]/begin", "check[1]/fetch", "check[1]/status", "check[1]/missing",
+      "route", "unknown_title"
+    ],
+    "end": "unknown_title",
+    "output": {}
+  }
+}

@@ -1,0 +1,38 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:catalogue"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="check_title" name="Check one catalogue entry" isExecutable="true">
+    <startEvent id="begin"/>
+    <serviceTask id="fetch" name="Look up the title">
+      <extensionElements>
+        <flow:call ref="books.lookup" version="1">
+          <flow:input name="title" from="start.title"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="status"/>
+    <exclusiveGateway id="stock"/>
+    <endEvent id="ready"/>
+    <endEvent id="loaned"/>
+    <endEvent id="missing"/>
+    <endEvent id="retry"/>
+    <sequenceFlow id="enter" sourceRef="begin" targetRef="fetch"/>
+    <sequenceFlow id="reply" sourceRef="fetch" targetRef="status"/>
+    <sequenceFlow id="listed" sourceRef="status" targetRef="stock">
+      <conditionExpression xsi:type="tFormalExpression">fetch.status = "found"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unlisted" sourceRef="status" targetRef="missing">
+      <conditionExpression xsi:type="tFormalExpression">fetch.status = "absent"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unavailable" sourceRef="status" targetRef="retry">
+      <conditionExpression xsi:type="tFormalExpression">fetch.status = "not-checked"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="on_shelf" sourceRef="stock" targetRef="ready">
+      <conditionExpression xsi:type="tFormalExpression">fetch.availability = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="on_loan" sourceRef="stock" targetRef="loaned">
+      <conditionExpression xsi:type="tFormalExpression">fetch.availability = "loaned"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

@@ -344,6 +344,7 @@ impl PostgresRecordMutationService {
             let key = format!("breg-proposal-automatic-{job_id}");
             self.proposal_mutation_with_deadline(
                 ProposalMutationInput {
+                    receipt: None,
                     action_id: &action_id,
                     proposal_id: Some(id),
                     operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
@@ -1162,6 +1163,36 @@ impl PostgresRecordMutationService {
                 .await
                 .map_err(|_| MutationError::Unavailable)??;
         }
+        // Reconciliation is a single local exchange. Never stage a file, admit
+        // a timer, acquire Evidence, or call the review authority on this path.
+        if let Some(receipt) = &input.receipt {
+            let client = tokio::time::timeout_at(deadline, self.pool.get())
+                .await
+                .map_err(|_pool_deadline| MutationError::Unavailable)?
+                .map_err(|_pool_unavailable| MutationError::Unavailable)?;
+            let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+            return match tokio::time::timeout_at(
+                deadline,
+                Box::pin(self.coordinator.proposal_receipt(
+                    guard.client(),
+                    &self.registry,
+                    &input,
+                    receipt,
+                    deadline,
+                )),
+            )
+            .await
+            {
+                Ok(result) => {
+                    guard.disarm();
+                    result
+                }
+                Err(_) => {
+                    guard.cancel_and_discard().await;
+                    Err(MutationError::Unavailable)
+                }
+            };
+        }
         let (review_evidence, commit_requests, checked_task_authority) = if input.operation
             == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply)
         {
@@ -1525,95 +1556,151 @@ impl PostgresRecordMutationService {
         version: u32,
         authority: &ProposalAuthority,
         correlation: &crate::correlation::RequestCorrelation,
+        observation: Option<&VerifiedRequestClaims>,
     ) -> Result<Option<Value>, MutationError> {
         let _attempt = self
             .coordinator
             .begin_proposal_read_audit(authority, crate::model::HttpMethod::Get, correlation)
             .await?;
         let deadline = tokio::time::Instant::now() + self.action_timeout;
-        let client = self
-            .admitted_proposal_read_client(
-                authority,
-                crate::model::HttpMethod::Get,
-                correlation,
-                deadline,
-            )
-            .await?;
-        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        let result = tokio::time::timeout_at(deadline, async {
-            let mut guarded = self
-                .coordinator
-                .begin_proposal_transaction(guard.client(), authority)
-                .await?;
-            guarded
-                .set_statement_budget(
-                    deadline.saturating_duration_since(tokio::time::Instant::now()),
-                )
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let document = proposal_store::load_document(
-                guarded.transaction(),
-                id,
-                proposal_store::DocumentLock::Share,
-            )
-            .await?;
-            self.coordinator
-                .authorize_proposal_document_guarded(
-                    &mut guarded,
-                    &self.registry,
-                    &document,
-                    authority,
-                )
-                .await?;
-            let value = self
-                .coordinator
-                .proposal_submission_value(
-                    guarded.transaction(),
-                    &self.registry,
-                    &document,
-                    version,
-                    authority,
-                )
-                .await?;
-            if authority
-                .task_grant
-                .as_ref()
-                .is_some_and(|binding| !binding.is_current())
-            {
-                return Err(MutationError::PreconditionFailed);
-            }
-            guarded
-                .commit()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            // A lapsed submission (410) returns nothing, so it audits an
-            // empty read, not a one-record read.
-            self.coordinator
-                .finish_proposal_read_audit(
-                    authority,
-                    crate::model::HttpMethod::Get,
-                    Some(&document),
-                    usize::from(value.is_some()),
-                    value
+        let result = async {
+            let mut fresh = None;
+            loop {
+                let client = self
+                    .admitted_proposal_read_client(
+                        authority,
+                        crate::model::HttpMethod::Get,
+                        correlation,
+                        deadline,
+                    )
+                    .await?;
+                let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+                let result = tokio::time::timeout_at(deadline, async {
+                    let mut guarded = self
+                        .coordinator
+                        .begin_proposal_transaction(guard.client(), authority)
+                        .await?;
+                    guarded
+                        .set_statement_budget(
+                            deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        )
+                        .await
+                        .map_err(|_statement_budget_unavailable| MutationError::Unavailable)?;
+                    let document = proposal_store::load_document(
+                        guarded.transaction(),
+                        id,
+                        proposal_store::DocumentLock::Share,
+                    )
+                    .await?;
+                    self.coordinator
+                        .authorize_proposal_document_guarded(
+                            &mut guarded,
+                            &self.registry,
+                            &document,
+                            authority,
+                        )
+                        .await?;
+                    let value = self
+                        .coordinator
+                        .proposal_submission_value(
+                            guarded.transaction(),
+                            &self.registry,
+                            &document,
+                            version,
+                            authority,
+                        )
+                        .await?;
+                    let value = if let (Some(claims), Some(held)) = (observation, value.as_ref()) {
+                        let (observed, check) = self
+                            .coordinator
+                            .proposal_observation(
+                                &mut guarded,
+                                &self.registry,
+                                &document,
+                                authority,
+                                claims,
+                                correlation.request_instant(),
+                                held,
+                                fresh.as_ref(),
+                            )
+                            .await?;
+                        if let Some(check) = check {
+                            guarded
+                                .commit()
+                                .await
+                                .map_err(|_commit_not_confirmed| MutationError::Unavailable)?;
+                            return Ok(Err(check));
+                        }
+                        Some(observed)
+                    } else {
+                        value
+                    };
+                    if authority
+                        .task_grant
                         .as_ref()
-                        .is_some_and(|value| value.pointer("/decision/publicReason").is_some())
-                        .then_some(crate::mutation::PUBLIC_REASON_REFERENCE),
-                    correlation,
-                )
-                .await?;
-            Ok(value)
-        })
+                        .is_some_and(|binding| !binding.is_current())
+                    {
+                        return Err(MutationError::PreconditionFailed);
+                    }
+                    guarded
+                        .commit()
+                        .await
+                        .map_err(|_commit_not_confirmed| MutationError::Unavailable)?;
+                    // A lapsed submission (410) returns nothing, so it audits an
+                    // empty read, not a one-record read.
+                    let mut disclosure = value
+                        .as_ref()
+                        .map(crate::mutation::ProposalReadDisclosure::for_value)
+                        .unwrap_or_default();
+                    disclosure.asks |= value.as_ref().is_some_and(|v| v.get("askId").is_some());
+                    self.coordinator
+                        .finish_proposal_read_audit_detail(
+                            authority,
+                            crate::model::HttpMethod::Get,
+                            Some(&document),
+                            usize::from(value.is_some()),
+                            disclosure,
+                            correlation,
+                        )
+                        .await?;
+                    Ok(Ok(value))
+                })
+                .await;
+                let result = match result {
+                    Ok(result) => {
+                        guard.disarm();
+                        result
+                    }
+                    Err(_proposal_read_deadline) => {
+                        guard.cancel_and_discard().await;
+                        Err(MutationError::Unavailable)
+                    }
+                };
+                drop(guard);
+                let (review, accepted, result_id) = match result? {
+                    Ok(observed) => return Ok(observed),
+                    Err(check) => check,
+                };
+                // One independent read from the same review authority as Apply, with
+                // no connection held. Re-read all local state before reporting ready.
+                if fresh.is_some() {
+                    return Err(MutationError::PreconditionFailed);
+                }
+                let source = self
+                    .review_result_source
+                    .as_ref()
+                    .ok_or(MutationError::Unavailable)?;
+                let evidence =
+                    tokio::time::timeout_at(deadline, source.approved_evidence(&review, &accepted))
+                        .await
+                        .map_err(|_review_read_deadline| MutationError::Unavailable)??;
+                if evidence.result_id() != result_id {
+                    return Err(MutationError::ProposalReviewResultMismatch);
+                }
+                fresh = Some(evidence);
+            }
+        }
         .await;
-        let result = match result {
-            Ok(result) => {
-                guard.disarm();
-                result
-            }
-            Err(_) => {
-                guard.cancel_and_discard().await;
-                Err(MutationError::Unavailable)
-            }
-        };
         if result.is_err() {
             self.coordinator
                 .record_proposal_refusal(authority, crate::model::HttpMethod::Get, correlation)

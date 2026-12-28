@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// Every schema version, in the order it is applied. The baseline is
 /// version [`BASELINE_SCHEMA_VERSION`], above every version an earlier
 /// release applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 13] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 17] = [
     (200, include_str!("../migrations/0200_reviews.sql")),
     (
         201,
@@ -50,6 +50,13 @@ pub(crate) const MIGRATIONS: [(i64, &str); 13] = [
         include_str!("../migrations/0211_review_file_slots.sql"),
     ),
     (212, include_str!("../migrations/0212_review_exchanges.sql")),
+    (
+        213,
+        include_str!("../migrations/0213_review_submission_closures.sql"),
+    ),
+    (214, include_str!("../migrations/0214_review_work_ids.sql")),
+    (215, include_str!("../migrations/0215_review_groups.sql")),
+    (216, include_str!("../migrations/0216_review_returns.sql")),
 ];
 /// The baseline schema version. A ledger holding any version below it was
 /// left by an earlier pre-1.0 release, which this release refuses by name:
@@ -953,16 +960,17 @@ mod schema_version_tests {
         }
         assert!(refuse_unsupported_schema(&[]).is_ok());
         assert!(refuse_unsupported_schema(&[
-            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212
+            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216
         ])
         .is_ok());
         assert!(matches!(
             refuse_unsupported_schema(&[
-                200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213
+                200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215,
+                216, 217
             ]),
             Err(StoreError::SchemaNewer {
-                found: 213,
-                supported: 212
+                found: 217,
+                supported: 216
             })
         ));
     }

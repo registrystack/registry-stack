@@ -1,0 +1,26 @@
+{
+  "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind":"FlowExample",
+  "process":"quote",
+  "input":{
+    "level":3,
+    "entries":[
+      {"id":"a"}, {"id":"b","level":0}, {"id":"c","level":2},
+      {"id":"d","level":5}, {"id":"e","level":6}
+    ]
+  },
+  "events":[{"advanceSeconds":2}],
+  "expect":{
+    "end":"done", "calls":[], "output":{},
+    "values":{
+      "fee.band":"higher","second/fee.reason":"standard_rate",
+      "others.fees":[
+        {"band":"missing","reason":"information_required"},
+        {"band":"unlisted","reason":"outside_schedule"},
+        {"band":"lower","reason":"concession"},
+        {"band":"higher","reason":"standard_rate"},
+        {"band":"unlisted","reason":"outside_schedule"}
+      ]
+    }
+  }
+}

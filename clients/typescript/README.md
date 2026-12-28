@@ -782,6 +782,16 @@ An observation can return 409 `action.receipt-absent` while the original
 write is still in flight. A read's `outcomeUnknown: false` describes the read
 alone. The write may still commit.
 
+The static minimal and facility clients support lookup and observation.
+For settlement, check that the Action advertises `settleReceipt` in the
+selected profile's live `GET /openapi.json`. Generate the register module
+from that document with [`generate.ts --breg`](#generate-build-and-test).
+
+Use `body: { settleReceipt: command }` only when authorized to prevent a first
+write. Settlement spends the original key and returns the committed receipt
+or `{ settlement: 'prevented' }`. If its outcome is unknown, repeat that
+exact settlement with the same key.
+
 An exact replay of a BReg write returns its retained receipt. A changed
 request under the same key receives 409 `idempotency.key-reused`. Use a new
 key if you recompute the input and start a new write.

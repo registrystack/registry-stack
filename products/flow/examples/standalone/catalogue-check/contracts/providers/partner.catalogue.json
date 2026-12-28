@@ -1,0 +1,56 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "partner.catalogue",
+  "version": "1",
+  "requests": {
+    "enquire": {
+      "version": "1",
+      "fields": {
+        "title": {"type": "code", "codes": ["atlas", "almanac"], "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "lookup": [
+      {
+        "activity": "call-external",
+        "recipient": "library-catalogue",
+        "purpose": "check-availability",
+        "settings": {"version": "1"},
+        "inputs": {
+          "title": {"type": "code", "codes": ["atlas", "almanac"], "basis": "confirmed"}
+        },
+        "origins": {
+          "title": {"start": true, "field": "title", "group": "enquiry"}
+        },
+        "outputs": {
+          "status": {"type": "code", "codes": ["found", "absent", "not-checked"], "basis": "confirmed"},
+          "availability": {"type": "code", "codes": ["ready", "loaned"], "basis": "confirmed", "on": ["found"]}
+        },
+        "http": {
+          "type": "fixed-read",
+          "method": "GET",
+          "path": "/titles/{title}",
+          "headers": {"Accept": {"value": "application/json"}},
+          "responses": {
+            "200": {
+              "status": "found",
+              "fields": {"availability": {"pointer": "/availability", "type": "code"}}
+            },
+            "404": {"status": "absent"}
+          },
+          "afterBudget": "not-checked"
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 60,
+          "evidenceSeconds": 3600
+        }
+      }
+    ]
+  }
+}

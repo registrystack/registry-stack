@@ -311,3 +311,63 @@ the earlier installation, stable receipts and the different rule for
 the next filing. This uses fresh databases only. Follow the
 [upgrade procedure](../../../crates/registry-flow/README.md#upgrading-an-installation)
 when managing existing work.
+
+## Recover a decision after a lost acceptance
+
+From this directory, set `BIN` to the absolute directory holding one build
+of the Flow, Casework, Base Registry and rstack commands. Use the same
+local PostgreSQL tools and disposable identities as the permit run.
+
+```sh
+python3 -u occurrences.py --bin-dir "$BIN" --postgres-bin-dir "$FLOW_PG_BIN"
+```
+
+The fixture selects a versioned register read and Casework review. It omits
+the register action. The officer approves the first filing. On a second
+filing the host stops after Casework accepts the task and before Flow
+records the reply. Restarting and withdrawing must close this exact task
+by key. Check for two distinct admissions, two tasks, one approval, one
+final closure and no change to licence expiry. The test compares the owner
+and Flow records, including the number of sends. Repeated close requests
+must find the same result.
+
+## Check a waiting child and a new supplier version
+
+From the repository root set `FLOW_TEST_DATABASE_URL`,
+`FLOW_TEST_SECOND_DATABASE_URL` and `FLOW_TEST_THIRD_DATABASE_URL` to
+three distinct empty disposable PostgreSQL databases on numeric loopback.
+
+```sh
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+  -p registry-flow --features postgres-test --test hosted_procedures \
+  -- --test-threads=1 --nocapture
+```
+
+Compare the two service records. Both must show the same executable and
+supplier digests. The assessment waits once and the library waits twice.
+Each has one admission. On the third database a supplier change must
+preserve the existing wait on the old version while new work uses the
+updated timer. Cancelling during that timer must leave no parent successor,
+even after the timer's deadline. See the [replay checks](../replay.md)
+for queued starts, existing waits and pending sends across upgrades.
+
+## Verify the fixed read with a controlled peer
+
+Select an existing non-loopback private interface on the disposable test
+machine. Set `FLOW_TEST_EXTERNAL_IP` to its numeric address and
+`FLOW_TEST_DATABASE_URL` to a fresh loopback PostgreSQL database.
+The tests bind their own listener on that interface and allow only that
+address. Without the selected interface the transport checks do not run.
+
+```sh
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+  -p registry-flow-host --test external -- --nocapture
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+  -p registry-flow-host --lib -- --ignored --exact \
+  bootstrap::carry::installed_external_read_uses_the_approved_budget --nocapture
+```
+
+The installed [district hours](../procedures.md#check-opening-hours-through-a-fixed-read)
+test compares the listener's request counts with durable dispatch
+attempts. Expect one GET for each of the listed and unlisted districts,
+two GETs for the unavailable district, and one terminal receipt per run.

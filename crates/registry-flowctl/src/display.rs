@@ -67,49 +67,182 @@ pub(super) fn diagnostic(out: &mut impl Write, d: &Diagnostic) -> io::Result<()>
 
 pub(super) fn examples(
     out: &mut impl Write,
-    traces: &serde_json::Map<String, Value>,
+    body: &Value,
     diagnostics: &[Diagnostic],
 ) -> io::Result<()> {
-    // A failed simulation can have several findings or no trace.
-    let failed = diagnostics
-        .iter()
-        .flat_map(|d| &d.examples)
-        .collect::<BTreeSet<_>>();
-    let mut passed = 0;
-    for (file, progress) in traces {
-        let status = if failed.contains(file) {
-            " (failed)"
-        } else {
-            passed += 1;
-            ""
-        };
-        writeln!(
-            out,
-            "{file} (simulated) → {}{status}",
-            progress["end"].as_str().unwrap_or("waiting")
-        )?;
-    }
-    for file in &failed {
-        if !traces.contains_key(*file) {
-            writeln!(out, "{file} (simulated) → failed")?;
+    if let Some(results) = body["simulation"]["results"].as_array() {
+        for entry in results {
+            let file = entry["file"].as_str().unwrap_or_default();
+            if let Some(end) = entry["end"].as_str() {
+                writeln!(out, "{file} (simulated) → {end}")?;
+            } else {
+                let reason = entry["diagnostics"][0]
+                    .as_u64()
+                    .and_then(|i| diagnostics.get(i as usize))
+                    .map(|d| d.message.as_str())
+                    .unwrap_or("See the example diagnostics.");
+                writeln!(out, "{file} (simulation failed) {reason}")?;
+            }
+            if let Some(lines) = body["trace"][file].as_array() {
+                for line in lines.iter().filter_map(Value::as_str) {
+                    writeln!(out, "  {line}")?;
+                }
+            }
         }
     }
-    let failed = failed.len();
-    let run = passed + failed;
-    let simulation = if run == 0 {
-        "No examples simulated"
-    } else {
-        "Examples simulated locally"
+    Ok(())
+}
+
+pub(super) fn summary(out: &mut impl Write, report: &Value) -> io::Result<()> {
+    for (group, title) in [("services", "Service"), ("procedures", "Procedure")] {
+        for (name, section) in items(&report[group]) {
+            writeln!(out, "{title} {name}")?;
+            for statement in section["statements"].as_array().into_iter().flatten() {
+                writeln!(out, "  {}", label(statement))?;
+            }
+        }
+    }
+    if let Some(changes) = report["changes"].as_array() {
+        if changes.is_empty() {
+            writeln!(out, "No changes to the reviewed processes.")?;
+        } else {
+            writeln!(out, "Changes since the selected project")?;
+            for change in changes {
+                writeln!(out, "  {}", label(change))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn offset(value: &Value) -> String {
+    let Some(seconds) = value.as_i64() else {
+        return "—".into();
+    };
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let n = seconds.unsigned_abs();
+    let hm = format!("UTC{sign}{:02}:{:02}", n / 3600, n % 3600 / 60);
+    match n % 60 {
+        0 => hm,
+        s => format!("{hm}:{s:02}"),
+    }
+}
+
+fn calendar(out: &mut impl Write, body: &Value, process: &str) -> io::Result<()> {
+    let composition = &body["plan"]["composition"];
+    let Some(schedule) = composition["schedules"].get(process) else {
+        return Ok(());
+    };
+    let days = schedule["weekdays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(
+        out,
+        "  Schedule {} · {days} at {} in {} · timezone rules {}",
+        label(&schedule["id"]),
+        label(&schedule["at"]),
+        label(&schedule["timezone"]),
+        label(&composition["scheduleRulesRevision"])
+    )?;
+    let Some(preview) = body["schedulePreviews"].get(process) else {
+        return writeln!(out, "    Preview starts with --from 2027-01-01T00:00:00Z");
     };
     writeln!(
         out,
-        "{simulation}. {run} run, {passed} passed, {failed} failed. No external calls."
-    )
+        "    Next 10 slots (offline). Live permission and open runs are unknown."
+    )?;
+    for slot in preview["slots"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "      {} local · {} ({}) · cutoff {} exclusive",
+            label(&slot["localDate"]),
+            label(&slot["instant"]),
+            offset(&slot["utcOffsetSeconds"]),
+            label(&slot["cutoff"])
+        )?;
+    }
+    let Some(changes) = preview["transitions"].as_array().filter(|v| !v.is_empty()) else {
+        return writeln!(out, "    No clock changes in the next 366 days.");
+    };
+    writeln!(out, "    Clock changes in the next 366 days")?;
+    for change in changes {
+        writeln!(
+            out,
+            "      {} · {} → {}",
+            label(&change["instant"]),
+            offset(&change["beforeOffsetSeconds"]),
+            offset(&change["afterOffsetSeconds"])
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
     for (process, plan) in items(&body["plan"]["processes"]) {
         writeln!(out, "Process {process}")?;
+        calendar(out, body, process)?;
+        let composition = &body["plan"]["composition"];
+        if let Some(definition) = composition["definitions"][process].as_str() {
+            writeln!(out, "  Checked definition {definition}")?;
+            if let Some(import) = composition["imports"].get(process) {
+                writeln!(
+                    out,
+                    "  Imported {} from {} at {}",
+                    label(&import["process"]),
+                    label(&import["file"]),
+                    label(&import["digest"])
+                )?;
+            }
+            if let Some(callable) = composition["interfaces"].get(process) {
+                writeln!(
+                    out,
+                    "  Callable only. Inputs {}",
+                    names(&callable["inputs"])
+                )?;
+                for (id, result) in items(&callable["returns"]) {
+                    writeln!(out, "    Returns {id}")?;
+                    for (key, projection) in items(&result["fields"]) {
+                        writeln!(out, "      {key} ← {}", label(&projection["from"]))?;
+                    }
+                    for (key, private) in items(&result["sources"]) {
+                        writeln!(
+                            out,
+                            "      Private source {key} from {}",
+                            label(&private["step"])
+                        )?;
+                    }
+                }
+            }
+            let bounds = &composition["bounds"][process];
+            writeln!(
+                out,
+                "  Per run · maximum requests {} · attempts {} · depth {} · steps {} · waits {}",
+                bounds["requests"],
+                bounds["attempts"],
+                bounds["depth"],
+                bounds["steps"],
+                bounds["waits"]
+            )?;
+            if let Some(days) = composition["deadlinesDays"][process].as_u64() {
+                writeln!(out, "  Deadline after {days} days")?;
+            }
+            for alias in composition["products"][process]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                writeln!(
+                    out,
+                    "  Requires {alias} at {}",
+                    label(&body["plan"]["contracts"][alias]["provider"])
+                )?;
+            }
+        }
         if let Some(role) = plan["definition"]["asService"]["role"].as_str() {
             writeln!(out, "  Runs as {role}")?;
         }
@@ -128,6 +261,23 @@ pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
             )?;
             if let Some(op) = detail["reference"].as_str().filter(|s| !s.is_empty()) {
                 writeln!(out, "    Uses {op}")?;
+            }
+            if let Some(wait) = detail.get("wait") {
+                if let Some(seconds) = wait["waitForSeconds"].as_u64() {
+                    writeln!(out, "    Waits for {seconds} seconds")?;
+                } else if let Some(field) = wait["field"].as_str() {
+                    writeln!(out, "    Waits until the confirmed time in {field}")?;
+                } else if let Some(instant) = wait["instant"].as_str() {
+                    writeln!(out, "    Waits until {instant}")?;
+                }
+            }
+            for (role, source) in items(&detail["sourceNames"]) {
+                writeln!(
+                    out,
+                    "    Requires {role} from {}.{}",
+                    label(&detail["sources"][role]),
+                    label(source)
+                )?;
             }
             if let Some(to) = item["recipient"].as_str() {
                 writeln!(out, "    Sends to {to} for {}", label(&item["purpose"]))?;
@@ -340,7 +490,10 @@ mod tests {
 
     #[test]
     fn multiple_mismatches_count_as_one_failed_example() {
-        let traces = json!({"a.json": {"end": "received"}, "b.json": {"end": "received"}});
+        let report = json!({"simulation": {"results": [
+            {"file":"a.json","end":"received"},
+            {"file":"b.json","diagnostics":[0,1]}
+        ]}});
         let mut mismatch = Diagnostic::from(registry_platform_yaml::Diagnostic::error(
             "flow.example.mismatch",
             "",
@@ -349,14 +502,18 @@ mod tests {
         ));
         mismatch.examples.push("b.json".into());
         let mut out = Vec::new();
-        examples(
-            &mut out,
-            traces.as_object().unwrap(),
-            &[mismatch.clone(), mismatch],
-        )
-        .unwrap();
+        examples(&mut out, &report, &[mismatch.clone(), mismatch]).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("2 run, 1 passed, 1 failed"), "{text}");
+        assert_eq!(
+            text.matches("a.json (simulated) → received").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("b.json (simulation failed)").count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]

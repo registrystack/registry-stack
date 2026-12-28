@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: district_hours, version: "1"}
+connections: {directory: partner.hours}
+processes:
+  opening:
+    file: processes/opening.bpmn
+    callers: {machine: {roles: [enquirer]}}
+    asService: {role: hours-reader, products: [directory]}

@@ -1,0 +1,16 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:checks">
+  <process id="check" isExecutable="true">
+    <startEvent id="begin"/>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="licence">
+          <flow:input name="licence" from="start.licence"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="checked"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="read"/>
+    <sequenceFlow id="finish" sourceRef="read" targetRef="checked"/>
+  </process>
+</definitions>

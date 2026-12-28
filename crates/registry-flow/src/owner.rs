@@ -28,6 +28,22 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    /// Resolve the selected operation under the original, pinned procedure.
+    pub(crate) fn selected<'a>(
+        &self,
+        plan: &'a dyn crate::Plan,
+    ) -> Option<&'a registry_flow_core::Operation> {
+        let compiled = plan.execution()?;
+        let process = compiled
+            .processes
+            .get(self.protected["procedure"].as_str()?)?;
+        let step = process.steps.get(self.protected["step"].as_str()?)?;
+        if step.reference != self.operation || self.call["step"] != step.id {
+            return None;
+        }
+        compiled.operation(step)
+    }
+
     // Both worker dispatch and late lookup derive these from the checked route.
     // Keep them out of the stored request and its digest.
     pub(crate) fn for_owner(mut self, trigger: &str, repeated: Option<Value>) -> Self {
@@ -46,7 +62,7 @@ pub enum Mode {
     /// This mode must never reserve, publish, or return to ordinary dispatch.
     ResumeUpload,
     Lookup,
-    /// Settle an existing review through the owner. Never create a task here.
+    /// Settle by key with the owner. Never create work or invoke an action.
     Close,
 }
 
@@ -82,7 +98,7 @@ pub enum Observation {
         evidence: Value,
         expired_at: DateTime<Utc>,
     },
-    /// Verified review closure after withdrawal.
+    /// Verified closure or prevention of a commit on the original key.
     Closed {
         evidence: Value,
     },
@@ -92,6 +108,9 @@ pub enum Observation {
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The owner rejected a guarded write on this dispatch. This is
+    /// neither a receipt nor proof that a previous send did not commit.
+    ConditionRefused,
     /// The exact reservation exists but its separate content upload has
     /// provably never started. Lookup itself has performed no mutation.
     UploadRequired,
@@ -116,6 +135,11 @@ pub trait Owner: Send + Sync {
     /// Earlier implementations have a fixed projection.
     fn completion_field(&self, _request: &Invocation) -> Option<&str> {
         Some("completedAt")
+    }
+
+    /// Only the approved operation may identify a manual reconciliation role.
+    fn reconciliation_role(&self, _request: &Invocation) -> Option<&str> {
+        None
     }
 
     /// Public name of the installed access profile, never a credential.

@@ -1,0 +1,145 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: registry
+  canonicalBaseIri: https://registry.example.test
+  version: 0.1.0
+  defaultLanguage: en
+package:
+  sourceRevision: address-change-1
+datasets:
+  registry: {}
+recordTypes:
+  resident:
+    primaryDataset: registry
+    route: residents
+    mutationMode: mutable
+    mutationPolicy:
+      patch: proposal-required
+    fields:
+    - id: address
+      type: string
+      required: true
+      minimumLength: 1
+      maximumLength: 100
+      classification: internal
+reviewAuthorities:
+  casework:
+    protocol: id.registrystack.org/protocols/review/v1
+actions:
+  change-address:
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: required
+          authority: casework
+          source: registry
+          policy: {id: address-review}
+        reviewContext:
+          id: address-context
+          fields:
+            subjectId: {type: input, input: resident}
+            currentAddress: {type: record, input: resident, field: address}
+            proposedAddress: {type: input, input: address}
+        application: {mode: manual}
+        retention: {mode: retain}
+        hooks:
+        - id: submitted
+          transitions: [submitted, applied]
+          handler: {type: url, destinationId: submissions}
+    inputs:
+    - id: resident
+      apiName: subjectId
+      type: reference
+      target: resident
+      required: true
+      classification: internal
+    - id: address
+      type: string
+      required: true
+      minimumLength: 1
+      maximumLength: 100
+      classification: internal
+    commitGuards:
+      targets: [{input: resident, revision: unchanged}]
+    plan:
+      type: fixed
+      effects:
+      - id: residence
+        target: {fromInput: resident}
+        operation: patch
+        set: {address: {fromInput: address}}
+accessProfiles:
+  operator:
+    default: true
+    actorKind: human
+    principalClaim: registry_principal
+    requiredScopes: [registry:generic:operate]
+    requiredPurposes: [registry-operations]
+    permissions:
+      records:
+      - recordType: resident
+        operations: [create, get]
+        readableFields: [address]
+        writableFields: [address]
+        rowBoundaries: unrestricted
+      actions:
+      - action: change-address
+        operations: [start]
+        targets: [{recordType: resident, rowBoundaries: unrestricted}]
+      proposals:
+      - action: change-address
+        operations: [get, submit, answer]
+        party: owner
+        readableInputs: [resident, address]
+        targets: [{recordType: resident, rowBoundaries: unrestricted}]
+  observer:
+    actorKind: service
+    requesterClients: [observer]
+    principalClaim: registry_principal
+    requiredScopes: [registry:observe]
+    permissions:
+      proposals:
+      - action: change-address
+        operations: [get]
+        targets: [{recordType: resident, rowBoundaries: unrestricted}]
+  applier:
+    actorKind: human
+    principalClaim: registry_principal
+    requesterClients: [applier]
+    requiredScopes: [registry:apply]
+    requiredPurposes: [registry-operations]
+    permissions:
+      proposals:
+      - action: change-address
+        operations: [get, apply]
+        targets: [{recordType: resident, rowBoundaries: unrestricted}]
+  reviewer:
+    actorKind: human
+    principalClaim: registry_principal
+    requesterClients: [staff]
+    requiredScopes: [registry:review]
+    requiredPurposes: [registry-operations]
+    permissions:
+      records:
+      - recordType: resident
+        operations: [get]
+        readableFields: [address]
+        rowBoundaries: unrestricted
+      proposals:
+      - action: change-address
+        operations: [get-review-context]
+        readableContextFields: [subjectId, currentAddress, proposedAddress]
+        targets: [{recordType: resident, rowBoundaries: unrestricted}]
+  review-status:
+    actorKind: service
+    principalClaim: registry_principal
+    requesterClients: [context-status]
+    requiredScopes: [registry:review-status]
+    requiredPurposes: [registry-operations]
+    permissions:
+      proposals:
+      - action: change-address
+        operations: [get-review-status]
+        reviewAuthority: casework

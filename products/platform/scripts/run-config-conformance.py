@@ -1795,7 +1795,16 @@ def load_registry(path: Path) -> list[Format]:
         raise HarnessError(f"{path} has no `formats` list")
     root = path.parents[2]
     formats = []
-    for entry in document["formats"]:
+    entries = []
+    for primary in document["formats"]:
+        entries.append(primary)
+        for version in primary.get("additionalVersions", []):
+            header = version.get("target", {}).get("apiVersion")
+            if not isinstance(header, str):
+                raise HarnessError(f"{path}: additionalVersions needs a target apiVersion")
+            # Keep the existing selector and corpus unmodified for the primary version.
+            entries.append(primary | version | {"id": primary["id"] + "@" + header.rsplit("/", 1)[-1]})
+    for entry in entries:
         target = entry.get("target")
         current = entry.get("current")
         # The reader reports the kind it accepts today, which is the current

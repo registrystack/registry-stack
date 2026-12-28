@@ -1304,6 +1304,127 @@ fn required_answers_are_explicit_distinct_policy_ids() {
     assert_eq!(names.len(), 2);
 }
 
+fn grouped_application() -> serde_json::Value {
+    use serde_json::json;
+    let mut source = submitted_record_source();
+    source["recordTypes"]["venue"] = json!({
+        "route":"venues", "primaryDataset":"events", "mutationMode":"mutable",
+        "classification":"restricted",
+        "fields":[{"id":"name","type":"string","maximumLength":80,"required":true,"classification":"restricted"}]
+    });
+    source["recordTypes"]["application-venue"] = json!({
+        "route":"application-venues", "primaryDataset":"events", "mutationMode":"mutable",
+        "classification":"restricted",
+        "fields":[
+            {"id":"application","type":"reference","target":"application","required":true,"classification":"restricted"},
+            {"id":"venue","type":"reference","target":"venue","required":true,"classification":"restricted"}
+        ]
+    });
+    source["recordTypes"]["application"]["readPaths"] = json!([{
+        "id":"venues","through":"application-venue","to":"venue","route":"venues"
+    }]);
+    source["accessProfiles"]["permit_issuer"]["permissions"]["records"] = json!([{
+        "recordType":"application", "operations":["get"], "readableFields":["status"],
+        "rowBoundaries":"unrestricted", "readPaths":[{"path":"venues","readableFields":["name"]}]
+    }]);
+    let guard = &mut source["actions"]["issue_permit"]["commitGuards"]["approval"];
+    guard["requiredAnswers"] = json!(["documents", "inspections"]);
+    guard["answerGroups"] = json!({"inspections":{"relationship":"venues","maximumItems":2}});
+    source
+}
+
+#[test]
+fn grouped_approval_pins_a_bounded_authorized_relationship() {
+    use serde_json::json;
+    let source = grouped_application();
+    let compile = |value: &serde_json::Value| compile_json(&serde_json::to_vec(value).unwrap());
+    let compiled = compile(&source).unwrap();
+    let guard = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|a| a.id == "issue_permit")
+        .unwrap()
+        .approval
+        .as_ref()
+        .unwrap();
+    let approval = "/actions/issue_permit/commitGuards/approval";
+    let groups = &source.pointer(approval).unwrap()["answerGroups"];
+    assert_eq!(
+        &serde_json::to_value(guard).unwrap()["answerGroups"],
+        groups
+    );
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!({"unknown":{"relationship":"venues","maximumItems":2}}),
+        json!({"inspections":{"relationship":"unrelated","maximumItems":2}}),
+        json!({"inspections":{"relationship":"venues","maximumItems":0}}),
+        json!({"inspections":{"relationship":"venues","maximumItems":101}}),
+        json!({"inspections":{"relationship":"venues","maximumItems":2,"filter":"subset"}}),
+    ] {
+        let mut changed = source.clone();
+        changed.pointer_mut(approval).unwrap()["answerGroups"] = invalid;
+        assert!(compile(&changed).is_err());
+    }
+    let mut ungranted = source.clone();
+    ungranted["accessProfiles"]["permit_issuer"]["permissions"]["records"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("readPaths");
+    let err = compile(&ungranted).unwrap_err();
+    assert!(
+        err.diagnostics()
+            .iter()
+            .any(|d| d.code == "breg.action.approval-invalid" && d.path.contains("answerGroups")),
+        "{err:?}"
+    );
+    for id in ["application", "application-venue", "venue"] {
+        let mut hidden = source.clone();
+        let record = &mut hidden["recordTypes"][id];
+        // An unconditional hook projection would reject a withheld record before
+        // the compiler can check whether the invoking profile sees the whole set.
+        if id == "application" {
+            record.as_object_mut().unwrap().remove("hooks");
+        }
+        record["fields"].as_array_mut().unwrap().push(json!({
+            "id":"concealed", "type":"boolean", "classification":"restricted"
+        }));
+        record["disclosureConditions"] = json!({
+            "hide":{"when":{"field":"concealed","equals":true},
+                "withhold":"record","exemptProfiles":["permit_review"]}
+        });
+        let err = compile(&hidden).unwrap_err();
+        assert!(
+            err.diagnostics().iter().any(
+                |d| d.code == "breg.action.approval-invalid" && d.path.contains("answerGroups")
+            ),
+            "{id}: {err:?}"
+        );
+    }
+    let mut legacy = source;
+    legacy
+        .pointer_mut(approval)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("answerGroups");
+    let compiled = compile(&legacy).unwrap();
+    let guard = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|a| a.id == "issue_permit")
+        .unwrap()
+        .approval
+        .as_ref()
+        .unwrap();
+    assert!(serde_json::to_value(guard)
+        .unwrap()
+        .get("answerGroups")
+        .is_none());
+}
+
 #[test]
 fn a_separate_permit_version_binds_attendance_and_both_answers() {
     use registry_breg::contract::{ComparisonOperator, ConstraintSource};

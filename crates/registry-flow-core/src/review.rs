@@ -109,3 +109,6 @@ impl Project {
         }
     }
 }
+
+/// An offline comparison cannot establish the authority of the baseline.
+pub const BASELINE_NOTE: &str = "Local baseline, approval unverified.";

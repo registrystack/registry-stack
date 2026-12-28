@@ -50,6 +50,106 @@ use tower::Service as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settle_by_key_serializes_with_invocation_without_creating_an_application() {
+    let (database, registry, identity) = setup_action_registry().await;
+    let app = action_router(&database, registry.clone(), identity);
+    let post = async |key: &str, value: &Value| {
+        response_parts(
+            send(
+                &app,
+                Method::POST,
+                "/v1/actions/create-local-person",
+                Some(action_claims()),
+                &[
+                    ("content-type", "application/json"),
+                    ("idempotency-key", key),
+                ],
+                serde_json::to_vec(value).unwrap(),
+            )
+            .await,
+        )
+        .await
+    };
+    let request = |code: &str| {
+        json!({"input":{
+            "personCode": code, "legalName":"Settlement Check", "jurisdiction":"zone-a"
+        }})
+    };
+    let never = request("P-NEVER");
+    let stop = json!({"settleReceipt":never});
+    let prevented = json!({"settlement":"prevented"});
+    // An ordinary observation cannot spend a key. Losing the first settlement
+    // reply and repeating it returns the same disposition.
+    assert_eq!(
+        post("stop-first", &json!({"observeReceipt":never}))
+            .await
+            .body["code"],
+        "action.receipt-absent"
+    );
+    let first = post("stop-first", &stop).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.body, prevented);
+    assert_eq!(post("stop-first", &stop).await.body, prevented);
+    for late in [
+        never.clone(),
+        json!({"observeReceipt":never}),
+        json!({"settleReceipt":request("P-CHANGED")}),
+    ] {
+        let response = post("stop-first", &late).await;
+        assert_eq!(response.status, StatusCode::CONFLICT);
+        assert_eq!(response.body["code"], "idempotency.key-reused");
+    }
+    assert_eq!(entity_count(&database, &registry, "person").await, 0);
+    assert_eq!(
+        action_outbox_application_reference_count(&database).await,
+        0
+    );
+    assert_eq!(action_terminal_application_audit_count(&database).await, 0);
+    let yes = request("P-FIRST");
+    let committed = post("commit-first", &yes).await;
+    assert_eq!(committed.status, StatusCode::OK, "{}", committed.body);
+    let recover = json!({"settleReceipt":yes});
+    assert_eq!(post("commit-first", &recover).await.body, committed.body);
+    assert_eq!(post("commit-first", &recover).await.body, committed.body);
+    assert_eq!(entity_count(&database, &registry, "person").await, 1);
+    // Race a real send against settlement with no prescribed winner.
+    let both = request("P-RACE");
+    let settle = json!({"settleReceipt":both});
+    let (invoke, result) = tokio::join!(post("either", &both), post("either", &settle));
+    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+    let count = if result.body == prevented {
+        assert_eq!(invoke.status, StatusCode::CONFLICT);
+        1
+    } else {
+        assert_eq!(invoke.status, StatusCode::OK);
+        assert_eq!(invoke.body, result.body);
+        2
+    };
+    assert_eq!(post("either", &settle).await.body, result.body);
+    assert_eq!(entity_count(&database, &registry, "person").await, count);
+    assert_eq!(immediate_action_receipt_count(&database).await, 3);
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_idempotency
+            SET created_at = CURRENT_TIMESTAMP - INTERVAL '9 days',
+                receipt_expires_at = CURRENT_TIMESTAMP - INTERVAL '2 days'
+          WHERE result_kind = 'immediate_action'",
+            &[],
+        )
+        .await
+        .unwrap();
+    for body in [&never, &stop] {
+        assert_eq!(
+            post("stop-first", body).await.body["code"],
+            "idempotency.expired"
+        );
+    }
+    assert_eq!(entity_count(&database, &registry, "person").await, count);
+    database.cleanup().await;
+}
+
 const PACKAGE_ID: &str = "immediate-action-registry";
 const INSTANCE_ID: &str = "immediate-action-instance";
 const DATABASE_ID: &str = "immediate-action-database";
@@ -127,6 +227,27 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
     let key = BRegIdempotencyKey::parse("sdk-immediate-action").unwrap();
     let prepared = client.prepare_action(&binding, &invocation, &key).unwrap();
     let original = inputs.as_object().unwrap();
+    assert!(contract.metadata.supports_action_settlement());
+    let stop_key = BRegIdempotencyKey::parse("sdk-stopped").unwrap();
+    let stopped = client
+        .prepare_action(&binding, &invocation, &stop_key)
+        .unwrap();
+    assert_eq!(
+        client
+            .settle_action_receipt(&binding, &stopped, original, &stop_key)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegActionSettlement::Prevented
+    );
+    let refused = client
+        .invoke_action(&binding, &invocation, &stop_key)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.problem_code(),
+        Some(BRegProblemCode::IdempotencyConflict)
+    );
     let missing = client
         .lookup_action_receipt(&binding, &prepared, original, &key)
         .await
@@ -159,6 +280,14 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
         .await
         .unwrap();
     assert_eq!(held.value, first.value);
+    assert_eq!(
+        client
+            .settle_action_receipt(&binding, &prepared, original, &key)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegActionSettlement::Committed(first.value.clone())
+    );
 
     let mut different = inputs.as_object().unwrap().clone();
     different.insert("personCode".into(), json!("SDK-P-002"));

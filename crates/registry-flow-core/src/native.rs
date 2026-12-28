@@ -21,13 +21,16 @@ use std::{
 
 macro_rules! format_spec {
     ($kind:literal,$name:literal) => {
+        format_spec!($kind, $name, "/v1alpha1")
+    };
+    ($kind:literal,$name:literal,$version:literal) => {
         FormatSpec {
             kind: $kind,
             envelope: EnvelopeRule::ApiVersionKind {
                 api_versions: &[ApiVersion::current(concat!(
                     "id.registrystack.org/formats/flow/",
                     $name,
-                    "/v1alpha1"
+                    $version
                 ))],
                 retired_api_versions: &[],
             },
@@ -39,6 +42,10 @@ pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project");
 pub const EXAMPLE_FORMAT: FormatSpec = format_spec!("FlowExample", "example");
 pub const MAPPING_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping");
 pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
+pub const PROJECT_V2_FORMAT: FormatSpec = format_spec!("FlowProject", "project", "/v1alpha2");
+pub const EXAMPLE_V2_FORMAT: FormatSpec = format_spec!("FlowExample", "example", "/v1alpha2");
+pub const MAPPING_V2_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping", "/v1alpha2");
+pub const PROVIDER_V2_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider", "/v1alpha2");
 pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
     envelope: EnvelopeRule::Exempt {
@@ -52,6 +59,7 @@ const ROOT: &str = "flow.yaml";
 pub struct Project {
     pub plan: Plan,
     pub examples: Index<FlowExample>,
+    pub(crate) timelines: Index<crate::composition::Timeline>,
     pub(crate) sources: Index<Vec<u8>>,
     // Disk location for build output checks only. Never part of the plan or digest.
     pub(crate) source_root: Option<PathBuf>,
@@ -84,30 +92,43 @@ fn file_error(file: &str) -> Diagnostic {
     problem("project.file","","The project contains an unreadable, missing, unreferenced or unsafe file.","Use regular files inside the project with their declared names and remove unrelated files.").at(file)
 }
 
-fn project_io(error: std::io::Error) -> Errors {
+fn project_io(file: &str, error: std::io::Error) -> Errors {
     vec![problem(
-        "project.file",
+        "io.read",
         "",
         &format!("Cannot read the project ({}).", error.kind()),
         "Check that the project directory exists and that you can read its files.",
     )
-    .at(ROOT)]
+    .at(file)]
 }
 
 #[test]
 fn missing_root_reports_the_io_kind_without_the_path() {
     let dir = tempfile::tempdir().unwrap();
     let errors = read_files(&dir.path().join("private-source"), false).unwrap_err();
-    assert_eq!(errors[0].code, "flow.project.file");
+    assert_eq!(errors[0].code, "flow.io.read");
     assert!(errors[0]
         .message
         .contains(&std::io::ErrorKind::NotFound.to_string()));
     assert!(!errors[0].message.contains("private-source"));
 }
 
+fn unavailable(file: &str) -> Errors {
+    vec![problem(
+        "io.read",
+        "",
+        "A required project source could not be read.",
+        "Restore the declared file with its original name or correct the reference.",
+    )
+    .at(file)]
+}
+
 pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, Errors> {
     let error = || vec![file_error(ROOT)];
-    if !fs::symlink_metadata(root).map_err(project_io)?.is_dir() {
+    if !fs::symlink_metadata(root)
+        .map_err(|e| project_io(ROOT, e))?
+        .is_dir()
+    {
         return Err(error());
     }
     let mut files = Index::new();
@@ -116,19 +137,19 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
     let mut entries = 0;
     let mut non_regular = false;
     while let Some(dir) = todo.pop() {
-        for e in fs::read_dir(dir).map_err(project_io)? {
+        for e in fs::read_dir(dir).map_err(|e| project_io(ROOT, e))? {
             entries += 1;
             if entries > 512 {
                 return Err(error());
             }
-            let e = e.map_err(project_io)?;
+            let e = e.map_err(|e| project_io(ROOT, e))?;
             let path = e.path();
             let relative = path.strip_prefix(root).unwrap();
             let name = relative.to_str().ok_or_else(error)?;
             if relative.components().count() > 3 || name.len() > 256 || name.contains('\\') {
                 return Err(error());
             }
-            let ty = e.file_type().map_err(project_io)?;
+            let ty = e.file_type().map_err(|e| project_io(name, e))?;
             if ty.is_dir() {
                 todo.push(path);
                 continue;
@@ -153,7 +174,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
             };
             fs::File::open(&path)
                 .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
-                .map_err(project_io)?;
+                .map_err(|e| project_io(name, e))?;
             if data.len() > limit {
                 return Err(vec![Diagnostic::from(
                     registry_platform_yaml::Diagnostic::error(
@@ -170,7 +191,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
         }
     }
     if non_regular {
-        project_manifest(&files)?;
+        project_manifest(&files, true)?;
         return Err(error());
     }
     Ok(files)
@@ -198,7 +219,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Project, Errors> {
             }
             errors
         })?;
-    project.source_root = Some(root.canonicalize().map_err(project_io)?);
+    project.source_root = Some(root.canonicalize().map_err(|e| project_io(ROOT, e))?);
     Ok(project)
 }
 
@@ -244,12 +265,176 @@ fn named(file: &str, folder: &str, suffix: &str) -> bool {
         .is_some_and(local)
 }
 
-fn read_provider(file: &str, bytes: &[u8], provider: &str) -> Result<FlowProvider, Errors> {
-    let contract = decode::<FlowProvider>(file, bytes, &PROVIDER_FORMAT)?.value;
-    if contract.provider != provider || contract.version.is_empty() {
-        return Err(vec![file_error(file)]);
+pub(crate) fn provider_contract(
+    name: &str,
+    bytes: &[u8],
+    provider: &str,
+    v2: bool,
+) -> Result<FlowProvider, Errors> {
+    let format = if v2 {
+        &PROVIDER_V2_FORMAT
+    } else {
+        &PROVIDER_FORMAT
+    };
+    validate_provider(
+        name,
+        decode::<FlowProvider>(name, bytes, format)?.value,
+        provider,
+        v2,
+    )
+}
+
+// Keep owner mappings and standalone exports on exactly the same policy.
+// The platform reader has already rejected explicit nulls and invalid bounds.
+pub(crate) fn recovery_issue(
+    op: &crate::Operation,
+    v2: bool,
+) -> Option<(&'static str, &'static str)> {
+    let recovery = &op.recovery;
+    let settlement = "settlement";
+    let interval = "reconciliationIntervalSeconds";
+    let present = if recovery.settlement.is_some() {
+        Some(settlement)
+    } else if recovery.reconciliation_interval_seconds.is_some() {
+        Some(interval)
+    } else {
+        None
+    };
+    if !v2 {
+        if op.per_item {
+            return Some((
+                "perItem",
+                "Use a v1alpha2 provider for owner-authorized per-item changes.",
+            ));
+        }
+        if op.evidence.is_some() || op.proposal.is_some() || op.wait.is_some() || op.per_item {
+            return Some((
+                "activity",
+                "Use the v1alpha2 provider format for this activity.",
+            ));
+        }
+        if op.function.is_some() {
+            return Some(("function", "Use a v1alpha2 provider for a named Function."));
+        }
+        if matches!(
+            op.activity,
+            crate::Activity::CallExternal | crate::Activity::HttpRequest
+        ) || op.http.is_some()
+        {
+            return Some((
+                "http",
+                "Use a v1alpha2 provider for a named external operation.",
+            ));
+        }
+        return Some((
+            present?,
+            "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
+        ));
     }
-    Ok(contract)
+    if op.direct_http().is_some() || op.activity == crate::Activity::HttpRequest {
+        // The mapping checks the effect, proof and recovery method together.
+        return None;
+    }
+    let waits = match op.activity {
+        crate::Activity::CallExternal if recovery.method != crate::Method::Read => false,
+        crate::Activity::RequestPresentation
+        | crate::Activity::OfferCredential
+        | crate::Activity::RequestDecision
+        | crate::Activity::AskAnOffice => true,
+        crate::Activity::ProposalOperation => false,
+        crate::Activity::CheckEvidence
+        | crate::Activity::CheckCredentialStatus
+        | crate::Activity::AwaitProposal => {
+            return Some((
+                present?,
+                "Remove settlement and reconciliationIntervalSeconds from a read.",
+            ))
+        }
+        crate::Activity::RunRegistryAction
+        | crate::Activity::NotifyASystem
+        | crate::Activity::RenderDocument
+        | crate::Activity::StoreDocument
+        | crate::Activity::GrantDocumentAccess
+        | crate::Activity::SendMessage => false,
+        crate::Activity::ReadRecord
+        | crate::Activity::CallExternal
+        | crate::Activity::HttpRequest => {
+            return Some((
+                present?,
+                "Remove settlement and reconciliationIntervalSeconds from a read.",
+            ))
+        }
+    };
+    let cutoff = matches!(
+        op.activity,
+        crate::Activity::RequestPresentation | crate::Activity::OfferCredential
+    ) && recovery.settlement == Some(crate::Settlement::AfterCutoff)
+        && recovery.protection == crate::Protection::AcceptanceDeadline;
+    if recovery.settlement != Some(crate::Settlement::ByKey) && !cutoff {
+        return Some((
+            settlement,
+            "Use by-key settlement only if the owner supports reconciliation by request key.",
+        ));
+    }
+    if waits
+        && recovery
+            .reconciliation_interval_seconds
+            .is_none_or(|t| t > recovery.window_seconds)
+    {
+        return Some((
+            interval,
+            "Set reconciliationIntervalSeconds to a positive interval no greater than windowSeconds.",
+        ));
+    }
+    None
+}
+
+fn validate_provider(
+    name: &str,
+    mut export: FlowProvider,
+    provider: &str,
+    v2: bool,
+) -> Result<FlowProvider, Errors> {
+    if export.provider != provider || export.version.is_empty() {
+        return Err(vec![file_error(name)]);
+    }
+    for (operation, variants) in &export.operations {
+        for op in variants {
+            if op.activity == crate::Activity::HttpRequest && op.http.is_some() {
+                return Err(vec![problem("http.author", operation,
+                    "This provider includes the project request mapping.",
+                    "Keep the approved signature here and define the request in flow.yaml under httpRequests.").at(name)]);
+            }
+            if let Some(roles) = op.native.as_ref().and_then(|n| n.answer_roles.as_ref()) {
+                if !v2
+                    || op.activity != crate::Activity::RequestDecision
+                    || !(1..=16).contains(&roles.len())
+                    || roles.iter().any(|(name, role)| {
+                        registry_platform_yaml::LocalId::new(name).is_err() || !role.valid()
+                    })
+                {
+                    return Err(vec![problem(
+                        "provider.answer-roles", operation,
+                        "The approval requires a bounded set of findings under the v1alpha2 group contract.",
+                        "Re-export this decision from Casework. Check each policy, allowed outcome, relationship, item limit and revisit limit.",
+                    ).at(name)]);
+                }
+            }
+            if let Some((_, remedy)) = recovery_issue(op, v2) {
+                return Err(vec![problem(
+                    "operation.settlement",
+                    operation,
+                    "The selected operation has no supported safe exit.",
+                    remedy,
+                )
+                .at(name)]);
+            }
+        }
+    }
+    if v2 {
+        export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
+    }
+    Ok(export)
 }
 
 /// Import one independently pinned installed export, even before a process
@@ -272,37 +457,46 @@ pub fn verify_provider(
         )]);
     }
     let name = format!("contracts/providers/{provider}.json");
-    let contract = read_provider(&name, bytes, provider)?;
-    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+    let (decoded, v2) =
+        decode_profiles::<FlowProvider>(&name, bytes, PROVIDER_FORMAT, PROVIDER_V2_FORMAT)?;
+    let contract = validate_provider(&name, decoded.value, provider, v2)?;
+    check_provider(&contract, v2).map_err(|d| vec![d.at(&name)])?;
     Ok(contract)
 }
+
+pub(crate) fn decode_profiles<T: DeserializeOwned>(
+    name: &str,
+    bytes: &[u8],
+    original: FormatSpec<'static>,
+    next: FormatSpec<'static>,
+) -> Result<(Decoded<T>, bool), Errors> {
+    let versions = [project_version(original), project_version(next)];
+    let spec = FormatSpec {
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &versions,
+            retired_api_versions: &[],
+        },
+        ..original
+    };
+    let decoded = decode::<T>(name, bytes, &spec)?;
+    let v2 = decoded.document.envelope().api_version.as_deref() == Some(versions[1].name);
+    Ok((decoded, v2))
+}
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
-    files
-        .get(name)
-        .and_then(|data| std::str::from_utf8(data).ok())
-        .ok_or_else(|| vec![file_error(name)])
+    let data = files.get(name).ok_or_else(|| unavailable(name))?;
+    std::str::from_utf8(data).map_err(|_source_not_utf8| vec![file_error(name)])
 }
 
-fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Errors> {
-    let bytes = files.get(ROOT).ok_or_else(|| vec![file_error(ROOT)])?;
-    let decoded = decode::<FlowProject>(ROOT, bytes, &PROJECT_FORMAT).map_err(|mut errors| {
-        // The schema closes these mappings to LocalId keys. Serde reports a
-        // rejected map key as an invalid value, unlike a rejected struct key.
-        for error in &mut errors {
-            let Some((parent, key)) = error.path.rsplit_once('/') else {
-                continue;
-            };
-            if error.code == "config.invalid-value"
-                && matches!(parent, "/processes" | "/connections" | "/copies")
-                && !local(key)
-            {
-                error.finding.code = "config.unknown-key".into();
-            }
-        }
-        errors
-    })?;
+fn project_manifest(
+    files: &Index<Vec<u8>>,
+    non_regular: bool,
+) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
+    let bytes = files.get(ROOT).ok_or_else(|| unavailable(ROOT))?;
+    let (decoded, composition) = manifest(bytes)?;
     for (id, process) in &decoded.value.processes {
-        if !named(&process.file, "processes/", ".bpmn") || !files.contains_key(&process.file) {
+        if !named(&process.file, "processes/", ".bpmn")
+            || non_regular && !files.contains_key(&process.file)
+        {
             return Err(vec![decoded.document.diagnostic_at_value(
                 Severity::Error,
                 "config.invalid-value",
@@ -312,21 +506,142 @@ fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Erro
             ).into()]);
         }
     }
-    Ok(decoded)
+    Ok((decoded, composition))
+}
+
+pub(crate) const fn project_version(format: FormatSpec<'static>) -> ApiVersion<'static> {
+    match format.envelope {
+        EnvelopeRule::ApiVersionKind {
+            api_versions: [version],
+            ..
+        } => *version,
+        _ => panic!("a project schema must have exactly one version"),
+    }
 }
 
 /// Check an in-memory editor snapshot. File names are project relative and all
 /// references resolve against these bytes alone. No filesystem access occurs.
 pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
+    load_nested(files, 0, &mut crate::imports::Budget::default())
+}
+pub(crate) fn load_nested(
+    files: Index<Vec<u8>>,
+    depth: usize,
+    budget: &mut crate::imports::Budget,
+) -> Result<Project, Errors> {
+    load_analyzed(
+        files,
+        depth,
+        budget,
+        &mut crate::authoring::Query::default(),
+    )
+}
+pub(crate) fn manifest(
+    root: &[u8],
+) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
     let fail = || vec![file_error(ROOT)];
-    if files.len() > 512
-        || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
-        || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
-    {
-        return Err(fail());
-    }
-    let decoded = project_manifest(&files)?;
-    let manifest = decoded.value;
+    // Read a single envelope with both supported project versions. Dispatch
+    // using the declared version before decoding fields, even when another
+    // diagnostic is present. Never infer a version from a decoding failure.
+    let versions = [
+        project_version(PROJECT_FORMAT),
+        project_version(PROJECT_V2_FORMAT),
+    ];
+    let spec = FormatSpec {
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &versions,
+            retired_api_versions: &[],
+        },
+        ..PROJECT_FORMAT
+    };
+    let document = Reader::new(ROOT)
+        .with_hook(&mut AuthoredExpressions)
+        .read(root, &Expect::one(&spec))
+        .map_err(report)?;
+    // Keys in these maps are LocalIds. Serde reports a rejected map key
+    // as an invalid value, unlike a rejected struct key.
+    let project_errors = |input| {
+        let mut errors = report(input);
+        for error in &mut errors {
+            let Some((parent, key)) = error.path.rsplit_once('/') else {
+                continue;
+            };
+            let local_map = matches!(parent, "/processes" | "/connections" | "/copies")
+                || matches!(
+                    parent.split('/').collect::<Vec<_>>().as_slice(),
+                    ["", "processes", _, "callable", "returns"]
+                );
+            if error.code == "config.invalid-value" && local_map && !local(key) {
+                error.finding.code = "config.unknown-key".into();
+            }
+        }
+        errors
+    };
+    let (value, composition) = match document.envelope().api_version.as_deref() {
+        Some(name) if name == versions[0].name => (
+            document.decode::<FlowProject>().map_err(project_errors)?,
+            None,
+        ),
+        Some(name) if name == versions[1].name => {
+            let value = document
+                .decode::<crate::ProjectV2>()
+                .map_err(project_errors)?;
+            let paths: Vec<_> = value
+                .scripts
+                .keys()
+                .map(|name| format!("/scripts/{name}"))
+                .collect();
+            let ids: Vec<_> = value
+                .scripts
+                .keys()
+                .zip(&paths)
+                .map(|(id, path)| AuthoredId::at_key(id, path))
+                .collect();
+            let collisions =
+                local_id_collision_diagnostics(&document, "flow.project.collision", &ids);
+            if !collisions.is_empty() {
+                return Err(collisions.into_iter().map(Diagnostic::from).collect());
+            }
+            let (value, c) = value.split().map_err(|d| {
+                let mut d = d.at(ROOT);
+                if let Some(span) = document.span_of(&d.path) {
+                    if let Some(source) = &mut d.finding.source {
+                        source.line = Some(span.start.line);
+                        source.column = Some(span.start.column);
+                    }
+                }
+                vec![d]
+            })?;
+            let mut ids = Index::new();
+            for (key, schedule) in &c.schedules {
+                let path = format!("/processes/{key}/schedule/id");
+                if let Some(previous) = ids.insert(schedule.id.to_string(), path.clone()) {
+                    let mut d = document.diagnostic_at_value(
+                        registry_platform_yaml::Severity::Error,
+                        "flow.schedule.duplicate-id",
+                        &path,
+                        "Two schedules have the same identifier.",
+                        "Give each schedule its own identifier in this project.",
+                    );
+                    document.add_related_value(&mut d, &previous, "The other schedule is here.");
+                    return Err(vec![d.into()]);
+                }
+            }
+            let entries: Vec<_> = ids
+                .iter()
+                .map(|(id, path)| AuthoredId::at_value(id, path))
+                .collect();
+            let collisions =
+                local_id_collision_diagnostics(&document, "flow.schedule.collision", &entries);
+            if !collisions.is_empty() {
+                return Err(collisions.into_iter().map(Diagnostic::from).collect());
+            }
+            (value, Some(c))
+        }
+        _ => return Err(fail()),
+    };
+    let decoded = Decoded { value, document };
+    let manifest = &decoded.value;
     if manifest.project.version.is_empty()
         || manifest.project.version.len() > 128
         || manifest.processes.is_empty()
@@ -353,10 +668,33 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             return Err(collisions.into_iter().map(Diagnostic::from).collect());
         }
     }
+    Ok((decoded, composition))
+}
+pub(crate) fn load_analyzed(
+    files: Index<Vec<u8>>,
+    depth: usize,
+    budget: &mut crate::imports::Budget,
+    query: &mut crate::authoring::Query,
+) -> Result<Project, Errors> {
+    let fail = || vec![file_error(ROOT)];
+    if files.len() > 512
+        || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
+        || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
+    {
+        return Err(fail());
+    }
+    let (decoded, composition) = project_manifest(&files, false)?;
+    let v2 = composition.is_some();
+    let manifest = decoded.value;
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
         capability_version: manifest.capability_version,
-        profile: "registry-flow/v1alpha1",
+        composition,
+        profile: if v2 {
+            "registry-flow/v1alpha2"
+        } else {
+            "registry-flow/v1alpha1"
+        },
         project: manifest.project,
         processes: Index::new(),
         decisions: Index::new(),
@@ -370,9 +708,19 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             .collect(),
     };
     let mut examples = Index::new();
+    let mut timelines = Index::new();
     for (name, bytes) in &files {
         if named(name, "examples/", ".json") {
-            let e = decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value;
+            let e = if v2 {
+                let (e, timeline) = decode::<crate::ExampleV2>(name, bytes, &EXAMPLE_V2_FORMAT)?
+                    .value
+                    .split()
+                    .map_err(|d| vec![d.at(name)])?;
+                timelines.insert(name.clone(), timeline);
+                e
+            } else {
+                decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value
+            };
             if !manifest.processes.contains_key(&e.process) {
                 return Err(vec![file_error(name)]);
             }
@@ -391,9 +739,9 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         if !consumed.insert(name.clone()) {
             return Err(fail());
         }
-        let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
-        let contract = read_provider(&name, bytes, &provider)?;
-        if let Err(d) = check_provider(&contract) {
+        let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
+        let mut contract = provider_contract(&name, bytes, &provider, v2)?;
+        if let Err(d) = check_provider(&contract, v2) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
                 // Refuse the malformed export. When the remaining XML is
@@ -440,18 +788,81 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             )
             .at(ROOT)]);
         }
+        if let Some(c) = &mut plan.composition {
+            for op in contract
+                .operations
+                .values_mut()
+                .flatten()
+                .filter(|op| op.activity == crate::Activity::HttpRequest)
+            {
+                let key = &op.settings["request"];
+                let path = format!("httpRequests.{key}");
+                let mismatch = || {
+                    vec![problem("http.signature",&path,
+                    "The project request does not match the approved connection, inputs or recovery limits.",
+                    "Choose the request by name and use the exact exported connection alias, typed inputs and recovery policy.").at(ROOT)]
+                };
+                let id = registry_platform_yaml::LocalId::new(key)
+                    .map_err(|_invalid_request_id| mismatch())?;
+                let req = c.http_requests.remove(&id).ok_or_else(mismatch)?;
+                if req.connection != alias
+                    || serde_json::json!(&req.inputs) != serde_json::json!(&op.inputs)
+                    || serde_json::json!(&req.recovery) != serde_json::json!(&op.recovery)
+                {
+                    return Err(mismatch());
+                }
+                let http = req.mapping();
+                http.validate(&op.inputs, &op.outputs, &op.recovery)
+                    .map_err(|mut d| {
+                        d.field = format!("{path}.{}", d.field);
+                        vec![d.at(ROOT)]
+                    })?;
+                op.http = Some(crate::external::Http::Direct(Box::new(http)));
+            }
+        }
         plan.provider_digests
             .insert(alias.to_string(), sha256_uri(bytes));
         plan.contracts.insert(alias.to_string(), contract);
+    }
+    if let Some(name) = plan
+        .composition
+        .as_ref()
+        .and_then(|c| c.http_requests.keys().next())
+    {
+        return Err(vec![problem(
+            "http.unbound",
+            &format!("httpRequests.{name}"),
+            "This request has no matching approved operation.",
+            "Select a connection with an approved request and version or remove this definition.",
+        )
+        .at(ROOT)]);
     }
     for name in manifest.decisions {
         if !named(&name, "decisions/", ".dmn") {
             return Err(fail());
         }
         consumed.insert(name.clone());
-        let d = decision::read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
+        let read = if v2 {
+            decision::read_v2
+        } else {
+            decision::read
+        };
+        let d = read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
         if plan.decisions.insert(d.id.clone(), d).is_some() {
             return Err(vec![file_error(&name)]);
+        }
+    }
+    if let Some(c) = &mut plan.composition {
+        for (name, script) in &c.scripts {
+            let file = &script.file;
+            if !named(file, "scripts/", ".rhai") || !consumed.insert(file.clone()) {
+                return Err(vec![file_error(file)]);
+            }
+            let source = files.get(file).ok_or_else(|| unavailable(file))?;
+            let pins = crate::script::Pins::new(source, Default::default());
+            let checked = script.compile(source, &pins).map_err(|d| vec![d])?;
+            c.script_pins.insert(name.clone(), pins);
+            c.compiled_scripts.insert(name.clone(), checked);
         }
     }
     for (key, origin) in &plan.copies {
@@ -475,7 +886,15 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
                 .map(|(name, _)| name.clone())
                 .collect()
         };
-        let mut p = match xml::process(text(&files, &decl.file)?, &decl) {
+        let source = text(&files, &decl.file)?;
+        let parsed = if let Some(c) = &mut plan.composition {
+            c.definitions
+                .insert(key.to_string(), sha256_uri(source.as_bytes()));
+            xml::process_v2(source, &decl, c.interfaces.contains_key(key.as_str()))
+        } else {
+            xml::process(source, &decl)
+        };
+        let mut p = match parsed {
             Ok(p) => p,
             Err(error) => {
                 let mut d = error.at(&decl.file);
@@ -490,7 +909,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         if let Some(request) = p.steps[&p.start].reference.strip_prefix("local.") {
             let name = format!("contracts/requests/{request}.schema.json");
             if consumed.insert(name.clone()) {
-                let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
+                let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
                 let schema = decode::<RequestSchema>(&name, bytes, &JSON_SCHEMA)?;
                 let fields = schema.value.into_fields().map_err(|mut d| {
                     d.object_id = request.into();
@@ -519,7 +938,11 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         {
             used.insert(step.reference.clone());
         }
-        if let Err(mut d) = plan.check_process(&mut p) {
+        if let Err(mut d) = if v2 {
+            Ok(())
+        } else {
+            plan.check_process(&mut p, query)
+        } {
             if d.file.is_empty() {
                 d = d.at(&decl.file)
             }
@@ -530,11 +953,62 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             }
             let source = text(&files, &d.file)?;
             diagnostics.push(xml::locate(d, source));
+            for mut extra in query.additional.drain(..) {
+                extra.examples = affected();
+                diagnostics.push(xml::locate(extra.at(&decl.file), source));
+            }
         }
         plan.processes.insert(p.id.clone(), p);
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    if let Some(c) = &plan.composition {
+        // Resolve local names before expanding imports. An imported procedure
+        // does not expose its private script namespace to the calling project.
+        let mut called = BTreeSet::new();
+        for p in plan.processes.values() {
+            for step in p.steps.values() {
+                if let Some(crate::local::Local::Script(name)) = &step.local {
+                    if !c.scripts.contains_key(name) {
+                        let d = problem(
+                            "script.unavailable",
+                            &step.id,
+                            "This step does not select a packaged script.",
+                            "Select a reviewed Rhai declaration from scripts in flow.yaml.",
+                        )
+                        .at(&p.definition.file);
+                        return Err(vec![xml::locate(d, text(&files, &p.definition.file)?)]);
+                    }
+                    called.insert(name.as_str());
+                }
+            }
+        }
+        if let Some((name, script)) = c
+            .scripts
+            .iter()
+            .find(|(name, _)| !called.contains(name.as_str()))
+        {
+            return Err(vec![problem(
+                "script.unused",
+                name,
+                "No process uses this script.",
+                "Select the script in a scriptTask or remove its file and declaration.",
+            )
+            .at(&script.file)]);
+        }
+        crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
+        plan.prepare_composition(query).map_err(|d| {
+            let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
+            let file = d.file.clone();
+            std::iter::once(d)
+                .chain(query.additional.drain(..))
+                .map(|d| match source {
+                    Some(t) if file.ends_with(".bpmn") => xml::locate(d.at(&file), t),
+                    _ => d,
+                })
+                .collect::<Errors>()
+        })?;
     }
     if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
         let finding = problem(
@@ -558,6 +1032,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     Ok(Project {
         plan,
         examples,
+        timelines,
         sources: files,
         source_root: None,
     })

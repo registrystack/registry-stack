@@ -1,0 +1,18 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "excursion",
+  "input": {"tripRef": "archive", "pupils": 120, "escorts": 9},
+  "events": [{"step": "consult", "response": {"status": "full"}}],
+  "expect": {
+    "values": {"assess.required": 10, "assess.cover": "short"},
+    "route": ["intake", "assess", "coverage", "consult", "answer", "refer"],
+    "calls": [{"step": "consult", "operation": "district.arrange", "values": {"trip": "archive"}}],
+    "disclosures": {
+      "consult": {"operation": "district.arrange", "recipient": "district", "purpose": "check",
+                  "settings": {"version": "1"}, "fields": ["trip"], "verifiedInitiator": false}
+    },
+    "end": "refer",
+    "output": {}
+  }
+}

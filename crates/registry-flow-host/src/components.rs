@@ -20,6 +20,20 @@ pub(crate) struct Variant {
     pub human: Option<crate::human::Config>,
     pub delivery: Option<crate::delivery::Config>,
     pub notification: Option<Notification>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub external: Option<crate::external::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function: Option<crate::function::Config>,
+    #[serde(rename = "directHttp")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub direct_http: Option<crate::external::direct::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub adapter: Option<crate::adapter::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub commands: Option<crate::register::commands::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[serde(default, deserialize_with = "crate::evidence::present")]
+    pub evidence: Option<crate::evidence::Config>,
 }
 
 impl<'de> Deserialize<'de> for Variant {
@@ -29,7 +43,7 @@ impl<'de> Deserialize<'de> for Variant {
             return Err(serde::de::Error::custom(
                 registry_platform_yaml::Invalid::expected(
                     "exactly one component for this variant",
-                    "Choose one of register, human, delivery or notification.",
+                    "Select one component supported by this installation version, such as register, human, delivery or notification.",
                 ),
             ));
         }
@@ -55,12 +69,24 @@ pub(crate) struct Notification {}
 
 impl Variant {
     pub fn kind(&self) -> &'static str {
-        if self.register.is_some() {
+        if self.evidence.is_some() {
+            "evidence"
+        } else if self.commands.is_some() {
+            "commands"
+        } else if self.register.is_some() {
             "register"
         } else if self.human.is_some() {
             "human"
         } else if self.delivery.is_some() {
             "delivery"
+        } else if self.function.is_some() {
+            "function"
+        } else if self.direct_http.is_some() {
+            "directHttp"
+        } else if self.adapter.is_some() {
+            "adapter"
+        } else if self.external.is_some() {
+            "external"
         } else {
             "notification"
         }
@@ -81,6 +107,15 @@ impl Variant {
                     && read.fields.iter().all(|(flow, name)| {
                         pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
                     });
+            }
+            if let Some(rows) = &register.collection {
+                // A collection exports its row contract under the bounded
+                // list. Its fields are checked by register::check_contract.
+                return pin.record_type.as_ref() == Some(&rows.record_type)
+                    && pin.action_revision.is_none()
+                    && pin.inputs.is_empty()
+                    && pin.effects.is_empty()
+                    && pin.outputs.is_empty();
             }
             if let Some(action) = &register.action {
                 return pin.action_revision.as_ref() == Some(&action.definition_revision)
@@ -123,16 +158,80 @@ impl Variant {
             + usize::from(self.human.is_some())
             + usize::from(self.delivery.is_some())
             + usize::from(self.notification.is_some())
+            + usize::from(self.external.is_some())
+            + usize::from(self.function.is_some())
+            + usize::from(self.direct_http.is_some())
+            + usize::from(self.adapter.is_some())
+            + usize::from(self.evidence.is_some())
+            + usize::from(self.commands.is_some())
             == 1
     }
 
     fn accepts(&self, op: &Operation) -> bool {
         use Activity::*;
+        // Only installed owners implementing the matching settlement
+        // protocol may create work under the extended contract.
+        if self
+            .direct_http
+            .as_ref()
+            .is_some_and(|c| c.unguarded_write())
+        {
+            if !matches!(op.activity, HttpRequest | CallExternal)
+                || op.recovery.settlement != Some(registry_flow_core::Settlement::Manual)
+                || op.recovery.method != registry_flow_core::Method::Reconcile
+                || op.recovery.protection != registry_flow_core::Protection::None
+                || op.recovery.maximum_attempts.get() != 1
+                || op.recovery.reconciliation_interval_seconds.is_some()
+            {
+                return false;
+            }
+        } else if let Some(method) = op.recovery.settlement {
+            if method != registry_flow_core::Settlement::ByKey
+                || !(op.activity.human()
+                    || (op.activity == SendMessage
+                        && self.delivery.as_ref().is_some_and(|config| {
+                            crate::delivery::check_message(config, op).is_ok()
+                        }))
+                    || matches!(
+                        op.activity,
+                        RunRegistryAction
+                            | ProposalOperation
+                            | OfferCredential
+                            | RequestPresentation
+                            | CallExternal
+                            | HttpRequest
+                    ))
+            {
+                return false;
+            }
+        }
         if !self.has_one_component() || !self.matches_export(op) {
             return false;
         }
         match op.activity {
             ReadRecord | RunRegistryAction => self.register.is_some(),
+            ProposalOperation | AwaitProposal => self.commands.is_some(),
+            CheckEvidence | RequestPresentation | OfferCredential | CheckCredentialStatus => {
+                self.evidence.is_some() && op.evidence.is_some()
+            }
+            // The independently approved export has the signature only.
+            // At activation the project supplies the checked request mapping.
+            HttpRequest => self
+                .direct_http
+                .as_ref()
+                .is_some_and(|c| c.allows_request(op)),
+            CallExternal => {
+                self.external.is_some() && op.fixed_read().is_some()
+                    || self.direct_http.is_some() && op.direct_http().is_some()
+                    || self
+                        .adapter
+                        .as_ref()
+                        .is_some_and(|pin| crate::adapter::check_contract(pin, op).is_ok())
+                    || self
+                        .function
+                        .as_ref()
+                        .is_some_and(|pin| crate::function::accepts(pin, op))
+            }
             AskAnOffice | RequestDecision => self.human.is_some(),
             RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => {
                 self.delivery.is_some()
@@ -142,6 +241,18 @@ impl Variant {
     }
 
     pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+        if let Some(pin) = &self.evidence {
+            return crate::evidence::install(pin, ctx);
+        }
+        if let Some(pin) = &self.commands {
+            return crate::register::commands::install(pin, ctx);
+        }
+        if let Some(pin) = &self.adapter {
+            return crate::adapter::install(pin, ctx);
+        }
+        if let Some(pin) = &self.function {
+            return crate::function::install(pin, ctx);
+        }
         match (&self.register, &self.human, &self.delivery) {
             (Some(pin), None, None) => crate::register::install(pin, ctx),
             (None, Some(pin), None) => crate::human::install(pin, ctx),
@@ -152,6 +263,38 @@ impl Variant {
 }
 
 impl Grant {
+    pub(crate) fn external(&self) -> bool {
+        self.variants
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|s| s.external.is_some()))
+    }
+
+    pub(crate) fn direct(&self) -> bool {
+        self.variants
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|s| s.direct_http.is_some()))
+    }
+
+    pub(crate) fn valid_token(&self) -> bool {
+        let present = self.token_ref.is_some();
+        if self.external() {
+            return !present;
+        }
+        if self.direct() {
+            return self.variants.iter().flatten().all(|v| {
+                v.direct_http
+                    .as_ref()
+                    .is_some_and(|c| c.protected() == present)
+            });
+        }
+        present
+            && self
+                .variants
+                .iter()
+                .flatten()
+                .all(|v| v.direct_http.is_none() && v.external.is_none())
+    }
+
     pub(crate) fn selection(&self, op: &Operation) -> Result<&Variant> {
         let mut selected = self
             .variants
@@ -159,7 +302,11 @@ impl Grant {
             .flatten()
             .filter(|v| v.settings == op.settings);
         let variant = selected.next().ok_or(Error::Incompatible)?;
-        if selected.next().is_some() || !variant.accepts(op) {
+        if selected.next().is_some()
+            || !variant.accepts(op)
+            || self.reconciliation_role.is_some()
+                != (op.recovery.settlement == Some(registry_flow_core::Settlement::Manual))
+        {
             return Err(Error::Incompatible);
         }
         Ok(variant)
@@ -167,7 +314,7 @@ impl Grant {
 
     pub(crate) fn check_variants(&self, ops: &[Operation], versioned: bool) -> Result<()> {
         match &self.variants {
-            None if !versioned => Ok(()),
+            None if !versioned && self.reconciliation_role.is_none() => Ok(()),
             Some(variants) if versioned && (1..=128).contains(&variants.len()) => {
                 let mut actions = std::collections::BTreeMap::new();
                 for variant in variants {
@@ -244,4 +391,24 @@ pub(crate) fn check_notification(p: &Process, step: &Step, op: &Operation) -> Re
         }
     }
     Ok(())
+}
+
+#[test]
+fn test_collection_identity() {
+    let source = registry_flow_core::load("../../products/flow/examples/renewal-sites").unwrap();
+    let op = source.plan.contracts["register"].operations["read"]
+        .iter()
+        .find(|o| o.settings["projection"] == "sites")
+        .unwrap();
+    let mut variant = serde_json::json!({"settings":op.settings,"register":{
+        "source":"licensing","registryRevision": op.native.as_ref().unwrap().revision,
+        "collection":{"recordType":"site","route":"sites","dataset":"licensing","output":"sites",
+        "status":"current","identity":"site","version":"version","fields":{"name":"name"},
+        "request":{"type":"relationship","sourceRecordType":"licence","sourceRoute":"licences",
+        "path":"sites","route":"sites","from":"licence"},"maximumItems":2,
+        "maximumBytes":32768,"maximumPages":1,"pageSize":2}}});
+    let matches = |v| serde_json::from_value::<Variant>(v).unwrap().accepts(op);
+    assert!(matches(variant.clone()));
+    variant["register"]["collection"]["recordType"] = "licence".into();
+    assert!(!matches(variant));
 }

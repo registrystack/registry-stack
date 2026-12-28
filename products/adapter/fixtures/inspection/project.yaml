@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1
+kind: AdapterProject
+project: {id: inspection, version: "1"}
+profile: {id: inspection, version: "1", digest: sha256:f8648a9c913652746fcd4cafb1166c56de6f5e5864d1175c646e4be100fa04eb}
+pack: {id: visits, version: "1", digest: sha256:4a242c1746c9a1b58ec9c69da911e93a4a3d4383a2740fa4230ac94e3fe9ea23}
+recordTypes:
+  - name: book
+    fields:
+      - {name: application_ref, type: string}
+      - {name: request_key, type: string}
+      - {name: request_digest, type: string}
+      - {name: source_status, type: integer}
+      - {name: id, type: string}
+      - {name: code, type: string}
+bindings:
+  - {id: create, operation: inspection, recordType: book, route: create, maximumUpstreamCalls: 1}
+  - {id: lookup, operation: lookup, recordType: book, route: lookup, maximumUpstreamCalls: 1}
+  - {id: settle, operation: settle, recordType: book, route: settle, maximumUpstreamCalls: 1}
+accessProfiles:
+  - id: inspector
+    scopes: [inspection.book]
+    operations: [inspection, lookup, settle]
+    recordTypes: [book]

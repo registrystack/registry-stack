@@ -61,6 +61,22 @@ const PINS: &[(&str, &str)] = &[
         "0212_review_exchanges.sql",
         "8f4bb755fd58427d89b7fc0e2ce45046ab36f3aa3a7c6247886ffb7c2253f8aa",
     ),
+    (
+        "0213_review_submission_closures.sql",
+        "2cad03b2cca37033606ec5d03ee73302ec61fd8b0924280c4b0dc05b64a21705",
+    ),
+    (
+        "0214_review_work_ids.sql",
+        "a15a4bf0023f69c6aac249f4186323a356dc61c2f1c2cbcab4f64272f8bfe1a3",
+    ),
+    (
+        "0215_review_groups.sql",
+        "107927d3d8e2a096b0897fb045521b1cf94709ddadaebe0137f08d1d025ff6cc",
+    ),
+    (
+        "0216_review_returns.sql",
+        "f42b51150bd1abc0ae36ed066cd0dbbd95974cf201e536703756578b87607f2a",
+    ),
 ];
 
 #[test]

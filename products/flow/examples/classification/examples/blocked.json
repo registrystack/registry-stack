@@ -1,0 +1,8 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "classify",
+  "input": {"finding":"blocked"},
+  "events": [],
+  "expect": {"calls":[], "end":"refer", "output":{}}
+}

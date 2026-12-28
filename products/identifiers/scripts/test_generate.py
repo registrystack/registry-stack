@@ -62,11 +62,18 @@ class FlowCatalogTest(unittest.TestCase):
             [path.name for path in paths],
             [
                 "example.schema.json",
+                "example.v1alpha2.schema.json",
                 "mapping.schema.json",
+                "mapping.v1alpha2.schema.json",
                 "project.schema.json",
+                "project.v1alpha2.schema.json",
                 "provider.schema.json",
+                "provider.v1alpha2.schema.json",
                 "report.schema.json",
+                "report.v1alpha2.schema.json",
+                "target.schema.json",
                 "installation.v1alpha1.schema.json",
+                "installation.v1alpha2.schema.json",
                 "runtime.v1alpha1.schema.json",
             ],
         )
@@ -75,8 +82,14 @@ class FlowCatalogTest(unittest.TestCase):
                 uri = generate.read_schema_header(path)["$id"]
                 self.assertIn(uri, schemas)
                 entry = schemas[uri]
-                self.assertEqual(entry["compatibilityLine"], "v1alpha1")
-                self.assertEqual(entry["source"]["path"], sources[path.parent.name])
+                line = "v1alpha2" if ".v1alpha2." in path.name else "v1alpha1"
+                self.assertEqual(entry["compatibilityLine"], line)
+                source = (
+                    "crates/registry-flow-core/src/target/schema.rs"
+                    if path.name == "target.schema.json"
+                    else sources[path.parent.name]
+                )
+                self.assertEqual(entry["source"]["path"], source)
                 self.assertEqual(
                     entry["artifact"]["path"],
                     generate.relative_path(generate.REPO_ROOT, path),
@@ -946,6 +959,13 @@ class RepositoryCatalogSourceTest(unittest.TestCase):
         )
 
     def test_breg_explain_groups_name_each_schemas_own_compatibility_line(self) -> None:
+        self.assert_schema_lines("products/breg/contracts/explain")
+
+    def test_flow_schemas_keep_their_own_compatibility_lines(self) -> None:
+        self.assert_schema_lines("products/flow/generated/authoring")
+        self.assert_schema_lines("products/flow/generated/installation")
+
+    def assert_schema_lines(self, directory: str) -> None:
         repo_root = SCRIPT.parents[3]
         source = json.loads(
             (repo_root / "products/identifiers/contracts/catalog-source.json").read_text()
@@ -953,9 +973,9 @@ class RepositoryCatalogSourceTest(unittest.TestCase):
         groups = [
             group
             for group in source["schemaSources"]
-            if group["glob"].startswith("products/breg/contracts/explain/")
+            if group["glob"].startswith(directory + "/")
         ]
-        schemas = sorted(repo_root.glob("products/breg/contracts/explain/*.schema.json"))
+        schemas = sorted(repo_root.glob(f"{directory}/*.schema.json"))
         self.assertTrue(schemas)
         for path in schemas:
             with self.subTest(schema=path.name):
