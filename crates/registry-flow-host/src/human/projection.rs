@@ -80,7 +80,54 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
 }
 
 impl Config {
+    fn check_return(&self, op: &Operation) -> Result<()> {
+        let by_key = op.recovery.settlement == Some(registry_flow_core::Settlement::ByKey);
+        let returns = self
+            .outcomes
+            .values()
+            .any(|o| o.settlement == Settlement::ChangesRequested);
+        if !returns && !by_key {
+            return Ok(());
+        }
+        if self.outcomes.values().any(|o| {
+            (o.settlement == Settlement::ChangesRequested)
+                != (o.code.as_str() == Settlement::RETURN_CODE)
+        }) {
+            return Err(Error::Incompatible);
+        }
+        if !returns {
+            return Ok(());
+        }
+        let active = |f: &Field| {
+            f.on.is_empty() || f.on.iter().any(|c| c.as_str() == Settlement::RETURN_CODE)
+        };
+        let required = |key: &Option<ExternalId>, kind| {
+            key.as_ref()
+                .and_then(|k| op.outputs.get(k.as_str()))
+                .is_some_and(|f| f.kind == kind && !f.optional && active(f))
+        };
+        // The returned result remains protected. Its public release consists
+        // only of the checked settlement, outcome, time and selected reason.
+        if !by_key
+            || op.activity != Activity::RequestDecision
+            || !required(&self.completed_at, Type::Instant)
+            || !required(&self.outcome, Type::Code)
+            || self
+                .results
+                .values()
+                .chain(self.file_versions.keys())
+                .chain(self.receipt.iter())
+                .map(|k| k.as_str())
+                .chain(op.correlates.keys().map(String::as_str))
+                .any(|k| op.outputs.get(k).is_some_and(active))
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_operation(&self, op: &Operation) -> Result<()> {
+        self.check_return(op)?;
         let binding = self.binding()?;
         let answer = op.activity == Activity::AskAnOffice;
         let mut inputs = BTreeSet::from([self.subject.as_str()]);
@@ -221,6 +268,10 @@ impl Config {
         }
         if let (Some(name), Some(reason)) = (&self.public_reason, &result.public_reason) {
             output[name.as_str()] = json!(reason)
+        }
+        if status == ReviewResultStatus::ChangesRequested {
+            require(mapped.code.as_str() == Settlement::RETURN_CODE)?;
+            return Ok(output);
         }
         if status == ReviewResultStatus::Approved {
             if let Some(name) = &self.receipt {

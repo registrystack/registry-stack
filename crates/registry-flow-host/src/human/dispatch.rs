@@ -212,8 +212,10 @@ impl Office {
             });
         }
         let mut output = self.config.project(result, &self.operation.outputs)?;
-        for (out, input) in &self.operation.correlates {
-            output[out] = r.call["values"].get(input).ok_or(Error::Invalid)?.clone();
+        if result.status.into() != ReviewResultStatus::ChangesRequested {
+            for (out, input) in &self.operation.correlates {
+                output[out] = r.call["values"].get(input).ok_or(Error::Invalid)?.clone();
+            }
         }
         // Never forward unexpected or misclassified fields. An optional
         // response outside its declared outcomes is withheld.
@@ -380,7 +382,7 @@ impl Office {
     }
 }
 
-fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
+pub(super) fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
     policy: &ReviewPolicyClosure,
     receipt: &ReviewAcceptance,
     result: &ReviewResult<S>,
@@ -399,7 +401,30 @@ fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
     } else {
         None
     };
-    check_result_form(receipt, result, pin)
+    check_result_form(receipt, result, pin)?;
+    if result.status.into() == ReviewResultStatus::ChangesRequested {
+        let outcome = result.outcome.as_deref().ok_or(Error::Invalid)?;
+        let rule = policy
+            .outcomes
+            .iter()
+            .find(|r| r.id == outcome)
+            .ok_or(Error::Invalid)?;
+        let reason = result.public_reason.as_deref();
+        require(
+            policy.purpose == ReviewPurpose::Approval
+                && serde_json::to_value(rule.settlement)? == Settlement::RETURN_CODE
+                && match serde_json::to_value(rule.public_reason)?.as_str() {
+                    Some("required") => reason.is_some(),
+                    Some("optional") => true,
+                    Some("none") => reason.is_none(),
+                    _ => false,
+                }
+                && rule
+                    .maximum_public_reason_length
+                    .is_none_or(|max| reason.is_none_or(|s| s.chars().count() <= max as usize)),
+        )?;
+    }
+    Ok(())
 }
 
 fn closed<S: Copy + Into<TimedReviewResultStatus> + Serialize>(

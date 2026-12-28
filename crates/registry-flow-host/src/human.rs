@@ -141,6 +141,8 @@ pub struct HumanPolicy {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HumanOutcome {
+    #[serde(deserialize_with = "crate::installation::selectors::required")]
+    #[cfg_attr(feature = "schema", schemars(with = "Settlement"))]
     pub settlement: Settlement,
     pub code: LocalId,
 }
@@ -152,14 +154,33 @@ pub enum Settlement {
     Approved,
     Rejected,
     Answered,
+    #[serde(skip_deserializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ChangesRequested,
+}
+
+// Only the checked v2 installation reader selects this decoder. Legacy
+// documents and direct reads retain the original three settlement classes.
+impl<'de> Deserialize<'de> for crate::installation::selectors::Typed<Settlement> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> {
+        let label = String::deserialize(de)?;
+        if label == Settlement::RETURN_CODE {
+            return Ok(Self(Settlement::ChangesRequested));
+        }
+        Settlement::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(label))
+            .map(Self)
+    }
 }
 
 impl Settlement {
+    const RETURN_CODE: &'static str = "changes-requested";
+
     fn status(self) -> ReviewResultStatus {
         match self {
             Self::Approved => ReviewResultStatus::Approved,
             Self::Rejected => ReviewResultStatus::Rejected,
             Self::Answered => ReviewResultStatus::Answered,
+            Self::ChangesRequested => ReviewResultStatus::ChangesRequested,
         }
     }
 }
