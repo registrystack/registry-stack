@@ -330,9 +330,7 @@ fn same_exit_name_below_different_parents_retains_private_identity_after_join_an
     assert!(keys(json!({"buildings":[]})).is_empty());
 }
 
-#[test]
-fn keyed_child_lists_keep_scalar_keys_and_distinct_parent_scopes() {
-    use registry_flow_core::Frame;
+fn keyed_project() -> Index<Vec<u8>> {
     let mut files = items_project();
     replace(
         &mut files,
@@ -392,7 +390,13 @@ connections:"#,
             "finished",
         ),
     );
-    let p = load_sources(files).unwrap().plan;
+    files
+}
+
+#[test]
+fn keyed_child_lists_keep_scalar_keys_and_distinct_parent_scopes() {
+    use registry_flow_core::Frame;
+    let p = load_sources(keyed_project()).unwrap().plan;
     assert_eq!(
         p.processes["inspect"].steps["visit"].item_identity(),
         Some("building")
@@ -443,4 +447,56 @@ connections:"#,
     }
     let done = wake(&p, &waiting, 1000);
     assert_eq!(done.progress.end.as_deref(), Some("done"));
+}
+
+#[test]
+fn an_unkeyed_caller_input_cannot_acquire_membership_from_its_columns() {
+    let mut files = keyed_project();
+    replace(&mut files, "flow.yaml", "identity: exit", "");
+    let errors = load_sources(files).unwrap_err();
+    assert!(
+        errors.iter().any(|d| d.code == "flow.call.bounds"),
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn no_fallback_when_paths_are_missing_duplicated_or_substituted_on_restart() {
+    let plan = load_sources(items_project()).unwrap().plan;
+    let start = plan.begin("frozen", "inspect", &input(), 0).unwrap();
+    let joined = wake(&plan, &start, 0);
+    let waiting = wake(&plan, &joined, 1000);
+    let refuse = |mut checkpoint: Value, now, fault: &str| {
+        let paths = checkpoint["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["paths"]["forward.rows"].is_array())
+            .unwrap()
+            .get_mut("paths")
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        match fault {
+            "missing" => {
+                paths.remove("forward.rows");
+            }
+            "duplicate" => {
+                paths["forward.rows"][1] = paths["forward.rows"][0].clone();
+            }
+            "orphan" => {
+                paths["forward.rows"][1].as_array_mut().unwrap().remove(0);
+            }
+            "swap" => {
+                paths["forward.rows"].as_array_mut().unwrap().reverse();
+            }
+            _ => unreachable!(),
+        }
+        let state = serde_json::from_value(checkpoint).unwrap();
+        assert!(plan.decide(&state, now, Stimulus::Wake).is_err(), "{fault}");
+    };
+    for fault in ["missing", "duplicate", "orphan"] {
+        refuse(json!(joined), 1000, fault);
+    }
+    refuse(json!(waiting), 2000, "swap");
 }
