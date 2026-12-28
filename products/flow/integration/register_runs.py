@@ -392,6 +392,33 @@ def _inventory_receipt(host, service, body, admission):
     print("BReg confirmed two distinct creates, one update and both stock changes", flush=True)
 
 
+def _conflicting_order(hosted, host, service, body):
+    """The source must not open when the destination serial is already claimed."""
+    from uuid import uuid4
+
+    for serial in (body["intoSerial"], "R-388"):
+        second = dict(body, fromSerial="R-388", intoSerial=serial,
+                      change=str(uuid4()), movement=str(uuid4()))
+        admission = _inventory_order(hosted, host, second)
+        hosted.wait_for(lambda: host.status(admission)["state"] == "blocked", 90)
+        status = host.status(admission)
+        assert status["reason"] == "duplicate-business-key" and "output" not in status
+        assert _inventory_order(hosted, host, second) == admission
+        rows = service.request("breg", "/v1/records/slots?accessProfile=inventory_inspect", "inspector")[1]
+        assert len(rows["items"]) == 2, "one half of a known duplicate pair reached the owner"
+    # The rejected pair must not spend the previously unused serial.
+    fresh = dict(body, fromSerial="R-388", intoSerial="R-389",
+                 change=str(uuid4()), movement=str(uuid4()))
+    accepted = _inventory_order(hosted, host, fresh)
+    result = host.completed(accepted, "moved", None)
+    output = host.output(result)
+    for field, serial in (("fromSlot", "fromSerial"), ("intoSlot", "intoSerial")):
+        path = "/v1/records/slots/" + output[field] + "?accessProfile=inventory_inspect"
+        row = service.request("breg", path, "inspector")[1]
+        assert row["data"]["domainData"]["serial"] == fresh[serial]
+    print("Both conflicts blocked before creation and the unused serial remained available", flush=True)
+
+
 def exercise_inventory(args):
     _exercise_register(args, "inventory")
 
@@ -474,6 +501,7 @@ def _exercise_register(args, variant):
                 assert moved.wait(90)
             else:
                 _inventory_receipt(host, service, body, admission)
+                _conflicting_order(hosted, host, service, body)
         if args.recovery:
             release.set()
             with hosted.serving(command, env, origin):

@@ -21,7 +21,9 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
     let id = "00000000-0000-4000-8000-000000000001";
     let envelope = json!({"id":id,"type":"record-created","source":"source-a","time":time,
         "subject":{"recordReference":"opaque","recordRevision":2},"dataschema":"urn:test",
-        "data":{"id":"reference","private":"withheld"},"causation":{"root":id,"hop":0}});
+        "data":{"id":"reference","private":"withheld",
+            "values":{"address":"hidden","filed-at":time,"empty":null,"list":[],"row":{}},
+            "values.filed-at":"unrelated"},"causation":{"root":id,"hop":0}});
     let raw = registry_platform_canonical_json::canonicalize_json(&envelope).unwrap();
     let keys = DeliveryKeys::new(DeliveryKey::new(&[1; 32]).unwrap(), None).unwrap();
     let signature = sign(&keys, id, now.timestamp() as u64, &raw).unwrap();
@@ -49,6 +51,24 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
     };
     let event = verify_event(&source, &headers, &raw).unwrap();
     assert_eq!(event.input, json!({"recordId":"reference","revision":2}));
+    source
+        .projection
+        .insert("filedAt".into(), HookField::RecordValue("filed-at".into()));
+    let event = verify_event(&source, &headers, &raw).unwrap();
+    assert_eq!(
+        event.input,
+        json!({"recordId":"reference","revision":2,"filedAt":time})
+    );
+    for field in ["empty", "row", "list", "missing"] {
+        source
+            .projection
+            .insert("filedAt".into(), HookField::RecordValue(field.into()));
+        assert!(matches!(
+            verify_event(&source, &headers, &raw),
+            Err(Error::Invalid)
+        ));
+    }
+    source.projection.remove("filedAt");
     assert!(verify_event(&source, &headers, &[raw.as_slice(), b" "].concat()).is_err());
     source.source = "source-b".into();
     assert!(verify_event(&source, &headers, &raw).is_err());

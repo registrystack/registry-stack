@@ -140,6 +140,53 @@ impl Source {
     }
 }
 
+/// Follow the checked routes, including deadline branches. A known
+/// outcome selects its own gateway exit. Future decisions stay open until
+/// the last consumer settles or the run ends. Only exact render references,
+/// including one-to-one projections, can name the same private content.
+fn later_store(ctx: &Context<'_>, render: &str, outcome: &str) -> bool {
+    let process = ctx.process;
+    let field = format!("{render}.content");
+    let status = format!("{}.status", ctx.step.id);
+    let mut pending = vec![ctx.step.id.as_str()];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let step = &process.steps[id];
+        if id != ctx.step.id
+            && matches!(step.inputs.get("content"), Some(Mapping::From(path))
+                if process.direct_source(path) == Some(field.as_str()))
+            && ctx
+                .plan
+                .operation(step)
+                .is_some_and(|op| op.activity == Activity::StoreDocument)
+        {
+            return true;
+        }
+        if let Some(timer) = process.timers.get(id) {
+            pending.push(&timer.id);
+        }
+        let routes = step.outgoing.iter().map(|edge| &process.routes[edge]);
+        if let Some(selected) = routes.clone().find(|route| {
+            route
+                .condition
+                .as_ref()
+                .is_some_and(|c| c.field == status && c.code == outcome)
+        }) {
+            pending.push(&selected.target);
+        } else {
+            for route in routes {
+                if route.condition.as_ref().is_none_or(|c| c.field != status) {
+                    pending.push(&route.target);
+                }
+            }
+        }
+    }
+    false
+}
+
 fn hours(s: &str) -> Result<u32> {
     let n = s.parse::<u32>().map_err(|_| Error::Invalid)?;
     require((1..=87600).contains(&n) && n.to_string() == s)?;
@@ -225,6 +272,7 @@ impl Config {
                     RenderClient::new(RenderClientConfig::new(ctx.endpoint.as_str()), ctx.peer)
                         .map_err(|_| Error::Incompatible)?;
                 Ok(Task::Render {
+                    consumed: later_store(ctx, &ctx.step.id, "rendered"),
                     client,
                     template,
                     data: data.clone(),
@@ -270,6 +318,9 @@ impl Config {
                 };
                 let store = policy.open(custodian, &current, ctx, None)?;
                 Ok(Task::Store {
+                    reuse_after_ready: file.is_none() && later_store(ctx, &source.step, "ready"),
+                    reuse_after_rejection: file.is_none()
+                        && later_store(ctx, &source.step, "rejected"),
                     store,
                     source,
                     file,

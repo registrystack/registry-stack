@@ -456,8 +456,16 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     for key in ["providers", "hooks"] {
         doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
     }
-    doc["$defs"]["Variant"]["oneOf"] = json!(["register", "human", "delivery", "notification"]
-        .map(|name| json!({"required":[name],"properties":{(name):{"type":"object"}}})));
+    for (definition, selectors) in [
+        ("Variant", ["register", "human", "delivery", "notification"]),
+        (
+            "RegisterConfig",
+            ["read", "action", "collection", "proposal"],
+        ),
+    ] {
+        doc["$defs"][definition]["oneOf"] = json!(selectors
+            .map(|name| json!({"required":[name],"properties":{(name):{"type":"object"}}})));
+    }
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});

@@ -178,11 +178,14 @@ def exercise_offices(host, service, db, committed_record, *, recovery=None):
         else:
             wait_for(lambda: host.status(run)["state"] == "blocked", 90)
             final = host.status(run)
-            assert final["reason"] == "authority-denied"
+            # The actors still have access. Attendance above the confirmed
+            # capacity fails the binding before an effect can be reserved.
+            assert attendance > safety["capacity"]
+            assert final["reason"] == "binding-invalid", final["reason"]
             assert check_receipts(db, run, places, fire, other) == []
             assert inspection(service) == before
             assert read_application(service, record, profile="permit_review_attendance")["status"] == "submitted"
-            print("Over-capacity approval stopped before issuance", flush=True)
+            print("Over-capacity approval stopped before issuance with binding-invalid and no reservation", flush=True)
         reject_leaks(final, VENUE, DAY, safety["conditions"], "socialLevel", "attendance", "capacity")
         if recovery:
             from permit_loss import check_lookup, check_review_recovery

@@ -75,6 +75,27 @@ pub(crate) async fn audit(
     Ok(())
 }
 
+/// An older worker cannot participate in a new locking protocol. During an
+/// upgrade also check for connections using the ledger role, including idle
+/// pool members. This is a backstop, not permission to restart writers before
+/// migration completes. The operator must fence reconnects throughout.
+async fn require_quiescence(tx: &Transaction<'_>) -> Result<()> {
+    let occupied = tx
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity s
+           WHERE s.datname=current_database() AND s.pid<>pg_backend_pid()
+             AND (s.usename=current_user
+                  OR s.usename IN (SELECT runtime_role FROM flow_activations)))",
+            &[],
+        )
+        .await?
+        .get::<_, bool>(0);
+    if occupied {
+        return Err(Error::Incompatible);
+    }
+    Ok(())
+}
+
 /// Activation and worker startup must accept exactly the same deployment.
 pub(crate) fn matches_activation(p: &Package, row: &tokio_postgres::Row) -> bool {
     row.get::<_, &[u8]>("package") == p.bytes
@@ -338,6 +359,10 @@ impl Database {
         if !SCHEMA_VERSIONS.starts_with(&schema.applied) {
             return Err(Error::Incompatible);
         }
+        let upgrading = !schema.applied.is_empty() && schema.applied != SCHEMA_VERSIONS;
+        if upgrading {
+            require_quiescence(&tx).await?;
+        }
         if schema.applied.is_empty() {
             tx.batch_execute(include_str!("../migrations/001.sql"))
                 .await?;
@@ -376,6 +401,9 @@ impl Database {
                     return Err(Error::Incompatible);
                 }
             } else {
+                if !schema.applied.is_empty() && !upgrading {
+                    require_quiescence(&tx).await?;
+                }
                 tx.batch_execute(migration.sql).await?;
                 tx.execute(
                     "INSERT INTO flow_extension_migrations (id,digest) VALUES ($1,$2)",

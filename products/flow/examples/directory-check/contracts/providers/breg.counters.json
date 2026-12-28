@@ -1,0 +1,100 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "capabilityVersion": 2,
+  "events": {},
+  "kind": "FlowProvider",
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "correlates": {},
+        "enforcesExpiry": false,
+        "inputs": {
+          "recordId": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "resource": {
+              "kind": "record",
+              "name": "counter",
+              "source": "breg.counters"
+            },
+            "type": "reference"
+          }
+        },
+        "native": {
+          "effects": [],
+          "inputs": {},
+          "outputs": {
+            "zone": "servingArea"
+          },
+          "project": "counters",
+          "recordType": "counter",
+          "revision": "sha256:ec05a792393a1465d8edf2c19337a28cfe0eb4f46f6a21e329b69cbca391f9fb"
+        },
+        "origins": {
+          "recordId": {
+            "field": "counterId",
+            "group": "request",
+            "inputs": {},
+            "settings": {},
+            "start": true,
+            "trigger": {
+              "provider": "service.directory",
+              "request": "compare",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "status": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "zone": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "north",
+              "south"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          }
+        },
+        "purpose": "directory-check",
+        "recipient": "counters",
+        "recovery": {
+          "evidenceSeconds": 86400,
+          "maximumAttempts": 3,
+          "method": "read",
+          "protection": "none",
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600
+        },
+        "requires": [],
+        "settings": {
+          "projection": "zone"
+        }
+      }
+    ]
+  },
+  "provider": "breg.counters",
+  "requests": {},
+  "version": "1"
+}

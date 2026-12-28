@@ -3,7 +3,7 @@
 //! A disposable, independent Flow connection. These tests never access product stores.
 use chrono::{TimeDelta, Utc};
 use registry_flow_delivery::{
-    handoff::{Handoff, MIGRATION, RETENTION},
+    handoff::{Handoff, MIGRATION, RETENTION, TERMINAL, UPLOAD},
     Failure, Mode,
 };
 use uuid::Uuid;
@@ -34,7 +34,10 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
         .unwrap();
     db.batch_execute(MIGRATION).await.unwrap();
     db.batch_execute(
-        "CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL)",
+        "CREATE TABLE flow_runs (run_id int PRIMARY KEY, state text, reason text, ended_at timestamptz);
+         CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
+            run_id int REFERENCES flow_runs);
+         INSERT INTO flow_runs VALUES (1,'running',NULL,NULL), (2,'running',NULL,NULL), (3,'completed',NULL,clock_timestamp())",
     )
     .await
     .unwrap();
@@ -47,7 +50,7 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     let separate = registry_platform_config::sha256_uri(b"different effect");
     assert!(one.attach(&parent, &[&key]).await.is_err());
     db.execute(
-        "INSERT INTO flow_effects VALUES ($1, '{\"step\":\"store\"}'), ($2, '{\"step\":\"other\"}')",
+        "INSERT INTO flow_effects VALUES ($1, '{\"step\":\"store\"}', 1), ($2, '{\"step\":\"other\"}', 2)",
         &[&parent, &separate],
     )
     .await
@@ -55,6 +58,92 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     one.attach(&parent, &[&key, &second_key]).await.unwrap();
     one.attach(&parent, &[&key, &second_key]).await.unwrap();
     assert!(one.attach(&separate, &[&key]).await.is_err());
+    // Existing terminal runs, active runs and late insertions after a
+    // worker restart must observe the same staging lifetime.
+    db.batch_execute(
+        "INSERT INTO flow_effects VALUES ('old','[1]',3);
+         INSERT INTO flow_delivery_children VALUES ('past','old'), ('late','old');
+         INSERT INTO flow_delivery_content VALUES ('past','bound','{}','bytes',NULL)",
+    )
+    .await
+    .unwrap();
+    db.batch_execute(UPLOAD).await.unwrap();
+    db.batch_execute(TERMINAL).await.unwrap();
+    assert!(db
+        .query_one(
+            "SELECT content IS NULL AND cleared_at IS NOT NULL FROM flow_delivery_content
+         WHERE operation_key='past'",
+            &[]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    assert_eq!(
+        db.execute(
+            "INSERT INTO flow_delivery_content VALUES ('late','bound','{}','bytes',NULL)",
+            &[]
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    let unused = registry_platform_config::sha256_uri(b"not selected");
+    one.attach(&separate, &[&unused]).await.unwrap();
+    db.execute(
+        "INSERT INTO flow_delivery_content VALUES ($1,'bound','{}','bytes',NULL)",
+        &[&unused],
+    )
+    .await
+    .unwrap();
+    // A recoverable interruption is not a terminal decision. Reconciliation
+    // may still need the exact original bytes.
+    db.batch_execute(
+        "UPDATE flow_runs SET state='blocked',reason='authority-denied' WHERE run_id=2",
+    )
+    .await
+    .unwrap();
+    assert!(db
+        .query_one(
+            "SELECT content IS NOT NULL FROM flow_delivery_content
+        WHERE operation_key=$1",
+            &[&unused]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    db.batch_execute(
+        "UPDATE flow_runs SET state='cancelled',reason='delivery-unknown',
+        ended_at=clock_timestamp() WHERE run_id=2",
+    )
+    .await
+    .unwrap();
+    assert!(db
+        .query_one(
+            "SELECT content IS NULL AND cleared_at IS NOT NULL FROM flow_delivery_content
+        WHERE operation_key=$1",
+            &[&unused]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    db.batch_execute(
+        "INSERT INTO flow_runs VALUES (4,'running');
+         INSERT INTO flow_effects VALUES ('inactive','[1]',4);
+         INSERT INTO flow_delivery_children VALUES ('revoked','inactive');
+         INSERT INTO flow_delivery_content VALUES ('revoked','bound','{}','bytes',NULL);
+         UPDATE flow_runs SET state='blocked',reason='delivered-access-inactive' WHERE run_id=4",
+    )
+    .await
+    .unwrap();
+    assert!(db
+        .query_one(
+            "SELECT content IS NULL AND cleared_at IS NOT NULL FROM flow_delivery_content
+        WHERE operation_key='revoked'",
+            &[]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
     let at = Utc::now();
     let ttl = TimeDelta::minutes(1);
     assert!(matches!(

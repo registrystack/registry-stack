@@ -22,7 +22,8 @@ fn output_accepts(field: &Field, source: &Value) -> bool {
                 return false;
             };
             !field.nonblank_without_controls
-                && (field.allow_empty || source["minLength"].as_u64().is_some_and(|n| n > 0))
+                && source["minLength"].as_u64().unwrap_or_default()
+                    >= u64::from(field.minimum_chars())
                 && field
                     .maximum_length
                     .is_some_and(|n| max <= u64::from(n.get()))
@@ -39,7 +40,8 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
         (Some("string"), Type::String) => {
             schema.get("enum").is_none()
                 && schema.get("format").is_none()
-                && schema["minLength"].as_u64().unwrap_or_default() <= u64::from(!field.allow_empty)
+                && schema["minLength"].as_u64().unwrap_or_default()
+                    <= u64::from(field.minimum_chars())
                 && schema["maxLength"].as_u64().is_none_or(|n| {
                     field
                         .maximum_length
@@ -144,11 +146,27 @@ impl Config {
         {
             return Err(Error::Incompatible);
         }
+        // The conventional receipt slot cannot double as an ordinary result.
+        // Only the configured field may project an authenticated approval.
+        if op.outputs.contains_key("receipt")
+            && self
+                .receipt
+                .as_ref()
+                .is_none_or(|name| name.as_str() != "receipt")
+        {
+            return Err(Error::Incompatible);
+        }
         if let Some(name) = &self.receipt {
             let receipt = field(name.as_str())?;
             if receipt.kind != Type::Reference
                 || receipt.optional
                 || receipt.on.is_empty()
+                || receipt.on.iter().any(|code| {
+                    !self
+                        .outcomes
+                        .values()
+                        .any(|o| o.code == *code && o.settlement == Settlement::Approved)
+                })
                 || self
                     .outcomes
                     .values()

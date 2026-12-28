@@ -251,7 +251,7 @@ impl Read {
         }
         if let Some(status) = &self.status {
             declare(&mut outputs, &op.outputs, "status", Type::Code)?;
-            require(op.outputs["status"].accepts(&json!(status)))?;
+            check_status(op, status)?;
         }
         if let Some(f) = &self.filing {
             require(

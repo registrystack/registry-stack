@@ -332,7 +332,15 @@ async fn certificate_owner_installs_payload_cleanup_after_the_journal() {
         .iter()
         .map(|migration| migration.id)
         .collect();
-    assert_eq!(ids, ["handoff-v1", "handoff-retention-v1"]);
+    assert_eq!(
+        ids,
+        [
+            "handoff-v1",
+            "handoff-retention-v1",
+            "handoff-upload-v1",
+            "handoff-terminal-v1"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -357,6 +365,10 @@ async fn replay_rejects_changed_contact_and_operation_before_credential_use() {
     }
     r.protected["prepared"] = saved;
     assert!(owner.permits(&r).await);
+    assert!(matches!(
+        owner.observe(&r, Mode::ResumeUpload, None).await,
+        Observation::Invalid
+    ));
     let mut changed = r.clone();
     changed.operation_key = registry_platform_config::sha256_uri(b"new");
     assert!(matches!(

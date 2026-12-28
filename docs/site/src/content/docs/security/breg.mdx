@@ -338,13 +338,19 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
 
 For a supported Immediate Action, a caller can [look up a receipt](../../reference/breg-api/) using the original command and key.
 BReg checks current authority and visibility before releasing the original result.
-A lookup does not check `requiredWhen` and `allowedWhen` again, because the key and the digest bind the inputs that met them at the first call, and a rule on the current date must not hide an effect that happened.
-The `lookupReceipt` request cannot start a new Action.
-An unavailable receipt leaves the outcome unknown. Never infer permission to send a new write from a failed lookup.
+The key and digest bind the inputs that met `requiredWhen` and `allowedWhen` on the first call.
+BReg skips those checks on lookup so a date rule cannot hide a past effect.
+Neither `lookupReceipt` nor `observeReceipt` starts a new Action.
+Use `observeReceipt` to distinguish a missing receipt from a conflicting request.
+The response `409 action.receipt-absent` means BReg found no committed receipt when it checked.
+The original write can still commit. If you retry, keep the same caller, profile, key, inputs and target conditions.
+If the receipt is unavailable, the outcome remains unknown.
 
 {/* Evidence: crates/registry-breg/src/api/actions.rs parse_body;
     crates/registry-breg/src/postgres/mutation.rs invoke_or_lookup_action;
-    crates/registry-breg/tests/postgres_immediate_actions.rs receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure;
+    crates/registry-breg/tests/postgres_immediate_actions.rs receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure,
+    create_only_action_requires_no_condition_and_replays_without_crud_grants,
+    immediate_action_recovery_erasure_and_current_authority_do_not_reexecute;
     crates/registry-breg/tests/postgres_field_rules.rs receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds;
     crates/registry-breg/tests/postgres_within.rs a_receipt_lookup_answers_like_a_repeated_action_after_the_record_left_the_area. */}
 
@@ -354,24 +360,51 @@ Use `fromSystem` for the verified issuer, principal claim, subject and first fil
 These values identify the person who submitted the revision.
 A service account that later requests a review cannot supply a different identity.
 
-Give BReg permission to read results as the producer that requested the review.
+Give BReg permission to read receipts and results as the producer that requested the review.
 Pin the policy version and digest for that issuer.
-BReg checks the authority's approved result against the request, the reviewed fields and the Record revision under the original target condition.
-It checks the binding again with the Record locked.
+BReg checks the authority's acceptance and approved result against the request, reviewed fields, original filing instant and Record revision under the original target condition.
+For a timed review, the duration must match the authority's acceptance.
+The authority determines when the decision was made. A caller cannot supply a deadline to extend it.
+BReg checks the binding again with the Record locked.
 If the authority cannot confirm the approval, the Action leaves all target Records unchanged.
 Protect the original review request and prepared Action bytes like the fields they contain.
 Use the original key and conditions to recover a lost response.
 
-When the decision depends on other offices, list their policy IDs in `commitGuards.approval.requiredAnswers`.
-Only pin a review policy that verifies those answers, their source and their binding to this submission.
-BReg requires the exact displayed fields and one distinct answer reference for each named policy.
+When the decision depends on earlier answers, list the keys used by the approval policy in `commitGuards.approval.requiredAnswers`.
+These can be policy IDs or distinct roles for separate steps under one policy.
+Pin a review policy that verifies the source, timing and filing of each answer.
+BReg requires the exact displayed fields and a distinct request ID, result ID and submission digest for each key.
 The approved submission digest covers both the display and the references.
 Without this setting the submitted snapshot must match the reviewed fields directly.
 
+For a signed form, bind the inputs that depend on the decision under `resultFields` and `resultFiles`.
+BReg compares the complete form with the authoritative result, including the order of file references.
+Use `contextFiles` with `requiredAnswers` for files displayed from earlier answers.
+These display inputs cannot set Record fields.
+Supply each file input as a required, restricted string containing the canonical JSON reference or ordered list.
+Keep those references protected. Opening the bytes requires separate permission from the file owner.
+
 {/* Evidence: crates/registry-breg/src/immediate_actions/approval.rs validate_writers;
     crates/registry-breg/src/mutation/action/approval/answers.rs an_answer_guard_requires_the_full_envelope_and_exact_display;
-    crates/registry-breg/src/mutation/action/approval.rs expected_approval, acquire_action_approval;
+    crates/registry-breg/src/mutation/action/approval.rs expected_approval, acquire_action_approval,
+    the_original_envelope_and_interval_determine_approval_identity,
+    display_files_require_exact_canonical_typed_facts_and_answer_roles;
+    crates/registry-breg/src/review_store.rs approved_action_evidence, check_action_result;
+    crates/registry-breg/tests/immediate_action_compiler.rs approval_display_files_need_a_distinct_restricted_input_and_retained_answer;
     crates/registry-breg/tests/support/submitted_revisions.rs committed_submissions_capture_verified_identity_and_predecessor_once, an_unbound_review_cannot_authorize_an_immediate_action. */}
+
+If a service needs to verify who filed a Proposal, enable `verifyOwner` on its Proposal Get grant and pin the issuer and principal claim.
+For a matching direct human filing, BReg compares the original owner and submitted subject with the referenced Record as it stood before the proposed change.
+The `verifiedOwner` response carries a declaration digest and the frozen target revision.
+It grants no Record access. Obtain separate permission to read the Record and check the revision before relying on its fields.
+If verification is absent, leave ownership unconfirmed.
+Review open Proposals before introducing or changing an issuer and claim rule.
+This changes the Action revision. BReg cannot verify an older submission under the new rule.
+
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs owner_binding_allowed, definition_revision,
+    crates/registry-breg/src/artifacts.rs owner_binding_digest,
+    crates/registry-breg/src/mutation/proposal.rs matched_owner_revision, proposal_public_value,
+    crates/registry-breg/src/package/tests/immediate_actions.rs owner_binding_checks_every_submitter_and_the_selected_reference. */}
 
 - **Immediate Actions**: `concurrency: current-revision` (`BREG-SEC-224`) locks and checks guards without a revision condition, requiring `bregctl check` proof that every patched Record has an `equals`/`isNull` guard falsified by the write (forbidding `revision: unchanged`, scripted patches, `fromInput`/`fromEffect` on existing Records, and Proposals). Action Creates falling outside the caller's target row boundary fail early with `403 write.outside-boundary` before target reads, guards, or Evidence calls (`BREG-SEC-246`, while derived, Evidence, and timer Creates keep `412 precondition.failed`). The membership and disclosure refusals of the other proposed rows, and of a Proposal applied by hand, also answer `403 write.outside-boundary` before a guard result is returned (`BREG-SEC-186`, `BREG-SEC-232`). A row that needs Evidence, another effect's Record, or a value allocated at the write, or that a concurrent change moves out of reach after these checks, is checked after the guards and answers `412 precondition.failed`.
 - **Dry-run availability and conditional field rules**: availability checks run authority first (refusing `403` or concealed `404` regardless of guard outcome), open the Record under the row boundaries of the profile's own Record read even where the Action target reaches further, and evaluate guards, input rules, Plan dry runs, and candidate Record rules inside a `READ ONLY`, `READ COMMITTED` PostgreSQL transaction that always rolls back without taking `FOR UPDATE` locks or invoking external Evidence. When a write-only intake Action or Proposal cannot read every field referenced by a conditional rule, `422 field.rule-failed` omits `rule` and `constraint` and carries `fieldPath` only when an Action input maps to the governed field. At Proposal Submit, a rule is named only when the profile reads every field that a conditional rule of the Record type uses. For an existing Record, the profile's own Record read must also return that Record at the tested revision, with none of these fields withheld by a disclosure condition, and the profile must read the fields that the row boundaries of the Proposal target test (`BREG-SEC-321`). The `422` itself still tells the caller that a rule was not satisfied, so give a Proposal target wider `rowBoundaries` than the Record read only where that answer is acceptable. Dynamic `fields` withholding returns `not-disclosed` instead of exposing protected guard or rule outcomes. BReg releases an availability answer only after the audit journal has accepted its entry, including an answer that needs no dry run. Audit entries record `availabilityOutcome` for availability requests and `includedActions` for Record reads with `include=actions`. Date-based rules read one request-scoped `RequestClock` instant per request.

@@ -105,6 +105,9 @@ impl PermitOwner {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
+        if mode == Mode::ResumeUpload {
+            return Err(Error::Invalid);
+        }
         match self.call(request)? {
             Call::Read(input) if accepted.is_none() && mode != Mode::Close => {
                 self.load(request, &input).await
@@ -133,19 +136,24 @@ impl PermitOwner {
 #[async_trait::async_trait]
 impl Owner for PermitOwner {
     async fn permits(&self, request: &Invocation) -> bool {
-        match self.call(request) {
-            Ok(Call::Read(_)) => self.check_read().await.is_ok(),
-            Ok(Call::Ask(fields)) => {
-                self.question(request, &fields).is_ok() && self.check_policy(request).await.is_ok()
+        self.access(request).await.is_ok()
+    }
+
+    async fn access(&self, request: &Invocation) -> Result<()> {
+        match self.call(request)? {
+            Call::Read(_) => self.check_read().await,
+            Call::Ask(fields) => {
+                self.question(request, &fields)?;
+                self.check_policy(request).await
             }
-            Ok(Call::Review(input)) => {
-                self.review_submission(request, &input).is_ok()
-                    && self.check_policy(request).await.is_ok()
+            Call::Review(input) => {
+                self.review_submission(request, &input)?;
+                self.check_policy(request).await
             }
-            Ok(Call::Issue(input)) => {
-                self.command(request, &input).is_ok() && self.action_binding().await.is_ok()
+            Call::Issue(input) => {
+                self.command(request, &input)?;
+                self.action_binding().await.map(|_| ())
             }
-            _ => false,
         }
     }
 

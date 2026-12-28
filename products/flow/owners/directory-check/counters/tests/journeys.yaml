@@ -1,0 +1,16 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: empty-counters
+    steps:
+      - id: list
+        actor: editor
+        recordType: counter
+        accessProfile: edit-counters
+        claims:
+          principal: counter-editor
+          actorKind: human
+          scopes: [counters:edit]
+          directClaims: {jurisdiction: town}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}

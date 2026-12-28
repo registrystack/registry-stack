@@ -111,3 +111,33 @@ and the [installation schema](generated/installation/installation.v1alpha1.schem
 The operator binds the exact provider bytes and digest, endpoint, audience,
 role, profile and credentials for each allowed selection. Credentials,
 paths and raw owner reports stay out of BPMN and provider files.
+
+## Scope of the example and the exporter
+
+The local `enquiry --candidate` exercise provisions the licensing
+register, its filing event and the inspection queue. It expects one
+`premises_inspection` question with the two illustrated settlements,
+each routed directly to an end. The plan determines the task and end
+names. Keep the fixture's owner IDs, provider paths, input names, queue
+and staff roles when using this particular exercise. It verifies the
+requested procedure and the resulting licence independently. A different
+service can install its reviewed package directly with `flow-host`.
+[Two independent directories](owners/directory-check/README.md)
+illustrate a different setup with no licensing office.
+
+`flow export` reads a native BReg model explanation or Casework report.
+Use it for ordinary Record projections, immediate actions and configured
+Casework forms. Declare every required public action input. Protected
+approval evidence is populated separately. A string's minimum length is
+part of its contract, including when it exceeds one character. Compare
+the regenerated input bounds, projected result fields, action revision,
+effect names and approval requirements with the receiving owner.
+For each action, pin its guard at the same revision as its definition.
+
+Other wire protocols still need a separately reviewed provider document.
+For example, the [delivery exercises](integration/delivery.md) select
+document policies and contact directories in the operator installation.
+The register and office exporter does not issue Render, Documents,
+Messaging or receiver credentials or derive those contracts. Authored
+examples of those protocols exercise the adapter but cannot establish
+native export reproducibility for those products.

@@ -101,6 +101,41 @@ pub(super) struct ExpectedApproval {
     result_form: Option<Value>,
 }
 
+/// Casework signs the typed UTC instant. BReg reads can spell the very
+/// same instant with a numeric offset. Compare that one field losslessly
+/// and require every other member to round-trip exactly. Neither the wire
+/// submission nor the typed envelope used for the digest is rewritten.
+fn check_envelope(raw: &Value, mut serialized: Value, filed_at: &str) -> Result<(), MutationError> {
+    if *raw == serialized {
+        return Ok(());
+    }
+    let wire = raw
+        .pointer(filed_at)
+        .and_then(Value::as_str)
+        .ok_or(MutationError::InvalidRequest)?;
+    // Chrono truncates digits beyond nanoseconds. Do not equate distinct instants.
+    if wire
+        .split_once('.')
+        .is_some_and(|(_, tail)| tail.bytes().take_while(u8::is_ascii_digit).count() > 9)
+    {
+        return Err(MutationError::InvalidRequest);
+    }
+    let instant = chrono::DateTime::parse_from_rfc3339(wire)
+        .map_err(|_| MutationError::InvalidRequest)?
+        .to_utc();
+    let field = serialized
+        .pointer_mut(filed_at)
+        .ok_or(MutationError::InvalidRequest)?;
+    if *field != serde_json::to_value(instant).map_err(|_| MutationError::InvalidRequest)? {
+        return Err(MutationError::InvalidRequest);
+    }
+    *field = Value::String(wire.to_owned());
+    if *raw != serialized {
+        return Err(MutationError::InvalidRequest);
+    }
+    Ok(())
+}
+
 /// Keep the original typed envelope in the digest. A timed request and its
 /// inner request have different identities, even for the same subject.
 fn submission(
@@ -113,22 +148,50 @@ fn submission(
     if raw.get("request").is_some() {
         let timed: TimedReviewCreateRequest =
             serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
-        if serde_json::to_value(&timed).map_err(|_| MutationError::InvalidRequest)? != raw {
-            return Err(MutationError::InvalidRequest);
-        }
+        check_envelope(
+            &raw,
+            serde_json::to_value(&timed).map_err(|_| MutationError::InvalidRequest)?,
+            "/request/firstSubmittedAt",
+        )?;
         let digest = timed_submission_digest(producer, namespace, &timed)
             .map_err(|_| MutationError::InvalidRequest)?;
         Ok((timed.request, digest, Some(timed.expires_after_seconds)))
     } else {
         let request: ReviewCreateRequest =
             serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
-        if serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)? != raw {
-            return Err(MutationError::InvalidRequest);
-        }
+        check_envelope(
+            &raw,
+            serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)?,
+            "/firstSubmittedAt",
+        )?;
         let digest = submission_digest(producer, namespace, &request)
             .map_err(|_| MutationError::InvalidRequest)?;
         Ok((request, digest, None))
     }
+}
+
+/// Decode an Action input exactly once. A second spelling, repeated document
+/// version or non-canonical encoding cannot identify another approved set.
+fn file_input(
+    value: &Value,
+    limit: usize,
+    seen: &mut BTreeSet<(Uuid, Uuid)>,
+) -> Result<Value, MutationError> {
+    let bytes = value
+        .as_str()
+        .ok_or(MutationError::InvalidRequest)?
+        .as_bytes();
+    if bytes.len() > limit {
+        return Err(MutationError::InvalidRequest);
+    }
+    let files = registry_platform_canonical_json::parse_json_strict(bytes)
+        .map_err(|_| MutationError::InvalidRequest)?;
+    if canonical_bytes(&files).map_err(|_| MutationError::InvalidRequest)? != bytes
+        || !answers::valid_file_set(&files, seen)
+    {
+        return Err(MutationError::PreconditionFailed);
+    }
+    Ok(files)
 }
 
 pub(super) struct Decision {
@@ -265,16 +328,28 @@ impl MutationTransaction {
                 snapshot[name] = value.clone();
             }
         }
-        for id in &guard.context_inputs {
+        let mut documents = BTreeSet::new();
+        for id in guard.context_inputs.iter().chain(&guard.context_files) {
             let item = action
                 .inputs
                 .iter()
                 .find(|item| item.id == *id)
                 .ok_or(MutationError::Unavailable)?;
-            snapshot[&item.api_name] = inputs
-                .get(id)
-                .cloned()
-                .ok_or(MutationError::PreconditionFailed)?;
+            let value = inputs.get(id).ok_or(MutationError::PreconditionFailed)?;
+            snapshot[&item.api_name] = if guard.context_files.contains(id) {
+                if guard.required_answers.is_empty() {
+                    return Err(MutationError::PreconditionFailed);
+                }
+                file_input(
+                    value,
+                    registry_review_protocol::MAXIMUM_CONTEXT_BYTES,
+                    &mut documents,
+                )?
+            } else if matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+                value.clone()
+            } else {
+                return Err(MutationError::PreconditionFailed);
+            };
         }
         let subject = SubjectBinding {
             source: registry.registry_id().to_owned(),
@@ -298,7 +373,6 @@ impl MutationTransaction {
             None
         } else {
             let mut form = serde_json::Map::new();
-            let mut documents = BTreeSet::new();
             for id in guard.result_fields.iter().chain(&guard.result_files) {
                 let item = action
                     .inputs
@@ -310,21 +384,11 @@ impl MutationTransaction {
                     .filter(|v| !v.is_null())
                     .ok_or(MutationError::InvalidRequest)?;
                 let expected = if guard.result_files.contains(id) {
-                    let bytes = value
-                        .as_str()
-                        .ok_or(MutationError::InvalidRequest)?
-                        .as_bytes();
-                    if bytes.len() > registry_review_protocol::MAXIMUM_RESULT_BYTES {
-                        return Err(MutationError::InvalidRequest);
-                    }
-                    let files = registry_platform_canonical_json::parse_json_strict(bytes)
-                        .map_err(|_| MutationError::InvalidRequest)?;
-                    if canonical_bytes(&files).map_err(|_| MutationError::InvalidRequest)? != bytes
-                        || !answers::valid_file_set(&files, &mut documents)
-                    {
-                        return Err(MutationError::PreconditionFailed);
-                    }
-                    files
+                    file_input(
+                        value,
+                        registry_review_protocol::MAXIMUM_RESULT_BYTES,
+                        &mut documents,
+                    )?
                 } else {
                     value.clone()
                 };
@@ -373,6 +437,42 @@ mod tests {
         });
         let parse =
             |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source");
+        let filed = |timestamp: &str| {
+            let mut request = original.clone();
+            request["firstSubmittedAt"] = json!(timestamp);
+            request
+        };
+        let timed = |body: Value| json!({"request":body, "expiresAfterSeconds":600});
+        let canonical = filed("2026-01-05T08:00:00.123400Z");
+        let later = filed("2026-01-05T08:00:00.123401Z");
+        for wire in [
+            "2026-01-05T08:00:00.123400+00:00",
+            "2026-01-05T09:00:00.1234+01:00",
+            "2026-01-05T05:30:00.123400000-02:30",
+        ] {
+            let equivalent = filed(wire);
+            assert_eq!(parse(&equivalent).unwrap(), parse(&canonical).unwrap());
+            assert_eq!(
+                parse(&timed(equivalent)).unwrap(),
+                parse(&timed(canonical.clone())).unwrap()
+            );
+        }
+        assert_ne!(parse(&later).unwrap().1, parse(&canonical).unwrap().1);
+        for bad in [
+            "2026-01-05T08:00:00.1234000001Z",
+            "2026-01-05T08:00:00",
+            "2026-01-05T08:00:00+25:00",
+        ] {
+            assert!(parse(&filed(bad)).is_err());
+            assert!(parse(&timed(filed(bad))).is_err());
+        }
+        let mut changed = filed("2026-01-05T08:00:00.123400+00:00");
+        changed["initiator"] = Value::Null;
+        assert!(parse(&changed).is_err());
+        let mut changed = original.clone();
+        changed["firstSubmittedAt"] = Value::Null;
+        assert!(parse(&changed).is_err());
+
         let (plain, direct, interval) = parse(&original).unwrap();
         assert_eq!(interval, None);
         let mut wrapper = json!({"request":original, "expiresAfterSeconds": 600});
@@ -388,5 +488,61 @@ mod tests {
         wrapper["dueAt"] = json!("2028-01-02T00:00:00Z");
         assert!(parse(&wrapper).is_err());
         assert!(submission(br#"{"request":{},"request":{}}"#, "sender", "source").is_err());
+    }
+
+    #[test]
+    fn display_files_require_exact_canonical_typed_facts_and_answer_roles() {
+        let file = || {
+            json!({"documentId":Uuid::new_v4(),"versionId":Uuid::new_v4(),
+            "digest":ContentDigest::for_bytes(b"report"),"mediaType":"application/pdf","byteSize":6})
+        };
+        let (a, b) = (file(), file());
+        let pair = json!([a, b]);
+        let encode = |value: &Value| {
+            Value::String(String::from_utf8(canonical_bytes(value).unwrap()).unwrap())
+        };
+        let parse = |value: &Value| {
+            file_input(
+                value,
+                registry_review_protocol::MAXIMUM_CONTEXT_BYTES,
+                &mut BTreeSet::new(),
+            )
+        };
+        assert_eq!(parse(&encode(&a)).unwrap(), a);
+        assert_eq!(parse(&encode(&pair)).unwrap(), pair);
+        assert!(parse(&pair).is_err());
+        assert!(parse(&encode(&json!([a, a]))).is_err());
+        assert!(parse(&json!(format!(" {} ", encode(&a).as_str().unwrap()))).is_err());
+        assert!(parse(&json!(r#"{"digest":"abc","digest":"def"}"#)).is_err());
+        let mut seen = BTreeSet::new();
+        file_input(&encode(&a), 65536, &mut seen).unwrap();
+        assert!(file_input(&encode(&pair), 65536, &mut seen).is_err());
+        let reference = json!({"requestId":Uuid::new_v4(),"resultId":Uuid::new_v4(),
+                             "submissionDigest":SubmissionDigest::for_bytes(b"inspection")});
+        let display = json!({"siteReport":pair});
+        let context = registry_review_protocol::ReviewContext::Submitted {
+            snapshot: json!({"display":display,"answers":{"inspection":reference}}),
+        };
+        let roles = BTreeSet::from(["inspection".into()]);
+        assert!(answers::matches(&context, &display, &roles));
+        assert!(!answers::matches(&context, &display, &BTreeSet::new()));
+        for wrong in [json!([b, a]), json!([a]), a.clone(), encode(&pair)] {
+            assert!(!answers::matches(
+                &context,
+                &json!({"siteReport":wrong}),
+                &roles
+            ));
+        }
+        for (name, value) in [
+            ("documentId", json!(Uuid::new_v4())),
+            ("versionId", json!(Uuid::new_v4())),
+            ("digest", json!(ContentDigest::for_bytes(b"another"))),
+            ("mediaType", json!("text/plain")),
+            ("byteSize", json!(9)),
+        ] {
+            let mut changed = display.clone();
+            changed["siteReport"][0][name] = value;
+            assert!(!answers::matches(&context, &changed, &roles));
+        }
     }
 }

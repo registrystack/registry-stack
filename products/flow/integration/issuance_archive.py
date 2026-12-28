@@ -3,7 +3,6 @@
 import argparse
 import os
 import tempfile
-import time
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
@@ -155,26 +154,10 @@ def negative_installations(host, config, root):
     write(path, bad)
     hosted.run(host.command[:-1] + [path, "capabilities"], host.env, denied=True)
     print("Refused archival with no signed file binding", flush=True)
-
-
-class ReviewClient:
-    """Retry only Casework's explicitly retryable response for the same file slot."""
-
-    def __init__(self, owners):
-        self.owners = owners
-
-    def request(self, product, path, person, **options):
-        request = self.owners.request
-        if (product == "casework" and path.startswith("/v1/review-tasks/") and path.endswith("/file")
-                and options.get("method") == "PUT"):
-            for delay in (1, 2, 4):
-                result = request(product, path, person, expected=(200, 503), **options)
-                if result[0] == 200:
-                    return result
-                assert result[0] == 503 and result[1]["code"] == "review.file-store-unavailable"
-                print("Casework file store unavailable, retrying the identical attachment", flush=True)
-                time.sleep(delay)
-        return request(product, path, person, **options)
+    archive["fileField"] = "otherReport"
+    write(path, bad)
+    hosted.run(host.command[:-1] + [path, "capabilities"], host.env, denied=True)
+    print("Refused archival with a different result field", flush=True)
 
 
 def drive(owners, host, store, verdicts):
@@ -188,7 +171,7 @@ def drive(owners, host, store, verdicts):
     display = dict(registrationNumber=number, currentExpiry=register.CURRENT, newExpiry=expiry)
     decision = dict(type="approve-form", outcome="renew", result={"newExpiry": expiry})
     first, second = report(1), report(2)
-    result = office.decide(ReviewClient(owners), policy, display, decision,
+    result = office.decide(owners, policy, display, decision,
                            people=("staff", "relief"), reports=(first, second))
     assert result["subject"]["id"] == record and result["subject"]["version"] == "2"
     source, other = result["result"]["report"]
@@ -234,6 +217,7 @@ def exercise(args):
         config, roles, hook = configuration(owners, store, project, env)
         host = issuance.create_host(args, root, env, address, origin, hook, roles, build["digest"])
         issuance.activate(root, host, config, build["digest"], negative_installations)
+        issuance.untouched(owners, store, "reader")
         stack.enter_context(hosted.serving(host.command, host.env, host.origin))
         drive(owners, host, store, verdicts)
 

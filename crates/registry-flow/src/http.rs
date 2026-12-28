@@ -43,6 +43,7 @@ pub enum HookField {
     Id,
     Revision,
     Data(String),
+    RecordValue(String),
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +210,14 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
                 .filter(|v| !v.is_null())
                 .cloned()
                 .ok_or(Error::Invalid)?,
+            HookField::RecordValue(k) => e
+                .data
+                .get("values")
+                .and_then(Value::as_object)
+                .and_then(|values| values.get(k))
+                .filter(|v| v.is_boolean() || v.is_string() || v.is_number())
+                .cloned()
+                .ok_or(Error::Invalid)?,
             HookField::Reference => json!(e.subject.reference()),
             HookField::Id => json!(e.id),
             HookField::Revision => json!(e.subject.revision()),
@@ -309,6 +318,7 @@ impl Api {
         Router::new()
             .route(START, post(start))
             .route(EVENT, post(event))
+            .route(HOOK, post(hook))
             .route(LOOKUP, post(lookup))
             .route(STATUS, get(status))
             .route(COMMAND, post(command))
@@ -358,6 +368,7 @@ impl Api {
 
 pub const START: &str = "/v1/flows/{flow}/runs";
 pub const EVENT: &str = "/v1/triggers/{trigger}/events";
+pub const HOOK: &str = "/v1/triggers/{trigger}/hooks";
 pub const LOOKUP: &str = "/v1/runs/lookup";
 pub const STATUS: &str = "/v1/runs/{run}";
 pub const COMMAND: &str = "/v1/runs/{run}/commands";
@@ -387,6 +398,18 @@ async fn start(
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+/// A hook handler must return an empty answer or a canonical handler message.
+/// The shared admission path commits the event before either reply is sent.
+async fn hook(
+    api: State<Arc<Api>>,
+    trigger: Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode> {
+    let _ = event(api, trigger, headers, body).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn event(

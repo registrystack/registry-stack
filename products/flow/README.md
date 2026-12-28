@@ -32,6 +32,8 @@ blank project, package verification and comparing changes.
 Follow [Configure a question for an office](owner-exports.md) to start with
 native register and office definitions, change the policy version, review
 the exported operations and run the exact package through a local host.
+The [installed activity guide](activities.md) describes the checked inputs,
+owner checks, results, replay rules and examples for each operation.
 
 ## Run a local permit decision
 
@@ -71,6 +73,9 @@ and service endpoints in a trusted installation outside the project.
 Start with the [runtime guide](../../crates/registry-flow/README.md),
 the [installation schema](generated/installation/installation.v1alpha1.schema.json)
 and the [disposable host example](integration/hosted.py).
+
+For an existing deployment, first follow the [upgrade procedure](../../crates/registry-flow/README.md#upgrading-an-installation).
+Stop all writers and prevent restarts before running migrations.
 
 Use absolute configuration paths. Run `migrate`, inspect `plan`, then provide
 the independently approved plan digest and the operator identifier to

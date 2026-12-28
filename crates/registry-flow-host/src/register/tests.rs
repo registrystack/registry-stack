@@ -511,3 +511,81 @@ fn register_instants_preserve_the_instant_without_rewriting_untyped_facts() {
         assert!(validate_projection(&fields, &mut bad).is_err());
     }
 }
+
+#[test]
+fn guarded_display_reconstructs_frozen_files_from_the_submitted_snapshot() {
+    let descriptor = json!({
+        "target":"itemId","producer":"sender","authority":"authority",
+        "policy":{"id":"prolong","version":"2","digest":ContentDigest::for_bytes(b"policy")},
+        "subject":"filing","receipt":"choice","request":"decisionId","result":"resultId","submission":"submission",
+        "subjectFields":["accountNo"],"contextFields":["accountNo"],"contextInputs":["newTerm"],
+        "contextFiles":["reports"],"answers":{"visit":"visit"}
+    });
+    let pin: Approval = serde_json::from_value(descriptor.clone()).unwrap();
+    let mut scalar = descriptor;
+    scalar.as_object_mut().unwrap().remove("contextFiles");
+    let other: Approval = serde_json::from_value(scalar).unwrap();
+    assert_ne!(pin.descriptor().unwrap(), other.descriptor().unwrap());
+    let file = || {
+        json!({"documentId":Uuid::new_v4(),"versionId":Uuid::new_v4(),
+        "digest":ContentDigest::for_bytes(b"file"),"mediaType":"application/pdf","byteSize":4})
+    };
+    let (a, b) = (file(), file());
+    let bind = |files: Value| {
+        let submitted = json!({"display":{"accountNo":"A-1","reports":files}, "answers":{}});
+        let mut inputs = Map::new();
+        let mut display = json!({"accountNo":"A-1"});
+        pin.bind_display_files(&submitted, &mut display, &mut inputs)?;
+        assert_eq!(submitted["display"], display);
+        assert_eq!(
+            serde_json::from_str::<Value>(inputs["reports"].as_str().unwrap()).unwrap(),
+            files
+        );
+        Ok::<_, Error>(inputs)
+    };
+    assert_ne!(bind(json!([a, b])).unwrap(), bind(json!([b, a])).unwrap());
+    for invalid in [json!([a, a]), json!([]), Value::Null, json!("unverified")] {
+        assert!(bind(invalid).is_err());
+    }
+}
+
+#[test]
+fn installed_wire_register_rejects_an_unreachable_disposition() {
+    let provider: Value = serde_json::from_slice(include_bytes!(
+        "../../../../products/flow/examples/inventory/contracts/providers/breg.inventory.json"
+    ))
+    .unwrap();
+    let mut definition = provider["operations"]["action"][0].clone();
+    let create: Action = serde_json::from_value(json!({
+        "name":"create_slot", "definitionRevision":ContentDigest::for_bytes(b"compiled"),
+        "inputs":{"item":"businessId","quantity":"quantity","label":"label"},"targets":{},
+        "effects":{"created":{"recordType":"slot","recordId":"slot","revision":"version"}}
+    }))
+    .unwrap();
+    create
+        .check(&serde_json::from_value(definition.clone()).unwrap())
+        .unwrap();
+    definition["outputs"]["status"]["codes"] = json!(["committed", "refused"]);
+    assert!(create
+        .check(&serde_json::from_value(definition).unwrap())
+        .is_err());
+}
+
+#[test]
+fn single_record_read_rejects_an_unreachable_status() {
+    let read: Read = serde_json::from_value(projection()).unwrap();
+    let mut definition = json!({
+        "activity":"read-record", "recipient":"worker", "purpose":"check",
+        "inputs":{"object":{"type":"reference"}, "observed":{"type":"integer"}},
+        "outputs":{"status":{"type":"code","basis":"confirmed","codes":["current"]},
+                   "holder":{"type":"reference","basis":"confirmed"},
+                   "end":{"type":"date","basis":"proposed"}},
+        "origins":{},
+        "recovery":{"method":"read","protection":"none","maximumAttempts":3,
+                    "retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400}
+    });
+    let check = |value| read.check(&serde_json::from_value(value).unwrap());
+    check(definition.clone()).unwrap();
+    definition["outputs"]["status"]["codes"] = json!(["current", "changed"]);
+    assert!(check(definition).is_err());
+}

@@ -140,7 +140,15 @@ fn field(schema: &Value, basis: Basis) -> Option<Field> {
             Some(Some("uuid")) => f.kind = Type::Reference,
             None => {
                 f.maximum_length = Some(serde_json::from_value(schema["maxLength"].clone()).ok()?);
-                f.allow_empty = schema["minLength"].as_u64().unwrap_or_default() == 0;
+                let minimum = match schema.get("minLength") {
+                    None => 0,
+                    Some(value) => value.as_u64()?,
+                };
+                f.allow_empty = minimum == 0;
+                if minimum > 1 {
+                    f.minimum_length =
+                        Some(serde_json::from_value(schema["minLength"].clone()).ok()?);
+                }
             }
             _ => return None,
         },
@@ -251,6 +259,20 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                     {
                         return None;
                     }
+                    // An operator cannot compensate for a missing process
+                    // input. Only owner-identified protected approval evidence
+                    // is populated separately from the checked process ports.
+                    for input in action["inputs"].as_array()? {
+                        let name = input["apiName"].as_str()?;
+                        let mapped = s.inputs.values().any(|api| api == name);
+                        if input["approvalEvidence"] == true {
+                            if mapped || input["required"] != true {
+                                return None;
+                            }
+                        } else if input["required"] == true && !mapped {
+                            return None;
+                        }
+                    }
                     action_revision =
                         Some(serde_json::from_value(action["revision"].clone()).ok()?);
                     for (dst, name) in &s.inputs {
@@ -298,10 +320,31 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                 return None;
             }
             for (dst, name) in &s.inputs {
-                let mut f = field(
-                    &display["properties"][name],
-                    op.origins.get(dst)?.basis.unwrap_or_default(),
-                )?;
+                let schema = &display["properties"][name];
+                let origin = op.origins.get(dst)?;
+                let mut f = if let Some(file) = schema.get("x-registry-file") {
+                    // The office owns the file and schema. Flow sends only the
+                    // version selected by a completed, required answer.
+                    if !file.is_object()
+                        || schema.get("type").is_some_and(|kind| kind != "object")
+                        || origin.basis.is_some_and(|b| b != Basis::Confirmed)
+                        || !op.requires.iter().any(|proof| {
+                            proof.group == origin.group
+                                && proof.provider == origin.provider
+                                && proof.operation == origin.operation
+                                && proof.settings == origin.settings
+                        })
+                    {
+                        return None;
+                    }
+                    Field {
+                        kind: Type::Reference,
+                        basis: Basis::Confirmed,
+                        ..Default::default()
+                    }
+                } else {
+                    field(schema, origin.basis.unwrap_or_default())?
+                };
                 f.optional = !display["required"].as_array()?.iter().any(|n| n == name);
                 if op.inputs.insert(dst.clone(), f).is_some() {
                     return None;

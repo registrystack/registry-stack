@@ -220,6 +220,14 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
     .unwrap();
     let mut replies = BTreeMap::new();
     let mut keys = std::collections::BTreeSet::new();
+    let reserved = installed
+        .subsequent_business_keys("transfer", "origin", &sample["input"])
+        .unwrap();
+    assert_eq!(reserved.len(), 1);
+    assert!(installed
+        .subsequent_business_keys("transfer", "destination", &sample["input"])
+        .unwrap()
+        .is_empty());
     for step in ["origin", "destination"] {
         let Advance::Call(call) = installed
             .advance("transfer", &sample["input"], &replies)
@@ -228,6 +236,10 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
             panic!("missing dispatch")
         };
         assert_eq!(call.step, step);
+        if step == "destination" {
+            assert_eq!(reserved[0].0, step);
+            assert_eq!(reserved[0].1, call.protected["business"]["key"]);
+        }
         assert!(keys.insert(
             call.protected["business"]["key"]
                 .as_str()

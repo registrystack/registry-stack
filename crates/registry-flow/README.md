@@ -70,6 +70,34 @@ A verified delivery can arrive after the document grant has expired or been revo
 
 The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
 
+## Upgrading an installation
+
+Pause admissions and automatic restarts. Stop **every** worker and writer
+for the ledger and wait for shutdown. Take a consistent backup as described
+below. Keep the prior packages, installations, credentials, policy revisions,
+audit keys and recovery windows available. Never migrate with an older
+worker still serving. A worker holding a prior claim could send during the
+change, even when the recipient deduplicates the business effect.
+
+Run `migrate` once the ledger role has no other open sessions. For an
+existing ledger, the migrator checks for connections using its role or a
+recorded runtime role before changing the schema or adding an extension.
+This includes idle connection pools. Close them cleanly and retry if
+migration is refused. The check cannot stop a supervisor from starting a
+new worker. Keep the deployment fenced until verification is complete.
+Running `migrate` again verifies the installed migration identifiers and
+digests. Version 5 retains earlier scope and event identities and adds the
+business identity ledger. Do not start an older binary on an upgraded ledger.
+
+Use `plan` with the original prior runtimes, approve a fresh digest, then
+`apply` and `serve` as described above. Check the original admission and
+terminal receipts and compare each uncertain effect to its owner's receipt
+before resuming work. For a changed native BReg model, regenerate exports
+even if the selected fields are unchanged. Generated owner artifacts can
+change the model revision. Retain the prior definitions or finish dependent
+work before changing an incompatible binding. For interrupted uploads, see
+the [handoff recovery guide](../registry-flow-delivery/README.md).
+
 ## Retention
 
 The operator plan includes the four retention periods and the policy for admission keys. Each period must cover at least 60 seconds and the longest installed recovery window. Activation records these settings. Changing them requires a new approval. A host opening a database directly through `Database::local` or `Database::verified` must call `with_retention` before activation and startup. The runtime configuration does this automatically.

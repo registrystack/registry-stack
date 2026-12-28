@@ -43,7 +43,7 @@ class Projects(unittest.TestCase):
         self.assertEqual(record["hooks"][0]["projection"], [])
         self.assertIn("street", {f["id"] for f in record["fields"] if f["classification"] == "restricted"})
         self.assertEqual(self.read(root, "dev.yaml")["externalBreg"]["hooks"]["change-notices"]["path"],
-                         "/v1/triggers/notify/events")
+                         "/v1/triggers/notify/hooks")
         self.assertEqual((root / "fixture/change-notices-key").stat().st_mode & 0o077, 0)
 
     def test_counter_alone_uses_the_installed_filing_purpose(self):
@@ -76,7 +76,7 @@ class Projects(unittest.TestCase):
     def test_separate_cross_office_roles_and_original_hook(self):
         root = self.make("offices")
         dev = self.read(root, "dev.yaml")
-        self.assertEqual(dev["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/request/events")
+        self.assertEqual(dev["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/request/hooks")
         roles = self.read(root, "service.yaml")["roles"]
         for name, profile in [("read-worker", "permit_review_attendance"),
                               ("readback-worker", "permit_readback"), ("issue-worker", "permit_issuer")]:
@@ -92,7 +92,7 @@ class Projects(unittest.TestCase):
         ordinary = self.make("permits")
         basic = self.read(ordinary, "dev.yaml")
         self.assertNotIn("readback-worker", basic["people"])
-        self.assertEqual(basic["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/permit_issue/events")
+        self.assertEqual(basic["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/permit_issue/hooks")
         self.assertEqual(self.read(ordinary, "casework/casework.yaml")["reviewPolicies"]["street_event"]["version"], "1")
 
     def test_documents_reader_matches_institutional_custodian(self):

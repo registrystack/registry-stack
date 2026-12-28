@@ -220,6 +220,7 @@ impl Office {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
+        require(mode != Mode::ResumeUpload)?;
         let body = self.submission(r)?;
         let receipt = if let Some(accepted) = accepted {
             let receipt: ReviewAcceptance =
@@ -301,6 +302,10 @@ fn closed<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
 
 #[async_trait::async_trait]
 impl Owner for Office {
+    fn completion_field(&self, _request: &Invocation) -> Option<&str> {
+        self.config.completed_at.as_ref().map(|name| name.as_str())
+    }
+
     async fn preflight(&self) -> Result<()> {
         self.live().await.map(|_| ())
     }

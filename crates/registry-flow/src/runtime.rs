@@ -319,9 +319,26 @@ impl Runtime {
                 }) {
                     let op = plan.operation(step).ok_or(Error::Incompatible)?;
                     let binding = &p.bindings[&step.reference];
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
+                    let provider = &plan.contracts[alias];
+                    let mut inputs = json!({});
+                    for (field, mapping) in &step.inputs {
+                        inputs[field] = match mapping {
+                            registry_flow_core::Mapping::From(path) => json!({"from":path}),
+                            registry_flow_core::Mapping::Value(_) => json!({"constant":true}),
+                        };
+                    }
                     // Do not publish credentials, request data, live URLs or
                     // protected subject, condition and receipt contents.
                     selected[&step.id] = json!({"operation":step.reference,"activity":op.activity,
+                        "provider":provider.provider,"providerVersion":provider.version,
+                        "providerDigest":plan.provider_digests[alias],"native":op.native,
+                        "profile":self.owner.access_profile(&step.reference),
+                        "availability":"installed","attemptTimeoutMilliseconds":binding.attempt_timeout_milliseconds,
+                        "inputBindings":inputs,"inputFields":op.inputs,"outputFields":op.outputs,
+                        "origins":op.origins,"correlates":op.correlates,"requires":op.requires,
+                        "evidenceSources":step.evidence_sources(),"initiatorSource":step.initiator_source(),
+                        "enforcesExpiry":op.enforces_expiry,"permittedDeadlineSeconds":op.permitted_deadline_seconds,
                         "settings":op.settings,"recipient":op.recipient,"purpose":op.purpose,
                         "serviceRole":binding.role,"destination":binding.destination,
                         "inputs":op.inputs.keys().collect::<Vec<_>>(),

@@ -60,6 +60,14 @@ type and byte count. Casework refuses missing, duplicated, reordered, stale
 and foreign files. It retains only the files in the settlement and queues the
 rest for removal.
 
+Two concurrent uploads can compete for the same task's file history even
+when they use different slots. On `409 review.file-not-attached`, read the
+task again and confirm that you still hold the same request. Check the
+specific slot. If a previously empty slot is still empty, repeat the same
+upload with the original selectors, media type, length, digest and bytes.
+If that slot already has a different file, stop and resolve the change
+with the holder. A missing file alone cannot prove you still have access.
+
 Submit `decision.type: approve-form`, the declared `outcome` and `result`
 with the current task revision and an idempotency key. A subsequent holder
 at the same stage receives `signedForm` in the task context. They can inspect

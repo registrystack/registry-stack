@@ -449,3 +449,26 @@ async fn changed_endpoint_must_not_strand_a_prior_run() {
 async fn changed_projection_must_not_strand_a_prior_run() {
     check_prior_reconstruction("/hooks/notify/projection/recordRef", "data.another").await;
 }
+
+#[test]
+fn signed_event_projection_can_select_one_explicit_filing_value() {
+    for selector in [
+        "data.values.first-submitted-at",
+        "data.values.a.other",
+        "data.values.*",
+        "data.other.x",
+    ] {
+        let hook: Hook = serde_json::from_value(json!({
+            "provider":"source", "source":"residents",
+            "eventType":"address_changed", "schema":"urn:change", "replaySeconds":3600,
+            "objectType":"resident","hmacSha256KeyRef":"secret:file/hook",
+            "projection":{"filedAt":selector}
+        }))
+        .unwrap();
+        assert_eq!(
+            hook.fields().is_ok(),
+            selector == "data.values.first-submitted-at",
+            "{selector}"
+        );
+    }
+}

@@ -54,6 +54,13 @@ impl Approval {
                     .result_files
                     .iter()
                     .all(|n| !action.inputs.contains_key(n) && !internal.contains(n))
+                && (self.context_files.is_empty() || !self.answers.is_empty())
+                && self.context_files.iter().all(|name| {
+                    !action.inputs.contains_key(name)
+                        && !internal.contains(name)
+                        && !self.context_fields.contains(name)
+                        && !self.result_files.contains(name)
+                })
                 && action.inputs.keys().all(|name| {
                     name == &self.target
                         || self.context_inputs.contains(name)
@@ -72,6 +79,9 @@ impl Approval {
             "contextInputs":self.context_inputs.iter().collect::<BTreeSet<_>>(),
             "answers":self.answers.keys().collect::<BTreeSet<_>>()
         });
+        if !self.context_files.is_empty() {
+            descriptor["contextFiles"] = json!(self.context_files.iter().collect::<BTreeSet<_>>());
+        }
         if self.structured() {
             descriptor["resultFiles"] = json!(self.result_files.iter().collect::<BTreeSet<_>>());
             descriptor["resultFields"] = json!(self.result_fields.iter().collect::<BTreeSet<_>>());
@@ -100,9 +110,35 @@ impl Approval {
                 .ok_or(Error::Invalid)?;
             require(inputs.get(name.as_str()) == Some(value))?;
         }
+        Self::bind_files(&self.result_files, result, inputs)
+    }
+
+    pub(super) fn bind_display_files(
+        &self,
+        snapshot: &Value,
+        display: &mut Value,
+        inputs: &mut Map<String, Value>,
+    ) -> Result<()> {
+        if self.context_files.is_empty() {
+            return Ok(());
+        }
+        let source = snapshot["display"].as_object().ok_or(Error::Invalid)?;
+        Self::bind_files(&self.context_files, source, inputs)?;
+        for name in &self.context_files {
+            require(display.get(name.as_str()).is_none())?;
+            display[name.as_str()] = source[name.as_str()].clone();
+        }
+        Ok(())
+    }
+
+    fn bind_files(
+        names: &UniqueList<ExternalId>,
+        source: &Map<String, Value>,
+        inputs: &mut Map<String, Value>,
+    ) -> Result<()> {
         let mut documents = BTreeSet::new();
-        for name in &self.result_files {
-            let files = result.get(name.as_str()).ok_or(Error::Invalid)?;
+        for name in names {
+            let files = source.get(name.as_str()).ok_or(Error::Invalid)?;
             let group = match files {
                 Value::Array(values) => values.as_slice(),
                 Value::Object(_) => std::slice::from_ref(files),
@@ -290,6 +326,10 @@ impl Approval {
         self.bind_form(result.result.as_ref(), inputs)?;
         let mut display = self.display(facts, inputs)?;
         if !self.answers.is_empty() {
+            let ReviewContext::Submitted { snapshot } = &body.context else {
+                return Err(Error::Invalid);
+            };
+            self.bind_display_files(snapshot, &mut display, inputs)?;
             let mut answers = json!({});
             let mut requests = BTreeSet::from([result.request_id]);
             let mut results = BTreeSet::from([result.result_id]);

@@ -152,3 +152,44 @@ fn reject_unsupported_local_forms_and_excessive_declared_output() {
     files.insert(path.into(), xml.replace("65536", "1600").into_bytes());
     assert!(load_sources(files).is_err(), "Output can occupy 1801 bytes");
 }
+
+#[test]
+fn string_minimum_counts_scalars_and_cannot_be_weakened_by_a_mapping() {
+    let source = files("enquiry");
+    let field: registry_flow_core::Field = serde_json::from_value(json!({
+        "type":"string","minimumLength":3,"maximumLength":5,"maximumUtf8Bytes":12
+    }))
+    .unwrap();
+    assert!(!field.accepts(&json!("🍀🍀")));
+    assert!(field.accepts(&json!("🍀🍀🍀")));
+    assert!(!field.accepts(&json!("🍀🍀🍀🍀")));
+    for (from, to, ok) in [(2, 3, false), (3, 3, true), (4, 3, true), (3, 65, false)] {
+        let mut service = source.clone();
+        for (alias, operation, side, min) in [
+            ("breg", "read", "outputs", from),
+            ("casework", "ask", "inputs", to),
+        ] {
+            let path = format!("contracts/providers/{alias}.licensing.json");
+            let mut def: Value = serde_json::from_slice(&service[&path]).unwrap();
+            let name = &mut def["operations"][operation][0][side]["registrationNumber"];
+            assert!(name.is_object());
+            name["minimumLength"] = json!(min);
+            service.insert(path, serde_json::to_vec(&def).unwrap());
+        }
+        assert_eq!(load_sources(service).is_ok(), ok, "{from} -> {to}");
+    }
+}
+
+#[test]
+fn versioned_decision_can_project_the_approval_code_independently_of_the_receipt_name() {
+    let mut renamed = files("decision");
+    for bytes in renamed.values_mut() {
+        *bytes = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("\"approved\"", "\"permitted\"")
+            .into_bytes();
+    }
+    let project = load_sources(renamed).unwrap();
+    let result = project.test();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}

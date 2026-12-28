@@ -252,7 +252,7 @@ impl PermitOwner {
                     .lookup_action_receipt(&action, &prepared, &command.inputs, &command.key)
                     .await
             }
-            Mode::Close => return Err(Error::Invalid),
+            Mode::Close | Mode::ResumeUpload => return Err(Error::Invalid),
         };
         match response {
             Ok(answer) => {

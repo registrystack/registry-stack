@@ -34,7 +34,8 @@ def sources(root, source):
     contract["origins"]["permitNumber"] = contract["origins"].pop("registrationNumber")
     rule["inputs"] = {"permitNumber": "registrationNumber"}
     rule["outputs"]["safetyStatus"] = rule["outputs"].pop("finding")
-    rule["outputs"]["remark"] = "comment"
+    # This business alias is unrelated to the protected owner clock.
+    rule["outputs"]["completedAt"] = "comment"
     mapping.write_text(json.dumps(rules))
     path = p / "flow.yaml"
     manifest = read(path)
@@ -53,7 +54,7 @@ def sources(root, source):
         response = example["responses"]["inspect"]
         if "finding" in response:
             response["safetyStatus"] = response.pop("finding")
-            response["remark"] = "Private site note"
+            response["completedAt"] = "Private site note"
         path.write_text(json.dumps(example))
     return p
 
@@ -65,7 +66,7 @@ def configure(config):
     [variant] = operations["survey"]["variants"]
     human = variant["human"]
     human["display"]["registrationNumber"] = "permitNumber"
-    human["results"].update(finding="safetyStatus", comment="remark")
+    human["results"].update(finding="safetyStatus", comment="completedAt")
     outcomes = human["outcomes"]
     outcomes["recorded"] = outcomes.pop("inspected")
     outcomes["no-access"] = outcomes.pop("no-visit")

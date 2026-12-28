@@ -218,7 +218,7 @@ impl Delivery {
     ) -> Result<Observation> {
         require(
             r.protected.get("prepared").is_some()
-                && mode != Mode::Close
+                && matches!(mode, Mode::Dispatch | Mode::Lookup)
                 && (accepted.is_none()
                     || mode == Mode::Lookup
                         && matches!(
@@ -258,6 +258,7 @@ impl Delivery {
                 template,
                 client,
                 data,
+                consumed,
             } => {
                 let issued: DateTime<Utc> = serde_json::from_value(values["issuedAt"].clone())?;
                 let facts = project(data, values, &["issuedAt"])?;
@@ -277,6 +278,12 @@ impl Delivery {
                     Err(Failure::Unknown) if !first => return Ok(Observation::NoReceipt),
                     Err(error) => return Err(failure(error)),
                 };
+                if !consumed {
+                    journal
+                        .clear(render.key(), &content)
+                        .await
+                        .map_err(failure)?;
+                }
                 let output = json!({"status":"rendered","content":render.key(),"digest":content.digest(),"length":content.length(),"mediaType":"pdf"});
                 trace.confirm(
                     Rendered {
@@ -290,6 +297,8 @@ impl Delivery {
                 store,
                 source,
                 file,
+                reuse_after_ready,
+                reuse_after_rejection,
             } => {
                 let (key, content) = if let Some(office) = file {
                     let (content, id, file) =
@@ -328,11 +337,16 @@ impl Delivery {
                     exchange,
                 )
                 .await?;
-                match journal
+                let status = journal
                     .archive(&key, &request, store, &bearer, mode, budget)
                     .await
-                    .map_err(failure)?
+                    .map_err(failure)?;
+                if matches!(status, Some(Status::Ready(_))) && !reuse_after_ready
+                    || matches!(status, Some(Status::Rejected)) && !reuse_after_rejection
                 {
+                    journal.clear(&key, &content).await.map_err(failure)?;
+                }
+                match status {
                     Some(Status::Ready(ready)) => {
                         let output = json!({"status":"ready","document":ready.document(),"version":ready.version()});
                         trace.confirm(
@@ -525,16 +539,7 @@ async fn dispatch_mode(
 #[async_trait]
 impl Owner for Delivery {
     fn migrations(&self) -> &'static [registry_flow::Migration] {
-        &[
-            registry_flow::Migration {
-                id: "handoff-v1",
-                sql: registry_flow_delivery::handoff::MIGRATION,
-            },
-            registry_flow::Migration {
-                id: "handoff-retention-v1",
-                sql: registry_flow_delivery::handoff::RETENTION,
-            },
-        ]
+        super::migrations()
     }
     async fn preflight(&self) -> Result<()> {
         let bearer = token(&self.token).await?;

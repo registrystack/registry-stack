@@ -285,9 +285,14 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                 || op.outputs.get("receipt").is_some_and(|f| {
                     op.activity.human()
                         && (op.activity != Activity::RequestDecision
-                            || f.on.len() != 1
-                            || f.on[0].as_str() != "approved"
-                            || f.basis != Basis::Confirmed)
+                            || f.basis != Basis::Confirmed
+                            || if provider.capability_version.is_some() {
+                                // The installed Casework projection checks the exact
+                                // codes against the policy's approved settlements.
+                                f.kind != Type::Reference || f.optional || f.on.is_empty()
+                            } else {
+                                f.on.len() != 1 || f.on[0].as_str() != "approved"
+                            })
                 })
             {
                 return Err(missing(name));

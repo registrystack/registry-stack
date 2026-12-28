@@ -423,5 +423,8 @@ pub async fn flow_database() -> (tokio_postgres::Client, String) {
     db.batch_execute(registry_flow_delivery::handoff::MIGRATION)
         .await
         .unwrap();
+    db.batch_execute(registry_flow_delivery::handoff::UPLOAD)
+        .await
+        .unwrap();
     (db, schema)
 }

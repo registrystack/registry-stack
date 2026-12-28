@@ -549,7 +549,8 @@ fn immediate_action_metadata_and_operation_filter_selected_profile() {
     );
     // The auditor cannot verify the other committed effects.
     assert!(metadata.get("immediateBinding").is_none());
-    let registrar=super::public_action_metadata_entry(action,registry.entities(),Some("contact-registrar"));
+    let registrar =
+        super::public_action_metadata_entry(action, registry.entities(), Some("contact-registrar"));
     assert_eq!(
         registrar["immediateBinding"],
         json!({

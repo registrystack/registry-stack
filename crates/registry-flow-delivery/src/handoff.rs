@@ -24,10 +24,18 @@ use crate::{
 pub const MIGRATION: &str = include_str!("../migrations/001.sql");
 /// Install after the handoff and worker tables, under the same schema lock.
 pub const RETENTION: &str = include_str!("../migrations/002.sql");
+pub const UPLOAD: &str = include_str!("../migrations/003.sql");
+pub const TERMINAL: &str = include_str!("../migrations/004.sql");
 
 /// Use an autocommit connection to a private, trusted Flow schema.
 pub struct Handoff<'a> {
     db: &'a Client,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Operation(Mode),
+    ResumeUpload,
 }
 
 fn unavailable(_: tokio_postgres::Error) -> Failure {
@@ -269,6 +277,16 @@ impl<'a> Handoff<'a> {
         binding: &str,
         receipt: &impl Serialize,
     ) -> Result<(), Failure> {
+        self.save(key, binding, receipt, false).await
+    }
+
+    async fn save(
+        &self,
+        key: &str,
+        binding: &str,
+        receipt: &impl Serialize,
+        first_upload: bool,
+    ) -> Result<(), Failure> {
         let value = serde_json::to_value(receipt).map_err(|_| Failure::InvalidEvidence)?;
         if value.is_null() {
             return Err(Failure::InvalidEvidence);
@@ -276,9 +294,10 @@ impl<'a> Handoff<'a> {
         let n = self
             .db
             .execute(
-                "UPDATE flow_delivery_attempts SET receipt=$3 WHERE operation_key=$1 AND binding=$2
-                AND (receipt IS NULL OR receipt=$3)",
-                &[&key, &binding, &value],
+                "UPDATE flow_delivery_attempts SET receipt=$3,
+                 first_upload_due=first_upload_due OR ($4 AND receipt IS NULL)
+                 WHERE operation_key=$1 AND binding=$2 AND (receipt IS NULL OR receipt=$3)",
+                &[&key, &binding, &value, &first_upload],
             )
             .await
             .map_err(unavailable)?;
@@ -288,9 +307,8 @@ impl<'a> Handoff<'a> {
         Ok(())
     }
 
-    /// Only Dispatch may issue a mutation. On the first attempt record both
-    /// identities before reservation. If the reply was lost, Lookup returns
-    /// Unknown until a protected same-key repeat is explicitly authorised.
+    /// One certificate has a single consumer. Its original policy does not
+    /// authorize another reservation after an uncertain dispatch.
     pub async fn store(
         &self,
         command: &Render<'_>,
@@ -300,13 +318,49 @@ impl<'a> Handoff<'a> {
         mode: Mode,
         budget: TimeDelta,
     ) -> Result<Status, Failure> {
+        if store.independent || mode == Mode::Repeat {
+            return Err(Failure::UnsafeRepeat);
+        }
         command.validate_reference(&request.content)?;
-        self.archive(command.key(), request, store, token, mode, budget)
-            .await?
-            .ok_or(Failure::Unknown)
+        self.transfer(
+            command.key(),
+            request,
+            store,
+            token,
+            Transfer::Operation(mode),
+            budget,
+        )
+        .await?
+        .ok_or(Failure::Unknown)
     }
 
-    /// A lookup may only observe the owner's receipt and live version.
+    /// The worker has freshly authorized the outstanding first upload.
+    /// No path through this entry point can reserve another document.
+    pub async fn resume_upload(
+        &self,
+        command: &Render<'_>,
+        request: &Reservation,
+        store: &Store,
+        token: &BearerToken,
+        budget: TimeDelta,
+    ) -> Result<Status, Failure> {
+        if store.independent {
+            return Err(Failure::Binding);
+        }
+        command.validate_reference(&request.content)?;
+        self.transfer(
+            command.key(),
+            request,
+            store,
+            token,
+            Transfer::ResumeUpload,
+            budget,
+        )
+        .await?
+        .ok_or(Failure::Unknown)
+    }
+
+    /// The caller clears the private content after the last reachable store.
     /// None means an authenticated receipt read found no committed key yet.
     pub async fn archive(
         &self,
@@ -317,30 +371,83 @@ impl<'a> Handoff<'a> {
         mode: Mode,
         budget: TimeDelta,
     ) -> Result<Option<Status>, Failure> {
+        if !store.independent {
+            return Err(Failure::Binding);
+        }
+        self.transfer(
+            source_key,
+            request,
+            store,
+            token,
+            Transfer::Operation(mode),
+            budget,
+        )
+        .await
+    }
+
+    /// Erasure is replay-safe. A receipt remains available but can never
+    /// be used to replace cleared bytes or select a different staged file.
+    pub async fn clear(&self, key: &str, reference: &ContentRef) -> Result<(), Failure> {
+        let n = self
+            .db
+            .execute(
+                "UPDATE flow_delivery_content SET content=NULL,
+                cleared_at=COALESCE(cleared_at,clock_timestamp())
+             WHERE operation_key=$1 AND binding=$2 AND reference=$3",
+                &[
+                    &key,
+                    &reference.source_digest(),
+                    &serde_json::to_value(reference).map_err(|_| Failure::Binding)?,
+                ],
+            )
+            .await
+            .map_err(unavailable)?;
+        if n != 1 {
+            return Err(Failure::Binding);
+        }
+        Ok(())
+    }
+
+    async fn transfer(
+        &self,
+        source_key: &str,
+        request: &Reservation,
+        store: &Store,
+        token: &BearerToken,
+        mode: Transfer,
+        budget: TimeDelta,
+    ) -> Result<Option<Status>, Failure> {
+        let first = mode == Transfer::Operation(Mode::First);
+        let lookup = mode == Transfer::Operation(Mode::Lookup);
         let key = request.key();
         let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
-        let reserved = match self.receipt::<Reserved>(key, binding).await? {
-            // A reservation on record means an earlier exchange may still
-            // be uploading. A second First must never take its place.
-            Some(_) if mode == Mode::First => return Err(Failure::UnsafeRepeat),
-            Some(reserved) => reserved,
-            None if mode == Mode::Lookup => {
-                if !store.independent {
-                    return Err(Failure::Unknown);
-                }
-                let Some(reserved) = store.reservation_receipt(request, token).await? else {
-                    return Ok(None);
-                };
-                self.record(key, binding, &reserved).await?;
-                reserved
+        let mut saved = self.receipt::<Reserved>(key, binding).await?;
+        if first && saved.is_some() {
+            return Err(Failure::UnsafeRepeat);
+        }
+        if mode == Transfer::ResumeUpload && saved.is_none() {
+            return Err(Failure::Unknown);
+        }
+        if saved.is_none() && !first {
+            // Do not trust an earlier absence when a delayed write could
+            // have committed since the worker authorized its protected retry.
+            saved = store.reservation_receipt(request, token).await?;
+            if let Some(reserved) = &saved {
+                self.save(key, binding, reserved, !store.independent)
+                    .await?;
+            } else if lookup {
+                return Ok(None);
             }
+        }
+        let reserved = match saved {
+            Some(reserved) => reserved,
             None => {
                 // Never create a new reservation for missing or changed bytes.
                 self.load_staged(source_key, &request.content).await?;
                 // A crash cannot leave a lone reserve attempt with no upload
                 // identity. Both rows commit before either exchange.
-                if mode == Mode::First {
+                if first {
                     let ms = budget.num_milliseconds();
                     if ms <= 0 || TimeDelta::milliseconds(ms) != budget {
                         return Err(Failure::Binding);
@@ -366,7 +473,8 @@ impl<'a> Handoff<'a> {
                 self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
                     .await?;
                 let reserved = store.reserve(request, token, window).await?;
-                self.record(key, binding, &reserved).await?;
+                self.save(key, binding, &reserved, !store.independent)
+                    .await?;
                 reserved
             }
         };
@@ -374,10 +482,42 @@ impl<'a> Handoff<'a> {
             return Err(Failure::Binding);
         }
         let state = store.observe(&reserved, token).await?;
-        let state = if matches!(state, Status::AwaitingContent) && mode != Mode::Lookup {
+        let state = if matches!(state, Status::AwaitingContent) {
+            if lookup {
+                // A failed or delayed previous upload is never permission
+                // for a second upload under the one-attempt policy.
+                if !store.independent
+                    && self
+                        .db
+                        .query_opt(
+                            "SELECT 1 FROM flow_delivery_attempts
+                     WHERE operation_key=$1 AND binding=$2 AND first_upload_due",
+                            &[&key, &binding],
+                        )
+                        .await
+                        .map_err(unavailable)?
+                        .is_none()
+                {
+                    return Err(Failure::Unknown);
+                }
+                return Ok(Some(state));
+            }
+            let content = self.load_staged(source_key, &request.content).await?;
             self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
                 .await?;
-            let content = self.load_staged(source_key, &request.content).await?;
+            if !store.independent {
+                // Both the original dispatcher and a resumed worker must
+                // win this same claim. A crash after it permits lookup only.
+                let claimed = self.db.execute(
+                    "UPDATE flow_delivery_attempts SET first_upload_due=false
+                     WHERE operation_key=$1 AND binding=$2 AND first_upload_due
+                       AND receipt=$3 AND first_at + budget_ms * interval '1 millisecond' > clock_timestamp()",
+                    &[&key, &binding, &serde_json::to_value(&reserved).map_err(|_| Failure::Binding)?],
+                ).await.map_err(unavailable)?;
+                if claimed != 1 {
+                    return Err(Failure::UnsafeRepeat);
+                }
+            }
             store.upload(&reserved, &content, token).await?
         } else {
             state
@@ -389,14 +529,9 @@ impl<'a> Handoff<'a> {
                 &(reserved.document(), reserved.version()),
             )
             .await?;
-            self.db
-                .execute(
-                    "UPDATE flow_delivery_content SET content=NULL,cleared_at=clock_timestamp()
-                 WHERE operation_key=$1 AND binding=$2 AND content IS NOT NULL",
-                    &[&source_key, &request.content.source_digest()],
-                )
-                .await
-                .map_err(unavailable)?;
+            if !store.independent {
+                self.clear(source_key, &request.content).await?;
+            }
         }
         Ok(Some(state))
     }
@@ -427,18 +562,19 @@ impl<'a> Handoff<'a> {
     ) -> Result<Option<Grant>, Failure> {
         let key = request.key();
         let binding = &custody_binding(request.digest(), token)?;
-        let grant = match self.receipt::<Grant>(key, binding).await? {
-            Some(grant) => grant,
-            None if mode == Mode::Lookup => {
-                if !store.independent {
-                    return Err(Failure::Unknown);
-                }
-                let Some(grant) = store.grant_receipt(request, token).await? else {
-                    return Ok(None);
-                };
-                self.record(key, binding, &grant).await?;
-                grant
+        let mut saved = self.receipt::<Grant>(key, binding).await?;
+        if saved.is_none() && mode != Mode::First {
+            saved = store.grant_receipt(request, token).await?;
+            if let Some(grant) = &saved {
+                self.record(key, binding, grant).await?;
+            } else if mode == Mode::Lookup {
+                return Ok(None);
+            } else if !store.independent {
+                return Err(Failure::UnsafeRepeat);
             }
+        }
+        let grant = match saved {
+            Some(grant) => grant,
             None => {
                 let window = self.attempt(key, binding, mode, budget).await?;
                 let grant = store.grant(request, token, window).await?;

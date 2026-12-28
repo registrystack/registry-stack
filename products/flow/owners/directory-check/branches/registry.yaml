@@ -1,0 +1,46 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: branches
+  canonicalBaseIri: https://branches.example.test
+  version: '1'
+  defaultLanguage: en
+  label: Branch directory
+package: {sourceRevision: branches-1}
+datasets:
+  locations: {}
+vocabularies:
+  district: {values: [north, south]}
+recordTypes:
+  branch:
+    route: branches
+    primaryDataset: locations
+    mutationMode: create-only
+    classification: restricted
+    fields:
+      - {id: district, type: vocabulary-code, vocabulary: district, required: true, classification: restricted}
+      - {id: jurisdiction, type: string, minimumLength: 1, maximumLength: 32, required: true, classification: internal}
+accessProfiles:
+  edit-branches:
+    actorKind: human
+    default: true
+    principalClaim: sub
+    requiredScopes: [branches:edit]
+    permissions:
+      records:
+        - recordType: branch
+          operations: [create, get, list]
+          readableFields: [district, jurisdiction]
+          writableFields: [district, jurisdiction]
+          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+  read-branches:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [branch-reader]
+    requiredScopes: [branches:read]
+    permissions:
+      records:
+        - recordType: branch
+          operations: [get]
+          readableFields: [district]
+          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]

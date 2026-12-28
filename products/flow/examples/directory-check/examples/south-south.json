@@ -1,0 +1,23 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "compare",
+  "input": {
+    "branchId": "00000000-0000-4000-8000-000000000002",
+    "counterId": "00000000-0000-4000-8000-000000000004"
+  },
+  "responses": {
+    "branch": {"status": "current", "zone": "south"},
+    "counter": {"status": "current", "zone": "south"}
+  },
+  "expect": {
+    "rule": {"compare_zones": "both_south"},
+    "values": {"compare_zones.advice": "match"},
+    "calls": [
+      {"step": "branch", "operation": "branches.read", "values": {"recordId": "00000000-0000-4000-8000-000000000002"}},
+      {"step": "counter", "operation": "counters.read", "values": {"recordId": "00000000-0000-4000-8000-000000000004"}}
+    ],
+    "end": "checked",
+    "output": {"routing": "match"}
+  }
+}

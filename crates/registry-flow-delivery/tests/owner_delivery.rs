@@ -72,6 +72,7 @@ fn template(kind: ResultKind) -> Template {
     let (id, version) = match kind {
         ResultKind::Ready => ("ready", "2"),
         ResultKind::Refusal => ("refused", "1"),
+        ResultKind::Independent => unreachable!("certificate template helper"),
     };
     Template::new(
         "counter",
@@ -93,6 +94,129 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
 #[tokio::test]
 async fn revocation_while_a_notice_is_pending_preserves_the_late_report() {
     exercise_approval(true).await;
+}
+
+#[tokio::test]
+async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() {
+    let issuer = Issuer::new();
+    let verifier = support::Verifier::start().await;
+    let docs = Deployment::verified_documents(&issuer, &verifier).await;
+    let render = Deployment::start("render", &issuer, None).await;
+    let (db, schema) = support::flow_database().await;
+    let journal = Handoff::new(&db);
+    let budget = TimeDelta::hours(1);
+    let Reviewed::Approved(approval) = review("held", "reader", Decision::Approved) else {
+        panic!()
+    };
+    let template =
+        DocumentTemplate::new("certificate", 2, render.package_digest(), "en", ["name"]).unwrap();
+    let command = template
+        .prepare(effect("held", "render", "render.certificates"), &approval)
+        .unwrap();
+    let content = journal
+        .render(
+            &command,
+            &render.render_client(),
+            &issuer.render(),
+            Mode::First,
+        )
+        .await
+        .unwrap();
+    verifier.approve(content.digest());
+    let store = docs.store();
+    let request = store
+        .prepare_reservation(
+            effect("held", "reserve_and_upload", "documents.municipal"),
+            &approval,
+            &content,
+        )
+        .unwrap();
+    let token = issuer.store();
+    let invoke = |mode| journal.store(&command, &request, &store, &token, mode, budget);
+    let resume = || journal.resume_upload(&command, &request, &store, &token, budget);
+    assert!(matches!(resume().await, Err(Failure::Unknown)));
+    // Lose the reservation between owner commit and local journal write.
+    // Inject the interruption only in this test's private Flow schema.
+    db.batch_execute(
+        "ALTER TABLE flow_delivery_attempts ADD CONSTRAINT dropped_reply
+        CHECK (receipt IS NULL)",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        invoke(Mode::First).await,
+        Err(Failure::Unavailable)
+    ));
+    db.batch_execute("ALTER TABLE flow_delivery_attempts DROP CONSTRAINT dropped_reply")
+        .await
+        .unwrap();
+    assert!(matches!(resume().await, Err(Failure::Unknown)));
+    for _ in 0..2 {
+        assert!(matches!(
+            invoke(Mode::Lookup).await,
+            Ok(Status::AwaitingContent)
+        ));
+    }
+    assert!(matches!(
+        invoke(Mode::First).await,
+        Err(Failure::UnsafeRepeat)
+    ));
+    assert!(matches!(
+        invoke(Mode::Repeat).await,
+        Err(Failure::UnsafeRepeat)
+    ));
+    assert!(matches!(
+        journal
+            .resume_upload(&command, &request, &store, &issuer.reader("reader"), budget)
+            .await,
+        Err(Failure::Binding)
+    ));
+    assert!(matches!(
+        journal
+            .resume_upload(&command, &request, &store, &token, budget * 2)
+            .await,
+        Err(Failure::Binding)
+    ));
+    assert_eq!(docs.count("documents_documents").await, 1);
+    assert_eq!(docs.count("documents_contents").await, 0);
+    let (first, second) = tokio::join!(resume(), resume());
+    assert!(first.is_ok() || second.is_ok());
+    for result in [first, second] {
+        assert!(matches!(
+            result,
+            Ok(Status::Pending | Status::Ready(_)) | Err(Failure::UnsafeRepeat)
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while matches!(invoke(Mode::Lookup).await.unwrap(), Status::Pending) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(invoke(Mode::Lookup).await, Ok(Status::Ready(_))));
+    assert!(matches!(
+        journal.load(&command, &content).await,
+        Err(Failure::Expired)
+    ));
+    assert_eq!(docs.count("documents_contents").await, 1);
+    // The owner records one request and one result for every upload.
+    // Count both explicitly so a repeated request cannot hide in one row.
+    let uploads: Vec<serde_json::Value> = docs
+        .audit()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["record"].clone())
+        .filter(|record| record["event"] == "documents.upload-content")
+        .collect();
+    assert_eq!(uploads.len(), 2);
+    assert!(uploads[0]["uploadId"].is_string());
+    assert_eq!(uploads[1]["outcome"], "finalized");
+    assert_eq!(uploads[1]["byteCount"], content.length());
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    docs.finish().await;
+    render.finish().await;
 }
 
 async fn exercise_approval(revoke_pending: bool) {
@@ -305,16 +429,16 @@ async fn exercise_approval(revoke_pending: bool) {
     );
     assert!(matches!(
         protected
-            .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
-            .await,
-        Err(Failure::Unknown)
-    ));
-    assert!(matches!(
-        protected
             .grant(&request, &store, &issuer.store(), Mode::First, budget)
             .await,
         Err(Failure::UnsafeRepeat)
     ));
+    let found = protected
+        .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+        .await
+        .unwrap();
+    assert_eq!(found.id(), issued.id());
+    assert_eq!(docs.count("documents_grants").await, 1);
     assert!(matches!(
         protected
             .grant(

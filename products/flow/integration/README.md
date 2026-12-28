@@ -45,8 +45,13 @@ Use binaries from one candidate with the same service projects. The host uses
 its own temporary TLS database. Each invocation builds the local package,
 checks the installation, rejects a changed export and a wrong plan digest,
 migrates, activates, serves on loopback, runs the exercise and shuts down.
-All provider exports in these tests are synthetic fixtures. The permit
-exercise requires the pinned untimed example and both exact provider files.
+The licensing journeys regenerate BReg and Casework contracts from
+native owner explanations. The directory check regenerates both register
+exports independently. The older permit and certificate controls and
+some other adapters use reviewed fixture contracts. The permit exercise
+requires the pinned untimed example and both exact provider files.
+Track provider provenance separately from live execution. A successful
+fixture run by itself cannot establish native authoring support.
 To require an additional package pin pass `--expected-digest sha256:...`.
 Use `--flow-bin-dir DIR` for separate Flow binaries.
 
@@ -60,7 +65,12 @@ python3 hosted.py offices
 python3 hosted.py offices --review-recovery
 ```
 
-The default path configures the native URL hook to call Flow directly.
+The default path configures the native URL hook to call Flow directly at
+`/v1/triggers/{trigger}/hooks`. The host returns an empty 204 after
+durable admission. The tests verify BReg delivery settlement separately
+from the Flow run. Replay tests also submit the original signed bytes
+to `/v1/triggers/{trigger}/events` to compare JSON admission receipts.
+The two routes share one admission and the same signature checks.
 For a record event, the test reads only the event ID, pseudonymous subject
 reference and revision from the disposable BReg outbox in a read-only TLS
 transaction. It looks up that exact reference as a Flow operator. For a
@@ -215,3 +225,79 @@ changed exports and a missing issuer profile before emitting the host's
 original stdout. It does not create a workflow, connect to remote services,
 start the host or authorise activation. Keep installation files separate
 from the editor.
+
+## Verify one installed build
+
+Run from the repository root as the operator. Follow the
+[authoring exercise](../owner-exports.md) in a separate private folder.
+Set `D` to that approved candidate folder, `APPROVED` to its reviewed
+package digest, `BIN` to the absolute directory produced by
+`products/flow/integration/build.sh`, and `CLOCK` to the absolute path
+of the local libfaketime shared object. The file journeys also need
+Docker, the pinned SeaweedFS image and working loopback ports. Check
+free disk space for the object volumes. Keep Python assertions enabled.
+
+```sh
+umask 077
+EVIDENCE=$(mktemp -d)
+python3 -u products/flow/integration/reuse.py \
+  --bin-dir "$BIN" --postgres-bin-dir "$FLOW_PG_BIN" \
+  --expiry-clock "$CLOCK" --candidate "$D" --expected-digest "$APPROVED" \
+  --evidence "$EVIDENCE/checks"
+```
+
+The runner records twelve executable digests before testing, compares
+them before and after each command, and checks them at exit. Keep this
+directory separate from Cargo output if builds are running in parallel.
+Each `flow build` inside a check packages a configuration. It does not
+compile an executable. A missing candidate or clock, or selecting checks
+with `--only`, marks the run partial. The default runs one installation
+at a time. Use `--jobs 2` on a machine with sufficient storage and memory.
+The runner serializes custody installations that start separate object
+stores. Preserve any failures and put retries in a new private directory.
+
+Review `executables.json`, `checks.jsonl` and `summary.json` together.
+The ledger includes operation names, package and plan digests, receipt
+references, owner counts when available and hashes of the private logs.
+Treat the raw logs as private even with synthetic owners. Check the
+operator and owner assertions for each scenario before reporting coverage.
+
+| Check | What to verify |
+| --- | --- |
+| `authoring`, `catalogue`, `local-controls`, `local-origins` | Native export comparisons, renamed operations, independent local tasks, limits and omitted grants. A narrower catalogue must agree with the refusal to install an ungranted step. |
+| `permits`, `timed`, `enquiry`, `renewal`, `independent` | Distinct approved packages run on the same executables. Compare the queue, visible fields, signer result and register revisions. |
+| `owner-deadline`, `expiry`, `delayed-wake`, `overdue` | Compare the owner's decision one second before expiry, at the exact deadline and one second later. Verify that only an owner expiry takes the timeout route and that recovery preserves a timely decision. |
+| `timed-question`, `decision-code`, `successor` | Owner expiry of an open question, independent approval codes and a claimed review displaced by a corrected filing. Verify the original request remains closed and only the successor can renew. |
+| `reading`, `reading-rejected` | Compare native record pages, typed filters, current and retained Proposal states and a Casework refusal without an application receipt. |
+| `directory-check`, `decision`, `renewal-business`, `currency`, `file-currency` | Independent registers and profiles, decision without write, protected reviewed value and the absence of partial effects on an owner conflict. |
+| `stocktaking`, `collection-owner`, `collection-host`, `proposal-enquiry` | Exact grouped reads, overflow refusals, interrupted continuation, replay and distinct [Proposal submissions](proposals.md). |
+| `renewal-findings`, `renewal-visits`, `inspection`, `inspection-report`, `public-reasons` | Distinct request identities and deadlines, signer agreement, selected display, typed files and minimal public text. |
+| `renewal-files`, `signed-files`, `office-exchange-files`, `file-retention` | Original versions and signatures after restart, amendments, follow-up, expiry, custody and object removal. |
+| `creation`, `inventory`, `inventory-recovery`, `register-modes`, `approval-conditions` | Conditional writes and transfer, absence before repeat, lost replies, rejected mode and signed approval conditions. |
+| `move-pair`, `notices`, `letter`, `archive`, `grant`, `mail`, `sms`, `combined`, `combined-loss` | [Independent recipients and products](delivery.md), exact versions, reporting states and recovery using the original receipt. |
+| `issuance`, `issuance-loss`, `issuance-archive`, `certificate-loss`, `render-reuse` | [Combined issuance](issuance.md) and signed report storage, legacy recovery and reuse of a single PDF across two stores. |
+
+Use the [activity guide](../activities.md) to review every selected
+setting. Preserve the negative variants alongside the positive paths.
+When changing the suite, keep equivalent hosted owner checks in place.
+
+### Verify retention and removal
+
+The `file-retention` check starts disposable Casework, Documents,
+PostgreSQL and object storage instances. It changes only the fixture
+clocks. It checks the complete bucket listing before and after the
+replaced draft is removed. When the retention period ends, it checks
+that each signed version is no longer available, then waits for the
+custodian to remove the remaining objects. Run this with the dedicated
+test tools above. Keep the clock settings out of a real installation.
+
+## Rehearse an upgrade
+
+Use a separate directory containing the previous executable. Run
+`python3 products/flow/integration/upgrade.py --previous-host "$PREVIOUS/flow-host" --bin-dir "$BIN"`
+with `FLOW_PG_BIN` configured. The rehearsal starts a timed permit under
+the previous host and stops it before migration. It checks refusal without
+the earlier installation, stable receipts and the different rule for
+the next filing. This uses fresh databases only. Follow the
+[upgrade procedure](../../../crates/registry-flow/README.md#upgrading-an-installation)
+when managing existing work.

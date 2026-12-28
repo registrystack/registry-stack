@@ -482,6 +482,13 @@
       "release-rebuild/supervisor-reads-the-review-context",
       "release-rebuild/supervisor-with-only-the-second-scope-reads-the-review-context"
     ],
+    "/actionInventory/actions/[]/execution/proposal/permissions/[]/verifyOwner: absent": [
+      "release-rebuild/editor-reads-the-registry-description",
+      "release-rebuild/editor-without-the-scope-reads-the-registry-description",
+      "release-rebuild/person-who-edits-and-reviews-elsewhere-reads-the-correction",
+      "release-rebuild/person-who-edits-and-reviews-reads-the-correction",
+      "release-rebuild/reader-changes-the-email-of-fay"
+    ],
     "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableAttachments: []": [
       "release-rebuild/editor-reads-the-registry-description",
       "release-rebuild/editor-without-the-scope-reads-the-registry-description",
@@ -4049,6 +4056,11 @@
               "type": "LocalId"
             }
           },
+          "contextFiles": {
+            "list": {
+              "type": "LocalId"
+            }
+          },
           "contextInputs": {
             "list": {
               "type": "LocalId"
@@ -6266,6 +6278,14 @@
             "one-of": [
               {
                 "type": "TaskGrantSource"
+              },
+              "null"
+            ]
+          },
+          "verifyOwner": {
+            "one-of": [
+              {
+                "type": "ProposalOwnerVerificationSource"
               },
               "null"
             ]
@@ -8972,6 +8992,16 @@
           "revise",
           "submit"
         ]
+      },
+      "ProposalOwnerVerificationSource": {
+        "members": {
+          "issuer": {
+            "type": "Url"
+          },
+          "principalClaim": {
+            "type": "ExternalId"
+          }
+        }
       },
       "ProposalParty": {
         "words": [

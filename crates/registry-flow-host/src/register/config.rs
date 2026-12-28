@@ -144,6 +144,10 @@ pub(crate) struct Approval {
     pub subject_fields: UniqueList<ExternalId>,
     pub context_fields: UniqueList<ExternalId>,
     pub context_inputs: UniqueList<ExternalId>,
+    /// Required, reviewed file selections in the protected submitted display.
+    /// Each has its own restricted, canonical Action input.
+    #[serde(default)]
+    pub context_files: UniqueList<ExternalId>,
     /// Public scalar input names checked against the exact approval form.
     #[serde(default)]
     pub result_fields: UniqueList<ExternalId>,

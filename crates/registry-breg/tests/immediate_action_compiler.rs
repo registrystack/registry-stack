@@ -1348,3 +1348,110 @@ fn a_separate_permit_version_binds_attendance_and_both_answers() {
     assert_eq!(delivery.event_id, "application_submitted");
     assert_eq!(delivery.projection_fields, ["replaces-revision"]);
 }
+
+#[test]
+fn approval_display_files_need_a_distinct_restricted_input_and_retained_answer() {
+    use serde_json::json;
+    let mut source = submitted_record_source();
+    let action = &mut source["actions"]["issue_permit"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"inspection-report","apiName":"siteReport","type":"string",
+        "maximumLength":16384,"required":true,"classification":"restricted"
+    }));
+    let guard = &mut action["commitGuards"]["approval"];
+    guard["requiredAnswers"] = json!(["inspection"]);
+    guard["contextFiles"] = json!(["inspection-report"]);
+    let checked = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let pin = checked
+        .actions()
+        .actions
+        .iter()
+        .find(|a| a.id == "issue_permit")
+        .unwrap()
+        .approval
+        .as_ref()
+        .unwrap();
+    assert!(pin.context_files.contains("inspection-report"));
+    assert!(pin.result_files.is_empty());
+    for name in [
+        "optional",
+        "public",
+        "scalar",
+        "result-file",
+        "result-field",
+        "no-role",
+        "submission",
+        "non-string",
+        "stored",
+        "display-collision",
+    ] {
+        let mut candidate = source.clone();
+        let action = &mut candidate["actions"]["issue_permit"];
+        match name {
+            "optional" => action["inputs"][5]["required"] = json!(false),
+            "public" => action["inputs"][5]["classification"] = json!("public"),
+            "scalar" => {
+                action["commitGuards"]["approval"]["contextInputs"] =
+                    json!(["band", "inspection-report"])
+            }
+            "result-file" => {
+                action["commitGuards"]["approval"]["resultFiles"] = json!(["inspection-report"])
+            }
+            "result-field" => {
+                action["commitGuards"]["approval"]["resultFields"] = json!(["inspection-report"])
+            }
+            "no-role" => {
+                action["commitGuards"]["approval"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("requiredAnswers");
+            }
+            "submission" => {
+                action["commitGuards"]["approval"]["contextFiles"] =
+                    json!(["approval-submission", "inspection-report"])
+            }
+            "non-string" => {
+                action["inputs"][5]["type"] = json!("uuid");
+                action["inputs"][5]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("maximumLength");
+            }
+            "stored" => {
+                action["plan"]["effects"][1]["set"]["band"] =
+                    json!({"fromInput":"inspection-report"})
+            }
+            "display-collision" => action["inputs"][5]["apiName"] = json!("venue"),
+            _ => unreachable!(),
+        }
+        let failure = compile_json(&serde_json::to_vec(&candidate).unwrap()).unwrap_err();
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "breg.action.approval-invalid"),
+            "{name}: {failure:?}"
+        );
+    }
+}
+
+#[test]
+fn scalar_approval_inputs_cannot_bind_structured_answers() {
+    use serde_json::json;
+    let mut source = submitted_record_source();
+    let action = &mut source["actions"]["issue_permit"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"inspection-report","apiName":"siteReport","type":"structured",
+        "maximumBytes":16384,"required":true,"classification":"restricted",
+        "schema":{"type":"object","additionalProperties":false,
+                  "properties":{"documentId":{"type":"string"}}}
+    }));
+    let guard = &mut action["commitGuards"]["approval"];
+    guard["requiredAnswers"] = json!(["inspection"]);
+    guard["contextInputs"] = json!(["band", "inspection-report"]);
+    let failure = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == "breg.action.approval-invalid"));
+}

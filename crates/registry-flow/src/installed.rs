@@ -251,6 +251,73 @@ impl InstalledPlan {
 }
 
 impl Plan for InstalledPlan {
+    fn subsequent_business_keys(
+        &self,
+        trigger: &str,
+        step: &str,
+        input: &Value,
+    ) -> Result<Vec<(String, String)>> {
+        let mut identities = Vec::new();
+        if self.checked.capability_version.is_none() {
+            return Ok(identities);
+        }
+        let process = self.checked.processes.get(trigger).ok_or(Error::Invalid)?;
+        let mut current = process.steps.get(step).ok_or(Error::Invalid)?;
+        let selected = self.checked.operation(current).ok_or(Error::Invalid)?;
+        let Some(key) = &selected.exclusive_key else {
+            return Ok(identities);
+        };
+        // Do not anticipate a conditional branch, a timeout or data that
+        // belongs to a future reply. Verification binds the reference and
+        // action to one destination, definition and key within this process.
+        for _ in 0..process.steps.len() {
+            let [edge] = current.outgoing.as_slice() else {
+                break;
+            };
+            let route = &process.routes[edge];
+            if route.condition.is_some() || process.timers.contains_key(&current.id) {
+                break;
+            }
+            let next = &process.steps[&route.target];
+            if next.reference != current.reference {
+                break;
+            }
+            let operation = self.checked.operation(next).ok_or(Error::Invalid)?;
+            if operation.settings.get("action") != selected.settings.get("action")
+                || operation.exclusive_key.as_ref() != Some(key)
+            {
+                break;
+            }
+            let Some(core::Mapping::From(path)) = next.inputs.get(key) else {
+                break;
+            };
+            let Some((origin, field)) = process
+                .direct_source(path)
+                .and_then(|path| path.split_once('.'))
+            else {
+                break;
+            };
+            if origin != process.start {
+                break;
+            }
+            let Some(value) = input.get(field).filter(|v| !v.is_null()) else {
+                break;
+            };
+            identities.push((next.id.clone(), crate::model::digest(value)?));
+            current = next;
+        }
+        Ok(identities)
+    }
+
+    fn stores_document(&self, trigger: &str, step: &str) -> bool {
+        self.checked
+            .processes
+            .get(trigger)
+            .and_then(|process| process.steps.get(step))
+            .and_then(|step| self.checked.operation(step))
+            .is_some_and(|op| op.activity == core::Activity::StoreDocument)
+    }
+
     fn package(&self) -> &Package {
         &self.package
     }

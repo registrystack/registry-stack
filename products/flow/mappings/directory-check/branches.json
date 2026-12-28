@@ -1,0 +1,48 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "kind": "FlowMapping",
+  "capabilityVersion": 2,
+  "provider": "breg.branches",
+  "version": "1",
+  "owner": {"product": "breg", "project": "branches"},
+  "operations": {
+    "read": [
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "branches",
+          "purpose": "directory-check",
+          "settings": {"projection": "zone"},
+          "inputs": {
+            "recordId": {
+              "type": "reference",
+              "resource": {"source": "breg.branches", "kind": "record", "name": "branch"}
+            }
+          },
+          "origins": {
+            "recordId": {
+              "group": "request",
+              "field": "branchId",
+              "start": true,
+              "trigger": {"provider": "service.directory", "request": "compare", "version": "1"}
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {"type": "code", "codes": ["current"], "basis": "confirmed"}
+          }
+        },
+        "recordType": "branch",
+        "inputs": {},
+        "outputs": {"zone": "district"}
+      }
+    ]
+  }
+}

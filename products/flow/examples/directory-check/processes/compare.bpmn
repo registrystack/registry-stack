@@ -1,0 +1,37 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:directory-check">
+  <process id="compare" isExecutable="true">
+    <startEvent id="start" name="Check counter coverage">
+      <extensionElements><flow:request ref="intake.compare"/></extensionElements>
+    </startEvent>
+    <serviceTask id="branch" name="Read branch district">
+      <extensionElements>
+        <flow:call ref="branches.read" projection="zone">
+          <flow:input name="recordId" from="start.branchId"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="counter" name="Read counter area">
+      <extensionElements>
+        <flow:call ref="counters.read" projection="zone">
+          <flow:input name="recordId" from="start.counterId"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <businessRuleTask id="compare_zones" name="Compare coverage">
+      <extensionElements>
+        <flow:decision ref="coverage">
+          <flow:input name="district" from="branch.zone"/>
+          <flow:input name="area" from="counter.zone"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <endEvent id="checked" name="Return routing advice">
+      <extensionElements><flow:output name="routing" from="compare_zones.advice"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="branch"/>
+    <sequenceFlow id="s1" sourceRef="branch" targetRef="counter"/>
+    <sequenceFlow id="s2" sourceRef="counter" targetRef="compare_zones"/>
+    <sequenceFlow id="s3" sourceRef="compare_zones" targetRef="checked"/>
+  </process>
+</definitions>

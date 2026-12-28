@@ -122,6 +122,7 @@ test('lists experimental Registry Flow files for operators and authors without g
     ['flow/runtime', 'operator', 'experimental'],
     ['flow/project', 'authored', 'experimental'],
     ['flow/provider', 'authored', 'experimental'],
+    ['flow/mapping', 'authored', 'experimental'],
     ['flow/example', 'authored', 'experimental'],
   ]);
 });

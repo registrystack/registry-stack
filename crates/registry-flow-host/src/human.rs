@@ -142,7 +142,6 @@ pub struct HumanOutcome {
 pub enum Settlement {
     Approved,
     Rejected,
-    ChangesRequested,
     Answered,
 }
 
@@ -151,7 +150,6 @@ impl Settlement {
         match self {
             Self::Approved => ReviewResultStatus::Approved,
             Self::Rejected => ReviewResultStatus::Rejected,
-            Self::ChangesRequested => ReviewResultStatus::ChangesRequested,
             Self::Answered => ReviewResultStatus::Answered,
         }
     }

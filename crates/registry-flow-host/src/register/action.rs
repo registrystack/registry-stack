@@ -58,7 +58,12 @@ impl Action {
         }
         let mut outputs = BTreeSet::new();
         declare(&mut outputs, &op.outputs, "status", Type::Code)?;
-        require(op.outputs["status"].accepts(&json!("committed")))?;
+        // This immediate protocol has a commit receipt only. A refusal
+        // stops the run and cannot drive a declared business branch.
+        require(
+            op.outputs["status"].codes.len() == 1
+                && op.outputs["status"].accepts(&json!("committed")),
+        )?;
         let mut targets = BTreeSet::new();
         for effect in self.effects.values() {
             if let Some(api) = &effect.target {
@@ -115,13 +120,12 @@ impl Action {
                 && d.result_effects().len() == self.effects.len()
                 && d.inputs().len()
                     == self.inputs.len()
-                        + self
-                            .approval
-                            .as_ref()
-                            .map_or(0, |approval| 3 + approval.result_files.len()),
+                        + self.approval.as_ref().map_or(0, |approval| {
+                            3 + approval.result_files.len() + approval.context_files.len()
+                        }),
         )?;
         if let Some(approval) = &self.approval {
-            for api in &approval.result_files {
+            for api in approval.result_files.iter().chain(&approval.context_files) {
                 require(d.inputs().iter().any(|f| {
                     f.api_name() == api.as_str() && f.required() && f.schema()["type"] == "string"
                 }))?;
@@ -387,7 +391,7 @@ impl Action {
                     .observe_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                     .await
             }
-            Mode::Close => return Err(Error::Invalid),
+            Mode::Close | Mode::ResumeUpload => return Err(Error::Invalid),
         };
         match response {
             Ok(response) => {

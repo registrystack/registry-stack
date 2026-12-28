@@ -112,7 +112,7 @@ def token(base, owner, person):
 
 
 @contextmanager
-def launch(root, source, binaries, postgres):
+def launch(root, source, binaries, postgres, *, prepare_custody=None):
     """Start Casework and Documents using native packaging, provisioning and migrations.
 
     rstack starts the register with its documented external review binding.
@@ -121,6 +121,8 @@ def launch(root, source, binaries, postgres):
     base = custody_fixture()
     private = root / "custody"
     private.mkdir(mode=0o700)
+    if prepare_custody:
+        prepare_custody(private, base)
     owner = base.Journey(private)
     owner.native = str(postgres)
     try:

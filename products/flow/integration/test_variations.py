@@ -45,6 +45,24 @@ class Variations(unittest.TestCase):
             self.assertIn(error, [d["code"] for d in report["diagnostics"]])
         return report
 
+    def test_required_native_action_input_must_have_a_source_at_export(self):
+        definition = PRODUCT / "owners/licensing/breg"
+        report = json.loads(subprocess.check_output(
+            [BIN / "bregctl", "explain", "model", definition, "--format", "json"], env=self.env))
+        action, = [a for a in report["explanation"]["actions"] if a["id"] == "renew_licence"]
+        owner = self.root / "model.json"
+        mapping = PRODUCT / "mappings/renewal/breg.json"
+        owner.write_text(json.dumps(report))
+        self.author("export", mapping, "--owner-report", owner, "--output", self.root / "first.json")
+        extra = deepcopy(next(i for i in action["inputs"] if i["apiName"] == "newExpiry"))
+        extra.update(id="new-term", apiName="newTerm", required=True)
+        action["inputs"].append(extra)
+        owner.write_text(json.dumps(report))
+        invalid = self.root / "missing.json"
+        self.author("export", mapping, "--owner-report", owner, "--output", invalid,
+                    error="flow.export.incompatible")
+        self.assertFalse(invalid.exists())
+
     def test_select_the_declared_source_of_equal_facts(self):
         project = self.copy("assessment")
         process = project / "processes/service.bpmn"
@@ -241,6 +259,16 @@ class Variations(unittest.TestCase):
         steps = self.host("capabilities")["processes"]["notify"]["steps"]
         self.assertEqual(steps["inform"]["operation"], "archives.advise")
         self.assertEqual(steps["inform"]["destination"], "partner.library")
+        offer = steps["inform"]
+        self.assertEqual(offer["profile"], "advise")
+        self.assertEqual(offer["providerVersion"], "7")
+        self.assertEqual(offer["inputBindings"]["eventRef"], {"from": "start.noticeId"})
+        self.assertEqual(offer["inputFields"]["eventRef"]["type"], "reference")
+        self.assertEqual(offer["outputFields"]["ack"]["on"], ["acknowledged"])
+        self.assertEqual(offer["correlates"], {"ack": "eventRef"})
+        self.assertEqual(offer["availability"], "installed")
+        self.assertNotIn("ARCHIVES_TOKEN", json.dumps(steps))
+        self.assertNotIn("127.0.0.1", json.dumps(steps))
         self.assertEqual(steps["forward"]["destination"], "partner.transit")
         grant_config = providers["archives"]["operations"]["advise"]
         choices = grant_config["variants"]
@@ -250,7 +278,9 @@ class Variations(unittest.TestCase):
         grant_config["variants"] = choices
         for _ in range(2):
             self.assertTrue(self.host("migrate")["migrated"])
-        old = self.host("plan")["planDigest"]
+        installed = self.host("plan")
+        self.assertEqual(installed["processes"]["notify"]["steps"], steps)
+        old = installed["planDigest"]
         grant_config["attemptTimeoutMilliseconds"] = 4000
         new = self.host("plan")["planDigest"]
         self.assertNotEqual(old, new)
