@@ -32,6 +32,8 @@ Run `flow inspect shared --format json` after creating the shared template. The 
 
 Use `--format json` for machine output. Check, inspect and test share the checked plan, dependency objects, source diagnostics and simulated routes. The reader reports errors with exit code 1, command usage errors with 2 and output failures with 3. Generated schemas are in `products/flow/generated/authoring`.
 
+Each entry in `diagnostics` follows the [shared diagnostic format](../../products/platform/CONFIG-CONVENTIONS.md#10-diagnostics). Findings with a `flow.` code also include the project-relative `file`, `objectId`, `field` and related `examples` where available. A decision finding can add `affected` consumers and a generated `counterexample`. Read `source.file` for the path as resolved from the project argument.
+
 ## Authoring and runtime boundaries
 
 - `flow.yaml` contains the project, process files, decisions, connection aliases, allowed machine callers and the service role. Request starts use a closed local JSON Schema under `contracts/requests` or a request from an installed provider. Event starts require authenticated source evidence from the host.

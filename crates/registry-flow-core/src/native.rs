@@ -9,7 +9,7 @@ use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::{read_project_check_acceptances, sha256_uri, AuthoredExpressions};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, ApiVersion, AuthoredId, Decoded, EnvelopeRule, Expect,
-    FormatSpec, Reader, Report, CHECK_ACCEPTANCES_FILE, MAXIMUM_DOCUMENT_BYTES,
+    FormatSpec, Reader, Report, Severity, CHECK_ACCEPTANCES_FILE, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -93,6 +93,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
     let mut remaining = 32 * MAXIMUM_DOCUMENT_BYTES;
     let mut todo = vec![root.to_path_buf()];
     let mut entries = 0;
+    let mut non_regular = false;
     while let Some(dir) = todo.pop() {
         for e in fs::read_dir(dir).map_err(|_| error())? {
             entries += 1;
@@ -112,7 +113,13 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
                 continue;
             }
             if !ty.is_file() {
-                return Err(error());
+                if package {
+                    return Err(error());
+                }
+                // Never follow a link. Finish the inventory so a missing declared
+                // source can be reported at its reference, regardless of entry order.
+                non_regular = true;
+                continue;
             }
             if package && registry_platform_config::package::is_envelope_file(name) {
                 continue;
@@ -141,6 +148,10 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
             files.insert(name.to_owned(), data);
         }
     }
+    if non_regular {
+        project_manifest(&files)?;
+        return Err(error());
+    }
     Ok(files)
 }
 
@@ -153,15 +164,19 @@ pub fn load(path: impl AsRef<Path>) -> Result<Project, Errors> {
     } else {
         path
     };
-    let files = read_files(root, false)?;
-    let mut project = load_sources(files).map_err(|mut errors| {
-        for d in &mut errors {
-            if let Some(source) = &mut d.finding.source {
-                source.file = root.join(&source.file).display().to_string()
+    let mut project = read_files(root, false)
+        .and_then(load_sources)
+        .map_err(|mut errors| {
+            for d in &mut errors {
+                if let Some(source) = &mut d.finding.source {
+                    source.file = root.join(&source.file).display().to_string()
+                }
+                for related in &mut d.finding.related {
+                    related.file = root.join(&related.file).display().to_string();
+                }
             }
-        }
-        errors
-    })?;
+            errors
+        })?;
     project.source_root = Some(root.canonicalize().map_err(|_| vec![file_error(ROOT)])?);
     Ok(project)
 }
@@ -247,6 +262,38 @@ fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
         .ok_or_else(|| vec![file_error(name)])
 }
 
+fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Errors> {
+    let bytes = files.get(ROOT).ok_or_else(|| vec![file_error(ROOT)])?;
+    let decoded = decode::<FlowProject>(ROOT, bytes, &PROJECT_FORMAT).map_err(|mut errors| {
+        // The schema closes these mappings to LocalId keys. Serde reports a
+        // rejected map key as an invalid value, unlike a rejected struct key.
+        for error in &mut errors {
+            let Some((parent, key)) = error.path.rsplit_once('/') else {
+                continue;
+            };
+            if error.code == "config.invalid-value"
+                && matches!(parent, "/processes" | "/connections" | "/copies")
+                && !local(key)
+            {
+                error.finding.code = "config.unknown-key".into();
+            }
+        }
+        errors
+    })?;
+    for (id, process) in &decoded.value.processes {
+        if !named(&process.file, "processes/", ".bpmn") || !files.contains_key(&process.file) {
+            return Err(vec![decoded.document.diagnostic_at_value(
+                Severity::Error,
+                "config.invalid-value",
+                &format!("/processes/{id}/file"),
+                "The process must name a regular BPMN file in this project's processes directory.",
+                "Use processes/<id>.bpmn and include the file itself, not a link.",
+            ).into()]);
+        }
+    }
+    Ok(decoded)
+}
+
 /// Check an in-memory editor snapshot. File names are project relative and all
 /// references resolve against these bytes alone. No filesystem access occurs.
 pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
@@ -257,7 +304,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     {
         return Err(fail());
     }
-    let decoded = decode::<FlowProject>(ROOT, files.get(ROOT).ok_or_else(fail)?, &PROJECT_FORMAT)?;
+    let decoded = project_manifest(&files)?;
     let manifest = decoded.value;
     if manifest.project.version.is_empty()
         || manifest.project.version.len() > 128
@@ -397,7 +444,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     let mut used = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for (key, decl) in manifest.processes {
-        if !named(&decl.file, "processes/", ".bpmn") || !consumed.insert(decl.file.clone()) {
+        if !consumed.insert(decl.file.clone()) {
             return Err(fail());
         }
         let affected = || {

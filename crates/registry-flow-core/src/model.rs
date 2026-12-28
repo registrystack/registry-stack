@@ -451,11 +451,11 @@ pub struct Step {
     pub reference: String,
     pub settings: Settings,
     pub inputs: Index<Mapping>,
-    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub sources: Index<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local: Option<crate::local::Local>,
-    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub local_outputs: Fields,
     /// Producer occurrences computed by the checker, never provided as call data.
     #[serde(skip)]

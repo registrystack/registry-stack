@@ -2,6 +2,36 @@
 #![cfg(feature = "schema")]
 use serde_json::Value;
 use std::{fs, path::Path};
+
+#[test]
+fn report_uses_shared_digests_and_the_same_collection_keys_as_the_cli() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema: Value = serde_json::from_slice(&docs["report.schema.json"]).unwrap();
+    assert_eq!(
+        schema["$defs"]["Comparison"]["properties"]["previousDigest"]["$ref"],
+        "#/$defs/Digest"
+    );
+    let map = registry_flow_core::local::Local::Each {
+        item: "row".into(),
+        output: "rows".into(),
+        maximum_items: 10,
+        maximum_bytes: 4096,
+        columns: Default::default(),
+        projections: Default::default(),
+    };
+    let value = serde_json::to_value(map).unwrap();
+    let each = schema["$defs"]["Local"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|arm| arm["properties"].get("each"))
+        .unwrap();
+    for (field, limit) in [("maximumItems", 10), ("maximumBytes", 4096)] {
+        assert_eq!(value["each"][field], limit);
+        assert!(each["properties"].get(field).is_some());
+    }
+}
+
 #[test]
 fn checked_in_formats_are_closed_and_current() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/generated/authoring");

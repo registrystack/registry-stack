@@ -134,7 +134,15 @@
           },
           "default": {},
           "propertyNames": {
-            "$ref": "#/$defs/LocalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}\\[(0|[1-9][0-9]{0,3})\\]$",
+                "type": "string"
+              }
+            ]
           },
           "type": "object"
         },
