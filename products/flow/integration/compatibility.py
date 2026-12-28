@@ -118,10 +118,14 @@ class Matrix:
     def cli(self, command, env, expected=0, *, text=False):
         result = subprocess.run(command, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=90)
-        self.safe(result.stdout + result.stderr, operator_plan=command == self.worker + ["plan"] and not expected)
+        output = result.stdout + result.stderr
+        if command[:len(self.host) + 1] == self.host + ["check"]:
+            # Only this operator-facing diagnostic names the source file.
+            output = output.replace(os.fsencode(self.root / "installation.yaml"), b"installation.yaml")
+        self.safe(output, operator_plan=command == self.worker + ["plan"] and not expected)
         assert result.returncode == expected, (Path(command[0]).name, result.returncode, expected)
         if text:
-            return (result.stdout + result.stderr).decode()
+            return output.decode()
         if expected and command[0] != self.flow:
             assert not result.stdout
             return json.loads(result.stderr)
@@ -166,7 +170,7 @@ class Matrix:
         if reject:
             assert result["code"] == "flow.target." + reject and not target.exists(), result["code"]
             print("catalogue refused", result["code"], flush=True)
-            return
+            return result
         self.safe(target.read_bytes())
         snapshot = json.loads(target.read_bytes())
         assert target.stat().st_mode & 0o777 == 0o600
@@ -182,6 +186,7 @@ class Matrix:
             assert relevant
             if requirement == "settings":
                 assert {f["step"] for f in relevant} == {"company", "later"}
+                assert all("grant" in f["remedy"] and "support" in f["remedy"] for f in relevant)
             if requirement == "sequence":
                 assert [(f["process"], f["step"], f["field"]) for f in relevant] == [("second", "renew", "action")]
             if requirement == "provider-digest":
@@ -215,8 +220,9 @@ def exercise(root, binaries, address, env, service):
     def compare(name, edit, requirement=None, **options):
         changed = deepcopy(config)
         edit(changed)
-        matrix.case(name, changed, roles, requirement, **options)
+        result = matrix.case(name, changed, roles, requirement, **options)
         assert original.read_bytes() == saved
+        return result
 
     # A previous approval and a compatible file prove nothing about the live
     # installation after its operator changes a grant or removes a handler.
@@ -258,9 +264,30 @@ def exercise(root, binaries, address, env, service):
     changed = deepcopy(config)
     grant(changed, "review")["role"] = "deputy"
     matrix.case("role", changed, dict(roles, deputy=roles["licensing-worker"]), "service-role")
-    matrix.case("unassigned", changed, roles, reject="denied")
+    denied = matrix.case("unassigned", changed, roles, reject="denied")
+    review = "/providers/reviewers/operations/review"
+    assert denied["path"] == review + "/role" and "grant" in denied["message"]
+    assert "role" in denied["suggestedAction"]
+
+    # The read grant still exists, but the service no longer offers its
+    # company handler. Developers get the same advice as for a missing grant.
     compare("tuple", lambda c: grant(c, "read")["variants"].pop(), "settings")
-    compare("handler", lambda c: grant(c, "review")["variants"][0].pop("human"), reject="unsupported")
+    still_blocked("tuple")
+
+    # An incomplete selector fails the shape check before handler resolution.
+    compare("incomplete", lambda c: grant(c, "review")["variants"][0].pop("human"), reject="invalid")
+    check = matrix.host + ["check"]
+    [diagnostic] = json.loads(matrix.cli(check + ["--format", "json"], {}, 1, text=True))["diagnostics"]
+    assert diagnostic["path"] == review + "/variants/0" and diagnostic["code"] == "config.invalid-value"
+    assert "exactly one component" in diagnostic["message"] and diagnostic["suggestedAction"]
+    text = matrix.cli(check, {}, 1, text=True)
+    assert all(diagnostic[field] in text for field in ("code", "path", "message", "suggestedAction"))
+
+    # Omit the entire handler selection while preserving the service grant.
+    missing = compare("handler", lambda c: grant(c, "review").pop("variants"), reject="unsupported")
+    assert missing["path"] == review and "handler" in missing["message"] and "variant" in missing["suggestedAction"]
+    assert matrix.cli(matrix.catalogue + [original], public, 1) == missing
+    assert original.read_bytes() == saved
     still_blocked("handler")
     # Inspect the disposable ledgers directly. No business effect is allowed
     # even if an old snapshot would still match every static requirement.
@@ -274,7 +301,9 @@ def exercise(root, binaries, address, env, service):
     with hosted.register_observer(service) as db:
         assert db.execute("SELECT count(*) FROM registry_internal.registry_immediate_action_applications "
                           "WHERE action_id='renew_licence'").fetchone() == (0,)
-    print("0 activations, 0 admissions, 0 owner calls, 0 renewal writes", flush=True)
+    with hosted.owner_observer(service, "casework") as db:
+        assert db.execute("SELECT count(*) FROM casework_review_requests").fetchone() == (0,)
+    print("0 activations, 0 admissions, 0 effects, 0 review requests, 0 renewal writes", flush=True)
     compare("unavailable", lambda c: c["providers"]["reviewers"].pop("endpoint"), "handler", unresolved=True)
     # Whitespace keeps identical semantics but changes the operator-approved byte digest.
     changed = dict(env, OFFICES_EXPORT=env["OFFICES_EXPORT"] + " ")
@@ -308,6 +337,7 @@ def exercise(root, binaries, address, env, service):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--flow-bin-dir", type=Path)
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"))
     args = parser.parse_args()
     if not __debug__ or not args.postgres_bin_dir:
@@ -323,7 +353,7 @@ def main():
                 VARIANT, binaries, args.postgres_bin_dir, hook_origin="http://" + address) as service:
             env = dict(hosted.operator(), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                        CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
-            exercise(root, binaries, address, env, service)
+            exercise(root, (args.flow_bin_dir or binaries).resolve(), address, env, service)
 
 
 if __name__ == "__main__":
