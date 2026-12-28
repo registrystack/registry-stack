@@ -1094,6 +1094,7 @@ endpoints:
     credential:
 {credential}listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 {store_lines}oidc:
   issuers:
     primary:

@@ -22,6 +22,7 @@ id: mixed-posture-test
 endpoints: []
 listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/MIXED_TEST_DB
   migrationUrlRef: secret:env/MIXED_TEST_DB

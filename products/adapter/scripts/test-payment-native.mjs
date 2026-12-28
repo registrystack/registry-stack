@@ -374,7 +374,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   paymentsPath = join(root, 'payments.yaml'); runtimePath = join(root, 'adapter-runtime.yaml');
   await privateFile(paymentsPath, configuration);
   await privateFile(runtimePath, { apiVersion: 'id.registrystack.org/formats/adapter/runtime/v1alpha1', kind: 'AdapterRuntimeConfig', id: `payment-native-${suffix}`,
-    endpoints: [], listener: { bind: `127.0.0.1:${adapterPort}` }, secretProviders: { file: { root: secrets } },
+    endpoints: [], listener: { bind: `127.0.0.1:${adapterPort}`, tlsTermination: 'loopback-plaintext' }, secretProviders: { file: { root: secrets } },
     database: { runtimeUrlRef: 'secret:file/adapter-runtime', migrationUrlRef: 'secret:file/adapter-migration', caBundleRef: 'secret:file/postgres-ca' },
     oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['coordinator-payments', 'direct-service'] } } },
     allowedPrivateCidrs: ['127.0.0.0/8'], audit: { hashKeyRef: 'secret:file/audit-key', destination: 'stdout' } });

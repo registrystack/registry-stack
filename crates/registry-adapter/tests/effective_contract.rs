@@ -73,6 +73,7 @@ endpoints:
       passwordRef: secret:env/TEST_UPSTREAM_PASSWORD
 listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/TEST_DB_URL
   migrationUrlRef: secret:env/TEST_DB_URL

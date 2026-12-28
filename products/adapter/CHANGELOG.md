@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- BREAKING: `listener.tlsTermination` is now required in the Adapter runtime
+  file, for the record service and the payment service. It states where TLS
+  ends. `adapter serve` and `adapterctl check` refuse a `listener.bind` that it
+  and the optional `listener.networkExposure` do not allow, with
+  `adapter.runtime.public-bind`. v0.62.0 refuses the new members, so change the
+  binaries and the runtime file together, including on rollback. The job
+  runtime file does not change.
+
+  1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
+  2. For a private address behind your TLS proxy, add
+     `tlsTermination: operator-controlled-upstream`.
+  3. For `0.0.0.0` or `[::]` in a private container network, add
+     `tlsTermination: operator-controlled-upstream` and
+     `networkExposure: container-private`.
+  4. Move a public address to one of these layouts.
+
+  Confirm with `adapterctl check PROJECT --runtime-config FILE` of the new
+  release. A payment service without a project has no offline check of this
+  file. `adapter serve` checks it before it opens the database or the listener.
+
+  On one host, before:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8080
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8080
+    tlsTermination: loopback-plaintext
+  ```
+
+  In a container, before:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8080
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8080
+    tlsTermination: operator-controlled-upstream
+    networkExposure: container-private
+  ```
+
 - Refusals of the `audit` block of the runtime file use the same text as the other products:
   the rule, and what to write instead.
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. The

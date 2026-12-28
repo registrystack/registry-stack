@@ -784,7 +784,7 @@ mod tests {
         crate::serve::test_runtime(json!({
             "id": "audit-refusals",
             "endpoints": [],
-            "listener": {"bind": "127.0.0.1:8080"},
+            "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
             "database": {"runtimeUrlRef": "secret:env/DB", "migrationUrlRef": "secret:env/DB"},
             "oidc": {"issuers": {"staff": {
                 "issuer": "https://staff.example.test",

@@ -99,6 +99,7 @@ endpoints:
       passwordRef: secret:env/CONTRACT_TEST_PASSWORD
 listener:
   bind: 127.0.0.1:1
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/CONTRACT_TEST_DB_URL
   migrationUrlRef: secret:env/CONTRACT_TEST_DB_URL

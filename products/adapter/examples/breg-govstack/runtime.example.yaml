@@ -15,6 +15,7 @@ endpoints:
       tokenRef: secret:file/breg-access-token
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/ADAPTER_DB_RUNTIME
   migrationUrlRef: secret:env/ADAPTER_DB_MIGRATION

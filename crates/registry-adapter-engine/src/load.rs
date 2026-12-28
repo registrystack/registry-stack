@@ -2020,7 +2020,7 @@ apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: engine-load-test
 endpoints: []
-listener: {bind: '127.0.0.1:8080'}
+listener: {bind: '127.0.0.1:8080', tlsTermination: loopback-plaintext}
 database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}
 allowedPrivateCidrs: [10.0.0.0/8]
 audit: {hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl, retentionDays: 90}

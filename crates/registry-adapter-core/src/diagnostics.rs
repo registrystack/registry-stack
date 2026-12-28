@@ -174,6 +174,7 @@ pub enum CheckCode {
     RuntimeInvalidOrigin,
     RuntimeInvalidOutboundTls,
     RuntimeMissingEndpoint,
+    RuntimePublicBind,
     RuntimeUnknownEndpoint,
     RuntimeUnknownTrustProfile,
 }
@@ -330,6 +331,7 @@ impl CheckCode {
         Self::RuntimeInvalidOrigin,
         Self::RuntimeInvalidOutboundTls,
         Self::RuntimeMissingEndpoint,
+        Self::RuntimePublicBind,
         Self::RuntimeUnknownEndpoint,
         Self::RuntimeUnknownTrustProfile,
     ];
@@ -524,6 +526,7 @@ impl CheckCode {
             Self::RuntimeInvalidOrigin => "adapter.runtime.invalid-origin",
             Self::RuntimeInvalidOutboundTls => "adapter.runtime.invalid-outbound-tls",
             Self::RuntimeMissingEndpoint => "adapter.runtime.missing-endpoint",
+            Self::RuntimePublicBind => "adapter.runtime.public-bind",
             Self::RuntimeUnknownEndpoint => "adapter.runtime.unknown-endpoint",
             Self::RuntimeUnknownTrustProfile => "adapter.runtime.unknown-trust-profile",
         }
@@ -546,6 +549,7 @@ impl CheckCode {
             | Self::RuntimeInvalidOrigin
             | Self::RuntimeInvalidOutboundTls
             | Self::RuntimeMissingEndpoint
+            | Self::RuntimePublicBind
             | Self::RuntimeUnknownEndpoint
             | Self::RuntimeUnknownTrustProfile => crate::naming::ADAPTER_RUNTIME_KIND,
             Self::EnvelopeInvalidPlaceholder

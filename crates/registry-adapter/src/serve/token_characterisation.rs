@@ -82,7 +82,7 @@ fn runtime_for(
         "secretProviders": {"file": {"root": home}},
         "id": "token-characterisation",
         "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
-        "listener": {"bind": "127.0.0.1:8080"},
+        "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
         "database": {
             "runtimeUrlRef": "secret:file/database-runtime",
             "migrationUrlRef": "secret:file/database-migration"

@@ -58,6 +58,7 @@ secretProviders:
     root: {secrets}
 listener:
   bind: 127.0.0.1:0
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:file/runtime-database-url
   migrationUrlRef: secret:file/migration-database-url

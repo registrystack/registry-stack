@@ -779,7 +779,7 @@ mod tests {
         for embedded in [
             "PooledDatabaseConfig",
             "DatabasePoolConfig",
-            "ListenerConfig",
+            "PrivateListenerConfig",
             "AccessTokenType",
             "ScopeClaimName",
             "CallContextVerifierConfig",

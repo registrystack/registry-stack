@@ -5,6 +5,7 @@ id: synthetic-licence-payments
 endpoints: []
 listener:
   bind: 127.0.0.1:8098
+  tlsTermination: loopback-plaintext
 database:
   runtimeUrlRef: secret:env/PAYMENT_ADAPTER_DB_RUNTIME
   migrationUrlRef: secret:env/PAYMENT_ADAPTER_DB_MIGRATION

@@ -1363,6 +1363,7 @@ pub(crate) fn load_serve_configuration(
                 issuers.check_one_audience("/oidc/issuers", "published effective contract"),
             );
             diagnostics.extend(loaded.config.check_call_context_provider(&runtime));
+            diagnostics.extend(loaded.config.check_listener(&runtime));
             diagnostics
         })
         .unwrap_or_default();
@@ -2081,7 +2082,7 @@ pub(crate) mod tests {
         let mut runtime = json!({
             "id": "caller-contract",
             "endpoints": [],
-            "listener": {"bind": "127.0.0.1:8080"},
+            "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
             "database": {"runtimeUrlRef": "secret:env/DB", "migrationUrlRef": "secret:env/DB"},
             "oidc": {"issuers": {
                 (staff_id): {
@@ -2436,7 +2437,7 @@ apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: callers
 endpoints: []
-listener: {bind: '127.0.0.1:8080'}
+listener: {bind: '127.0.0.1:8080', tlsTermination: loopback-plaintext}
 database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}
 allowedPrivateCidrs: ['10.0.0.0/8']
 audit: {hashKeyRef: 'secret:env/AUDIT_KEY', destination: stdout}
@@ -2688,7 +2689,7 @@ authentication:
         test_runtime(serde_json::json!({
             "id": "static-key-set",
             "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
-            "listener": {"bind": "127.0.0.1:8080"},
+            "listener": {"bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext"},
             "database": {
                 "runtimeUrlRef": "secret:file/database-runtime",
                 "migrationUrlRef": "secret:file/database-migration"

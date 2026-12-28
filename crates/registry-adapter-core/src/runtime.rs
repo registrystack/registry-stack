@@ -21,7 +21,7 @@ use registry_platform_audit::{
 };
 use registry_platform_config::{
     AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ClientList, ListenerConfig, MetricsListenerConfig, PooledDatabaseConfig, RemovedKey,
+    ClientList, MetricsListenerConfig, PooledDatabaseConfig, PrivateListenerConfig, RemovedKey,
     SecretProvidersConfig, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_yaml::{
@@ -481,8 +481,10 @@ pub struct AdapterRuntimeConfig {
     #[serde(deserialize_with = "at_least_one_cidr")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "at_least_one_cidr_schema"))]
     pub allowed_private_cidrs: UniqueList<Cidr>,
-    /// The facade listener, from the platform shared block.
-    pub listener: ListenerConfig,
+    /// The listener of the record or payment service, from the platform shared
+    /// block. `bind` must fit the declared `tlsTermination` and
+    /// `networkExposure`.
+    pub listener: PrivateListenerConfig,
     /// The operator-private socket `/metrics` is served on. Absent, no
     /// metrics are served. The address is loopback or private, on a non-zero
     /// port, and never the facade listener's own socket. `networkExposure:
@@ -611,6 +613,28 @@ where
 }
 
 impl AdapterRuntimeConfig {
+    /// Refuse a `listener.bind` the declared `tlsTermination` and
+    /// `networkExposure` do not allow. An offline check that leaves an
+    /// expression in one of the three members unfilled stops at that member,
+    /// so this check reads authored or substituted values only.
+    #[must_use]
+    pub fn check_listener(
+        &self,
+        file: &registry_platform_config::RuntimeFileCheck<Self>,
+    ) -> Option<registry_platform_yaml::Diagnostic> {
+        (!self.listener.is_valid()).then(|| {
+            file.error_at(
+                crate::ADAPTER_RUNTIME_KIND,
+                crate::CheckCode::RuntimePublicBind.code(),
+                "/listener/bind",
+                "listener.bind is not allowed for its tlsTermination and networkExposure",
+                "Bind a loopback address for loopback-plaintext or development-loopback, or a \
+                 private address behind operator-controlled-upstream. A wildcard address also \
+                 needs networkExposure: container-private.",
+            )
+        })
+    }
+
     /// Check the provider declaration without opening Session's public key set.
     #[must_use]
     pub fn check_call_context_provider(
@@ -970,7 +994,10 @@ mod tests {
                 Cidr::new("192.168.1.0/24").expect("cidr"),
             ])
             .expect("unique"),
-            listener: serde_json::from_str(r#"{ "bind": "127.0.0.1:8080" }"#).expect("listener"),
+            listener: serde_json::from_str(
+                r#"{ "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" }"#,
+            )
+            .expect("listener"),
             metrics_listener: None,
             database: serde_json::from_str(
                 r#"{
@@ -1009,7 +1036,7 @@ mod tests {
                     }}
                 }},
                 "allowedPrivateCidrs": ["10.0.0.0/8", "192.168.1.0/24"],
-                "listener": {{ "bind": "127.0.0.1:8080" }},
+                "listener": {{ "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" }},
                 "database": {{
                     "runtimeUrlRef": "secret:env/DB_RUNTIME",
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1122,7 +1149,7 @@ authentication:
             "id": "case-deployment",
             "endpoints": [],
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "listener": { "bind": "127.0.0.1:8080" },
+            "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
             "database": {
                 "runtimeUrlRef": "secret:env/DB_RUNTIME",
                 "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1152,7 +1179,7 @@ authentication:
             "id": "case-deployment",
             "endpoints": [],
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "listener": { "bind": "127.0.0.1:8080" },
+            "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
             "database": {
                 "runtimeUrlRef": "secret:env/DB_RUNTIME",
                 "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1180,7 +1207,7 @@ authentication:
             "id": "case-deployment",
             "endpoints": [],
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "listener": { "bind": "127.0.0.1:8080" },
+            "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
             "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
             "audit": {
                 "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
@@ -1238,7 +1265,7 @@ authentication:
                     }
                 },
                 "allowedPrivateCidrs": ["10.0.0.0/8"],
-                "listener": { "bind": "127.0.0.1:8080" },
+                "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
                 "database": {
                     "runtimeUrlRef": "secret:env/DB_RUNTIME",
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1264,7 +1291,7 @@ authentication:
         let head = r#"{
                 "id": "case-deployment",
                 "endpoints": [],
-                "listener": { "bind": "127.0.0.1:8080" },
+                "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
                 "database": {
                     "runtimeUrlRef": "secret:env/DB_RUNTIME",
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1348,7 +1375,7 @@ authentication:
                 "allowedPrivateCidrs": ["10.0.0.0/8"]
             }"#;
         let members = [
-            r#""listener": { "bind": "127.0.0.1:8080" }"#,
+            r#""listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" }"#,
             r#""database": { "runtimeUrlRef": "secret:env/DB_RUNTIME", "migrationUrlRef": "secret:env/DB_MIGRATION" }"#,
             r#""oidc": { "issuer": "https://issuer.example.invalid", "audience": "case-api" }"#,
             r#""allowedClients": ["case-portal"]"#,
@@ -1377,7 +1404,7 @@ authentication:
                 "id": "case-deployment",
                 "endpoints": [],
                 "allowedPrivateCidrs": ["10.0.0.0/8"],
-                "listener": { "bind": "127.0.0.1:8080" },
+                "listener": { "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" },
                 "database": {
                     "runtimeUrlRef": "secret:env/DB_RUNTIME",
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
@@ -1484,7 +1511,7 @@ authentication:
                     "id": "case-deployment",
                     "endpoints": [],
                     "allowedPrivateCidrs": ["10.0.0.0/8"],
-                    "listener": {{ "bind": "127.0.0.1:8080" }},
+                    "listener": {{ "bind": "127.0.0.1:8080", "tlsTermination": "loopback-plaintext" }},
                     "metricsListener": {{ "bind": "{metrics}" }},
                     "database": {{
                         "runtimeUrlRef": "secret:env/DB_RUNTIME",
