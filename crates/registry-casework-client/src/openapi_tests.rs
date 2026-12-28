@@ -63,6 +63,8 @@ fn the_client_reads_every_published_answer() {
                 "ReviewClockRecomputeResult",
                 open::<ReviewClockRecomputeResult>(),
             ),
+            ("ReviewFollowUp", open::<ReviewFollowUp>()),
+            ("ReviewFollowUps", open::<ReviewFollowUps>()),
             ("ReviewHistoryEntry", open::<ReviewHistoryEntry>()),
             ("ReviewHistoryPage", open::<ReviewHistoryPage>()),
             // The policy digest covers the whole closure.
@@ -71,6 +73,7 @@ fn the_client_reads_every_published_answer() {
                 "ReviewPolicyClosureList",
                 closed::<Vec<ReviewPolicyClosure>>(),
             ),
+            ("ReviewSuccessor", open::<ReviewSuccessor>()),
             ("ReviewTask", open::<ReviewTask>()),
             ("ReviewTaskAsked", open::<ReviewTaskAsked>()),
             ("ReviewTaskContext", open::<ReviewTaskContext>()),
@@ -92,6 +95,7 @@ fn the_client_reads_every_published_answer() {
             ("ReadyStatus", ClientReads::Never),
             ("TaskAuthorityJwks", ClientReads::Never),
             // The review client reads these, and holds them in its own test.
+            ("ReviewAcceptance", ClientReads::Never),
             ("ReviewAsk", ClientReads::Never),
             ("ReviewAskFeedPage", ClientReads::Never),
             ("ReviewCancelResponse", ClientReads::Never),
@@ -99,6 +103,7 @@ fn the_client_reads_every_published_answer() {
             ("ReviewRequestView", ClientReads::Never),
             ("ReviewResult", ClientReads::Never),
             ("ReviewResultFeedPage", ClientReads::Never),
+            ("TimedReviewRequestAccepted", ClientReads::Never),
         ],
     );
 }
