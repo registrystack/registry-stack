@@ -466,6 +466,8 @@ CONFIG_CONFORMANCE_PACKAGES = frozenset(
         "registry-discovery",
         "registry-evidence",
         "registry-evidence-oid4vci",
+        # The root dependency graph cannot see this edge into flow-host.
+        "registry-flow-delivery",
         "registry-render",
         "registry-scheduling",
         "registry-messaging",
@@ -490,6 +492,7 @@ CONFIG_CHECK_PACKAGES = frozenset(
         "registry-evidence-oid4vci",
         "registry-evidence-oid4vp",
         "registry-evidencectl",
+        "registry-flowctl",
         "registry-manifest-cli",
         "registry-mcp",
         "registry-messagingctl",
@@ -611,7 +614,7 @@ PRODUCT_CHANGELOGS = frozenset(
     f"products/{name}/CHANGELOG.md"
     for name in (
         "adapter", "breg", "casework", "coordinator", "discovery", "documents",
-        "evidence", "manifest", "messaging", "platform", "render", "scheduling",
+        "evidence", "flow", "manifest", "messaging", "platform", "render", "scheduling",
     )
 )
 UNIFIED_CLIENT_DIRS = ("crates/registry-stack-client-node/", "crates/registry-stack-client-py/")
@@ -2198,6 +2201,7 @@ def classify(
                 seeds.update(EVIDENCE_PACKAGES)
             elif path.startswith(("products/flow/", "crates/registry-flow/", "crates/registry-flow-host/")) or path in {
                 "scripts/install-local.sh",
+                "scripts/build_flow_local.py",
                 "scripts/test_install_local.py",
             }:
                 # The separately locked worker runs alongside its checker.

@@ -35,6 +35,22 @@ def graph(*edges, members=(CORE, CLI, HOST, ADAPTER)):
 
 
 class FlowDependencyTests(unittest.TestCase):
+    def test_only_the_catalogue_can_read_the_offline_command_tree(self):
+        docs = "registry-cli-docs"
+        members = (docs, CORE, CLI, HOST, "registry-breg")
+        allowed = [(docs, CLI), (CLI, CORE)]
+        self.assertEqual(check["violations"](graph(*allowed, members=members)), [])
+        for extra, target in [
+            ([(docs, CORE)], CORE),
+            ([(docs, HOST)], HOST),
+            ([(docs, "bridge"), ("bridge", CLI)], CLI),
+            ([(docs, "bridge"), ("bridge", CORE)], CORE),
+            ([("registry-breg", docs)], "registry-breg"),
+            ([(CLI, "reqwest")], "reqwest"),
+        ]:
+            with self.subTest(extra=extra):
+                self.assert_rejects(graph(*allowed, *extra, members=members), target)
+
     def assert_rejects(self, metadata, refused):
         failures = check["violations"](metadata)
         self.assertTrue(any(refused in failure for failure in failures), failures)

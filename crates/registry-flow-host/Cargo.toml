@@ -51,3 +51,7 @@ path = "src/main.rs"
 [[example]]
 name = "flow-installation-schema"
 required-features = ["schema"]
+
+[[test]]
+name = "contracts"
+required-features = ["schema"]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use clap::{Parser, Subcommand};
-use registry_flow::cli::{Cli, Operation};
+use registry_flow::cli::{Check, Cli, Operation};
+use registry_flow_host::installation::{Installation, ENVELOPE};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -19,6 +20,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check the installation file's shape offline without a runtime or credentials.
+    Check(Check),
     /// Export approved authoring choices before creating a process.
     Catalogue {
         #[arg(long)]
@@ -28,10 +31,36 @@ enum Command {
     Worker(Operation),
 }
 
+fn local_id_map(path: &str) -> bool {
+    let segments: Vec<_> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "providers" | "hooks"]
+        | ["", "permit", "answers"]
+        | ["", "publication", "readers"]
+        | ["", "providers", _, "operations"] => true,
+        ["", "providers", _, "operations", _, "variants", _, field @ ..] => matches!(
+            field,
+            ["human", "answers" | "outcomes"]
+                | ["register", "action", "effects"]
+                | ["register", "action", "approval", "answers"]
+        ),
+        _ => false,
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Arguments::parse();
     let result = match (cli.command, cli.runtime) {
+        (Command::Check(check), None) => {
+            return check.run::<Installation>(
+                env!("CARGO_BIN_NAME"),
+                ENVELOPE,
+                &cli.installation,
+                cli.posture.as_deref(),
+                local_id_map,
+            )
+        }
         (Command::Catalogue { service }, None) => {
             registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service)
         }

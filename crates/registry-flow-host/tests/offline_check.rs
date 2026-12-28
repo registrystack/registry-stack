@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::{path::Path, process::Command};
+
+fn check(file: &Path, code: i32) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_flow-host"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["--posture", "development", "--installation"])
+        .arg(file)
+        .args(["check", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn check_source(source: &str, code: i32) -> serde_json::Value {
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let file = root.join(format!("installation-{}.yaml", uuid::Uuid::new_v4()));
+    std::fs::write(&file, source).unwrap();
+    let report = check(&file, code);
+    std::fs::remove_file(file).unwrap();
+    report
+}
+
+fn invalid(source: &str) -> serde_json::Value {
+    check_source(source, 1)["diagnostics"][0].clone()
+}
+
+#[test]
+fn each_variant_and_register_must_choose_one_operation() {
+    use serde_json::json;
+    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
+    let source = |variant: serde_json::Value| {
+        example.replace(
+            "        profile: notify",
+            &format!("        profile: notify\n        variants:\n          - {variant}"),
+        )
+    };
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let empty = json!({"source":"office","registryRevision":digest});
+    let mut read = empty.clone();
+    read["read"] = json!({"recordType":"family","route":"families","dataset":"data",
+        "recordId":"record","fields":{}});
+    let mut both = read.clone();
+    both["action"] = json!({"name":"file","definitionRevision":digest,
+        "inputs":{},"targets":{},"effects":{}});
+    let path = "/providers/receiver/operations/notify/variants/0";
+    for (variant, suffix, choice) in [
+        (json!({"settings":{}}), "", "notification"),
+        (
+            json!({"settings":{},"register":read,"notification":{}}),
+            "",
+            "notification",
+        ),
+        (json!({"settings":{},"register":empty}), "/register", "read"),
+        (json!({"settings":{},"register":both}), "/register", "read"),
+    ] {
+        let problem = invalid(&source(variant));
+        assert_eq!(problem["code"], "config.invalid-value", "{problem}");
+        assert_eq!(problem["path"], format!("{path}{suffix}"));
+        assert!(problem["source"]["line"].is_number());
+        assert!(problem["message"].as_str().unwrap().contains("exactly one"));
+        assert!(problem["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains(choice));
+    }
+    let valid = source(json!({"settings":{},"register":read}));
+    assert_eq!(check_source(&valid, 0)["ok"], true);
+    let null = invalid(&source(json!({"settings":{},"notification":null})));
+    assert_eq!(null["code"], "config.null-value");
+    assert_eq!(null["path"], format!("{path}/notification"));
+}
+
+#[test]
+fn variant_checks_keep_the_location_of_invalid_members() {
+    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
+    for (variant, member, code) in [
+        (
+            concat!(
+                "settings: {expiryHours: '24'}\n            delivery: {type: render, ",
+                "packageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, ",
+                "data: {}, unexpected: true}"
+            ),
+            "delivery/unexpected",
+            "config.unknown-key",
+        ),
+        (
+            "settings: {'': '24'}\n            notification: {}",
+            "settings/",
+            "config.invalid-value",
+        ),
+        (
+            "settings: {}\n            human: {answers: {badKey: approved}}",
+            "human/answers/badKey",
+            "config.unknown-key",
+        ),
+    ] {
+        let source = example.replace(
+            "        profile: notify",
+            &format!("        profile: notify\n        variants:\n          - {variant}"),
+        );
+        let problem = invalid(&source);
+        assert_eq!(problem["code"], code, "{problem}");
+        assert_eq!(
+            problem["path"],
+            format!("/providers/receiver/operations/notify/variants/0/{member}")
+        );
+        let line = problem["source"]["line"].as_u64().unwrap() as usize;
+        assert!(source
+            .lines()
+            .nth(line - 1)
+            .unwrap()
+            .contains(member.split('/').next().unwrap()));
+    }
+}
+
+#[test]
+fn closed_maps_refuse_invalid_local_ids_at_the_key() {
+    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
+    for (key, pointer) in [
+        ("  source:\n", "/providers/badKey"),
+        ("      notify:\n", "/providers/receiver/operations/badKey"),
+        ("\n  notify:\n", "/hooks/badKey"),
+    ] {
+        let problem = invalid(&example.replacen(
+            key,
+            &key.replace("source", "badKey").replace("notify", "badKey"),
+            1,
+        ));
+        assert_eq!(problem["path"], pointer);
+        assert_eq!(problem["code"], "config.unknown-key");
+        assert!(problem["source"]["line"].is_number());
+    }
+}
+
+#[test]
+fn installation_check_needs_no_runtime_and_rejects_other_documents() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/flow/examples")
+        .canonicalize()
+        .unwrap();
+    for (name, code) in [("installation", 0), ("runtime", 1), ("missing", 3)] {
+        let report = check(&root.join(name).join(format!("{name}.yaml")), code);
+        assert_eq!(report["ok"], code == 0);
+        assert_eq!(report["command"], "check");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        if code != 0 {
+            assert!(diagnostics.iter().any(|d| d["severity"] == "error"));
+        }
+    }
+}

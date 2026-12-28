@@ -2871,6 +2871,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-cli-report"
+version = "0.63.0"
+dependencies = [
+ "registry-platform-config",
+ "registry-platform-posture",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "registry-documents-client"
 version = "0.63.0"
 dependencies = [
@@ -2915,6 +2925,7 @@ dependencies = [
  "duroxide",
  "duroxide-pg",
  "jsonwebtoken",
+ "registry-cli-report",
  "registry-flow-core",
  "registry-platform-activation",
  "registry-platform-audit",
