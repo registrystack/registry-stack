@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve the requested submission, never the latest submission. The
-//! resource and retained submission are separate authenticated reads. If a
-//! change races those reads, retry observation instead of joining snapshots.
+//! retained submission pins the frozen effect, the resource pins the
+//! revision, and BReg alone attests disposition and ask visibility.
+//! Reconcile again if those reads span a transition.
 use super::*;
 use registry_breg_client::{
     BRegApplicationRecoveryHint as Recovery, BRegProposalApplicationMode as Mode,
@@ -146,6 +147,38 @@ pub(super) fn classify(
     Ok(Pending)
 }
 
+/// BReg's version-specific disposition can authorize readiness even
+/// for an observer with no Apply link. A raw review decision cannot.
+pub(super) fn reconcile(wait: Wait, candidate: Resolution, proof: &Value) -> Result<Resolution> {
+    use Resolution::*;
+    match (proof["disposition"].as_str(), &candidate) {
+        (Some("blocked"), _) => Ok(Blocked),
+        (Some("handoff-refused"), _) => Ok(HandoffRefused),
+        (Some("pending"), Pending) => Ok(Pending),
+        (Some("ask-open"), Pending) if wait.until != Until::AskOrResolution => Ok(Pending),
+        (Some("ready-to-apply"), Pending) if wait.application_mode == ApplicationMode::Manual => {
+            Ok(if wait.allows_ready() {
+                Done("ready-to-apply", None)
+            } else {
+                Pending
+            })
+        }
+        (Some(status), Done(selected, ask))
+            if status == *selected && ask.as_ref().is_none_or(|id| proof["askId"] == *id) =>
+        {
+            Ok(candidate)
+        }
+        _ => Err(Error::Unavailable),
+    }
+}
+
+fn remaining(limit: u64, used: Option<usize>) -> Result<u64> {
+    limit
+        .checked_sub(used.ok_or(Error::Invalid)? as u64)
+        .filter(|n| *n > 0)
+        .ok_or(Error::Invalid)
+}
+
 impl Commands {
     pub(super) async fn observe_wait(
         &self,
@@ -168,20 +201,43 @@ impl Commands {
             )
             .await
             .map_err(breg_error)?;
-        let remaining = limit
-            .checked_sub(retained.metadata.response_bytes().ok_or(Error::Invalid)? as u64)
-            .filter(|n| *n > 0)
-            .ok_or(Error::Invalid)?;
-        let item = client
-            .with_maximum_response_bytes(remaining)
+        let after_retained = remaining(limit, retained.metadata.response_bytes())?;
+        let current = client
+            .with_maximum_response_bytes(after_retained)
             .map_err(|_| Error::Invalid)?
             .get_proposal(&auth.get, &held.id)
             .await
-            .map_err(breg_error)?
-            .value;
+            .map_err(breg_error)?;
+        let after_current = remaining(after_retained, current.metadata.response_bytes())?;
+        let item = current.value;
         self.check_owner(&item)?;
         let submission = retained.value;
-        match classify(wait, held, &item, &submission)? {
+        let candidate = classify(wait, held, &item, &submission)?;
+        let observed = client
+            .with_maximum_response_bytes(after_current)
+            .map_err(|_| Error::Invalid)?
+            .observe_proposal_submission(
+                &auth.get,
+                self.config.action.as_str(),
+                &held.id,
+                held.version,
+            )
+            .await
+            .map_err(breg_error)?;
+        let proof = serde_json::to_value(observed.value)?;
+        // Do not store the observation's decision or linked Records. The
+        // typed client checks the requested Action, Proposal and version.
+        require(
+            proof["effectDigest"] == submission.effect_digest
+                && proof["actionRevision"] == item.action_revision()
+                && proof["submissionVersion"] == held.version,
+        )?;
+        if proof["current"] != submission.current
+            || submission.current && proof["revision"] != item.revision()
+        {
+            return Err(Error::Unavailable);
+        }
+        match reconcile(wait, candidate, &proof)? {
             Resolution::Pending => Ok(Observation::Pending),
             Resolution::Blocked => Ok(Observation::Invalid),
             Resolution::HandoffRefused => Ok(Observation::Denied),

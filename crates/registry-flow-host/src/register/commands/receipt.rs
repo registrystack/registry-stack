@@ -93,8 +93,8 @@ impl Commands {
             // A missing link, expired reply, mismatched key or transport
             // failure says nothing about whether an earlier send committed.
             Err(error) => {
-                return Ok(match breg_error(error) {
-                    Error::Denied => Observation::Denied,
+                return Ok(match error.status() {
+                    Some(401 | 403) => Observation::Denied,
                     _ => Observation::Unknown,
                 })
             }
