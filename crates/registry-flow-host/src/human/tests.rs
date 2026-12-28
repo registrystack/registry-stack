@@ -424,6 +424,223 @@ fn separate_change_settlement_is_not_an_open_supplement() {
 }
 
 #[test]
+fn return_settlement_is_explicit_in_the_versioned_selector_only() {
+    use crate::installation::selectors::Typed;
+    for label in ["approved", "rejected", "answered", "changes-requested"] {
+        let selected: Typed<Settlement> = serde_json::from_value(json!(label)).unwrap();
+        assert_eq!(json!(selected.0), label);
+    }
+    for label in [
+        "changed",
+        "returned",
+        "changes_requested",
+        "ChangesRequested",
+    ] {
+        assert!(serde_json::from_value::<Typed<Settlement>>(json!(label)).is_err());
+    }
+    assert!(serde_json::from_value::<HumanOutcome>(json!({
+        "settlement":"changes-requested", "code":"changes-requested"
+    }))
+    .is_err());
+}
+
+fn returning() -> (Config, Operation) {
+    let mut c = configuration();
+    c.outcomes.clear();
+    c.results.clear();
+    for (name, settlement, code) in [
+        ("pass", Settlement::Approved, "ok"),
+        ("revise", Settlement::ChangesRequested, "changes-requested"),
+    ] {
+        c.outcomes.insert(
+            name.parse().unwrap(),
+            HumanOutcome {
+                settlement,
+                code: code.parse().unwrap(),
+            },
+        );
+    }
+    c.receipt = Some("approval".parse().unwrap());
+    c.public_reason = Some("message".parse().unwrap());
+    let mut op = operation();
+    op.activity = Activity::RequestDecision;
+    op.recovery.settlement = Some(registry_flow_core::Settlement::ByKey);
+    op.recovery.reconciliation_interval_seconds = serde_json::from_value(json!(60)).unwrap();
+    op.outputs = serde_json::from_value(json!({
+        "status":{"type":"code","codes":["ok","changes-requested"],"basis":"confirmed"},
+        "response":{"type":"code","codes":["pass","revise"],"basis":"confirmed"},
+        "answeredAt":{"type":"instant","basis":"confirmed"},
+        "message":{"type":"string","maximumLength":120,"on":["changes-requested"],"basis":"confirmed"},
+        "approval":{"type":"reference","on":["ok"],"basis":"confirmed"}
+    })).unwrap();
+    (c, op)
+}
+
+#[test]
+fn only_a_checked_by_key_decision_can_return_and_never_its_receipt_or_result() {
+    let (c, op) = returning();
+    c.check_operation(&op).unwrap();
+    for issue in [
+        "question",
+        "legacy",
+        "time",
+        "outcome",
+        "optional",
+        "wrong branch",
+        "renamed",
+        "masquerading",
+        "approval",
+        "data",
+        "correlation",
+    ] {
+        let (mut c, mut op) = returning();
+        let change = "revise".parse::<LocalId>().unwrap();
+        match issue {
+            "question" => op.activity = Activity::AskAnOffice,
+            "legacy" => op.recovery.settlement = None,
+            "time" => {
+                c.completed_at = None;
+                op.outputs.remove("answeredAt");
+            }
+            "outcome" => {
+                c.outcome = None;
+                op.outputs.remove("response");
+            }
+            "optional" => op.outputs.get_mut("response").unwrap().optional = true,
+            "wrong branch" => {
+                op.outputs.get_mut("answeredAt").unwrap().on = op.outputs["approval"].on.clone()
+            }
+            "renamed" => {
+                c.outcomes.get_mut(&change).unwrap().code = "revise".parse().unwrap();
+                op.outputs.get_mut("status").unwrap().codes =
+                    serde_json::from_value(json!(["ok", "revise"])).unwrap();
+            }
+            "masquerading" => {
+                c.outcomes.get_mut(&change).unwrap().settlement = Settlement::Rejected
+            }
+            "approval" => {
+                op.outputs.get_mut("approval").unwrap().on = op.outputs["message"].on.clone()
+            }
+            "data" => {
+                c.results
+                    .insert("private".parse().unwrap(), "data".parse().unwrap());
+                op.outputs
+                    .insert("data".into(), op.outputs["message"].clone());
+            }
+            "correlation" => {
+                op.correlates
+                    .insert("context".into(), "sourceHandle".into());
+                op.outputs
+                    .insert("context".into(), op.inputs["sourceHandle"].clone());
+            }
+            _ => unreachable!(),
+        }
+        assert!(c.check_operation(&op).is_err(), "{issue}");
+    }
+}
+
+#[test]
+fn returned_decision_releases_only_the_original_outcome_time_and_selected_public_reason() {
+    let (mut config, _) = returning();
+    let (values, mut proof) = filing();
+    proof["workId"] = json!(Uuid::new_v4());
+    proof["round"] = json!(1);
+    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"inspect"});
+    let request = config
+        .body("inspect", "owner-key", None, &values, &proof, "source")
+        .unwrap();
+    let receipt = acceptance(&config, &request);
+    let mut result = ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status: ReviewResultStatus::ChangesRequested,
+        subject: receipt.accepted.subject.clone(),
+        policy: receipt.accepted.policy.clone(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        outcome: Some("revise".into()),
+        public_reason: Some("Confirm the date.".into()),
+        result: Some(json!({"private":"internal decision","fields":["day"]})),
+        completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+        available_until: receipt.recovery_deadline,
+    };
+    check_result(&receipt, &result).unwrap();
+    config
+        .results
+        .insert("private".parse().unwrap(), "raw".parse().unwrap());
+    let mut expected = json!({"status":"changes-requested","response":"revise",
+        "answeredAt":"2026-03-15T10:00:45Z","message":"Confirm the date."});
+    assert_eq!(config.project(&result).unwrap(), expected);
+    config.public_reason = None;
+    expected.as_object_mut().unwrap().remove("message");
+    assert_eq!(config.project(&result).unwrap(), expected);
+    result.outcome = Some("pass".into());
+    assert!(config.project(&result).is_err());
+    result.status = ReviewResultStatus::Approved;
+    result.result = None;
+    assert_eq!(
+        config.project(&result).unwrap()["approval"],
+        json!(result.result_id)
+    );
+}
+
+#[test]
+fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
+    let mut project = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(include_bytes!(
+            "../../../../products/casework/examples/municipal-review/casework.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    for (rule, reason, valid) in [
+        ("required", Some("Date"), true),
+        ("required", None, false),
+        ("optional", None, true),
+        ("none", Some("Date"), false),
+        ("required", Some("Dates"), false),
+    ] {
+        let definition = &mut project["reviewPolicies"]["street_event"];
+        definition["outcomes"]["revise"] = json!({"label":"Return for correction",
+            "settlement":"changes-requested","reasonRequired":true,"publicReason":rule});
+        if rule != "none" {
+            definition["outcomes"]["revise"]["maximumPublicReasonLength"] = json!(4);
+        }
+        let mut policy = definition.clone();
+        policy["id"] = json!("street_event");
+        let policy: registry_casework_client::ReviewPolicy =
+            serde_json::from_value(policy).unwrap();
+        let policy = policy
+            .compile(&serde_json::from_value(project.clone()).unwrap())
+            .unwrap();
+        let mut receipt = acceptance(&configuration(), &body("inspect", None));
+        receipt.accepted.policy = policy.binding();
+        let mut result = ReviewResult {
+            request_id: receipt.accepted.request_id,
+            result_id: Uuid::new_v4(),
+            status: ReviewResultStatus::ChangesRequested,
+            subject: receipt.accepted.subject.clone(),
+            policy: policy.binding(),
+            submission_digest: receipt.accepted.submission_digest.clone(),
+            outcome: Some("revise".into()),
+            public_reason: reason.map(str::to_owned),
+            result: None,
+            completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+            available_until: receipt.recovery_deadline,
+        };
+        assert_eq!(
+            dispatch::verify_release(&policy, &receipt, &result).is_ok(),
+            valid,
+            "{rule}"
+        );
+        result.outcome = Some("rejected".into());
+        assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
+        result.outcome = Some("revise".into());
+        result.result_id = Uuid::nil();
+        assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
+    }
+}
+
+#[test]
 fn approval_reference_tracks_the_configured_settlement_only() {
     let mut op = operation();
     op.activity = Activity::RequestDecision;
